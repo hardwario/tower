@@ -17,6 +17,105 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T26. Every component at its latest production version
+
+Status: in progress (the 2026-12-07 round below); from the first round, the bench and the release
+dry run still wait
+
+**The 2026-12-07 round.** `cargo audit` failed on `main` (new advisories since the last green
+run, 2026-11-14) and every Dependabot cargo PR (#16, #17, #18) was red: each moves one lockfile
+while `crates/protocol`'s exact pins are shared by all three, and #17 overflows `radio_control`'s
+flash by 648 B.
+
+- [x] Measured on `radio_control` (r2, 1032 B free on `main`): heapless 0.9.4 gives 80 B back,
+      zeroize 1.9.2 costs 8 B, postcard 1.2.0 costs about 1.75 KB (its varint encoders gained an
+      inlined fast path below 128, repeated at every serialized field; the bytes on the wire are
+      unchanged). Every app fits with postcard held at 1.1.3
+- [x] `cargo update` in the three workspaces (host 48 entries, firmware 12, fuzz 3), postcard
+      (and the exact postcard-schema / postcard-derive pins) held at 1.1.3. The manifest floors
+      (major.minor) already cover every new version; none moved
+- [x] Dependabot's 7-day cooldown honoured by hand (the maintainer's call, 2026-12-07): 30
+      versions published after 2026-11-30 went back to their newest older release (among them
+      embassy-time 0.5.2 and embassy-time-driver 0.2.3 in the firmware, ctutils 0.4.9 and sha2
+      0.11.3 under the pairing). Two taken young, being the only fix: serde_json 1.0.157
+      (RUSTSEC-2026-0649, -0650) and pin-project-lite 0.2.19 (0.2.17 yanked, nothing older
+      above it unyanked)
+- [x] `cargo audit` clean on all three lockfiles but the known unmaintained / deprecated crates
+      (chrono, RUSTSEC-2026-0543; bare-metal, RUSTSEC-2026-0110)
+- [x] The schema tags unchanged: postcard, postcard-schema, postcard-derive and serde are the same
+      in all three lockfiles and the protocol sources did not change
+- [x] `just check` green (1089 tests; `radio_control` on the r2 1116 B of flash free,
+      `radio_thermostat` 2000 B)
+- [x] Committed, one commit per workspace (c0a96b1 host, f9bd57e firmware, 15a25fa fuzz)
+- [ ] Pushed (the maintainer's call)
+- [ ] #16, #17, #18: they stay open on postcard 1.2.0 after the push (Dependabot rebases them to
+      what is left). The maintainer looks into postcard on 2026-12-08: take it once T32 gives the
+      room back, or ignore it in `.github/dependabot.yml` until then
+
+**Why.** What the repository pins should be the newest stable release of each thing. Dependabot
+proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major
+needs its callers changed, a toolchain bump needs the workflow lines, and some pins it does not
+see at all. One of them is known to matter: the first embassy-stm32 after 0.6.0 carries the
+unified flash driver (T24), with API changes and our EEPROM workaround to drop.
+
+**Rule.** Released, stable versions only: no pre-releases, no git revisions. A version that
+cannot be taken (it breaks the bench, it needs a newer MSRV than the pin) is listed here with the
+reason, not skipped silently.
+
+- [x] The inventory: every pin, its version, the newest stable one (2026-11-10). Nothing was a
+      major behind; `clipboard-win` is 5.4.3 (no longer yanked); `bare-metal` 0.2.5 stays (below)
+- [x] The Rust toolchain: 1.99.1 is the newest stable in all the places; nothing to change
+      (1.100.0 is in beta, due about 2026-11-12)
+- [x] The host workspace: `cargo update` (42 packages moved, 3 added), manifest floors raised to
+      what the lockfile holds; no caller changes; the schema tags did not move
+- [x] The firmware workspace: no embassy release after 0.6.0 exists, so the flash API and the
+      clearing in `storage.rs` stay (T24); T11 unchanged in 0.6.0 and on upstream main
+      (`rcc/l.rs` still writes the whole `PWR_CR`); lockfile and floors, cortex-m 0.7.10 in a
+      commit of its own, the embassy-futures floor 0.1.2 (images byte-identical)
+- [x] The fuzz harness: aes 0.9.4 and transitive; cargo-fuzz 0.13.2 is the newest
+- [x] CI: rust-cache v2.9.3, install-action v2.90.3, action-gh-release v3.0.4; the other six
+      actions, cross 0.2.5 and its images, flip-link, cargo-audit, just are the newest
+- [x] The Python side: ppk2-api 0.9.2 and pyserial 3.5 are the newest (unpinned); the other
+      tools import the standard library only
+- [x] `just check` green on the merged tree
+- [ ] The bench for cortex-m 0.7.10 (it ends every critical section with an `isb`, and lets the
+      compiler move less across an interrupt enable or disable). Passed on it, 2026-11-10 (an
+      r2 and the r1 as a gateway): the modules HIL group, both node classes on both bands over
+      the radio to MQTT, the console on both boards. Still to run: the strip's timing (underruns
+      over the effect sweep; no strip on the bench), the PIR bit-bang read (the r1's PIR did
+      not answer that night, with the firmware of the day before either: not seated, or not
+      there), the HIL radio groups (they need the Dongle), the STOP floor (a PPK2). ctutils 0.4.8 (under the pairing handshake): an OTA
+      pairing passed. nusb 0.2.9: a DFU flash of the r1 passed
+- [ ] The release dry run again (it needs the commits pushed: D18)
+- [x] The docs and comments that name a version: serialport 4.10 in four HIL comments, the
+      free-flash figures in docs/firmware/taf.md; the rest did not move
+
+**Not taken, and why.**
+- openssl-src 400.0.2 (OpenSSL 4.0.3): openssl-sys 0.9.118, the newest, requires `^300.2.0`;
+  300.6.1 (OpenSSL 3.6.3) is the newest of that line.
+- bare-metal 1.0.0: cortex-m 0.7.10, the newest, requires `^0.2.4` (0.2.5, unmaintained,
+  RUSTSEC-2026-0110).
+- cms and pkcs12 at a stable release: every p12-keystore since 0.3.0 requires the 0.3.0 / 0.2.0
+  pre-releases (now rc.2 / rc.0); test-only, not in the `tower` binary.
+- generic-array 0.14.9: crypto-common 0.1.7 pins `=0.14.7`.
+- embassy-usb-synopsys-otg 0.4.0: embassy-stm32 0.6.0 requires 0.3.
+- postcard 1.2.0 (and postcard-schema 0.2.6, postcard-derive 0.2.3 with it): about 1.75 KB more
+  flash in `radio_control` on the r2, which has 1116 B left (2026-12-07). Taken once T32 gives
+  the room back.
+
+**Taken, but younger than Dependabot's 7-day cooldown** (the rule says newest; the cooldown is
+there against a release that turns out bad or hostile): 16 host, 5 firmware and 3 fuzz lock
+entries (syn 3.0.10, uuid 1.29.2, itoa 1.0.19, cc 1.11.1, toml 1.2.1, ...; the youngest a day
+old), install-action v2.90.3, action-gh-release v3.0.4. To honour the cooldown instead, run
+`cargo update` again after 2026-11-16 before the next release.
+
+**The cost of cortex-m 0.7.10**: 440 to 720 B of flash per image (an `isb` at each of the
+100 to 180 critical-section exits), one of the reasons `radio_control` on the r2 is down to
+1.0 KB (T32).
+
+**Done when.** Every pin is at its newest stable release or listed here with the reason it is
+not, the gates and the bench pass, and the release dry run is green on that commit.
+
 ### T35. Every thermometer of a climate node on MQTT
 
 Status: waiting (the bench: no board was connected when it was written and reworked,
@@ -155,6 +254,12 @@ paired, and the reverse (a gateway's registry survives an hour as a node).
 ### T32. Flash headroom of `radio_control`
 
 Status: open (found 2026-11-10)
+
+**2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
+0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB and is held at 1.1.3 until this
+task gives the room back (T26, "Not taken"). Measure in this checkout, not in a worktree
+elsewhere: the panic locations carry the source paths, so a longer checkout path costs flash
+(about 600 B more in a scratch worktree under `/private/tmp/...`).
 
 **Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
 `tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor
@@ -484,71 +589,6 @@ migration path for deployed devices (re-flash and re-pair, or a documented end o
 README notices pointing to hardwario/tower; then archive (not delete) the old repositories so
 existing links and releases keep working. Keep `twr-hardware` and `twr-enclosures` if the new
 generation still targets the same modules.
-
-### T26. Every component at its latest production version
-
-Status: waiting (the bench and the release dry run): everything else done 2026-11-10
-
-**Why.** What the repository pins should be the newest stable release of each thing. Dependabot
-proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major
-needs its callers changed, a toolchain bump needs the workflow lines, and some pins it does not
-see at all. One of them is known to matter: the first embassy-stm32 after 0.6.0 carries the
-unified flash driver (T24), with API changes and our EEPROM workaround to drop.
-
-**Rule.** Released, stable versions only: no pre-releases, no git revisions. A version that
-cannot be taken (it breaks the bench, it needs a newer MSRV than the pin) is listed here with the
-reason, not skipped silently.
-
-- [x] The inventory: every pin, its version, the newest stable one (2026-11-10). Nothing was a
-      major behind; `clipboard-win` is 5.4.3 (no longer yanked); `bare-metal` 0.2.5 stays (below)
-- [x] The Rust toolchain: 1.99.1 is the newest stable in all the places; nothing to change
-      (1.100.0 is in beta, due about 2026-11-12)
-- [x] The host workspace: `cargo update` (42 packages moved, 3 added), manifest floors raised to
-      what the lockfile holds; no caller changes; the schema tags did not move
-- [x] The firmware workspace: no embassy release after 0.6.0 exists, so the flash API and the
-      clearing in `storage.rs` stay (T24); T11 unchanged in 0.6.0 and on upstream main
-      (`rcc/l.rs` still writes the whole `PWR_CR`); lockfile and floors, cortex-m 0.7.10 in a
-      commit of its own, the embassy-futures floor 0.1.2 (images byte-identical)
-- [x] The fuzz harness: aes 0.9.4 and transitive; cargo-fuzz 0.13.2 is the newest
-- [x] CI: rust-cache v2.9.3, install-action v2.90.3, action-gh-release v3.0.4; the other six
-      actions, cross 0.2.5 and its images, flip-link, cargo-audit, just are the newest
-- [x] The Python side: ppk2-api 0.9.2 and pyserial 3.5 are the newest (unpinned); the other
-      tools import the standard library only
-- [x] `just check` green on the merged tree
-- [ ] The bench for cortex-m 0.7.10 (it ends every critical section with an `isb`, and lets the
-      compiler move less across an interrupt enable or disable). Passed on it, 2026-11-10 (an
-      r2 and the r1 as a gateway): the modules HIL group, both node classes on both bands over
-      the radio to MQTT, the console on both boards. Still to run: the strip's timing (underruns
-      over the effect sweep; no strip on the bench), the PIR bit-bang read (the r1's PIR did
-      not answer that night, with the firmware of the day before either: not seated, or not
-      there), the HIL radio groups (they need the Dongle), the STOP floor (a PPK2). ctutils 0.4.8 (under the pairing handshake): an OTA
-      pairing passed. nusb 0.2.9: a DFU flash of the r1 passed
-- [ ] The release dry run again (it needs the commits pushed: D18)
-- [x] The docs and comments that name a version: serialport 4.10 in four HIL comments, the
-      free-flash figures in docs/firmware/taf.md; the rest did not move
-
-**Not taken, and why.**
-- openssl-src 400.0.2 (OpenSSL 4.0.3): openssl-sys 0.9.118, the newest, requires `^300.2.0`;
-  300.6.1 (OpenSSL 3.6.3) is the newest of that line.
-- bare-metal 1.0.0: cortex-m 0.7.10, the newest, requires `^0.2.4` (0.2.5, unmaintained,
-  RUSTSEC-2026-0110).
-- cms and pkcs12 at a stable release: every p12-keystore since 0.3.0 requires the 0.3.0 / 0.2.0
-  pre-releases (now rc.2 / rc.0); test-only, not in the `tower` binary.
-- generic-array 0.14.9: crypto-common 0.1.7 pins `=0.14.7`.
-- embassy-usb-synopsys-otg 0.4.0: embassy-stm32 0.6.0 requires 0.3.
-
-**Taken, but younger than Dependabot's 7-day cooldown** (the rule says newest; the cooldown is
-there against a release that turns out bad or hostile): 16 host, 5 firmware and 3 fuzz lock
-entries (syn 3.0.10, uuid 1.29.2, itoa 1.0.19, cc 1.11.1, toml 1.2.1, ...; the youngest a day
-old), install-action v2.90.3, action-gh-release v3.0.4. To honour the cooldown instead, run
-`cargo update` again after 2026-11-16 before the next release.
-
-**The cost of cortex-m 0.7.10**: 440 to 720 B of flash per image (an `isb` at each of the
-100 to 180 critical-section exits), one of the reasons `radio_control` on the r2 is down to
-1.0 KB (T32).
-
-**Done when.** Every pin is at its newest stable release or listed here with the reason it is
-not, the gates and the bench pass, and the release dry run is green on that commit.
 
 ## Decided
 
