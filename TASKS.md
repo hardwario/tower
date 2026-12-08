@@ -22,8 +22,8 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 Status: in progress (the plan of 2026-12-08 below)
 
 **2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
-0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB and is held at 1.1.3 until this
-task gives the room back (T26, "Not taken"). Measure in this checkout, not in a worktree
+0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB; held at 1.1.3 (phase B below,
+T26, "Not taken"). Measure in this checkout, not in a worktree
 elsewhere: the panic locations carry the source paths, so a longer checkout path costs flash
 (about 600 B more in a scratch worktree under `/private/tmp/...`).
 
@@ -64,14 +64,18 @@ RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
       curve25519-dalek 5.1.0), sets of `strip`, `effect`, `brightness`, `speed` over MQTT taken
       and reported on `state/...`, bursts of three in under a second, the strip 0 underruns.
       Seen once, not reproduced: right after the first pairing, the node's first report got no
-      ACK (the gateway had it), and the first three sets, ACKed at the radio, were not applied
-      (the node had just been flashed and was taking its time sync); after a re-pair, a burst
-      30 s later was taken at once
+      ACK (the gateway had it). Corrected the same day: "the first three sets were not applied"
+      was the test's own error (its waits were `timeout N true`, which returns at once, so the
+      strip was read before the sets arrived; the gateway had them all delivered)
 
-*B. postcard 1.2.0 (T26) in the room A gives.*
-- [ ] Bump postcard, postcard-schema 0.2.6 and postcard-derive 0.2.3 in all three workspaces in
-      one commit; if the tags move, reflash both boards and reinstall the CLI
-- [ ] Sizes again (about 1.55 KB expected free), `just check`, the same bench as A
+*B. postcard 1.2.0 (T26) in the room A gives: tried, not taken (the maintainer, 2026-12-08).*
+- [x] Bumped postcard 1.2.0, postcard-schema 0.2.6 and postcard-derive 0.2.3 in the three
+      workspaces (nothing else moved; all three of 2026-11-21, past the cooldown). The schema
+      tags did not move (console 0x2c25, radio 0x0e89); `just check` passed
+- [x] Sizes: every app 556 to 1872 B larger (r2 `radio_control` 3436 -> 1712 B free, under the
+      warning again; `radio_gateway` -1872 B; the z apps about -600 B). For nothing we use: the
+      varint fast path is speed, the stricter `char` decoding meets no `char` in the protocol,
+      the heapless 0.9 helpers are unused, and 1.1.3 has no advisory. Reverted; T26 lists why
 
 *C. Towards the 4 KB and the 100 B of RAM (each needs the strip or the module on the bench).*
 - [ ] Find what calls `u64_div_rem` (892 B); if it is a conversion with a power-of-two divisor,
@@ -150,8 +154,8 @@ flash by 648 B.
 - [x] Bench 2026-12-08 (T32's phase A, two r2 boards): OTA pairing with curve25519-dalek 5.1.0,
       the strip and the radio on heapless 0.9.4, both fine
 - [ ] #16, #17, #18: they stay open on postcard 1.2.0 after the push (Dependabot rebases them to
-      what is left). The maintainer looks into postcard on 2026-12-08: take it once T32 gives the
-      room back, or ignore it in `.github/dependabot.yml` until then
+      what is left). postcard is held at 1.1.3 (the maintainer, 2026-12-08; "Not taken" below);
+      whether to close them and ignore postcard in `.github/dependabot.yml` is still open
 
 **Why.** What the repository pins should be the newest stable release of each thing. Dependabot
 proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major
@@ -200,9 +204,12 @@ reason, not skipped silently.
   pre-releases (now rc.2 / rc.0); test-only, not in the `tower` binary.
 - generic-array 0.14.9: crypto-common 0.1.7 pins `=0.14.7`.
 - embassy-usb-synopsys-otg 0.4.0: embassy-stm32 0.6.0 requires 0.3.
-- postcard 1.2.0 (and postcard-schema 0.2.6, postcard-derive 0.2.3 with it): about 1.75 KB more
-  flash in `radio_control` on the r2, which has 1116 B left (2026-12-07). Taken once T32 gives
-  the room back.
+- postcard 1.2.0 (and postcard-schema 0.2.6, postcard-derive 0.2.3 with it): 556 to 1872 B more
+  flash in every app (its varint encoders gained an inlined fast path below 128, repeated at
+  every serialized field), `radio_control` on the r2 from 3436 to 1712 B free, for nothing the
+  firmware uses; 1.1.3 has no advisory (measured 2026-12-08, T32 phase B). Held by the
+  maintainer's choice, 2026-12-08. Look again at the next postcard release, or when one is
+  needed for a fix.
 
 **Taken, but younger than Dependabot's 7-day cooldown** (the rule says newest; the cooldown is
 there against a release that turns out bad or hostile): 16 host, 5 firmware and 3 fuzz lock
