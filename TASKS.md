@@ -19,7 +19,9 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ### T32. Flash headroom of `radio_control`
 
-Status: in progress (the plan of 2026-12-08 below)
+Status: waiting: phases A to C done 2026-12-08 (flash 3300 B free, about 700 B short of the
+4 KB; RAM 128 B above the floor, past the 100 B); left are the two ideas at the end of phase C
+and, with a Radio Dongle, the HIL groups and an MQTT soak
 
 **2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
 0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB; held at 1.1.3 (phase B below,
@@ -93,7 +95,7 @@ RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
       `fminimum_numf` that `.min` brings: 1.5 KB. The low-power time driver calls it at every
       wake from STOP (`Rtc::stop_wakeup_alarm`, through chrono's `NaiveDateTime`: also why the
       unmaintained chrono, RUSTSEC-2026-0543, is in the firmware lockfile). Only a change in
-      embassy-stm32 removes it (D20)
+      embassy-stm32 removes it; not proposed upstream (D20, the maintainer, 2026-12-08)
 - [x] `u64_div_rem` (892 B) has about 60 callers, our own (the FHSS tick, the strip task, taf's
       clock, `radio_send`): no single change removes it. Dropped
 - [x] Dropped (the maintainer, 2026-12-08): our own `memcpy` / `memmove`. Non-standard code
@@ -157,8 +159,8 @@ with the strip's timing unchanged on the bench.
 
 ### T26. Every component at its latest production version
 
-Status: in progress (the 2026-12-07 round below); from the first round, the bench and the release
-dry run still wait
+Status: waiting: the 2026-12-07 round done 2026-12-08 but for Dependabot's #20 and #21 (below);
+from the first round, the bench and the release dry run still wait
 
 **The 2026-12-07 round.** `cargo audit` failed on `main` (new advisories since the last green
 run, 2026-11-14) and every Dependabot cargo PR (#16, #17, #18) was red: each moves one lockfile
@@ -188,9 +190,14 @@ flash by 648 B.
 - [x] Pushed (the maintainer, 2026-12-08)
 - [x] Bench 2026-12-08 (T32's phase A, two r2 boards): OTA pairing with curve25519-dalek 5.1.0,
       the strip and the radio on heapless 0.9.4, both fine
-- [ ] #16, #17, #18: they stay open on postcard 1.2.0 after the push (Dependabot rebases them to
-      what is left). postcard is held at 1.1.3 (the maintainer, 2026-12-08; "Not taken" below);
-      whether to close them and ignore postcard in `.github/dependabot.yml` is still open
+- [x] #16, #17, #18: Dependabot closed them itself after the push (2026-12-08, "updatable in
+      another way") and opened #19 (fuzz), #20 (firmware) and #21 (host). #19 held only postcard
+      1.2.0, held at 1.1.3 ("Not taken" below): closed with the reason, 2026-12-08.
+      `.github/dependabot.yml` is unchanged, so postcard comes back with each new release
+- [ ] #20 and #21: postcard 1.2.0 (not taken) and sha2 0.11.1 -> 0.11.3, under the pairing
+      handshake's SHA-256 / HMAC / HKDF (held back on 2026-12-07 by the cooldown, past it on
+      2026-12-08). Take sha2 on `main` in all three lockfiles with postcard held, as this round
+      did, the bench's OTA pairing on it; Dependabot then closes them
 
 **Why.** What the repository pins should be the newest stable release of each thing. Dependabot
 proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major
@@ -326,17 +333,7 @@ groundwork stays:**
 
 ## Decisions
 
-- **D20. Integer sub-seconds in embassy-stm32's RTC read (T32).** embassy-stm32 0.6.0's
-  `RtcTimeProvider::now` computes the RTC's sub-seconds in `f32`, and its low-power time driver
-  calls it at every wake from STOP, so every taf app carries the soft-float routines (1.5 KB in
-  `radio_control`) for one division. The same value in integers is
-  `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32` (the 64-bit division is linked
-  anyway). The rule of T26 takes released versions only, so no patched or forked embassy here.
-  (a) Propose it upstream (an issue or a pull request to embassy-rs/embassy, from the
-  maintainer's account); the bytes come back with the first embassy-stm32 release that has it
-  (none since 0.6.0 of 2026-03-20). (b) Leave it. Recommended: (a); it is small, and the same
-  path is why chrono (unmaintained) is in the firmware lockfile, which upstream may want to hear
-  as well.
+(None.)
 
 ## Tasks
 
@@ -773,6 +770,11 @@ generation still targets the same modules.
   the bench's two Core Modules a new pairing with the dongle (T33, and the last section of
   [the record](docs/firmware/results/2026-11-10.md)). Two choices made that night stand until
   the maintainer says otherwise: D15, and D16's shape. 2026-11-14.
+- **D20. Integer sub-seconds in embassy-stm32's RTC read (T32).** embassy-stm32 0.6.0's
+  `RtcTimeProvider::now` computes the RTC's sub-seconds in `f32` at every wake from STOP, so every
+  taf app carries the soft-float routines (1.5 KB in `radio_control`) for one division; in
+  integers it is `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32`. Options: (a)
+  propose it upstream, (b) leave it. (b): not proposed (the maintainer). 2026-12-08.
 
 ## Done
 
