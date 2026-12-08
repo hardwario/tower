@@ -78,13 +78,49 @@ RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
       the heapless 0.9 helpers are unused, and 1.1.3 has no advisory. Reverted; T26 lists why
 
 *C. Towards the 4 KB and the 100 B of RAM (each needs the strip or the module on the bench).*
-- [ ] Find what calls `u64_div_rem` (892 B); if it is a conversion with a power-of-two divisor,
-      a shift instead
-- [ ] RAM: what the main task's future holds across an `.await` (2712 B); a buffer that can
-      live in a static or shorter scope gives the 68 B
-- [ ] The ideas below in their order (`memcpy` / `memmove`, fixed-point strip effects, the
-      relay driver, `strip_player`'s `status`), each measured, the strip's timing checked on a
-      strip
+- [x] The phase's first commit: this file's record of A's bench and of B (0e0a3bb), then the
+      phase's own changes
+- [x] The strip's timing on `radio_control`, the baseline for every change below (2026-12-08,
+      r2, the 144-pixel RGBW strip; `strip status` 3 s into each effect; frame / effect ms):
+      rainbow 12.3 / 0.7, palette 12.3 / 1.3, fire 13.8 / 1.3, twinkle 19.1 / 3.1, candle
+      13.4 / 2.5, plasma 13.1 / 2.1, scanner 12.6 / 1.6, balls 11.5 / 0.5, meteor 11.4 / 0.4,
+      sparkle 11.6 / 0.6, running 11.9 / 0.9, chase 11.1 / 0.2, wipe 11.3 / 0.3, curtain
+      11.2 / 0.2, breathe, solid, sunrise 11.1 / 0.1, clock 11.5 / 0.5; 0 underruns in all
+- [x] The soft-float is not the strip's: tower-strip is fixed-point already (`f32` / `f64`
+      only in its tests and in the `const fn` that builds the sine table at compile time). The
+      only callers in the image are embassy-stm32 0.6.0's `RtcTimeProvider::now` (the RTC's
+      sub-seconds as `((prediv - ss) as f32 / (prediv + 1.0) * 1e6).min(999_999.0)`) and the
+      `fminimum_numf` that `.min` brings: 1.5 KB. The low-power time driver calls it at every
+      wake from STOP (`Rtc::stop_wakeup_alarm`, through chrono's `NaiveDateTime`: also why the
+      unmaintained chrono, RUSTSEC-2026-0543, is in the firmware lockfile). Only a change in
+      embassy-stm32 removes it (D20)
+- [x] `u64_div_rem` (892 B) has about 60 callers, our own (the FHSS tick, the strip task, taf's
+      clock, `radio_send`): no single change removes it. Dropped
+- [x] Dropped (the maintainer, 2026-12-08): our own `memcpy` / `memmove`. Non-standard code
+      under everything that copies, for 1.5 KB; not worth the risk
+- [x] RAM, measured with nightly's `-Zprint-type-sizes` (in a scratch target dir; its sizes
+      equal 1.99.1's, the main pool 2712 B in both): `run`'s future is the node (856 B) plus its
+      largest path, `sleep_loop` -> `serve_downlinks` -> `downlink_window` -> `on_downlink` ->
+      `remote_shell` -> `stream_line`, a remote shell command arriving by radio. Over it,
+      `downlink_window` and `listen` kept the received frame (`rx`, 92 B) whose payload they had
+      already copied out: in scope until after the await. A `drop(rx)` changes nothing (a future
+      keeps a local's bytes until its scope ends); a scope that ends before the await does.
+      Every taf app 96 B less RAM on both boards (`radio_control` on the r2: 32 -> 128 B above
+      the floor), 16 to 296 B more flash (`radio_control` 3436 -> 3300 B free)
+- [x] Bench for the RAM change, 2026-12-08 (strip box on `usbserial-14110`, the gateway as
+      in A): `radio_control` (listening) took a burst of three sets in under 0.5 s and answered
+      remote shell commands over the radio (`strip status`, `system resource print`, the same
+      text as on the console); stack 8320 B, peak 5424 B. `radio_button` (sleeping, the same
+      board): four rounds of a queued `led` set, a `button simulate 100`, each delivered in the
+      window after that click and applied; a queued remote `system stack print` answered after a
+      click (stack 10464 B, peak 5456 B). `radio_control` back on the strip box afterwards
+- [ ] The relay driver that only switches, and `strip_player`'s `status` (ideas below), each
+      measured, the strip's timing checked against the baseline above
+- [ ] Later, with a Radio Dongle (the maintainer, 2026-12-08): the HIL groups `listening` and
+      `sleeping` (`cargo test --test <group> -- --ignored --test-threads=1` in `hil/`, after
+      `hil/hil.toml` names this bench's boards; `just hil bench` would also run `modules`, which
+      needs the Climate, CO2 and Relay Modules), then an MQTT soak of both boards as nodes
+      (`tower gateway` on the Dongle, `mosquitto_sub` recording, `firmware/tools/hwtest/soak.py`)
 
 **Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
 `tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor
@@ -101,13 +137,12 @@ receive task 6.1 KB each, the downlink handler 6.0 KB, the control task 3.6 KB (
 the module).
 
 **Ideas, cheapest first.**
-- `compiler_builtins`' `memmove` is 1.3 KB and its `memcpy` 0.5 KB (built for speed). Small
-  ones of our own would give about 1.5 KB back in every app; they must stay fast enough for
-  the strip's refill (check on a strip: none was on the bench that night) and be tested hard
-  (a wrong `memcpy` is a bug everywhere; written in Rust they need `#![no_builtins]`, or the
-  compiler turns their loop into a call to themselves).
-- Soft-float: `__divsf3`, `__addsf3` and `__mulsf3` are 1.4 KB together in `radio_control`
-  (the strip's effects compute in `f32`); fixed-point there would drop them.
+- Dropped 2026-12-08 (the maintainer): `compiler_builtins`' `memmove` is 1.3 KB and its
+  `memcpy` 0.5 KB (built for speed); small ones of our own would give about 1.5 KB back, but
+  they would sit under every copy in every app.
+- Soft-float: `__divsf3`, `__addsf3` and `__mulsf3` are 1.4 KB together in `radio_control`.
+  Corrected 2026-12-08: not from the strip (fixed-point already) but from embassy-stm32's RTC
+  read on every wake from STOP (phase C above, D20).
 - The Relay Module's driver is async for a 20 ms pulse and a 3 ms ATSHA wait; a version that
   only switches, with the caller timing the pulse, would be smaller.
 - `strip_player`'s `status` command (0.8 KB) and its 18 effects.
@@ -291,7 +326,17 @@ groundwork stays:**
 
 ## Decisions
 
-(None.)
+- **D20. Integer sub-seconds in embassy-stm32's RTC read (T32).** embassy-stm32 0.6.0's
+  `RtcTimeProvider::now` computes the RTC's sub-seconds in `f32`, and its low-power time driver
+  calls it at every wake from STOP, so every taf app carries the soft-float routines (1.5 KB in
+  `radio_control`) for one division. The same value in integers is
+  `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32` (the 64-bit division is linked
+  anyway). The rule of T26 takes released versions only, so no patched or forked embassy here.
+  (a) Propose it upstream (an issue or a pull request to embassy-rs/embassy, from the
+  maintainer's account); the bytes come back with the first embassy-stm32 release that has it
+  (none since 0.6.0 of 2026-03-20). (b) Leave it. Recommended: (a); it is small, and the same
+  path is why chrono (unmaintained) is in the firmware lockfile, which upstream may want to hear
+  as well.
 
 ## Tasks
 

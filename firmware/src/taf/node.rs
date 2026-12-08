@@ -398,13 +398,24 @@ impl Node {
     /// The listening node's loop: receive slices, never cancelled; everything else between them.
     async fn listen(&mut self) -> ! {
         loop {
-            if let Some(rx) = self.listen_slice().await
-                && Some(rx.src) == self.gw()
             {
                 let mut data = [0u8; MAX_RADIO_PAYLOAD];
-                let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
-                data[..n].copy_from_slice(&rx.data()[..n]);
-                self.on_downlink(&data[..n]).await;
+                // The received frame lives only in this `match`, so its scope ends before the
+                // `on_downlink` await. Kept in scope there (even after a `drop`: a future keeps a
+                // local's bytes until its scope ends), it would sit in this future's state for as
+                // long as the downlink takes (a remote shell command streams its output), and that
+                // path sizes `run`'s future, the main task of every taf app (T32: 92 B).
+                let n = match self.listen_slice().await {
+                    Some(rx) if Some(rx.src) == self.gw() => {
+                        let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
+                        data[..n].copy_from_slice(&rx.data()[..n]);
+                        Some(n)
+                    }
+                    _ => None,
+                };
+                if let Some(n) = n {
+                    self.on_downlink(&data[..n]).await;
+                }
             }
             if let Some(ev) = self.btn.and_then(|b| b.try_event()) {
                 self.on_button(ev).await;
@@ -887,16 +898,20 @@ impl Node {
             if remaining.as_ticks() == 0 {
                 return false;
             }
-            // `None` is a timeout, or a frame that is not ours: neither ends the window early.
-            let Some(rx) = self.net.recv(remaining).await else {
-                continue;
-            };
-            if rx.src != gw {
-                continue;
-            }
             let mut data = [0u8; MAX_RADIO_PAYLOAD];
-            let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
-            data[..n].copy_from_slice(&rx.data()[..n]);
+            // The frame's scope ends before the `on_downlink` await, as in `listen` (T32).
+            let n = {
+                // `None` is a timeout, or a frame that is not ours: neither ends the window early.
+                let Some(rx) = self.net.recv(remaining).await else {
+                    continue;
+                };
+                if rx.src != gw {
+                    continue;
+                }
+                let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
+                data[..n].copy_from_slice(&rx.data()[..n]);
+                n
+            };
             return self.on_downlink(&data[..n]).await;
         }
     }

@@ -209,6 +209,16 @@ small:
 - **Buffers decoded where they are filled**: `tower::co2_module` reads the LP8's 49-byte reply
   and decodes it inside one bus access, so the reply is never held across an await; the sensors
   task of `radio_climate` is 344 B with both modules' drivers in it.
+- **A local's scope, not its last use, decides what a future keeps**: a value still in scope at
+  an await is stored in the future's state, even if it was used up before (a `drop(x)` changes
+  nothing). The runtime's downlink paths copied the payload out of the received frame and then
+  awaited the downlink's handling with the frame still in scope; a block that ends before the
+  await gave 96 B back in every taf app (2026-12-08, T32). To see what a future holds, build
+  once with nightly's type-size report in a scratch target directory (its sizes matched 1.99.1's
+  exactly): `CARGO_TARGET_DIR=<scratch> CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS=-Zprint-type-sizes
+  cargo +nightly build --release --bin <app>` in `firmware/` (needs `rustup target add
+  thumbv6m-none-eabi --toolchain nightly`), then read the `{async fn body of ...}` entries: each
+  `variant Suspend<n>` is one await, with the locals it keeps.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
 them; the tightest are `radio_control` on the r2 (3.4 KB of its 192 KB free, 2026-12-08, see
