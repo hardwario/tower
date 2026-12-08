@@ -280,6 +280,10 @@ jobs:
           apps=(radio_button radio_motion radio_control radio_gateway)
           z_apps=(radio_climate radio_thermostat)
           examples=(blinky)
+          # Relative source paths in the images, as the justfile exports them (its `_registry` and
+          # `_root`; TASKS.md, T32): about 2 KB per image, and the same size wherever built.
+          registry="${CARGO_HOME:-$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/"
+          export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS="--remap-path-prefix=$registry= --remap-path-prefix=$(cd .. && pwd)/="
           args=()
           for a in "${apps[@]}"; do args+=(--bin "$a"); done
           for e in "${examples[@]}"; do args+=(--example "$e"); done
@@ -287,6 +291,10 @@ jobs:
           z_args=()
           for a in "${z_apps[@]}"; do z_args+=(--bin "$a"); done
           cargo build --locked --profile release-z "${z_args[@]}"
+          # The budget gate on exactly these images: RAM floor, and no absolute source path left.
+          budget=("${apps[@]}")
+          for a in "${z_apps[@]}"; do budget+=("$a@release-z"); done
+          python3 tools/check_ram_budget.py "${budget[@]}"
           objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
           staging="tower-firmware-${GITHUB_REF_NAME}"
           mkdir "../$staging"

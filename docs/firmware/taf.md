@@ -211,10 +211,15 @@ small:
   task of `radio_climate` is 344 B with both modules' drivers in it.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
-them; the tightest are `radio_control` on the r2 (1.0 KB of its 192 KB free, 2026-11-10: under
-the warning line, see TASKS.md, T32) and `radio_thermostat` on the r2 (2.0 KB at opt-level "z",
-with the screen). `just fw ci` prints every bin's free flash and warns
-under 2 KB (`tools/check_ram_budget.py`). Lessons from winning it back:
+them; the tightest are `radio_control` on the r2 (3.4 KB of its 192 KB free, 2026-12-08, see
+TASKS.md, T32) and `radio_thermostat` on the r2 (5.0 KB at opt-level "z", with the screen).
+`just fw ci` prints every bin's free flash and warns under 2 KB (`tools/check_ram_budget.py`).
+Lessons from winning it back:
+
+- **Relative source paths in the image**: every panic location keeps its file's path in flash,
+  and from absolute paths (`~/.cargo/registry/...`, the checkout) that was 2.1 to 3.1 KB per
+  image. The justfile remaps them (docs/firmware/sdk.md, "Build / flash / logs"), so measure
+  through `just`, never with a bare `cargo size`.
 
 - **No checked `str` slices** (`&s[a..b]`, `split_at`, a `str` pattern's reverse search) in
   firmware code: each can panic, and the panic's message Debug-formats a `char`, which links

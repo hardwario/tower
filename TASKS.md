@@ -17,6 +17,105 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T32. Flash headroom of `radio_control`
+
+Status: in progress (the plan of 2026-12-08 below)
+
+**2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
+0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB and is held at 1.1.3 until this
+task gives the room back (T26, "Not taken"). Measure in this checkout, not in a worktree
+elsewhere: the panic locations carry the source paths, so a longer checkout path costs flash
+(about 600 B more in a scratch worktree under `/private/tmp/...`).
+
+**2026-12-08, measured** (`radio_control`, r2, this checkout): 1116 B of flash free, 32 B above
+the RAM floor. The image holds 66 source paths (panic locations), 4226 B: 31 start with the
+66-character `~/.cargo/registry/src/index.crates.io-<hash>/`, 8 with the checkout's absolute
+path. Built with `--remap-path-prefix` of those two to nothing: 2184 B smaller, about 3.3 KB
+free. The panic handler cuts every location to its tail anyway (`console::short_path`), so the
+record loses nothing. Cargo's `trim-paths`, the tidy way to say this, is unstable on 1.99.1.
+Soft-float is 1448 B, `memmove` + `memcpy` 1824 B, and `u64_div_rem` 892 B (caller unknown).
+RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
+
+**The plan (2026-12-08).** Cheapest and safest first; each phase stands on its own.
+
+*A. Shorter paths in the image (no code change, no timing change).*
+- [x] How to pass the flags: `CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS` is appended to
+      `.cargo/config.toml`'s rustflags (cargo merges the lists; `cargo build -v` shows the sha2
+      cfg and the remap on every MCU rustc call), so one exported variable covers every recipe
+- [x] The justfile exports it (`_registry`: `${CARGO_HOME:-~/.cargo}/registry/src/
+      index.crates.io-1949cf8c6b5b557f/`, the same directory name on macOS and CI's Linux;
+      `_root`: the repository root; both to nothing; a path with a space is left alone, cargo
+      splits the variable at spaces). The justfile stays one-program-per-line (Windows)
+- [x] `tools/check_ram_budget.py` fails a bin whose flash holds an absolute registry or checkout
+      path (checked on the images of before: every one fails), so a renamed index directory or a
+      bare cargo build cannot pass silently
+- [x] `release-cli.yml`'s firmware bundle exports the same flags (checked equal to the
+      justfile's) and runs the budget check on its images
+- [x] Every app's flash before and after, both boards: 2144 to 3112 B more free in each, RAM
+      unchanged. r2: `radio_control` 1116 -> 3436 B, `radio_thermostat` 2000 -> 5024 B (both out
+      of the 2 KB warning), `radio_climate` 25412 -> 28220 B; r1: 2208 to 3112 B each
+- [x] Written down: firmware/AGENTS.md (measure through `just`), docs/firmware/sdk.md ("Build /
+      flash / logs"), docs/firmware/taf.md (the free flash, the lesson)
+- [x] `just check` green (1089 tests)
+- [x] Bench 2026-12-08, the two r2 boards (the strip box on `usbserial-14110`, the other as the
+      gateway): `console_panic` as test plan C2 (`panic: deliberate panic-path test @
+      examples/console_panic.rs:23`, and the same from the breadcrumb after the reset);
+      `radio_gateway` + `radio_control`, OTA pairing twice (SAS equal on both ends: the X25519 of
+      curve25519-dalek 5.1.0), sets of `strip`, `effect`, `brightness`, `speed` over MQTT taken
+      and reported on `state/...`, bursts of three in under a second, the strip 0 underruns.
+      Seen once, not reproduced: right after the first pairing, the node's first report got no
+      ACK (the gateway had it), and the first three sets, ACKed at the radio, were not applied
+      (the node had just been flashed and was taking its time sync); after a re-pair, a burst
+      30 s later was taken at once
+
+*B. postcard 1.2.0 (T26) in the room A gives.*
+- [ ] Bump postcard, postcard-schema 0.2.6 and postcard-derive 0.2.3 in all three workspaces in
+      one commit; if the tags move, reflash both boards and reinstall the CLI
+- [ ] Sizes again (about 1.55 KB expected free), `just check`, the same bench as A
+
+*C. Towards the 4 KB and the 100 B of RAM (each needs the strip or the module on the bench).*
+- [ ] Find what calls `u64_div_rem` (892 B); if it is a conversion with a power-of-two divisor,
+      a shift instead
+- [ ] RAM: what the main task's future holds across an `.await` (2712 B); a buffer that can
+      live in a static or shorter scope gives the 68 B
+- [ ] The ideas below in their order (`memcpy` / `memmove`, fixed-point strip effects, the
+      relay driver, `strip_player`'s `status`), each measured, the strip's timing checked on a
+      strip
+
+**Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
+`tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor
+(T35's smaller report slots gave 24 B back and its report of ten values took 16;
+`radio_thermostat` on the r2 went 44 B under the warning line with T35, 2004 B). It
+cannot be built at "z" (its LED strip, D14). It had 5.4 KB before the night of 2026-11-10: the
+Relay Module took 2.6 KB (T6), cortex-m 0.7.10 0.7 KB (T26), the listening loop on the hop
+schedule 0.8 KB (T3), the hop-clock fix 0.2 KB. `radio_thermostat` on the r2 is at 2.0 KB (the
+last three of those). What goes into the taf runtime next lands on these two first.
+
+**Where the bytes are** (`cargo nm --size-sort`, 2026-11-10): the runtime's main task 18.6 KB,
+pairing 6.9 KB + X25519 about 6 KB, the strip task 6.3 KB, the console manager and the shell's
+receive task 6.1 KB each, the downlink handler 6.0 KB, the control task 3.6 KB (1.5 KB before
+the module).
+
+**Ideas, cheapest first.**
+- `compiler_builtins`' `memmove` is 1.3 KB and its `memcpy` 0.5 KB (built for speed). Small
+  ones of our own would give about 1.5 KB back in every app; they must stay fast enough for
+  the strip's refill (check on a strip: none was on the bench that night) and be tested hard
+  (a wrong `memcpy` is a bug everywhere; written in Rust they need `#![no_builtins]`, or the
+  compiler turns their loop into a call to themselves).
+- Soft-float: `__divsf3`, `__addsf3` and `__mulsf3` are 1.4 KB together in `radio_control`
+  (the strip's effects compute in `f32`); fixed-point there would drop them.
+- The Relay Module's driver is async for a 20 ms pulse and a 3 ms ATSHA wait; a version that
+  only switches, with the caller timing the pulse, would be smaller.
+- `strip_player`'s `status` command (0.8 KB) and its 18 effects.
+- Tried 2026-11-10, not worth it: the runtime loop of the app's class picked at compile time
+  (a `taf_run!` macro over `run_sleeping` / `run_listening`). The two loops share nearly all
+  their code: 160 B back in `radio_control`, 256 B lost in the thermostat (it starts the
+  runtime from two places).
+- If none is enough: leave cortex-m at 0.7.9 for this app's sake (0.7 KB), listed under T26.
+
+**Done when.** `radio_control` on the r2 leaves 4 KB of flash and 100 B above the RAM floor,
+with the strip's timing unchanged on the bench.
+
 ### T26. Every component at its latest production version
 
 Status: in progress (the 2026-12-07 round below); from the first round, the bench and the release
@@ -47,7 +146,9 @@ flash by 648 B.
 - [x] `just check` green (1089 tests; `radio_control` on the r2 1116 B of flash free,
       `radio_thermostat` 2000 B)
 - [x] Committed, one commit per workspace (c0a96b1 host, f9bd57e firmware, 15a25fa fuzz)
-- [ ] Pushed (the maintainer's call)
+- [x] Pushed (the maintainer, 2026-12-08)
+- [x] Bench 2026-12-08 (T32's phase A, two r2 boards): OTA pairing with curve25519-dalek 5.1.0,
+      the strip and the radio on heapless 0.9.4, both fine
 - [ ] #16, #17, #18: they stay open on postcard 1.2.0 after the push (Dependabot rebases them to
       what is left). The maintainer looks into postcard on 2026-12-08: take it once T32 gives the
       room back, or ignore it in `.github/dependabot.yml` until then
@@ -250,50 +351,6 @@ are added again (docs/cli/cli.md, *Moving a node key*).
 
 **Done when.** A Core Module flashed with `radio_gateway` and back with its node app is still
 paired, and the reverse (a gateway's registry survives an hour as a node).
-
-### T32. Flash headroom of `radio_control`
-
-Status: open (found 2026-11-10)
-
-**2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
-0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB and is held at 1.1.3 until this
-task gives the room back (T26, "Not taken"). Measure in this checkout, not in a worktree
-elsewhere: the panic locations carry the source paths, so a longer checkout path costs flash
-(about 600 B more in a scratch worktree under `/private/tmp/...`).
-
-**Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
-`tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor
-(T35's smaller report slots gave 24 B back and its report of ten values took 16;
-`radio_thermostat` on the r2 went 44 B under the warning line with T35, 2004 B). It
-cannot be built at "z" (its LED strip, D14). It had 5.4 KB before the night of 2026-11-10: the
-Relay Module took 2.6 KB (T6), cortex-m 0.7.10 0.7 KB (T26), the listening loop on the hop
-schedule 0.8 KB (T3), the hop-clock fix 0.2 KB. `radio_thermostat` on the r2 is at 2.0 KB (the
-last three of those). What goes into the taf runtime next lands on these two first.
-
-**Where the bytes are** (`cargo nm --size-sort`, 2026-11-10): the runtime's main task 18.6 KB,
-pairing 6.9 KB + X25519 about 6 KB, the strip task 6.3 KB, the console manager and the shell's
-receive task 6.1 KB each, the downlink handler 6.0 KB, the control task 3.6 KB (1.5 KB before
-the module).
-
-**Ideas, cheapest first.**
-- `compiler_builtins`' `memmove` is 1.3 KB and its `memcpy` 0.5 KB (built for speed). Small
-  ones of our own would give about 1.5 KB back in every app; they must stay fast enough for
-  the strip's refill (check on a strip: none was on the bench that night) and be tested hard
-  (a wrong `memcpy` is a bug everywhere; written in Rust they need `#![no_builtins]`, or the
-  compiler turns their loop into a call to themselves).
-- Soft-float: `__divsf3`, `__addsf3` and `__mulsf3` are 1.4 KB together in `radio_control`
-  (the strip's effects compute in `f32`); fixed-point there would drop them.
-- The Relay Module's driver is async for a 20 ms pulse and a 3 ms ATSHA wait; a version that
-  only switches, with the caller timing the pulse, would be smaller.
-- `strip_player`'s `status` command (0.8 KB) and its 18 effects.
-- Tried 2026-11-10, not worth it: the runtime loop of the app's class picked at compile time
-  (a `taf_run!` macro over `run_sleeping` / `run_listening`). The two loops share nearly all
-  their code: 160 B back in `radio_control`, 256 B lost in the thermostat (it starts the
-  runtime from two places).
-- If none is enough: leave cortex-m at 0.7.9 for this app's sake (0.7 KB), listed under T26.
-
-**Done when.** `radio_control` on the r2 leaves 4 KB of flash and 100 B above the RAM floor,
-with the strip's timing unchanged on the bench.
 
 ### T4. Battery Module: battery voltage, power numbers, a long soak
 

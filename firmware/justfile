@@ -57,6 +57,26 @@ _feat_flag := if features == "" { "" } else { "--features " + features }
 # `--print host-tuple` avoids parsing `rustc -vV` and works on every OS.
 host := trim(`rustc --print host-tuple`)
 
+# Relative source paths in the images (TASKS.md, T32). Every panic location keeps its file's path
+# in flash, and built from absolute ones (a dependency's under cargo's registry, a shared crate's
+# under this checkout) they took about 2 KB of `radio_control`, an amount that depended on where
+# the checkout and cargo's home are. Remapped, the images are the same size wherever they are
+# built; the panic handler reports only a path's tail anyway (`console::short_path`). Cargo's
+# `trim-paths` profile option would say this in Cargo.toml, but it is unstable on Rust 1.99.1.
+# Exported to every recipe, so they all build with one set of flags (no cache thrash), and cargo
+# appends this variable to .cargo/config.toml's rustflags (the sha2 cfg stays). A bare `cargo
+# build` in this directory skips it: about 2 KB larger, and `ram-budget` fails on its images.
+# Cargo splits the variable at spaces, so a path with a space is left as it is. The crates.io
+# index directory is `index.crates.io-1949cf8c6b5b557f` on macOS and on CI's Linux; if cargo
+# renames it, `ram-budget` fails on the absolute paths it finds, and this name follows.
+_sep := if os_family() == "windows" { "\\" } else { "/" }
+_cargo_home := env_var_or_default("CARGO_HOME", home_directory() + _sep + ".cargo")
+_registry := _cargo_home + _sep + "registry" + _sep + "src" + _sep + "index.crates.io-1949cf8c6b5b557f" + _sep
+_root := parent_directory(justfile_directory()) + _sep
+_remap_registry := if _registry =~ " " { "" } else { "--remap-path-prefix=" + _registry + "=" }
+_remap_root := if _root =~ " " { "" } else { "--remap-path-prefix=" + _root + "=" }
+export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS := trim(env_var_or_default("CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS", "") + " " + _remap_registry + " " + _remap_root)
+
 # NOTE on comments below: `just --list` shows the LAST comment line above a recipe, so each recipe
 # ends its comment block with a one-line summary (examples/detail, if any, come first).
 

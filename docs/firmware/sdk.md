@@ -260,6 +260,17 @@ cargo **inside `firmware/`**: `.cargo/config.toml` (thumbv6m target, flip-link l
 from the current directory, and `cargo build --manifest-path firmware/Cargo.toml` from the repo
 root would silently skip it. From the root, `just fw <recipe>` runs any recipe here.
 
+Build the images through `just`, not with a bare `cargo build`: the justfile exports
+`CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS` with two `--remap-path-prefix` flags (cargo adds them
+to `.cargo/config.toml`'s rustflags). Every panic location keeps its source file's path in
+flash; remapped, a dependency's path reads `heapless-0.9.4/src/...` instead of the absolute one
+under `~/.cargo/registry/src/index.crates.io-<hash>/`, and a shared crate's `crates/...` instead
+of the checkout's absolute path. That is 2.1 to 3.1 KB per image, and an image is the same size
+wherever it is built (the panic handler reports only a path's tail anyway). A bare `cargo build`
+skips it, and `just ram-budget` fails on its images ("absolute source paths"). The release
+workflow sets the same variable. Cargo's own `trim-paths` profile option would replace all this,
+once it is stable.
+
 `build`/`flash`/`run`/`size` take a kind (`example` or `app`) then the name:
 
 ```sh

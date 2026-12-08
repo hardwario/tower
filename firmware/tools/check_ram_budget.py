@@ -21,6 +21,10 @@ It also reports each bin's free flash and warns (without failing) when an image 
 largest ones (radio_thermostat on the r2 even at opt-level "z", with its LCD screen; radio_control
 on the r2, at "s" for its LED strip) are the first to overflow (TASKS.md, T18 and D14; docs/firmware/taf.md, "RAM").
 
+And it fails a bin whose flash still holds an absolute source path (cargo's registry, or this
+checkout): the justfile remaps them away (`--remap-path-prefix`, TASKS.md T32), about 2 KB in
+`radio_control`, and an image built without that is not the one the budget is about.
+
 Usage: check_ram_budget.py <bin-name>[@<profile>] [...]
        (ELFs are read from target/thumbv6m-none-eabi/<profile>/<bin-name>, profile `release`
        unless named: `radio_thermostat@release-z`, the apps the justfile builds at "z")
@@ -73,12 +77,38 @@ def flash_used(elf: bytes) -> int:
     return used
 
 
+def flash_bytes(elf: bytes) -> bytes:
+    """What goes to the chip: the contents of the allocated sections that have file contents."""
+    e_shoff = struct.unpack_from("<I", elf, 0x20)[0]
+    e_shentsize = struct.unpack_from("<H", elf, 0x2E)[0]
+    e_shnum = struct.unpack_from("<H", elf, 0x30)[0]
+    out = bytearray()
+    for i in range(e_shnum):
+        _, sh_type, flags, _, offset, size = struct.unpack_from("<IIIIII", elf, e_shoff + i * e_shentsize)
+        if flags & 0x2 and sh_type != 8:  # SHF_ALLOC with contents (not .bss / .uninit)
+            out += elf[offset : offset + size]
+    return bytes(out)
+
+
+def absolute_paths(image: bytes) -> bool:
+    """True if the image keeps an absolute source path: one of cargo's registry, or this checkout.
+    The justfile remaps both away (`--remap-path-prefix`, TASKS.md T32); a build that skipped it
+    (a bare `cargo build`, or a cargo that renamed its index directory) is about 2 KB larger."""
+    root = str(Path.cwd().resolve().parent)
+    needles = [b"/registry/src/", b"\\registry\\src\\"]
+    if " " not in root:  # the justfile leaves a path with a space as it is
+        needles.append(root.encode() + b"/")
+        needles.append(root.encode() + b"\\")
+    return any(n in image for n in needles)
+
+
 def main(bins) -> None:
     if not bins:
         raise SystemExit("usage: check_ram_budget.py <bin-name> [<bin-name> ...]")
     print(f"RAM budget: {RAM_SIZE // 1024} KB SRAM, stack floor {STACK_FLOOR // 1024} KB (flip-link layout)\n")
     print(f"  {'bin':<26} {'statics':>8} {'stack':>8} {'flash free':>10}   verdict")
     failed = False
+    unmapped = False
     for arg in bins:
         name, _, profile = arg.partition("@")
         elf = TARGET_DIR / (profile or "release") / name
@@ -92,15 +122,25 @@ def main(bins) -> None:
         ok = stack >= STACK_FLOOR
         failed |= not ok
         note = "OK" if ok else f"FAIL (< {STACK_FLOOR} floor)"
+        if absolute_paths(flash_bytes(data)):
+            unmapped = True
+            note += ", FAIL: absolute source paths"
         if flash_free < FLASH_WARN:
             note += f", WARN: flash within {FLASH_WARN} B of full"
         print(f"  {name:<26} {statics:>8} {stack:>8} {flash_free:>10}   {note}")
+    if unmapped:
+        print(
+            "\nAbsolute source paths in an image: it was not built with the justfile's\n"
+            "--remap-path-prefix (a bare `cargo build`? build through `just`), or cargo's registry\n"
+            "index directory is no longer the one the justfile names (`_registry`)."
+        )
     if failed:
         print(
             "\nRAM budget exceeded: a bin's statics grew until the stack fell below the floor.\n"
             "Trim resident state (async task futures dominate; see docs/firmware/gateway.md), or, if the\n"
             "growth is justified, raise STACK_FLOOR after re-measuring the stack high-water mark."
         )
+    if failed or unmapped:
         sys.exit(1)
     print("\nRAM budget OK")
 
