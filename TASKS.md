@@ -17,6 +17,21 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T36. Graphical interface (stub)
+
+Status: in progress (2026-12-08). A stub: there is no GUI code yet. Once the GUI has its own
+directory, its tasks and decisions go to a `TASKS.md` there and this entry only points to it.
+
+- [x] Survey of the current tools and the neighbouring projects (tower-bridge, HARDWARIO
+      Playground) (2026-12-08)
+- [x] What the previous generation's Node-RED flows did and what the GUI needs instead:
+      `docs/gui/node-red.md` (2026-12-09)
+- [x] D21: no bundled Node-RED; a core that works on its own, composable and hackable from
+      outside (2026-12-09)
+- [ ] General rules (when / and only if / then, timing, notifications, webhooks) in a crate
+      without UI dependencies, so rules written in Rust stay possible
+- [ ] History in the back end, readable over a local REST API (tower-bridge's model)
+
 ### T32. Flash headroom of `radio_control`
 
 Status: waiting: phases A to C done 2026-12-08 (flash 3300 B free, about 700 B short of the
@@ -775,6 +790,14 @@ generation still targets the same modules.
   taf app carries the soft-float routines (1.5 KB in `radio_control`) for one division; in
   integers it is `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32`. Options: (a)
   propose it upstream, (b) leave it. (b): not proposed (the maintainer). 2026-12-08.
+- **D21. Does the GUI bundle Node-RED? (T36)** Options: (a) no, (b) (a) plus an optional
+  Node-RED sidecar for automation, (c) bundled for automation and dashboards, as in Playground.
+  (a) (the maintainer): the core works on its own (dashboards generated from the property
+  tables, general rules, notifications, webhooks, history, base examples); integrations and
+  custom logic compose from outside (an external Node-RED or Home Assistant over the MQTT API,
+  history over a local REST API as in tower-bridge), with a guide and example flows. Rules
+  written in Rust and a public database schema stay possible, decided once a working app exists.
+  The survey and the reasons: [docs/gui/node-red.md](docs/gui/node-red.md). 2026-12-09.
 
 ## Done
 

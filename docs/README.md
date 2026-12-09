@@ -28,6 +28,12 @@ decisions.
 | [CLI](cli/cli.md) | The `tower` binary: install, usage, the gateway and MQTT bridge, flashing, exit codes |
 | [MQTT API](cli/mqtt-api.md) | The topics and payloads of `tower gateway` |
 
+## GUI (planned, no code yet)
+
+| Guide | What it covers |
+|---|---|
+| [Node-RED](gui/node-red.md) | What the previous generation's Node-RED flows did, why Playground bundled it, the GUI without it (D21) |
+
 ## Shared crates (`crates/`)
 
 | Guide | What it covers |
