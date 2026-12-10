@@ -492,6 +492,10 @@ announcement, whichever comes first.
   `schema` field exists) and define a deprecation policy.
 - **CLI surface**: flags, exit codes and output formats scripts rely on; semver for `tower` from
   then on.
+- **Library docs**: the rustdoc gate stops allowing a public doc's link to a private item (drop
+  `-A rustdoc::private-intra-doc-links` from the `doc` recipe and the host CI job, allowed
+  during T37's extraction, 2026-12-10); every such link in `tower-host` and `tower-mqtt` is
+  rewritten to a public item or to plain text, so the released docs have no dead links.
 - **Release process**: changelogs for user-facing artifacts, semver, a deprecation window, and a
   firmware update path that users can follow.
 - **Remove** the "Compatibility: none" section from AGENTS.md and the matching "Don't" line.

@@ -94,7 +94,7 @@ jobs:
           -p tower-taf -p tower-modules
       # The libraries' public docs (and their links to each other) must resolve. A public doc may
       # link to a private item (the comments of the code moved out of the CLI narrate the
-      # internals that way); broken links still fail.
+      # internals that way) until the first release (TASKS.md T14); broken links still fail.
       - name: rustdoc (libraries, -D warnings)
         run: cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil
         env:

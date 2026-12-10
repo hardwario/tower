@@ -206,8 +206,9 @@ its log file.
 - Rustdoc gates: the new library crates enter `cargo doc --workspace ... -D warnings`. Intra-doc
   links in the moved comments that point at private items become
   `rustdoc::private_intra_doc_links` warnings. Add `-A rustdoc::private-intra-doc-links` to the
-  `doc` recipe and the host job (the firmware job already does); the comments are load-bearing
-  and are not rewritten.
+  `doc` recipe and the host job (the firmware job already does); the comments are not rewritten
+  now. Only until the first release: T14 removes the allowance, and the links point at public
+  items or become plain text by then.
 - Dev-dependency moves (rcgen, p12-keystore) change the lockfile; every build is `--locked`, so
   `Cargo.lock` is committed with each step.
 - `cargo fmt` is unaffected (one `rustfmt.toml`); the cargo-mutants config lists only the
