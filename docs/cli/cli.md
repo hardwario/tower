@@ -106,10 +106,12 @@ must all appear in a command, in any order and any case; Ctrl-R or Up steps to o
 Down back to newer ones, Enter runs the match, Left/Right/Home/End/Tab take it into the line for
 editing, and Esc (or Ctrl-G) gives back the line from before the search (`tower shell` searches
 with its line editor's own Ctrl-R). The newest 1000 commands are kept, readable by you only, in
-`~/.local/state/tower/history` (Linux; `$XDG_STATE_HOME` if set),
-`~/Library/Application Support/tower/history` (macOS) or `%LOCALAPPDATA%\tower\history`
-(Windows). Set `TOWER_HISTORY_FILE` to use another file, or to an empty value to keep no history
-on disk.
+`history` of the data folder shared with TOWER Playground:
+`~/.local/share/com.hardwario.tower/history` (Linux; `$XDG_DATA_HOME` if set),
+`~/Library/Application Support/com.hardwario.tower/history` (macOS) or
+`%LOCALAPPDATA%\com.hardwario.tower\history` (Windows); `TOWER_DATA_DIR` moves the whole data
+folder. Set `TOWER_HISTORY_FILE` to use another file, or to an empty value to keep no history on
+disk.
 
 And for transport debugging:
 

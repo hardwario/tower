@@ -1,0 +1,30 @@
+[package]
+name = "tower-host"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The host side of a HARDWARIO TOWER device's framed console: serial port selection and reset pulses, the console session (Hello handshake, shell responses, completions, the schema-tag gate), the management channel, terminal-safe text, the data folder. Shared by the `tower` CLI and TOWER Playground."
+
+[features]
+# The tick-less session helpers and the `Option`-like conveniences of the outcome types, which
+# only tests call. The CLI's tests turn it on through their dev-dependency.
+test-util = []
+
+# Library only: it never prints; its notices are `tracing` events (the CLI renders them as
+# `[tower] ...` lines on stderr).
+[dependencies]
+anyhow = "1"
+# The platform's local data folder (`paths`).
+dirs = "7"
+# `use-std`: owned mgmt records (`to_stdvec`); a host crate, not bound by the firmware's
+# no-alloc discipline.
+postcard = { workspace = true, features = ["use-std"] }
+serde = { workspace = true, features = ["std"] }
+serialport.workspace = true
+tracing = "0.1"
+tower-protocol.workspace = true
+# The tuned reset-pulse delays (`port`), so the console's pulse and the flasher's never drift.
+tower-flasher.workspace = true

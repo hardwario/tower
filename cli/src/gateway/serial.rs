@@ -14,8 +14,8 @@ use tower_protocol::msg::{Hello, Log, MgmtResponse, Print, RadioStat, Uplink};
 use tower_protocol::{Error, FrameDecoder, MsgType, decode_frame};
 
 use super::engine::{Input, SerialMsg};
-use crate::port::open_console_responsive;
-use crate::session::Mismatch;
+use tower_host::port::open_console_responsive;
+use tower_host::session::Mismatch;
 
 /// What the engine hands the serial thread.
 #[derive(Debug)]
@@ -146,7 +146,7 @@ pub(crate) fn run(
                     // Ignored while down: the reconnect finds the dongle as it is.
                     if up {
                         dec.reset();
-                        if crate::port::pulse_reset_into_app(&mut *sp).is_err() {
+                        if tower_host::port::pulse_reset_into_app(&mut *sp).is_err() {
                             up = false;
                             let _ = input.send(Input::SerialDown {
                                 error: "reset failed".into(),

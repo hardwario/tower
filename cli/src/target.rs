@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use tower_flasher::dfu::{self, DeviceInfo};
 
-use crate::port;
+use tower_host::port;
 
 /// How long a Core Module r1 rebooted into its bootloader may take to enumerate as the DFU
 /// device (the firmware waits ~30 ms after the line sequence, the ROM bootloader then starts USB).

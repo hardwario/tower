@@ -19,7 +19,7 @@ use rumqttc::{Client, Connection, Event as MqttEvent, Incoming, QoS};
 
 use crate::gateway::payload::{RpcRequest, RpcResponse};
 use crate::gateway::{mqtt, tls, topics};
-use crate::term::sanitize_line;
+use tower_host::term::sanitize_line;
 
 /// Shared broker flags for every client command.
 #[derive(Args, Debug, Clone)]

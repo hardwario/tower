@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
+use tower_host::paths::Paths;
 
 /// Commands kept. Loading a longer file keeps the newest and rewrites the file.
 pub(crate) const MAX_ENTRIES: usize = 1000;
@@ -34,13 +35,13 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// The history of this user: the file at [`FILE_ENV`], else the platform's per-user state
-    /// directory (`$XDG_STATE_HOME/tower/history` or `~/.local/state/tower/history` on Linux,
-    /// `~/Library/Application Support/tower/history` on macOS, `%LOCALAPPDATA%\tower\history`
-    /// on Windows).
+    /// The history of this user: the file at [`FILE_ENV`], else `history` in the data folder
+    /// shared with TOWER Playground (`tower_host::paths`: `~/Library/Application
+    /// Support/com.hardwario.tower/history` on macOS, `%LOCALAPPDATA%\com.hardwario.tower\history`
+    /// on Windows, `~/.local/share/com.hardwario.tower/history` on Linux).
     pub(crate) fn load() -> Self {
-        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-        match default_file(env(FILE_ENV), env) {
+        let env_file = std::env::var_os(FILE_ENV).map(PathBuf::from);
+        match default_file(env_file, Paths::resolve(None, false)) {
             Some(file) => Self::from_file(file),
             None => Self::in_memory(Vec::new()),
         }
@@ -132,22 +133,13 @@ impl History {
     }
 }
 
-/// The history file's path: `env_file` ([`FILE_ENV`]) when set (empty = none), else the
-/// platform's per-user state directory, from `env` (a variable lookup, injected for tests).
-fn default_file(env_file: Option<PathBuf>, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+/// The history file's path: `env_file` ([`FILE_ENV`]) when set (empty = none), else the one in
+/// the data folder (`None` without one: the history stays in memory).
+fn default_file(env_file: Option<PathBuf>, data: Option<Paths>) -> Option<PathBuf> {
     if let Some(file) = env_file {
         return (!file.as_os_str().is_empty()).then_some(file);
     }
-    let base = if cfg!(windows) {
-        env("LOCALAPPDATA")?
-    } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library").join("Application Support")
-    } else {
-        env("XDG_STATE_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| env("HOME").map(|h| h.join(".local").join("state")))?
-    };
-    Some(base.join("tower").join("history"))
+    data.map(|d| d.shell_history())
 }
 
 /// A command as kept: trimmed, one line of printable text, not empty, not absurdly long.
@@ -454,36 +446,14 @@ mod tests {
 
     #[test]
     fn the_file_location() {
-        let env = |vars: &'static [(&str, &str)]| {
-            move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| PathBuf::from(v))
-        };
+        let data = || Some(Paths::at("/data"));
         assert_eq!(
-            default_file(Some("/tmp/h".into()), env(&[("HOME", "/home/u")])),
+            default_file(Some("/tmp/h".into()), data()),
             Some(PathBuf::from("/tmp/h"))
         );
-        assert_eq!(
-            default_file(Some("".into()), env(&[("HOME", "/home/u")])),
-            None,
-            "off"
-        );
-        if cfg!(target_os = "macos") {
-            assert_eq!(
-                default_file(None, env(&[("HOME", "/Users/u")])),
-                Some(PathBuf::from(
-                    "/Users/u/Library/Application Support/tower/history"
-                ))
-            );
-        } else if cfg!(unix) {
-            assert_eq!(
-                default_file(None, env(&[("HOME", "/home/u")])),
-                Some(PathBuf::from("/home/u/.local/state/tower/history"))
-            );
-            assert_eq!(
-                default_file(None, env(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "/s")])),
-                Some(PathBuf::from("/s/tower/history"))
-            );
-        }
-        assert_eq!(default_file(None, env(&[])), None, "no home: in memory");
+        assert_eq!(default_file(Some("".into()), data()), None, "off");
+        assert_eq!(default_file(None, data()), Some(PathBuf::from("/data/history")));
+        assert_eq!(default_file(None, None), None, "no data folder: in memory");
     }
 
     /// Up walks back from the newest, Down forward, and past the newest gives back the line

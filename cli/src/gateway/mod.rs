@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Startup is synchronous and fail-fast, *before* any thread or alt-screen: open the
-//! port, `Describe` the device (the role probe; see `crate::mgmt`), and refuse
+//! port, `Describe` the device (the role probe; see `tower_host::mgmt`), and refuse
 //! non-gateways with the documented exit codes (124 mute / 125 protocol mismatch /
 //! 126 wrong firmware role). Before even that, the configuration is checked: the broker
 //! address, the access policy (see `mqtt`) and every TLS file (see `tls`), so a typo fails
@@ -37,11 +37,11 @@ use clap::Args;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::DeviceRole;
 
-use crate::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
-use crate::port::{Board, open_console_responsive, pick_port_for};
 use crate::render::warn_mismatch;
-use crate::term::sanitize_line;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_PROTOCOL_MISMATCH, EXIT_WRONG_FIRMWARE};
+use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
+use tower_host::port::{Board, open_console_responsive, pick_port_for};
+use tower_host::term::sanitize_line;
 
 use engine::{Engine, Event, Input, MqttDir, MqttMsg, Output};
 
@@ -459,7 +459,7 @@ mod tests {
     use tower_protocol::msg::{Hello, MgmtResponse};
     use tower_protocol::{CONSOLE_TAG, MAX_WIRE, MsgType, encode_frame_with_tag};
 
-    use crate::session::Mismatch;
+    use tower_host::session::Mismatch;
 
     /// The schema tag of a device built from another checkout.
     const FOREIGN: u16 = CONSOLE_TAG ^ 0x8000;

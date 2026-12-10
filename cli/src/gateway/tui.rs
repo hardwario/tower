@@ -540,7 +540,7 @@ fn handle_mouse(app: &mut App, m: event::MouseEvent) {
 
 /// USB serial ports minus the gateway's own (a node can't be on OUR port).
 fn poll_ports(own: &str) -> Vec<String> {
-    crate::port::usb_ports()
+    tower_host::port::usb_ports()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p != own)

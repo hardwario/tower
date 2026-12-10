@@ -5,8 +5,8 @@
 //! in-memory mock in tests, which is what makes the session logic testable without hardware.
 //!
 //! What is deliberately *not* here: opening/enumerating ports and the reset pulse (that's
-//! `port`), rendering the stream (that's `render`), and the rustyline/clap glue for the
-//! interactive shell (that stays in the command layer in `main`).
+//! `port`), rendering the stream (the CLI's `render`), and the rustyline/clap glue for the
+//! interactive shell (the CLI's command layer).
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -24,19 +24,19 @@ use crate::term::sanitize_line;
 /// interpreted. The tag is a hash, not a counter: it cannot say which side is older, so the
 /// remedy is always to rebuild both from the same checkout.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct Mismatch {
+pub struct Mismatch {
     /// The console schema tag the device's frames carry.
-    pub(crate) tag: u16,
+    pub tag: u16,
     /// The device's firmware `name version`, read best effort from its `Hello` (whose frame
     /// carries the foreign tag; see [`tower_protocol::decode_foreign_hello`]), when it announced
     /// one and it reads as one. Already sanitized for a terminal.
-    pub(crate) device: Option<String>,
+    pub device: Option<String>,
 }
 
 impl Mismatch {
     /// The mismatch shown by a CRC-valid frame `inner` that `decode_frame` refused with
     /// `SchemaMismatch { got }`; a `Hello` names the device.
-    pub(crate) fn from_frame(got: u16, inner: &[u8]) -> Mismatch {
+    pub fn from_frame(got: u16, inner: &[u8]) -> Mismatch {
         Mismatch {
             tag: got,
             device: decode_foreign_hello(inner).map(|h| {
@@ -51,7 +51,7 @@ impl Mismatch {
 
     /// Fold a newer observation into what is known: the newest tag wins, and a device identity
     /// once seen is kept (most of a device's frames are not `Hello`s).
-    pub(crate) fn note(known: &mut Option<Mismatch>, seen: Mismatch) {
+    pub fn note(known: &mut Option<Mismatch>, seen: Mismatch) {
         let device = seen
             .device
             .or_else(|| known.as_ref().and_then(|k| k.device.clone()));
@@ -62,7 +62,7 @@ impl Mismatch {
     }
 
     /// The device as the messages name it: `the device (radio_button v0.1.0)`.
-    pub(crate) fn device_label(&self) -> String {
+    pub fn device_label(&self) -> String {
         match &self.device {
             Some(d) => format!("the device ({d})"),
             None => "the device".to_string(),
@@ -70,7 +70,7 @@ impl Mismatch {
     }
 
     /// What differs, naming both sides: the device and its tag vs this `tower`'s.
-    pub(crate) fn what(&self) -> String {
+    pub fn what(&self) -> String {
         format!(
             "schema mismatch: {} speaks console schema {:#06x}, this `tower` {CONSOLE_TAG:#06x}",
             self.device_label(),
@@ -79,7 +79,7 @@ impl Mismatch {
     }
 
     /// The remedy clause that ends a one-line refusal.
-    pub(crate) fn remedy(&self) -> &'static str {
+    pub fn remedy(&self) -> &'static str {
         "rebuild both from the same checkout"
     }
 }
@@ -90,7 +90,7 @@ impl Mismatch {
 /// a row fail their CRC with none passing it, [`FramingWatch::observe`] returns `true`, once per
 /// watch. Any frame that passes its CRC (decoded, or refused for its tag or type) resets the run.
 #[derive(Default)]
-pub(crate) struct FramingWatch {
+pub struct FramingWatch {
     run: u32,
     reported: bool,
 }
@@ -98,19 +98,19 @@ pub(crate) struct FramingWatch {
 impl FramingWatch {
     /// Consecutive CRC failures that make the pattern: line noise or a torn frame after a
     /// re-plug fails one or two, a different framing fails every single one.
-    pub(crate) const THRESHOLD: u32 = 8;
+    pub const THRESHOLD: u32 = 8;
     /// The one-line diagnosis.
-    pub(crate) const MESSAGE: &'static str =
+    pub const MESSAGE: &'static str =
         "every frame fails its CRC: likely a different framing (an older or newer checkout); rebuild both";
 
     /// Whether the pattern was reported (it is reported once per watch).
-    pub(crate) fn reported(&self) -> bool {
+    pub fn reported(&self) -> bool {
         self.reported
     }
 
     /// Feed one decode result; `true` exactly once, when the run of CRC failures reaches the
     /// threshold.
-    pub(crate) fn observe<T>(&mut self, result: &Result<T, Error>) -> bool {
+    pub fn observe<T>(&mut self, result: &Result<T, Error>) -> bool {
         if matches!(result, Err(Error::BadCrc)) {
             self.run = self.run.saturating_add(1);
             if self.run >= Self::THRESHOLD && !self.reported {
@@ -129,7 +129,7 @@ impl FramingWatch {
 /// unchanged), and a test can supply an in-memory duplex mock. A drained mock returns
 /// `ErrorKind::TimedOut`, exactly as a serial port does on its read timeout, so the loops
 /// exercise their real timeout paths.
-pub(crate) trait Transport: Read + Write {}
+pub trait Transport: Read + Write {}
 impl<T: Read + Write + ?Sized> Transport for T {}
 
 /// One `read` off the transport with the benign "nothing yet" errors folded into `Ok(0)`: the
@@ -137,7 +137,7 @@ impl<T: Read + Write + ?Sized> Transport for T {}
 /// (`Interrupted`: serialport's `poll()` returns EINTR when e.g. a terminal resize delivers
 /// SIGWINCH mid-read, which must not read as a dead link). Anything else is a real link failure
 /// (unplugged, EIO, …) that callers surface instead of mistaking it for a mute device.
-pub(crate) fn read_some(sp: &mut (impl Read + ?Sized), buf: &mut [u8]) -> std::io::Result<usize> {
+pub fn read_some(sp: &mut (impl Read + ?Sized), buf: &mut [u8]) -> std::io::Result<usize> {
     match sp.read(buf) {
         Ok(n) => Ok(n),
         Err(e)
@@ -156,7 +156,7 @@ pub(crate) fn read_some(sp: &mut (impl Read + ?Sized), buf: &mut [u8]) -> std::i
 /// TOWER firmware SDK defines (`tower::shell::R_*`; app commands may return their own codes,
 /// which print bare). The number stays first so scripts that grep for it keep working; `exec`'s
 /// exit status is still the raw code.
-pub(crate) fn result_tag(code: u8) -> String {
+pub fn result_tag(code: u8) -> String {
     let name = match code {
         1 => "not found",
         2 => "bad argument",
@@ -172,7 +172,7 @@ pub(crate) fn result_tag(code: u8) -> String {
 /// streams matching chunks forever without a `last` (each chunk re-arms the idle timeout, so
 /// without a cap the host would buffer without limit). Over the cap the response is cut off and
 /// flagged incomplete.
-pub(crate) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// How long to wait for the boot `Hello` before falling back to `--delay`.
 ///
@@ -206,7 +206,7 @@ const POST_HELLO_GUARD: Duration = Duration::from_millis(150);
 /// read; surfacing [`Readiness::Mismatch`] lets `exec` fail fast with a clear diagnostic instead
 /// of timing out.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Readiness {
+pub enum Readiness {
     /// A `Hello` carrying this build's tag decoded cleanly.
     Hello,
     /// A CRC-valid frame carried another schema tag: the device was built from another checkout.
@@ -217,7 +217,7 @@ pub(crate) enum Readiness {
 
 impl Readiness {
     /// The lockstep mismatch this readiness reveals, if any.
-    pub(crate) fn mismatch(&self) -> Option<Mismatch> {
+    pub fn mismatch(&self) -> Option<Mismatch> {
         match self {
             Readiness::Mismatch(m) => Some(m.clone()),
             Readiness::Hello | Readiness::Timeout => None,
@@ -229,8 +229,8 @@ impl Readiness {
 /// send), or a frame with another schema tag is seen, or `timeout`. Bytes seen meanwhile feed
 /// `dec`. Only meaningful right after a reset.
 /// Tick-less convenience wrapper (production callers all animate; the unit tests don't).
-#[cfg(test)]
-pub(crate) fn wait_for_hello(
+#[cfg(any(test, feature = "test-util"))]
+pub fn wait_for_hello(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     timeout: Duration,
@@ -249,7 +249,7 @@ pub(crate) fn wait_for_hello(
 /// that renders the stream itself (`logs --reset --send`) passes `transcript` to get every raw
 /// byte read during the wait (the `Hello` and the early boot lines included) and replays it
 /// through its own decoder, so the boot shows up as if it had been streaming all along.
-pub(crate) fn wait_for_hello_with(
+pub fn wait_for_hello_with(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     timeout: Duration,
@@ -300,8 +300,8 @@ pub(crate) fn wait_for_hello_with(
 /// so we don't send into a link that isn't up yet. Returns the [`Readiness`] so callers can
 /// enforce the lockstep rule (and, on a mismatch, bail immediately without settling).
 /// Tick-less convenience wrapper (production callers all animate; the unit tests don't).
-#[cfg(test)]
-pub(crate) fn await_ready(
+#[cfg(any(test, feature = "test-util"))]
+pub fn await_ready(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     delay: Option<u64>,
@@ -312,7 +312,7 @@ pub(crate) fn await_ready(
 /// `await_ready` with a boot-wait progress callback and an optional raw-byte `transcript` of
 /// the wait (see `wait_for_hello_with`). Bytes that arrive during the post-Hello settle stay in
 /// the port's buffer for the caller's next read; nothing is consumed behind its back.
-pub(crate) fn await_ready_with(
+pub fn await_ready_with(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     delay: Option<u64>,
@@ -333,8 +333,8 @@ pub(crate) fn await_ready_with(
         // shot in the dark, and the old silent fallback made this indistinguishable from a
         // healthy send that got no reply.
         Readiness::Timeout => {
-            eprintln!(
-                "[tower] no boot Hello within {}s of the reset; device wedged or console-less? sending anyway",
+            tracing::warn!(
+                "no boot Hello within {}s of the reset; device wedged or console-less? sending anyway",
                 HELLO_WAIT.as_secs()
             );
             std::thread::sleep(delay.map_or(DEFAULT_SETTLE, Duration::from_millis));
@@ -352,7 +352,7 @@ pub(crate) fn await_ready_with(
 /// interpreted; a matching `Hello` (the device reflashed back) clears the evidence. Also watches
 /// for a stream in which every frame fails its CRC ([`FramingWatch`]), reported once on stderr.
 #[derive(Default)]
-pub(crate) struct LockstepGate {
+pub struct LockstepGate {
     mismatch: Option<Mismatch>,
     framing: FramingWatch,
 }
@@ -360,10 +360,10 @@ pub(crate) struct LockstepGate {
 impl LockstepGate {
     /// Validate one deframed frame and return `(MsgType, payload)` to interpret, or `None` when
     /// it is corrupt, from another schema, or a `Hello` (consumed here: it only feeds the check).
-    pub(crate) fn admit<'a>(&mut self, inner: &'a [u8]) -> Option<(MsgType, &'a [u8])> {
+    pub fn admit<'a>(&mut self, inner: &'a [u8]) -> Option<(MsgType, &'a [u8])> {
         let decoded = decode_frame(inner);
         if self.framing.observe(&decoded) {
-            eprintln!("[tower] {}", FramingWatch::MESSAGE);
+            tracing::warn!("{}", FramingWatch::MESSAGE);
         }
         match decoded {
             Ok((MsgType::Hello, _, _)) => {
@@ -382,7 +382,7 @@ impl LockstepGate {
     }
 
     /// The lockstep mismatch seen so far, if any (for the timeout diagnosis).
-    pub(crate) fn mismatch(&self) -> Option<Mismatch> {
+    pub fn mismatch(&self) -> Option<Mismatch> {
         self.mismatch.clone()
     }
 }
@@ -390,21 +390,21 @@ impl LockstepGate {
 // ---- shell command response ------------------------------------------------
 
 /// The reassembled outcome of a shell command.
-pub(crate) struct Response {
+pub struct Response {
     /// Device-reported result byte (authoritative only on the `last` chunk).
-    pub(crate) result: u8,
+    pub result: u8,
     /// Concatenated chunk text.
-    pub(crate) text: String,
+    pub text: String,
     /// A `chunk` index gap was seen: a middle chunk was CRC-dropped, so `text` is
     /// silently truncated. Callers should warn and (for `exec`) exit non-zero.
-    pub(crate) incomplete: bool,
+    pub incomplete: bool,
 }
 
 /// The result of waiting for a shell response. The timeout variant carries the lockstep
 /// smoking gun: if frames DID arrive but every one was refused for its schema tag, the link
 /// isn't dead (the two ends were built from different checkouts) and callers must say so
 /// (exit 125) instead of reporting a mute device (124).
-pub(crate) enum ReadOutcome {
+pub enum ReadOutcome {
     Response(Response),
     Timeout {
         mismatch: Option<Mismatch>,
@@ -416,8 +416,8 @@ pub(crate) enum ReadOutcome {
 
 impl ReadOutcome {
     /// Test convenience mirroring the previous `Option` API.
-    #[cfg(test)]
-    pub(crate) fn unwrap(self) -> Response {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn unwrap(self) -> Response {
         match self {
             ReadOutcome::Response(r) => r,
             ReadOutcome::Timeout { .. } => panic!("read_response timed out"),
@@ -425,8 +425,8 @@ impl ReadOutcome {
         }
     }
     /// Test convenience mirroring the previous `Option` API ("timed out?").
-    #[cfg(test)]
-    pub(crate) fn is_none(&self) -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn is_none(&self) -> bool {
         matches!(self, ReadOutcome::Timeout { .. })
     }
 }
@@ -444,7 +444,7 @@ impl ReadOutcome {
 /// seen while waiting (frames refused for another schema tag; see [`LockstepGate`]) is
 /// reported in the [`ReadOutcome::Timeout`] so the caller can diagnose it. A hard transport error is [`ReadOutcome::Failed`]. A response
 /// that outgrows [`MAX_RESPONSE_BYTES`] is returned early, cut off and flagged `incomplete`.
-pub(crate) fn read_response(
+pub fn read_response(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     cmd_id: u16,
@@ -456,7 +456,7 @@ pub(crate) fn read_response(
 /// [`read_response`] with a caller-owned [`LockstepGate`], so a session that runs several
 /// commands over one link (the interactive `tower shell`) keeps a foreign-schema verdict
 /// across commands instead of re-trusting the stream on the next one.
-pub(crate) fn read_response_gated(
+pub fn read_response_gated(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     gate: &mut LockstepGate,
@@ -493,8 +493,8 @@ pub(crate) fn read_response_gated(
             deadline = Instant::now() + timeout;
             if r.chunk != next_chunk {
                 // A middle chunk was dropped (or reordered): the output is truncated.
-                eprintln!(
-                    "[tower] response chunk dropped (expected #{next_chunk}, got #{}); output truncated",
+                tracing::warn!(
+                    "response chunk dropped (expected #{next_chunk}, got #{}); output truncated",
                     r.chunk
                 );
                 incomplete = true;
@@ -503,8 +503,8 @@ pub(crate) fn read_response_gated(
             if text.len() + r.text.len() > MAX_RESPONSE_BYTES {
                 // A device streaming without end: stop buffering and hand back what we have,
                 // flagged (exec exits 1). The rest of its chunks are ignored by cmd_id later.
-                eprintln!(
-                    "[tower] response exceeded {} KiB; output truncated",
+                tracing::warn!(
+                    "response exceeded {} KiB; output truncated",
                     MAX_RESPONSE_BYTES / 1024
                 );
                 return ReadOutcome::Response(Response {
@@ -531,11 +531,11 @@ pub(crate) fn read_response_gated(
 // ---- completion (target-authoritative) ------------------------------------
 
 /// An owned copy of a completion result (the wire form borrows the frame buffer).
-pub(crate) struct CompletionResult {
-    pub(crate) token_start: u16,
-    pub(crate) common_prefix: String,
-    pub(crate) candidates: Vec<(String, CandidateKind)>,
-    pub(crate) more: bool,
+pub struct CompletionResult {
+    pub token_start: u16,
+    pub common_prefix: String,
+    pub candidates: Vec<(String, CandidateKind)>,
+    pub more: bool,
 }
 
 /// Where a completion's replacement starts in `line`, or `None` if the device-supplied
@@ -544,13 +544,13 @@ pub(crate) struct CompletionResult {
 /// both panic on a start past the cursor or inside a multi-byte UTF-8 scalar, so a confused or
 /// hostile device must never be able to hand either one a raw index. `cursor` is the caller's own
 /// (always on a char boundary, `<= line.len()`).
-pub(crate) fn completion_start(line: &str, cursor: usize, token_start: u16) -> Option<usize> {
+pub fn completion_start(line: &str, cursor: usize, token_start: u16) -> Option<usize> {
     let start = token_start as usize;
     (start <= cursor && cursor <= line.len() && line.is_char_boundary(start)).then_some(start)
 }
 
 /// The result of a completion request: same tri-state rationale as [`ReadOutcome`].
-pub(crate) enum CompletionOutcome {
+pub enum CompletionOutcome {
     Completions(CompletionResult),
     Timeout {
         mismatch: Option<Mismatch>,
@@ -562,8 +562,8 @@ pub(crate) enum CompletionOutcome {
 
 impl CompletionOutcome {
     /// Test convenience mirroring the previous `Option` API.
-    #[cfg(test)]
-    pub(crate) fn unwrap(self) -> CompletionResult {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn unwrap(self) -> CompletionResult {
         match self {
             CompletionOutcome::Completions(c) => c,
             CompletionOutcome::Timeout { .. } => panic!("request_completions timed out"),
@@ -571,8 +571,8 @@ impl CompletionOutcome {
         }
     }
     /// Test convenience mirroring the previous `Option` API ("timed out?").
-    #[cfg(test)]
-    pub(crate) fn is_none(&self) -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn is_none(&self) -> bool {
         matches!(self, CompletionOutcome::Timeout { .. })
     }
 }
@@ -581,7 +581,7 @@ impl CompletionOutcome {
 /// `complete` command and the interactive TAB handler. A lockstep mismatch seen while waiting
 /// is reported in the timeout variant (like [`read_response`]);
 /// an unsendable request or a transport failure is [`CompletionOutcome::Failed`].
-pub(crate) fn request_completions(
+pub fn request_completions(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     line: &str,
@@ -594,7 +594,7 @@ pub(crate) fn request_completions(
 }
 
 /// [`request_completions`] with a caller-owned [`LockstepGate`] (see [`read_response_gated`]).
-pub(crate) fn request_completions_gated(
+pub fn request_completions_gated(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     gate: &mut LockstepGate,

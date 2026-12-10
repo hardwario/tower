@@ -9,7 +9,7 @@
 //! string escaping: the fields are small and known.
 //!
 //! Every device-supplied string is untrusted: the text renderer routes each one through
-//! [`crate::term`] (escaping terminal controls) and the JSON renderer through [`json_str`]
+//! [`tower_host::term`] (escaping terminal controls) and the JSON renderer through [`json_str`]
 //! (lossless `\u` escapes for the same set), so a frame can't drive the user's terminal.
 
 use std::borrow::Cow;
@@ -20,8 +20,8 @@ use clap::ValueEnum;
 use tower_protocol::msg::{Dropped, Event, Level, Log, Print};
 use tower_protocol::{FrameDecoder, Msg, decode_msg};
 
-use crate::session::{FramingWatch, Mismatch, Transport, read_some};
-use crate::term::{sanitize, sanitize_line};
+use tower_host::session::{FramingWatch, Mismatch, Transport, read_some};
+use tower_host::term::{sanitize, sanitize_line};
 
 /// Which entity stream to render.
 #[derive(Clone, Copy, PartialEq)]

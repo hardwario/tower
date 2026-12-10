@@ -20,8 +20,8 @@ use tower_protocol::msg::RadioStat;
 use tower_protocol::props;
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 
-use crate::mgmt::{DeviceInfoOwned, NodeEntryOwned, encode_mgmt, parse_records};
-use crate::session::Mismatch;
+use tower_host::mgmt::{DeviceInfoOwned, NodeEntryOwned, encode_mgmt, parse_records};
+use tower_host::session::Mismatch;
 
 use super::payload::{self, PendingEntry, RpcRequest, RpcResponse};
 use super::topics;
@@ -3001,7 +3001,7 @@ mod tests {
         Engine::new(
             "tower/".into(),
             "/dev/ttyTEST".into(),
-            crate::mgmt::DeviceInfoOwned {
+            tower_host::mgmt::DeviceInfoOwned {
                 role: DeviceRole::Gateway,
                 addr: 0x0000_0001,
                 band: 0,

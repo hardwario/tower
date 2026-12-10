@@ -18,7 +18,7 @@ use crate::session::{LockstepGate, Mismatch, Transport, read_some};
 
 /// Owned `DeviceInfo`: what `Describe` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DeviceInfoOwned {
+pub struct DeviceInfoOwned {
     pub role: DeviceRole,
     pub addr: u32,
     pub band: u8,
@@ -51,7 +51,7 @@ impl From<DeviceInfo<'_>> for DeviceInfoOwned {
 
 /// Owned `NodeEntry`: one registry row from `NodeList`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NodeEntryOwned {
+pub struct NodeEntryOwned {
     pub addr: u32,
     pub name: String,
     pub flags: u8,
@@ -83,7 +83,7 @@ impl From<NodeEntry<'_>> for NodeEntryOwned {
 /// consumers and keeps the record set symmetric.)
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QueueEntryOwned {
+pub struct QueueEntryOwned {
     pub node_addr: u32,
     pub item: u16,
     pub age: u16,
@@ -105,7 +105,7 @@ impl From<QueueEntry<'_>> for QueueEntryOwned {
 
 /// Decode a reassembled record stream with repeated `take_from_bytes` (the chunked
 /// `MgmtResponse.data` contract). Stops at the first undecodable tail.
-pub(crate) fn parse_records<'a, T: serde::Deserialize<'a>>(mut data: &'a [u8]) -> Vec<T> {
+pub fn parse_records<'a, T: serde::Deserialize<'a>>(mut data: &'a [u8]) -> Vec<T> {
     let mut out = Vec::new();
     while !data.is_empty() {
         match postcard::take_from_bytes::<T>(data) {
@@ -122,7 +122,7 @@ pub(crate) fn parse_records<'a, T: serde::Deserialize<'a>>(mut data: &'a [u8]) -
 /// A complete management reply: the final `result` code plus the concatenated record
 /// stream (`data`), with the chunk-gap truncation flag (mirror of `session::Response`).
 #[derive(Debug)]
-pub(crate) struct MgmtReply {
+pub struct MgmtReply {
     pub result: u8,
     pub data: Vec<u8>,
     /// A chunk gap was seen; `data` is silently missing a middle piece.
@@ -132,7 +132,7 @@ pub(crate) struct MgmtReply {
 
 /// The outcome of waiting for a management reply, tri-state like `session::ReadOutcome`
 /// so a lockstep mismatch is diagnosable (exit 125) instead of reading as a mute device.
-pub(crate) enum MgmtOutcome {
+pub enum MgmtOutcome {
     Reply(MgmtReply),
     Timeout {
         mismatch: Option<Mismatch>,
@@ -143,7 +143,7 @@ pub(crate) enum MgmtOutcome {
 }
 
 /// Encode one `MgmtRequest` frame (requests always fit a single frame).
-pub(crate) fn encode_mgmt(seq: u16, req_id: u16, op: &MgmtOp<'_>) -> Option<Vec<u8>> {
+pub fn encode_mgmt(seq: u16, req_id: u16, op: &MgmtOp<'_>) -> Option<Vec<u8>> {
     let mut buf = [0u8; MAX_WIRE];
     let n = encode_frame(
         MsgType::MgmtRequest,
@@ -162,7 +162,7 @@ pub(crate) fn encode_mgmt(seq: u16, req_id: u16, op: &MgmtOp<'_>) -> Option<Vec<
 /// matching chunk), like `session::read_response`. Non-matching frames (logs, uplinks,
 /// other req_ids) are ignored. NOT for delayed ops (`PairingOpen`/`JoinOpen` can answer
 /// up to their window later; the engine's event loop owns those).
-pub(crate) fn mgmt_roundtrip(
+pub fn mgmt_roundtrip(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     req_id: u16,
@@ -227,7 +227,7 @@ pub(crate) fn mgmt_roundtrip(
 /// (a wrong role answers honestly). Its reply frame carries this build's schema tag, or it is
 /// refused before decoding: a `DeviceInfo` that decodes is from a device built from this
 /// checkout.
-pub(crate) enum DescribeOutcome {
+pub enum DescribeOutcome {
     Info(DeviceInfoOwned),
     /// The device answered but refused (result code): malformed/unsupported.
     Refused(u8),
@@ -240,7 +240,7 @@ pub(crate) enum DescribeOutcome {
     Failed(std::io::Error),
 }
 
-pub(crate) fn describe(
+pub fn describe(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
     req_id: u16,
@@ -268,7 +268,7 @@ mod tests {
     use tower_protocol::decode_frame;
     use tower_protocol::mgmt::{MGMT_OK, NodeEntry};
 
-    /// In-memory duplex transport (same contract as main.rs's MockPort: drained reads
+    /// In-memory duplex transport (same contract as the CLI's MockPort: drained reads
     /// return TimedOut like a real serial port).
     struct Mock {
         to_read: std::collections::VecDeque<u8>,

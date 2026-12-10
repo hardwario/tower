@@ -18,6 +18,33 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T37. The host bridge as libraries (`crates/host`, `crates/mqtt`)
+
+Status: in progress (2026-12-10)
+
+**Why.** `tower-cli` is a binary only: every gateway item is `pub(crate)`. The GUI embeds the
+same gateway (D21, D22), so the gateway and the console primitives move into two library crates,
+the CLI's behaviour, output, tests and snapshots unchanged. The design:
+`docs/architecture.md` ("Crates and layout", "The extraction").
+
+- [x] `crates/host` (`tower-host`): `port`, `session`, `mgmt`, `term` moved, `paths` added; the
+      prints become tracing events and the CLI's `[tower]` stderr layer reproduces them (compared
+      by hand); `cli/src/devices.rs`; the layout tables (AGENTS.md, README.md, docs/README.md).
+      The shell history moved into the data folder (`docs/cli/cli.md`); the session helpers only
+      tests call are behind a `test-util` feature. Stderr compared on two Core Modules (`exec
+      --reset`, the auto-pick error, the gateway's role refusal, exit 126): identical (2026-12-10)
+- [ ] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
+      with `GatewayConfig` / `Gateway::start` / `Refusal`; the `embedded-broker` feature forwarded
+      from the CLI; the contract test's `include_str!` path; `crates/mqtt/AGENTS.md` with the
+      MQTT/TLS and contract rules moved out of `cli/AGENTS.md`; the paths in
+      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`
+- [ ] `crates/rules` (`tower-rules`) skeleton: the engine's type signatures, one test
+- [ ] `just check` green after each step; `Cargo.lock` committed with each step; the rustdoc
+      `-A rustdoc::private-intra-doc-links` in the `doc` recipe and the host job
+
+**Done when.** The CLI's commands, output, exit codes, `tests/cli.rs` and the TUI snapshots are
+unchanged; the contract test runs in `tower-mqtt`; the docs' paths are updated.
+
 ### T36. Graphical interface
 
 Status: in progress (2026-12-08). The GUI's own tasks and decisions live in
@@ -380,30 +407,6 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       Node check
 - [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
       design)
-
-### T37. The host bridge as libraries (`crates/host`, `crates/mqtt`)
-
-Status: open
-
-**Why.** `tower-cli` is a binary only: every gateway item is `pub(crate)`. The GUI embeds the
-same gateway (D21, D22), so the gateway and the console primitives move into two library crates,
-the CLI's behaviour, output, tests and snapshots unchanged. The design:
-`docs/architecture.md` ("Crates and layout", "The extraction").
-
-- [ ] `crates/host` (`tower-host`): `port`, `session`, `mgmt`, `term` moved, `paths` added; the
-      prints become tracing events and the CLI's `[tower]` stderr layer reproduces them (compared
-      by hand); `cli/src/devices.rs`; the layout tables (AGENTS.md, README.md, docs/README.md)
-- [ ] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
-      with `GatewayConfig` / `Gateway::start` / `Refusal`; the `embedded-broker` feature forwarded
-      from the CLI; the contract test's `include_str!` path; `crates/mqtt/AGENTS.md` with the
-      MQTT/TLS and contract rules moved out of `cli/AGENTS.md`; the paths in
-      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`
-- [ ] `crates/rules` (`tower-rules`) skeleton: the engine's type signatures, one test
-- [ ] `just check` green after each step; `Cargo.lock` committed with each step; the rustdoc
-      `-A rustdoc::private-intra-doc-links` in the `doc` recipe and the host job
-
-**Done when.** The CLI's commands, output, exit codes, `tests/cli.rs` and the TUI snapshots are
-unchanged; the contract test runs in `tower-mqtt`; the docs' paths are updated.
 
 ### T33. A board that was the gateway loses its node pairing
 

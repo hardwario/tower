@@ -24,31 +24,30 @@ use tower_protocol::msg::{CandidateKind, ShellCommand};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
 mod client;
+mod devices;
 mod gateway;
 mod highlight;
 mod history;
-mod mgmt;
-mod port;
+mod notices;
 mod render;
-mod session;
 #[cfg(test)]
 mod snapshot;
 mod target;
-mod term;
 mod tui;
 
+use devices::devices;
 use history::History;
-use port::{devices, open_console, pick_port};
 use render::{ColorMode, OutputMode, Renderer, View, device_text, hexline, read_loop, warn_mismatch};
+use target::Target;
+use tower_host::port::{self, open_console, pick_port};
 #[cfg(test)]
-use session::await_ready;
-use session::{
+use tower_host::session::await_ready;
+use tower_host::session::{
     CompletionOutcome, LockstepGate, ReadOutcome, Readiness, await_ready_with, completion_start,
     read_response, read_response_gated, read_some, request_completions, request_completions_gated,
     result_tag,
 };
-use target::Target;
-use term::sanitize_line;
+use tower_host::term::sanitize_line;
 
 // ---- exit-code contract ---------------------------------------------------
 //
@@ -355,6 +354,7 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    notices::install();
 
     match run(Cli::parse()) {
         Ok(code) => ExitCode::from(code),
@@ -837,7 +837,7 @@ fn exec_cmd(
 /// in tests (the reserved-code mapping, incl. the `result.clamp(1, 123)` guard, is the part
 /// worth pinning and it has no hardware in it).
 fn exec_line(
-    sp: &mut (impl crate::session::Transport + ?Sized),
+    sp: &mut (impl tower_host::session::Transport + ?Sized),
     dec: &mut FrameDecoder,
     line: &str,
     timeout: Duration,
@@ -903,7 +903,7 @@ fn complete_cmd(port: Option<String>, line: String) -> Result<u8> {
 /// and map the outcome to the exit code: the hardware-free core of [`complete_cmd`], split out
 /// for the same reason as [`exec_line`].
 fn complete_line(
-    sp: &mut (impl crate::session::Transport + ?Sized),
+    sp: &mut (impl tower_host::session::Transport + ?Sized),
     dec: &mut FrameDecoder,
     line: &str,
     timeout: Duration,
@@ -1565,12 +1565,12 @@ fn reset_cmd(port: Option<String>, bootloader: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Session functions live in `crate::session`; pull in the ones exercised here that aren't
+    // Session functions live in `tower_host::session`; pull in the ones exercised here that aren't
     // already re-exported into `main` (which imports only what the command layer calls).
-    use crate::session::{Mismatch, wait_for_hello};
     use std::collections::VecDeque;
     use std::io::{self, Read, Write};
     use std::time::Duration;
+    use tower_host::session::{Mismatch, wait_for_hello};
     // (CandidateKind, ShellCommand, MsgType, decode_frame, encode_frame, FrameDecoder come
     // via `super::*` from the command layer's imports; only add what's test-only here.)
     use tower_protocol::msg::{
@@ -2264,7 +2264,7 @@ mod tests {
         bytes.extend(log_frame(1, "early boot line"));
         let mut sp = MockPort::new(bytes.clone());
         let mut transcript = Vec::new();
-        let readiness = crate::session::wait_for_hello_with(
+        let readiness = tower_host::session::wait_for_hello_with(
             &mut sp,
             &mut FrameDecoder::new(),
             SHORT,
@@ -2284,7 +2284,7 @@ mod tests {
         let cmd_id = exec_cmd_id();
         let piece = "x".repeat(200);
         let mut bytes = Vec::new();
-        for i in 0..(crate::session::MAX_RESPONSE_BYTES / piece.len() + 2) {
+        for i in 0..(tower_host::session::MAX_RESPONSE_BYTES / piece.len() + 2) {
             bytes.extend(shell_resp(cmd_id, 0, i as u16, false, &piece));
         }
         let r = read_response(
@@ -2295,7 +2295,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.incomplete);
-        assert!(r.text.len() <= crate::session::MAX_RESPONSE_BYTES);
+        assert!(r.text.len() <= tower_host::session::MAX_RESPONSE_BYTES);
         assert_eq!(
             exec_line(&mut MockPort::new(bytes), &mut FrameDecoder::new(), "/x", SHORT).unwrap(),
             EXIT_ERROR

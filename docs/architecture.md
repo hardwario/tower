@@ -79,7 +79,10 @@ lands.
 
 - **tower-host**: modules `port`, `session`, `mgmt`, `term` (moved from `cli/src/`, `pub(crate)`
   becomes `pub`) and a new `paths` (the data folder, see *The service*). Deps: tower-protocol,
-  serialport (workspace), serde and postcard with std, anyhow 1, tracing 0.1, dirs 7.
+  tower-flasher (the tuned reset-pulse delays), serialport (workspace), serde and postcard with
+  std, anyhow 1, tracing 0.1, dirs 7. A `test-util` feature keeps the session helpers only tests
+  call (the tick-less waits, the outcomes' `unwrap` / `is_none`) out of the API; the CLI's
+  dev-dependency turns it on.
   `cli/src/target.rs` (the bootloader route: UART or DFU) moves here when the Devices page needs
   it. `devices()` and its print helpers stay in the CLI (`cli/src/devices.rs`).
 - **tower-mqtt**: modules `engine` (+ `engine/tests/contract.rs`, whose `include_str!` path

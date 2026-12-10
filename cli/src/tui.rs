@@ -30,7 +30,7 @@ use tower_protocol::msg::{
 };
 use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
-use crate::session::{FramingWatch, MAX_RESPONSE_BYTES, Mismatch, completion_start, read_some};
+use tower_host::session::{FramingWatch, MAX_RESPONSE_BYTES, Mismatch, completion_start, read_some};
 
 const CAP: usize = 5000; // scrollback per pane
 
@@ -320,7 +320,7 @@ const READ_TIMEOUT: Duration = Duration::from_millis(1);
 
 /// Open the console port for the TUI (see [`READ_TIMEOUT`]).
 fn open_port(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
-    let mut sp = crate::port::open_console_responsive(port, reset)?;
+    let mut sp = tower_host::port::open_console_responsive(port, reset)?;
     let _ = sp.set_timeout(READ_TIMEOUT);
     Ok(sp)
 }
@@ -619,7 +619,7 @@ fn on_shell_response(app: &mut App, r: &ShellResponse) {
     if r.last {
         app.resp_partial = false;
         if r.result != 0 {
-            push_cap(&mut app.responses, crate::session::result_tag(r.result));
+            push_cap(&mut app.responses, tower_host::session::result_tag(r.result));
         }
         app.pending.pop_front();
     }

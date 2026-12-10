@@ -7,7 +7,7 @@
 use std::sync::mpsc::Receiver;
 
 use super::engine::{Event, RadioSample};
-use crate::term::sanitize_line;
+use tower_host::term::sanitize_line;
 
 /// The single choke point for every service line. Device logs, node names, shell ids and
 /// errors are attacker-influenced text: escape terminal controls AND newlines, so nothing

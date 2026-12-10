@@ -68,8 +68,16 @@ getrandom = { version = "0.4", features = ["std"] }
 tower-protocol.workspace = true
 # STM32 ROM UART-bootloader control (flash / erase / chip info / reset pulses), crates/flasher.
 tower-flasher.workspace = true
+# The console's host side (port, session, mgmt, terminal-safe text, the data folder),
+# crates/host, shared with TOWER Playground.
+tower-host.workspace = true
+# The libraries' notices are tracing events; `main` renders them as `[tower] ...` on stderr.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 [dev-dependencies]
+# The session helpers the tests drive (tick-less waits, `Option`-like outcome conveniences).
+tower-host = { workspace = true, features = ["test-util"] }
 # Tests build wire frames with the protocol's own message types; `ShellCompletions`/`Event`
 # carry `heapless::Vec` fields, so the tests need heapless to construct them. `assert_cmd`
 # drives the compiled `tower` binary end-to-end (help/usage/exit-code contract) with no

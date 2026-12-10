@@ -21,8 +21,8 @@ use super::engine::{FrontendCmd, Input};
 use super::payload::{RpcRequest, RpcResponse};
 use super::topics;
 use crate::client::{key_hex, mint_key};
-use crate::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
-use crate::port::open_console;
+use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
+use tower_host::port::open_console;
 
 /// The gateway's network parameters a provisioned node must be told.
 #[derive(Clone, Copy)]

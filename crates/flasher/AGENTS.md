@@ -26,7 +26,7 @@ are updated).
 
 - The library must stay UI-free: report progress through the `Progress` callback, never print.
   Front-end concerns (progress bars, port auto-pick, wording of warnings) belong to the `tower`
-  CLI (`cli/src/main.rs`, `cli/src/port.rs`'s `pick_port`).
+  CLI (`cli/src/main.rs`; the port auto-pick is `crates/host/src/port.rs`'s `pick_port`).
 - Every entry point returns the typed `error::Error`; no `anyhow` in the library.
 
 ## Load-bearing invariants

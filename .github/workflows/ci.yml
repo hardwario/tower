@@ -92,11 +92,13 @@ jobs:
           cargo build --locked --target thumbv6m-none-eabi -p tower-protocol -p tower-kv
           -p tower-net -p tower-radio -p tower-gateway -p tower-shell -p tower-hmi -p tower-strip
           -p tower-taf -p tower-modules
-      # The libraries' public docs (and their links to each other) must resolve.
+      # The libraries' public docs (and their links to each other) must resolve. A public doc may
+      # link to a private item (the comments of the code moved out of the CLI narrate the
+      # internals that way); broken links still fail.
       - name: rustdoc (libraries, -D warnings)
         run: cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
 
   # 1b. The CLI ships for macOS and Windows too: run its (and its libraries') behavioural tests
   #     there (TTY/SIGPIPE handling, serial enumeration and timeouts are platform-sensitive).

@@ -15,8 +15,8 @@ use crate::gateway::engine::PAIRING_SLACK_S;
 use crate::gateway::payload::{Node, PendingEntry, ShellReq, ShellRsp};
 use crate::gateway::topics;
 use crate::render::device_text;
-use crate::term::sanitize_line;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
+use tower_host::term::sanitize_line;
 
 use super::{MqttOpts, RpcTimeout, Session, connect};
 

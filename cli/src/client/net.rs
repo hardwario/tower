@@ -8,8 +8,8 @@ use clap::Subcommand;
 
 use crate::gateway::payload::{self, Stats, Status};
 use crate::gateway::topics;
-use crate::term::sanitize_line;
 use crate::{EXIT_ERROR, EXIT_OK, EXIT_PROTOCOL_MISMATCH};
+use tower_host::term::sanitize_line;
 
 use super::{MqttOpts, connect};
 

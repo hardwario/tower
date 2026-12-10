@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 /// bridge: its firmware's own USB CDC console carries `hio-core-module-r1-<uid>` (see
 /// [`NATIVE_USB_CONSOLE`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Board {
+pub enum Board {
     CoreModule,
     RadioDongle,
 }
@@ -32,7 +32,7 @@ impl Board {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::CoreModule => "Core Module",
             Self::RadioDongle => "Radio Dongle",
@@ -44,30 +44,30 @@ impl Board {
 /// r1.x (the SDK's `core-module-r1` feature; the ids the legacy r1 SDK used). That console
 /// mirrors the r2 auto-reset circuit on its control lines, so the reset pulses work on it, and
 /// the reset into the bootloader brings up the ROM's USB DFU bootloader (see `target`).
-pub(crate) const NATIVE_USB_CONSOLE: (u16, u16) = (0x0483, 0x5740);
+pub const NATIVE_USB_CONSOLE: (u16, u16) = (0x0483, 0x5740);
 
 /// One serial port as the OS enumerates it (cached USB descriptors; nothing is opened).
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Port {
-    name: String,
-    usb: bool,
-    usb_serial: Option<String>,
+pub struct Port {
+    pub name: String,
+    pub usb: bool,
+    pub usb_serial: Option<String>,
     /// USB vendor / product id, for a USB port.
-    usb_id: Option<(u16, u16)>,
+    pub usb_id: Option<(u16, u16)>,
 }
 
 impl Port {
-    fn board(&self) -> Option<Board> {
+    pub fn board(&self) -> Option<Board> {
         self.usb_serial.as_deref().and_then(Board::from_usb_serial)
     }
 
     /// The USB CDC console of a Core Module r1.x (no USB-UART bridge).
-    fn native_usb(&self) -> bool {
+    pub fn native_usb(&self) -> bool {
         self.usb_id == Some(NATIVE_USB_CONSOLE) && self.board() == Some(Board::CoreModule)
     }
 
     /// The kinds of port a TOWER board presents across platforms.
-    fn usb_like(&self) -> bool {
+    pub fn usb_like(&self) -> bool {
         self.usb
             || ["usbserial", "ttyUSB", "ttyACM"]
                 .iter()
@@ -75,7 +75,7 @@ impl Port {
     }
 
     /// `/dev/cu.usbserial-2110 (Core Module)`, for a choice the user has to make.
-    fn label(&self) -> String {
+    pub fn label(&self) -> String {
         match self.board() {
             Some(_) if self.native_usb() => format!("{} (Core Module r1)", self.name),
             Some(b) => format!("{} ({})", self.name, b.name()),
@@ -85,7 +85,7 @@ impl Port {
 }
 
 /// Every serial port, macOS's dial-in twins folded away (see [`prefer_callout`]).
-fn enumerate(what: &str) -> Result<Vec<Port>> {
+pub fn enumerate(what: &str) -> Result<Vec<Port>> {
     let ports: Vec<Port> = serialport::available_ports()
         .context(what.to_string())?
         .into_iter()
@@ -109,10 +109,10 @@ fn enumerate(what: &str) -> Result<Vec<Port>> {
 }
 
 /// USB serial ports, filtered to the kinds a TOWER board presents across platforms.
-/// Propagates the enumeration error (mirroring [`devices`]) rather than swallowing it into an
+/// Propagates the enumeration error (as `tower devices` does) rather than swallowing it into an
 /// empty list, so `pick_port` can tell "no ports attached" apart from "couldn't enumerate"
 /// (e.g. no udev in a container) and report the real cause.
-pub(crate) fn usb_ports() -> Result<Vec<String>> {
+pub fn usb_ports() -> Result<Vec<String>> {
     Ok(usb_port_list()?.into_iter().map(|p| p.name).collect())
 }
 
@@ -141,21 +141,21 @@ fn prefer_callout(names: Vec<String>) -> Vec<String> {
 /// Resolve the serial-port path to use: the explicit `--device`, else the sole USB serial
 /// device. Ambiguity (zero or several) is an error telling the user to pass `--device`; a
 /// failed enumeration surfaces its own cause (not a misleading "no device found").
-pub(crate) fn pick_port(explicit: Option<String>) -> Result<String> {
+pub fn pick_port(explicit: Option<String>) -> Result<String> {
     pick_port_for(explicit, None)
 }
 
 /// [`pick_port`], except that among several USB serial devices the one `board` is chosen when
 /// it is the only one of its kind (`tower gateway` takes the Radio Dongle next to a Core Module
 /// that is being flashed or watched).
-pub(crate) fn pick_port_for(explicit: Option<String>, board: Option<Board>) -> Result<String> {
+pub fn pick_port_for(explicit: Option<String>, board: Option<Board>) -> Result<String> {
     if let Some(p) = explicit {
         return Ok(p);
     }
     let (name, preferred) = choose(usb_port_list()?, board)?;
     if preferred && let Some(b) = board {
-        eprintln!(
-            "[tower] using the {} on {name} (pass -d/--device to pick another)",
+        tracing::info!(
+            "using the {} on {name} (pass -d/--device to pick another)",
             b.name()
         );
     }
@@ -188,65 +188,14 @@ fn choose(ports: Vec<Port>, board: Option<Board>) -> Result<(String, bool)> {
 
 /// Whether `name` is the USB CDC console of a Core Module r1.x (looked up among the ports the OS
 /// lists now; a port that is not there is not one).
-pub(crate) fn is_native_usb_console(name: &str) -> Result<bool> {
+pub fn is_native_usb_console(name: &str) -> Result<bool> {
     Ok(enumerate("enumerating serial ports")?
         .iter()
         .any(|p| p.name == name && p.native_usb()))
 }
 
-/// `tower devices`: one port per line, macOS's dial-in twins folded away (see
-/// [`prefer_callout`]) so the list shows the names `--device` should be given. The path comes
-/// first (`awk '{print $1}'` keeps working); a USB port adds what it is (a TOWER board, by its
-/// USB serial number) and that serial number. It deliberately lists *all* ports, not just the
-/// USB ones auto-detect picks from. STM32 ROM DFU bootloaders follow as `dfu:<location>` (what
-/// `-d` takes to pick one), with their serial number.
-pub(crate) fn devices() -> Result<()> {
-    let ports = enumerate("listing serial ports")?;
-    let dfu: Vec<(String, Option<String>)> = crate::target::list_or_warn()
-        .iter()
-        .map(|d| (format!("dfu:{}", d.location()), d.serial().map(String::from)))
-        .collect();
-    let width = ports
-        .iter()
-        .map(|p| p.name.len())
-        .chain(dfu.iter().map(|(n, _)| n.len()))
-        .max()
-        .unwrap_or(0);
-    for p in &ports {
-        println!("{}", device_line(p, width));
-    }
-    for (name, serial) in &dfu {
-        println!("{}", dfu_line(name, serial.as_deref(), width));
-    }
-    Ok(())
-}
-
-fn dfu_line(name: &str, serial: Option<&str>, width: usize) -> String {
-    let line = format!("{name:width$}  {:<12}", "STM32 DFU");
-    match serial {
-        Some(sn) => format!("{line}  {sn}"),
-        None => line.trim_end().to_string(),
-    }
-}
-
-fn device_line(p: &Port, width: usize) -> String {
-    if !p.usb {
-        return p.name.clone();
-    }
-    let what = if p.native_usb() {
-        "Core Module r1"
-    } else {
-        p.board().map_or("USB serial", Board::name)
-    };
-    let line = format!("{:width$}  {what:<12}", p.name);
-    match &p.usb_serial {
-        Some(sn) => format!("{line}  {sn}"),
-        None => line.trim_end().to_string(),
-    }
-}
-
 /// Open the console port at 115200 baud with a short read timeout (so read loops can poll).
-pub(crate) fn open(port: &str) -> Result<Box<dyn serialport::SerialPort>> {
+pub fn open(port: &str) -> Result<Box<dyn serialport::SerialPort>> {
     serialport::new(port, 115_200)
         .timeout(Duration::from_millis(200))
         .open()
@@ -278,7 +227,7 @@ pub(crate) fn open(port: &str) -> Result<Box<dyn serialport::SerialPort>> {
 /// Drive RTS/DTR to the run baseline so merely opening the port can't leave the
 /// MCU held in reset by whatever level the USB bridge asserts on open. Mirrors
 /// tower-flasher's `open_with` (and reuses its tuned `RUN_SETTLE`).
-pub(crate) fn set_run_baseline(sp: &mut dyn serialport::SerialPort) -> Result<()> {
+pub fn set_run_baseline(sp: &mut dyn serialport::SerialPort) -> Result<()> {
     sp.write_request_to_send(true)?;
     sp.write_data_terminal_ready(true)?;
     std::thread::sleep(tower_flasher::port::RUN_SETTLE);
@@ -289,7 +238,7 @@ pub(crate) fn set_run_baseline(sp: &mut dyn serialport::SerialPort) -> Result<()
 /// boot output from byte 0. Mirrors tower-flasher's `reset_into_app` (reusing its tuned
 /// `RESET_PULSE`) minus the post-boot settle (we want the boot logs), plus a
 /// mid-reset input-buffer clear tower-flasher's no-settle variant doesn't offer.
-pub(crate) fn pulse_reset_into_app(sp: &mut dyn serialport::SerialPort) -> Result<()> {
+pub fn pulse_reset_into_app(sp: &mut dyn serialport::SerialPort) -> Result<()> {
     sp.write_request_to_send(true)?; // RTS asserted
     sp.write_data_terminal_ready(false)?; // BOOT0 low -> RESET asserted
     std::thread::sleep(tower_flasher::port::RESET_PULSE);
@@ -306,12 +255,12 @@ pub(crate) fn pulse_reset_into_app(sp: &mut dyn serialport::SerialPort) -> Resul
 /// `cmd_id`) must not satisfy this run's wait. The reset path deliberately keeps the buffer:
 /// `pulse_reset_into_app` already drops pre-reset bytes while the chip is held in reset,
 /// and we want the boot `Hello` + early logs that arrive after release.
-pub(crate) fn open_console(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
+pub fn open_console(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
     let mut sp = open(port)?;
     set_run_baseline(&mut *sp)?;
     if reset {
         pulse_reset_into_app(&mut *sp)?;
-        eprintln!("[tower] reset into application");
+        tracing::info!("reset into application");
     } else {
         let _ = sp.clear(serialport::ClearBuffer::Input);
     }
@@ -323,7 +272,7 @@ pub(crate) fn open_console(port: &str, reset: bool) -> Result<Box<dyn serialport
 /// line-state / reset / stale-input handling as [`open_console`]. Kept fallible so the
 /// console's *first* open is fatal: a bad `--device` exits 1 instead of spinning in the
 /// reconnect loop (the contract the streaming commands already honour).
-pub(crate) fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
+pub fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
     let mut sp = serialport::new(port, 115_200)
         .timeout(Duration::from_millis(10))
         .open()
@@ -331,7 +280,7 @@ pub(crate) fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn
     set_run_baseline(&mut *sp)?;
     if reset {
         pulse_reset_into_app(&mut *sp)?;
-        eprintln!("[tower] reset into application");
+        tracing::info!("reset into application");
     } else {
         let _ = sp.clear(serialport::ClearBuffer::Input);
     }
@@ -340,7 +289,7 @@ pub(crate) fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, NATIVE_USB_CONSOLE, Port, choose, device_line, dfu_line, prefer_callout};
+    use super::{Board, NATIVE_USB_CONSOLE, Port, choose, prefer_callout};
 
     fn port(name: &str, usb_serial: Option<&str>) -> Port {
         Port {
@@ -385,28 +334,6 @@ mod tests {
         assert!(choose(Vec::new(), None).is_err());
     }
 
-    #[test]
-    fn device_lines_start_with_the_path() {
-        let core = port("/dev/cu.usbserial-2110", Some("hio-core-module-1"));
-        assert_eq!(
-            device_line(&core, 22),
-            "/dev/cu.usbserial-2110  Core Module   hio-core-module-1"
-        );
-        assert_eq!(device_line(&port("COM3", None), 4), "COM3  USB serial");
-        let builtin = Port {
-            name: "/dev/cu.Bluetooth-Incoming-Port".into(),
-            usb: false,
-            usb_serial: None,
-            usb_id: None,
-        };
-        assert_eq!(device_line(&builtin, 40), "/dev/cu.Bluetooth-Incoming-Port");
-        assert_eq!(
-            dfu_line("dfu:1-2", Some("206E3A6B5048"), 7),
-            "dfu:1-2  STM32 DFU     206E3A6B5048"
-        );
-        assert_eq!(dfu_line("dfu:1-2", None, 7), "dfu:1-2  STM32 DFU");
-    }
-
     /// The r1 USB CDC console is told apart from an r2 FTDI port by its USB id, and named so.
     #[test]
     fn a_core_module_r1_console_is_recognised() {
@@ -420,7 +347,6 @@ mod tests {
         assert!(r1.native_usb());
         assert_eq!(r1.board(), Some(Board::CoreModule));
         assert_eq!(r1.label(), "/dev/ttyACM0 (Core Module r1)");
-        assert!(device_line(&r1, 12).starts_with("/dev/ttyACM0  Core Module r1  hio-core-module-r1-"));
         // An r2 board (FTDI) and some other ST virtual COM port are not.
         assert!(!port("/dev/ttyUSB0", Some("hio-core-module-1")).native_usb());
         let st_vcp = Port {

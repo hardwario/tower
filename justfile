@@ -62,8 +62,10 @@ audit:
     cargo audit --file firmware/Cargo.lock
     cargo audit --file fuzz/Cargo.lock
 
-# Build the host libraries' rustdoc, failing on any warning.
-[env("RUSTDOCFLAGS", "-D warnings")]
+# Build the host libraries' rustdoc, failing on any warning but a public doc's link to a private
+# item: the comments of the code moved out of the CLI (tower-host, tower-mqtt) narrate the
+# internals with such links, and they are load-bearing (broken links still fail).
+[env("RUSTDOCFLAGS", "-D warnings -A rustdoc::private-intra-doc-links")]
 doc:
     cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil
 

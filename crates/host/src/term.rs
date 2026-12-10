@@ -24,7 +24,7 @@ fn needs_escape(c: char) -> bool {
 
 /// `s` with every dangerous character replaced by a visible escape (`\x1b`, `\u{9b}`, …).
 /// Borrows when nothing needed escaping: the common case costs one scan, no allocation.
-pub(crate) fn sanitize(s: &str) -> Cow<'_, str> {
+pub fn sanitize(s: &str) -> Cow<'_, str> {
     if !s.chars().any(needs_escape) {
         return Cow::Borrowed(s);
     }
@@ -43,7 +43,7 @@ pub(crate) fn sanitize(s: &str) -> Cow<'_, str> {
 
 /// [`sanitize`] for single-line fields (names, ids, keys): a newline or tab is escaped too, so
 /// a value can't break out of its column or forge an extra output line.
-pub(crate) fn sanitize_line(s: &str) -> Cow<'_, str> {
+pub fn sanitize_line(s: &str) -> Cow<'_, str> {
     if !s.chars().any(|c| c == '\n' || c == '\t' || needs_escape(c)) {
         return Cow::Borrowed(s);
     }
