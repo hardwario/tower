@@ -3848,28 +3848,21 @@ dependencies = [
  "assert_cmd",
  "chrono",
  "clap",
- "getrandom 0.4.3",
  "heapless",
  "indicatif",
  "insta",
  "libc",
- "native-tls",
- "openssl",
- "p12-keystore",
  "postcard",
  "predicates",
  "ratatui",
- "rcgen",
  "rumqttc",
- "rumqttd",
  "rustyline",
  "serde",
  "serde_json",
  "serialport",
- "tokio",
- "tokio-native-tls",
  "tower-flasher",
  "tower-host",
+ "tower-mqtt",
  "tower-protocol",
  "tracing",
  "tracing-subscriber",
@@ -3941,6 +3934,32 @@ checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
 [[package]]
 name = "tower-modules"
 version = "0.0.0"
+
+[[package]]
+name = "tower-mqtt"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "getrandom 0.4.3",
+ "heapless",
+ "native-tls",
+ "openssl",
+ "p12-keystore",
+ "postcard",
+ "rcgen",
+ "rumqttc",
+ "rumqttd",
+ "serde",
+ "serde_json",
+ "serialport",
+ "tokio",
+ "tokio-native-tls",
+ "tower-host",
+ "tower-protocol",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "tower-net"

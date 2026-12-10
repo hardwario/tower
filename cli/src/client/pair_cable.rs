@@ -19,12 +19,12 @@ use anyhow::{Context, Result, bail};
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MgmtOp, Provision};
 
-use crate::gateway::topics;
 use crate::render::warn_mismatch;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_OK, EXIT_PROTOCOL_MISMATCH, EXIT_WRONG_FIRMWARE};
 use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
 use tower_host::port::open_console;
 use tower_host::term::sanitize_line;
+use tower_mqtt::topics;
 
 use super::{Session, key_hex, mint_key};
 
@@ -129,7 +129,7 @@ pub(crate) fn run(s: &mut Session, node_port: &str, name: Option<&str>) -> Resul
                 MgmtOutcome::Reply(r) => {
                     bail!(
                         "node refused provisioning ({}); gateway registration rolled back",
-                        crate::gateway::payload::mgmt_error_str(r.result).unwrap_or("unknown")
+                        tower_mqtt::payload::mgmt_error_str(r.result).unwrap_or("unknown")
                     )
                 }
                 MgmtOutcome::Timeout { .. } => {

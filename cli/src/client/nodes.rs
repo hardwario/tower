@@ -11,12 +11,12 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use rumqttc::{Event as MqttEvent, Incoming, QoS};
 
-use crate::gateway::engine::PAIRING_SLACK_S;
-use crate::gateway::payload::{Node, PendingEntry, ShellReq, ShellRsp};
-use crate::gateway::topics;
 use crate::render::device_text;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
 use tower_host::term::sanitize_line;
+use tower_mqtt::engine::PAIRING_SLACK_S;
+use tower_mqtt::payload::{Node, PendingEntry, ShellReq, ShellRsp};
+use tower_mqtt::topics;
 
 use super::{MqttOpts, RpcTimeout, Session, connect};
 

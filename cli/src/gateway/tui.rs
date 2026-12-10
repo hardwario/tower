@@ -39,11 +39,11 @@ use ratatui::widgets::{
     Axis, Block, Chart, Clear, Dataset, GraphType, LegendPosition, Padding, Paragraph, Row, Table, Wrap,
 };
 
-use super::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView, RadioSample};
-use super::pair::{self, CableMsg, GwParams};
-use super::payload::{Pairing, ShellReq};
-use super::topics;
 use crate::EXIT_OK;
+use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView, RadioSample};
+use tower_mqtt::pair::{self, CableMsg, GwParams};
+use tower_mqtt::payload::{Pairing, ShellReq};
+use tower_mqtt::topics;
 
 const LOG_CAP: usize = 1000;
 const DIALOG_CAP: usize = 500;
@@ -126,7 +126,7 @@ enum DialogLine {
 /// engine RPC responses it is waiting on (`tui-cbl-*` ids are forwarded here).
 struct CableSession {
     rx: std::sync::mpsc::Receiver<CableMsg>,
-    rpc_tx: Sender<super::payload::RpcResponse>,
+    rpc_tx: Sender<tower_mqtt::payload::RpcResponse>,
 }
 
 /// Where the panes landed in the last frame: the mouse hit-test targets.
@@ -243,13 +243,13 @@ impl App {
 
     fn rpc(&mut self, op: &str, params: serde_json::Value) {
         self.next_req += 1;
-        let _ = self
-            .input
-            .send(Input::Frontend(FrontendCmd::Rpc(super::payload::RpcRequest {
+        let _ = self.input.send(Input::Frontend(FrontendCmd::Rpc(
+            tower_mqtt::payload::RpcRequest {
                 id: format!("tui-{}", self.next_req),
                 op: op.into(),
                 params,
-            })));
+            },
+        )));
     }
 
     fn on_event(&mut self, ev: Event) {
@@ -2049,7 +2049,7 @@ mod tests {
             uplinks: 12,
             queued: pending as u8,
             pending: (0..pending)
-                .map(|i| super::super::payload::PendingEntry {
+                .map(|i| tower_mqtt::payload::PendingEntry {
                     r#ref: i as u16 + 1,
                     id: format!("u-{i}"),
                     line: "led on".into(),
@@ -2178,7 +2178,7 @@ mod tests {
             Ok(Input::Frontend(FrontendCmd::Rpc(r))) if r.op == "reveal_key"
         ));
         // The key arrives → modal shows it (and the grid contains it).
-        app.on_event(Event::Rpc(super::super::payload::RpcResponse {
+        app.on_event(Event::Rpc(tower_mqtt::payload::RpcResponse {
             id: "tui-1".into(),
             ok: true,
             error: None,
@@ -2407,7 +2407,7 @@ mod tests {
     fn shell_chunks_reassemble_across_line_breaks() {
         let (mut app, _etx, _irx) = test_app();
         app.on_event(Event::Registry(vec![node(0xAB12, "hello", 0)]));
-        let rsp = |chunk: u16, text: &str, done: bool| super::super::payload::ShellRsp {
+        let rsp = |chunk: u16, text: &str, done: bool| tower_mqtt::payload::ShellRsp {
             id: "u-1".into(),
             chunk,
             text: text.into(),
@@ -2486,12 +2486,12 @@ mod tests {
     fn kitchen() -> NodeView {
         NodeView {
             pending: vec![
-                super::super::payload::PendingEntry {
+                tower_mqtt::payload::PendingEntry {
                     r#ref: 9,
                     id: "tui-4".into(),
                     line: "system settings set report-period=30".into(),
                 },
-                super::super::payload::PendingEntry {
+                tower_mqtt::payload::PendingEntry {
                     r#ref: 10,
                     id: "tui-5".into(),
                     line: "led on".into(),
@@ -2538,7 +2538,7 @@ mod tests {
 
         let answer = |id: &str, text: &str, result: u8, error: Option<&str>| Event::Shell {
             node: KITCHEN,
-            rsp: super::super::payload::ShellRsp {
+            rsp: tower_mqtt::payload::ShellRsp {
                 id: id.into(),
                 chunk: 0,
                 text: text.into(),
@@ -2568,7 +2568,7 @@ mod tests {
         app.cursor = app.line.len();
 
         let key = br#"{"id":"u1","op":"node_add","params":{"addr":"0x0000cd34","key":"0123456789abcdef0001020304050607"}}"#;
-        let redacted = super::super::payload::redact_secrets(key).into_owned();
+        let redacted = tower_mqtt::payload::redact_secrets(key).into_owned();
         let feed: [(MqttDir, &str, &[u8], bool); 9] = [
             (
                 MqttDir::Out,

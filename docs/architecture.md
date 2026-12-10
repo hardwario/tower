@@ -71,9 +71,8 @@ tower/
 
 Dependency direction: `protocol` <- `host` <- `mqtt` <- `hub` <- `gui`; `cli` links `host` +
 `mqtt`; `rules` depends on `serde` only; `hub` links `rules`. Nothing below `gui` depends on
-Tauri. `crates/gateway` (the firmware dongle's decision core) is unchanged; its descriptions in
-AGENTS.md and README.md change from "that is in `cli`" to "that is `crates/mqtt`" when T37
-lands.
+Tauri. `crates/gateway` (the firmware dongle's decision core) is unchanged; AGENTS.md and its
+rustdoc name `crates/mqtt` as the host bridge (T37).
 
 ### The crates
 
@@ -88,13 +87,14 @@ lands.
 - **tower-mqtt**: modules `engine` (+ `engine/tests/contract.rs`, whose `include_str!` path
   becomes `../../docs/cli/mqtt-api.md`), `serial`, `mqtt`, `tls`, `tls_front` (feature),
   `topics`, `payload`, `pair`, `client` (today `cli/src/client/mod.rs` without clap), and a new
-  `gateway` module (the API in *The extraction*). Deps: exactly today's CLI set for those files:
-  rumqttc 0.25 (`default-features = false`, `use-native-tls`; never rustls, the comment moves
-  with it), rumqttd 0.20 optional, tokio optional (rt, net, time, io-util, sync, macros),
-  tokio-native-tls optional, native-tls, serde_json, uuid (v4), getrandom, anyhow, tracing;
-  Linux openssl `vendored`. Dev-deps rcgen, p12-keystore, heapless. Features `default =
-  ["embedded-broker"]`; the CLI keeps a forwarding feature of the same name (its clap flags are
-  gated on it); the hub enables it unconditionally.
+  `gateway` module (the API in *The extraction*). Deps: the CLI's set for those files: rumqttc
+  0.25 (`default-features = false`, `use-native-tls`; never rustls, the comment moved with it),
+  rumqttd 0.20 optional, tokio optional (rt, net, time, io-util, sync, macros), tokio-native-tls
+  optional, native-tls, serde_json, uuid (v4), getrandom, chrono (the time sync), anyhow,
+  tracing; Linux openssl `vendored`. Dev-deps rcgen, p12-keystore, heapless. Features `default =
+  ["embedded-broker"]`; the workspace dependency turns default features off, the CLI forwards a
+  feature of the same name (its clap flags are gated on it), the hub enables it. The CLI keeps
+  rumqttc, serde_json and uuid of its own (`tower nodes` reads the broker's stream itself).
 - **tower-rules**: see *The rules engine*. Deps `serde` (+ `serde_json` dev). No tower-protocol:
   the service brings the property tables for validation, templates and units, so a headless
   runner with Rust-written rules is a one-crate build.
@@ -140,34 +140,36 @@ CLI's behaviour, output, tests and snapshots unchanged.
 | `port.rs`, `session.rs`, `mgmt.rs`, `term.rs` | `crates/host/src/` | `pub(crate)` becomes `pub`; the 7 `eprintln!` become `tracing::warn!` / `info!` with the same text |
 | `gateway/engine.rs` + `gateway/engine/tests/contract.rs` | `crates/mqtt/src/engine.rs` + `engine/tests/contract.rs` | the contract test's `include_str!` path updated; 16 items become `pub`; `mod contract;` under `#[cfg(test)] mod tests` resolves as today |
 | `gateway/{mqtt,payload,topics,serial,tls,tls_front,pair}.rs` | `crates/mqtt/src/` | `test_pki` stays `#[cfg(test)]`; the one runtime print ("embedded MQTT broker stopped") becomes a tracing event |
-| `client/mod.rs` | `crates/mqtt/src/client.rs` | `MqttOpts` (clap) stays in `cli/src/client/mod.rs`, converted into `client::ClientConfig { spec, tls flags, creds, prefix, timeout }` |
-| `gateway/mod.rs` (`run`, `verify_gateway`, `gate_describe`, `execute`, `mirror`) | `crates/mqtt/src/gateway.rs` | `GatewayOpts` (clap) stays, with `fn config(&self) -> GatewayConfig` |
+| `client/mod.rs` | `crates/mqtt/src/client.rs` | `MqttOpts` (clap) stays in `cli/src/client/mod.rs`, converted into `client::ClientConfig { broker, tls, ca, identity, user, password, prefix, timeout }` |
+| `gateway/mod.rs` (`run`, `verify_gateway`, `gate_describe`, `execute`, `mirror`) | `crates/mqtt/src/gateway.rs` | `GatewayOpts` (clap) stays, with `fn config(&self, port) -> GatewayConfig` and the refusal's exit code |
 | `gateway/tui.rs`, `gateway/snapshots/`, `gateway/service.rs`, `client/{nodes,net,pair_cable}.rs`, `main.rs`, `render.rs`, `history.rs`, `highlight.rs`, `snapshot.rs`, `target.rs`, `tui.rs` | stay | imports become `tower_host::` / `tower_mqtt::`; insta snapshot paths are relative to the source file, so they do not move |
 
 ### The library API that replaces `gateway::run`
 
-`run` today does, in order: config checks (prefix, credentials, external target, the embedded
-broker's policy), `pick_port_for`, `verify_gateway` (exit codes 124 / 125 / 126), start the
-broker, the rumqttc client, four threads, then the front end owns the main thread. Split as:
+`run` did, in order: config checks (prefix, credentials, external target, the embedded broker's
+policy), `pick_port_for`, `verify_gateway` (exit codes 124 / 125 / 126), start the broker, the
+rumqttc client, four threads, then the front end owned the main thread. Split as (T37, done):
 
-- `GatewayConfig { port: Option<String>, prefix: String, creds: Option<Credentials>, link:
-  Link::Embedded { listen, identity: Option<PathBuf>, allow_plaintext } | Link::External { spec,
-  tls: ClientTlsFlags }, reset: bool, client_id: Option<String> }` (plain data; the CLI builds it
-  from `GatewayOpts`).
-- `Gateway::start(config) -> Result<Started, StartError>` with `StartError::{Config(anyhow),
-  Refused(Refusal), Io(anyhow)}` and `Refusal::{WrongFirmware, ProtocolMismatch, DeviceTimeout}`
-  (the CLI maps them to `EXIT_WRONG_FIRMWARE` 126, `EXIT_PROTOCOL_MISMATCH` 125,
-  `EXIT_DEVICE_TIMEOUT` 124, which stay in `main.rs`).
-- `Started { gateway: Gateway, info: DeviceInfoOwned, broker: Option<BrokerInfo>, notes:
-  Vec<String> }`: `notes` are the warnings `run` prints today (clear-text login, the
-  access-policy warning, "embedded MQTT broker on ..."), so the CLI prints exactly today's lines
-  in today's order.
-- `Gateway { events: Receiver<Event>, frontend: Sender<Input>, gw_params: GwParams, broker:
-  Option<EmbeddedBroker> }`; dropping it stops the TLS front end as today; `is_alive()` (the
-  engine thread's status) for the hub's supervisor.
-- `cli/src/gateway/mod.rs` becomes: build the config, `Gateway::start`, map `Refusal` to the
-  exit code, then `service::run(events)` or `tui::run(events, frontend, prefix, port,
-  gw_params)`.
+- `GatewayConfig { port: Option<String>, prefix, user, password, link: Link::Embedded { listen:
+  Option<SocketAddr>, identity: Option<PathBuf>, allow_plaintext } | Link::External { broker,
+  tls, ca, identity }, reset, client_id: Option<String> }` (plain data; the CLI builds it from
+  `GatewayOpts`).
+- `Gateway::start(config) -> Result<Gateway, StartError>` with `StartError::{Config(anyhow),
+  Refused(Refusal), Io(anyhow)}` and `Refusal::{WrongFirmware, ProbeRefused, ProtocolMismatch,
+  DeviceTimeout, LinkFailed}`, each with the port and what was found; its `Display` is the line
+  the CLI printed. The CLI prints it (after the mismatch banner for `ProtocolMismatch`) and maps
+  it to `EXIT_WRONG_FIRMWARE` 126, `EXIT_PROTOCOL_MISMATCH` 125, `EXIT_DEVICE_TIMEOUT` 124 or 1,
+  which stay in `main.rs`.
+- What `run` printed on the way (the clear-text login and access-policy warnings, the attach
+  line, "embedded MQTT broker on ...") are `tracing` events where they happened, so the CLI
+  prints exactly the old lines in the old order, also before a refusal. (The design had them
+  collected as `Started.notes`; that would have moved them after the port pick and dropped them
+  on a refusal.)
+- `Gateway { events: Receiver<Event>, frontend: Sender<Input>, prefix, port, gw_params, .. }`;
+  dropping it stops the TLS front end as before; `is_alive()` (the engine thread's status) for
+  the hub's supervisor.
+- `cli/src/gateway/mod.rs` is: build the config, `Gateway::start`, map a `Refusal` to its exit
+  code, then `service::run(events)` or `tui::run(events, frontend, prefix, port, gw_params)`.
 
 `tower nodes` / `tower net`: unchanged behaviour; `connect(&opts)` becomes
 `tower_mqtt::client::connect(&opts.config())`. `tower console`, `logs`, `shell`, `flash`:
@@ -184,14 +186,15 @@ flags on `#[cfg(feature = "embedded-broker")]`. `tower-hub` enables it unconditi
 
 ### Printing policy
 
-A library never prints. The 14 `eprintln!` sites in files that become library code: the 10 in
-`gateway/mod.rs` become `Started.notes` and `StartError`; the 3 in `port.rs`, the 4 in
-`session.rs`, the 1 in `mqtt.rs` and the 1 in `client/mod.rs` become `tracing::warn!` /
-`info!` with the same message text. The CLI installs a `tracing_subscriber::fmt` layer whose
-event format writes `[tower] {message}` to stderr (about 15 lines in `main.rs`;
-tracing-subscriber is already in the lockfile), so the CLI's stderr stays byte-identical
-(compared by hand for `tower gateway` and `tower console` before the step is committed); the GUI
-routes the same events into its log file.
+A library never prints. The `eprintln!` sites in files that became library code: those of the
+old `gateway/mod.rs` became `tracing` events and the `Refusal`; the 3 in `port.rs`, the 4 in
+`session.rs`, the 1 in `mqtt.rs` and the 1 in `client/mod.rs` became `tracing::warn!` /
+`info!` with the same message text. The CLI installs a small layer (`cli/src/notices.rs`) that
+writes `[tower] {message}` to stderr for the `tower_*` crates' events at `info` and above (so
+rumqttd's own tracing stays silent), and its stderr stayed identical (compared by hand on two
+Core Modules: `exec --reset`, the port auto-pick, the gateway's refusals, the broker's access
+policy, a clear-text login, `tower nodes` without a broker). The GUI routes the same events into
+its log file.
 
 ### Risks
 
@@ -838,7 +841,7 @@ the boundary.
   403 until `allow_control`; invalid rule 400 `invalid_rule`; malformed query 400 JSON; idle and
   trickling connections closed; the per-peer cap; port in use.
 - A contract test `src/api/tests/contract.rs` parsing `docs/rest-api.md` with the pattern of
-  `cli/src/gateway/engine/tests/contract.rs` (the `section` / `tables` helpers): the route table
+  `crates/mqtt/src/engine/tests/contract.rs` (the `section` / `tables` helpers): the route table
   equals `ROUTES` (method, path, the "changes" marker equals the `allow_control` set); every
   path in `openapi.json` is in `ROUTES` and vice versa; the settings table names the four keys
   of `ApiSettings`; the stated limits (64, 16, 30 s) equal the constants.

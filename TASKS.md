@@ -33,11 +33,16 @@ the CLI's behaviour, output, tests and snapshots unchanged. The design:
       The shell history moved into the data folder (`docs/cli/cli.md`); the session helpers only
       tests call are behind a `test-util` feature. Stderr compared on two Core Modules (`exec
       --reset`, the auto-pick error, the gateway's role refusal, exit 126): identical (2026-12-10)
-- [ ] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
+- [x] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
       with `GatewayConfig` / `Gateway::start` / `Refusal`; the `embedded-broker` feature forwarded
       from the CLI; the contract test's `include_str!` path; `crates/mqtt/AGENTS.md` with the
       MQTT/TLS and contract rules moved out of `cli/AGENTS.md`; the paths in
-      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`
+      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`. The startup notices
+      are tracing events where they happen (not `Started.notes`, which reordered them). Stderr and
+      exit codes compared with the installed `tower` on seven paths; on the bench (a Radio Dongle,
+      two Core Modules with `radio_button`, one reflashed from `radio_gateway` and re-paired by
+      cable), the new build bridged button and tilt events and delivered a queued remote shell
+      command to each node, both answered (2026-12-10)
 - [ ] `crates/rules` (`tower-rules`) skeleton: the engine's type signatures, one test
 - [ ] `just check` green after each step; `Cargo.lock` committed with each step; the rustdoc
       `-A rustdoc::private-intra-doc-links` in the `doc` recipe and the host job
@@ -515,7 +520,7 @@ announcement, whichever comes first.
 - **EEPROM layouts** (`crates/kv`, lane records, the gateway registry buckets, settings): a
   firmware update must migrate what the previous release stored (keys, TX watermarks, pairing),
   power-loss safely. Losing a TX watermark on update would reuse CCM nonces.
-- **MQTT topics and payloads** (`cli/src/gateway`): version the schema for integrations (the
+- **MQTT topics and payloads** (`crates/mqtt`): version the schema for integrations (the
   `schema` field exists) and define a deprecation policy.
 - **CLI surface**: flags, exit codes and output formats scripts rely on; semver for `tower` from
   then on.
@@ -578,7 +583,7 @@ contract tests, radio pre-compliance, environment, production test, release qual
       the same gateway epoch after a fade, the X25519 all-zero check, a stale flip plan of the
       KV store refused before any write, the schema tags covering every message type (a
       constant hash passed every test before).
-- [x] The MQTT API page held against the bridge (`cli/src/gateway/engine/tests/contract.rs`,
+- [x] The MQTT API page held against the bridge (`crates/mqtt/src/engine/tests/contract.rs`,
       19 tests): topics, retain flags, payload keys and types, the RPC and error tables, the
       property tables, the limits in the prose. The page and the code agreed on the first run.
 - [x] Frame snapshots of both TUIs (`insta`, 38 frames at three sizes each). They found two

@@ -17,7 +17,7 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | Layer | Where | Runs |
 |-------|-------|------|
 | Unit and host tests of every crate, the CLI and the gateway engine | `just test` | CI, every push |
-| The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `cli/src/gateway/engine/tests/contract.rs`, in `just test` | CI, every push |
+| The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `crates/mqtt/src/engine/tests/contract.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at three terminal sizes: the screen, its colours and attributes, the cursor (layer 8) | `cli/src/snapshots/`, `cli/src/gateway/snapshots/`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
@@ -242,7 +242,7 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   **Still to do:** those four; frames of the two modals that count down on the wall clock (the
   key view, the cable catch), which need the clock passed in.
 - **MQTT contract: in place** (2026-11-10). [mqtt-api.md](cli/mqtt-api.md) is read as data by
-  the CLI's tests (`cli/src/gateway/engine/tests/contract.rs`, 19 tests, no broker): its tables
+  tower-mqtt's tests (`crates/mqtt/src/engine/tests/contract.rs`, 19 tests, no broker): its tables
   and examples are parsed out of the Markdown and compared with a scripted session of the
   bridge's engine. Held both ways (a row without code fails, code without a row fails): every
   topic the bridge publishes with its retain flag and its diagnostic class, the topics it

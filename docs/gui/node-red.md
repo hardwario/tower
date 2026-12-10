@@ -332,7 +332,7 @@ That covers the Rule, Timing and Notify categories, the History webhooks and the
 
 The engine is kept apart from the UI, so the core stays clean enough to hack: a crate with no
 Tauri or Svelte dependency, a pure state machine like the gateway engine
-(`cli/src/gateway/engine.rs`). Property changes, events and expired timers go in, actions come
+(`crates/mqtt/src/engine.rs`). Property changes, events and expired timers go in, actions come
 out, and the service carries them out (MQTT, notifications, webhooks). A rule made in the GUI is
 data the engine runs. Rules written in Rust are not planned before a working app shows whether
 users want them, but nothing in the design should stand in their way: a type implementing the

@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::*;
 
 /// The page under test.
-const DOC: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/cli/mqtt-api.md"));
+const DOC: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli/mqtt-api.md"));
 
 /// The scripted session's prefix (the default one) and its two nodes.
 const P: &str = "tower/";
@@ -1819,12 +1819,12 @@ fn a_set_takes_the_documented_payload_forms() {
 #[test]
 fn the_numbers_in_the_prose_are_the_constants() {
     let page = unwrapped(DOC);
-    let target = crate::gateway::tls::Target {
+    let target = crate::tls::Target {
         host: "localhost".into(),
         port: 1883,
         tls: None,
     };
-    let keep_alive = crate::gateway::mqtt::options("contract".into(), &target, None)
+    let keep_alive = crate::mqtt::options("contract".into(), &target, None)
         .keep_alive()
         .as_secs();
     let facts = [
@@ -1849,7 +1849,7 @@ fn the_numbers_in_the_prose_are_the_constants() {
         format!("Friendly name, at most {} bytes", mgmt::MAX_NODE_NAME),
         format!("1 to {} bytes of UTF-8", mgmt::MAX_NODE_NAME),
         format!("(`name must be 1..={} bytes`)", mgmt::MAX_NODE_NAME),
-        format!("caps packets at {} KiB", crate::gateway::mqtt::MAX_PAYLOAD / 1024),
+        format!("caps packets at {} KiB", crate::mqtt::MAX_PAYLOAD / 1024),
         format!("one and a half keep-alive periods; the bridge uses {keep_alive} s"),
     ];
     for fact in facts {
@@ -1861,7 +1861,7 @@ fn the_numbers_in_the_prose_are_the_constants() {
 /// retained, QoS 1, the offline payload.
 #[test]
 fn the_last_will_is_the_documented_one() {
-    use crate::gateway::{mqtt, tls};
+    use crate::{mqtt, tls};
     let params = mqtt::MqttParams {
         target: tls::Target {
             host: "localhost".into(),

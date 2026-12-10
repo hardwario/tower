@@ -23,19 +23,19 @@ use anyhow::{Context, Result, anyhow, bail};
 use native_tls::{Certificate, Identity, TlsConnector};
 
 /// The MQTT port without and with TLS (IANA: 1883 `mqtt`, 8883 `secure-mqtt`).
-pub(crate) const MQTT_PORT: u16 = 1883;
-pub(crate) const MQTTS_PORT: u16 = 8883;
+pub const MQTT_PORT: u16 = 1883;
+pub const MQTTS_PORT: u16 = 8883;
 
 /// Env var for the password of `--mqtt-client-identity` (PKCS#12).
-pub(crate) const CLIENT_IDENTITY_PASSWORD_ENV: &str = "TOWER_MQTT_CLIENT_IDENTITY_PASSWORD";
+pub const CLIENT_IDENTITY_PASSWORD_ENV: &str = "TOWER_MQTT_CLIENT_IDENTITY_PASSWORD";
 
 /// Env var for the password of `--broker-tls-identity` (PKCS#12).
 #[cfg(any(feature = "embedded-broker", test))]
-pub(crate) const BROKER_PASSWORD_ENV: &str = "TOWER_BROKER_TLS_PASSWORD";
+pub const BROKER_PASSWORD_ENV: &str = "TOWER_BROKER_TLS_PASSWORD";
 
 /// A parsed `--mqtt` value: host, port and whether the link is TLS.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Endpoint {
+pub struct Endpoint {
     pub host: String,
     pub port: u16,
     pub tls: bool,
@@ -46,7 +46,7 @@ pub(crate) struct Endpoint {
 /// the transport: 1883 plain, 8883 TLS. IPv6 literals take the bracketed form (`[::1]:8883`); a
 /// bare one (`::1`) is all host. Strict on purpose: a typo in the port is an error, not a silent
 /// fallback to the default.
-pub(crate) fn parse_endpoint(spec: &str, tls_flag: bool) -> std::result::Result<Endpoint, String> {
+pub fn parse_endpoint(spec: &str, tls_flag: bool) -> std::result::Result<Endpoint, String> {
     let (tls, rest) = match spec.split_once("://") {
         Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
             "mqtts" => (true, rest),
@@ -111,7 +111,7 @@ fn parse_port(p: &str) -> std::result::Result<u16, String> {
 /// Where and how an MQTT client connects: the host it dials (and that the broker's certificate
 /// must name), the port, and the TLS connector (`None` = plain MQTT).
 #[derive(Clone)]
-pub(crate) struct Target {
+pub struct Target {
     pub host: String,
     pub port: u16,
     pub tls: Option<TlsConnector>,
@@ -119,7 +119,7 @@ pub(crate) struct Target {
 
 impl Target {
     /// The address as an operator would type it back (`mqtts://host:8883`, `[::1]:1883`).
-    pub(crate) fn url(&self) -> String {
+    pub fn url(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
         } else {
@@ -131,7 +131,7 @@ impl Target {
 }
 
 /// The client-side TLS flags, shared by `tower gateway --mqtt` and the client commands.
-pub(crate) struct ClientTlsFlags<'a> {
+pub struct ClientTlsFlags<'a> {
     /// `--mqtt-tls`.
     pub tls: bool,
     /// `--mqtt-ca`: extra trusted roots (PEM).
@@ -142,7 +142,7 @@ pub(crate) struct ClientTlsFlags<'a> {
 
 /// Resolve `--mqtt` and the TLS flags into a [`Target`], reading and validating the CA and
 /// identity files now (the identity's password from [`CLIENT_IDENTITY_PASSWORD_ENV`]).
-pub(crate) fn resolve_target(spec: &str, flags: &ClientTlsFlags) -> Result<Target> {
+pub fn resolve_target(spec: &str, flags: &ClientTlsFlags) -> Result<Target> {
     let password = match flags.identity {
         Some(_) => env_password(CLIENT_IDENTITY_PASSWORD_ENV)?,
         None => String::new(),
@@ -152,11 +152,7 @@ pub(crate) fn resolve_target(spec: &str, flags: &ClientTlsFlags) -> Result<Targe
 
 /// [`resolve_target`] with the identity password passed in (the tests' entry point: they must not
 /// touch the process environment).
-pub(crate) fn resolve_target_with(
-    spec: &str,
-    flags: &ClientTlsFlags,
-    identity_password: &str,
-) -> Result<Target> {
+pub fn resolve_target_with(spec: &str, flags: &ClientTlsFlags, identity_password: &str) -> Result<Target> {
     let ep = parse_endpoint(spec, flags.tls).map_err(anyhow::Error::msg)?;
     if !ep.tls && (flags.ca.is_some() || flags.identity.is_some()) {
         bail!(
@@ -289,13 +285,13 @@ fn pkcs12_identity(der: &[u8], password: &str) -> std::result::Result<Identity, 
 /// would let every unauthenticated peer trigger a PKCS#12 decryption, and on Windows a key
 /// import).
 #[cfg(feature = "embedded-broker")]
-pub(crate) struct BrokerIdentity {
+pub struct BrokerIdentity {
     pub acceptor: native_tls::TlsAcceptor,
 }
 
 /// Load and validate `--broker-tls-identity` (password from [`BROKER_PASSWORD_ENV`]).
 #[cfg(feature = "embedded-broker")]
-pub(crate) fn broker_identity(path: &Path) -> Result<BrokerIdentity> {
+pub fn broker_identity(path: &Path) -> Result<BrokerIdentity> {
     broker_identity_with(path, &env_password(BROKER_PASSWORD_ENV)?)
 }
 
@@ -303,7 +299,7 @@ pub(crate) fn broker_identity(path: &Path) -> Result<BrokerIdentity> {
 /// the broker uses it: as a TLS server identity, not just a parseable file. native-tls's
 /// defaults stand: TLS 1.2 at least, no client certificate requested.
 #[cfg(feature = "embedded-broker")]
-pub(crate) fn broker_identity_with(path: &Path, password: &str) -> Result<BrokerIdentity> {
+pub fn broker_identity_with(path: &Path, password: &str) -> Result<BrokerIdentity> {
     let what = || format!("--broker-tls-identity {}", path.display());
     let id = load_identity(path, password, BROKER_PASSWORD_ENV).with_context(what)?;
     let acceptor = native_tls::TlsAcceptor::new(id)
@@ -313,7 +309,7 @@ pub(crate) fn broker_identity_with(path: &Path, password: &str) -> Result<Broker
 
 /// Is `host` (as given to `--mqtt`) this machine: `localhost` or a loopback IP literal? Names are
 /// not resolved: anything else counts as the network.
-pub(crate) fn is_loopback_host(host: &str) -> bool {
+pub fn is_loopback_host(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
         || host
@@ -324,7 +320,7 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
 /// The one-line warning for a login sent over plain MQTT to another machine. Not refused: the
 /// broker may sit on a trusted segment; but the operator should know the password (and any node
 /// key a command adds or reveals) crosses the network in clear text.
-pub(crate) fn cleartext_login_warning(target: &Target, have_login: bool) -> Option<String> {
+pub fn cleartext_login_warning(target: &Target, have_login: bool) -> Option<String> {
     (have_login && target.tls.is_none() && !is_loopback_host(&target.host)).then(|| {
         format!(
             "{} is plain MQTT: the login (and any node key a command adds or reveals) crosses the \
@@ -336,13 +332,13 @@ pub(crate) fn cleartext_login_warning(target: &Target, have_login: bool) -> Opti
 
 /// Appended to a failed or silent plain-MQTT connect: a TLS-only port closes on the first
 /// non-TLS byte, or (some TLS stacks) waits for a whole record that never comes.
-pub(crate) const PLAIN_TO_TLS_HINT: &str = "if the port speaks TLS, connect with mqtts://";
+pub const PLAIN_TO_TLS_HINT: &str = "if the port speaks TLS, connect with mqtts://";
 
 /// What to check after a failed TLS handshake (`ConnectionError::Tls`). The platform stacks word
 /// the cause differently ("certificate was not trusted", "certificate verify failed", "host name
 /// mismatch", a bare "handshake failure" when the broker wanted a client certificate), so the
 /// hint names everything a handshake needs from this side.
-pub(crate) fn handshake_hint(host: &str) -> String {
+pub fn handshake_hint(host: &str) -> String {
     format!(
         " (the broker's certificate must chain to a trusted root, the OS roots or --mqtt-ca <PEM>, \
          and name \"{host}\", the host --mqtt dials; the port must speak TLS; a broker that \
@@ -354,7 +350,7 @@ pub(crate) fn handshake_hint(host: &str) -> String {
 /// and identities signed by it, valid from yesterday for 30 days (macOS refuses any TLS server
 /// certificate valid for more than 825 days, custom roots included).
 #[cfg(test)]
-pub(crate) mod test_pki {
+pub mod test_pki {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -366,10 +362,10 @@ pub(crate) mod test_pki {
     };
 
     /// The password of every PKCS#12 file here.
-    pub(crate) const PASSWORD: &str = "test-only";
+    pub const PASSWORD: &str = "test-only";
 
     /// The files, in a directory of their own that is removed on drop.
-    pub(crate) struct Pki {
+    pub struct Pki {
         dir: PathBuf,
         /// The CA certificate (PEM), what `--mqtt-ca` takes.
         pub ca_pem: PathBuf,
@@ -414,7 +410,7 @@ pub(crate) mod test_pki {
         store.writer(PASSWORD).write().unwrap()
     }
 
-    pub(crate) fn make() -> Pki {
+    pub fn make() -> Pki {
         static SEQ: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "tower-tls-test-{}-{}",

@@ -19,7 +19,7 @@ use tower_host::session::Mismatch;
 
 /// What the engine hands the serial thread.
 #[derive(Debug)]
-pub(crate) enum Outbound {
+pub enum Outbound {
     /// Write one pre-encoded frame to the dongle.
     Frame(Vec<u8>),
     /// Pulse the dongle's reset line (the modem lines, as `tower reset` does): a hardware reboot.
@@ -27,7 +27,7 @@ pub(crate) enum Outbound {
 }
 
 /// Decode one inner frame into an owned engine message (`None` = not engine-relevant).
-pub(crate) fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
+pub fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
     let (mt, _seq, payload) = match decode_frame(inner) {
         Ok(t) => t,
         // Should be impossible after startup verification, but a mid-session reflash to a
@@ -100,7 +100,7 @@ pub(crate) fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
 /// e.g. after a reboot), so the engine reports the mismatch instead of a line per frame. A
 /// matching `Hello` (reflashed from this checkout) re-arms it. `foreign` is the serial loop's
 /// state, kept across reconnects.
-pub(crate) fn schema_gate(foreign: &mut bool, msg: SerialMsg) -> Option<SerialMsg> {
+pub fn schema_gate(foreign: &mut bool, msg: SerialMsg) -> Option<SerialMsg> {
     match msg {
         SerialMsg::Foreign(ref m) => {
             let first = !*foreign;
@@ -128,7 +128,7 @@ fn level_tag(l: tower_protocol::msg::Level) -> &'static str {
 
 /// Run the serial loop until the input channel's receiver hangs up. `sp` is the
 /// already-open, already-verified handle from startup.
-pub(crate) fn run(
+pub fn run(
     mut sp: Box<dyn serialport::SerialPort>,
     port: String,
     input: Sender<Input>,

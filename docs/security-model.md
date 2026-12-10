@@ -180,7 +180,7 @@ registered address by design (an authenticated host action: the re-provision pat
 - The host CLI escapes control characters from device and MQTT text on every plain output path
   (no terminal escape injection); the TUI is immune by construction.
 
-### 4.4 Gateway host and MQTT (`cli/src/gateway`, `cli/src/client`)
+### 4.4 Gateway host and MQTT (`crates/mqtt`, `cli/src/gateway`, `cli/src/client`)
 
 - The embedded broker is **anonymous on a loopback bind** (the default, 127.0.0.1:1883), with or
   without TLS: a decision, loopback is the trust boundary (see residual risk 5). **Any other bind
@@ -383,5 +383,5 @@ registered address by design (an authenticated host action: the re-provision pat
 | Console framing and schema tags | `crates/protocol` | `docs/protocol.md` |
 | Storage | `crates/kv`, `firmware/src/storage.rs` | `docs/firmware/storage.md` |
 | Readout protection | `crates/flasher/src/rdp.rs`, `cli/` | `docs/flasher.md`, `docs/cli/cli.md` |
-| MQTT gateway | `cli/src/gateway`, `cli/src/client` | `docs/cli/cli.md` |
+| MQTT gateway | `crates/mqtt` (the bridge, the broker, TLS, the RPC client), `cli/src/gateway`, `cli/src/client` (their flags and front ends) | `docs/cli/cli.md` |
 | Fuzzing | `fuzz/` | `docs/fuzzing.md` |

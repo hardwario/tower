@@ -42,7 +42,7 @@ const PAIRING_PICKUP_TICKS: u64 = 2;
 /// loop turn that notices it (two management requests, one with such a compaction, ~6.5 s), the
 /// console response, and this side's 1 s tick granularity. 15 s covers that with margin; a
 /// `Paired` that still arrives later is reported as a late join, never dropped.
-pub(crate) const PAIRING_SLACK_S: u64 = 15;
+pub const PAIRING_SLACK_S: u64 = 15;
 /// Idle ticks before a delivered-but-unanswered remote shell command is failed (the
 /// node executed it on its wake cycle; a healthy reply arrives within its RX window).
 const SHELL_REPLY_TIMEOUT_TICKS: u64 = 30;
@@ -77,7 +77,7 @@ const UNREGISTERED_TRACKED: usize = 32;
 
 /// One decoded target→host frame, owned (the serial thread copies out of its buffer).
 #[derive(Debug, Clone)]
-pub(crate) enum SerialMsg {
+pub enum SerialMsg {
     Hello {
         firmware_name: String,
         firmware_version: String,
@@ -110,7 +110,7 @@ pub(crate) enum SerialMsg {
 
 /// Everything that can happen to the engine.
 #[derive(Debug)]
-pub(crate) enum Input {
+pub enum Input {
     SerialUp,
     SerialDown {
         error: String,
@@ -136,14 +136,14 @@ pub(crate) enum Input {
 
 /// What the TUI can ask for.
 #[derive(Debug)]
-pub(crate) enum FrontendCmd {
+pub enum FrontendCmd {
     Rpc(RpcRequest),
     Shell { node: u32, req: payload::ShellReq },
 }
 
 /// Everything the engine wants done. Executed by the runner thread.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Output {
+pub enum Output {
     /// Write one pre-encoded frame to the dongle.
     SerialSend(Vec<u8>),
     /// Pulse the dongle's reset line: a hardware reboot (the `reboot` RPC).
@@ -160,7 +160,7 @@ pub(crate) enum Output {
 
 /// Frontend feed: the service prints these; the TUI folds them into its view-model.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Event {
+pub enum Event {
     /// A human-readable line (device logs, engine milestones, warnings).
     Log(String),
     /// Link state changed.
@@ -182,7 +182,7 @@ pub(crate) enum Event {
 
 /// Which way an MQTT message crossed the link, seen from the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MqttDir {
+pub enum MqttDir {
     /// Published by this gateway.
     Out,
     /// Received from a broker subscription (`gateway/cmd`, `nodes/+/shell/req`).
@@ -191,7 +191,7 @@ pub(crate) enum MqttDir {
 
 /// One mirrored MQTT message (the TUI's traffic-feed entry).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct MqttMsg {
+pub struct MqttMsg {
     pub dir: MqttDir,
     pub topic: String,
     pub payload: Vec<u8>,
@@ -200,7 +200,7 @@ pub(crate) struct MqttMsg {
 
 /// The frontend's view of one node (mirror row + live pendings).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct NodeView {
+pub struct NodeView {
     pub addr: u32,
     pub name: String,
     pub kind: String,
@@ -215,7 +215,7 @@ pub(crate) struct NodeView {
 
 /// One radio-graph sample (TUI chart food).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum RadioSample {
+pub enum RadioSample {
     Ambient { dbm: i16, channel: u8 },
     Rx { src: u32, rssi: i16 },
     Tx { dest: u32, delivered: bool },
@@ -437,7 +437,7 @@ struct HeldUplink {
     data: Vec<u8>,
 }
 
-pub(crate) struct Engine {
+pub struct Engine {
     prefix: String,
     port_name: String,
     describe: DeviceInfoOwned,
@@ -552,7 +552,7 @@ fn auto_name(kind: &str, n: u32) -> String {
 }
 
 impl Engine {
-    pub(crate) fn new(prefix: String, port_name: String, describe: DeviceInfoOwned) -> Self {
+    pub fn new(prefix: String, port_name: String, describe: DeviceInfoOwned) -> Self {
         Self {
             prefix,
             port_name,
@@ -597,7 +597,7 @@ impl Engine {
     /// starting `cmd_id` makes that ~1/65535 per pending command; the startup
     /// [`OpKind::QueueSync`] purge removes the leftovers outright. Production only;
     /// tests keep the deterministic epoch 0 / first `cmd_id` 1.
-    pub(crate) fn randomize_shell_ids(&mut self) {
+    pub fn randomize_shell_ids(&mut self) {
         let mut b = [0u8; 6];
         if getrandom::fill(&mut b).is_ok() {
             self.shell_epoch = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -608,7 +608,7 @@ impl Engine {
     /// The initial output batch: subscriptions + a registry/queue sync. The queue sync
     /// purges items a previous host process left queued on the gateway; their replies
     /// could only be mis-credited (see [`Engine::randomize_shell_ids`]).
-    pub(crate) fn start(&mut self) -> Vec<Output> {
+    pub fn start(&mut self) -> Vec<Output> {
         let mut out = vec![
             Output::Subscribe(topics::gateway_cmd(&self.prefix)),
             Output::Subscribe(topics::shell_req_filter(&self.prefix)),
@@ -630,7 +630,7 @@ impl Engine {
         out
     }
 
-    pub(crate) fn handle(&mut self, input: Input) -> Vec<Output> {
+    pub fn handle(&mut self, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
         match input {
             Input::SerialUp => {
@@ -1902,7 +1902,7 @@ impl Engine {
     }
 
     /// Enqueue one remote-shell line for `node` (from `nodes/{id}/shell/req`).
-    pub(crate) fn on_shell_req(&mut self, node: u32, req: payload::ShellReq, out: &mut Vec<Output>) {
+    pub fn on_shell_req(&mut self, node: u32, req: payload::ShellReq, out: &mut Vec<Output>) {
         let fail = |engine: &Engine, out: &mut Vec<Output>, error: &str| {
             let rsp = payload::ShellRsp {
                 id: req.id.clone(),

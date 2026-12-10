@@ -41,14 +41,14 @@ use super::topics;
 /// embedded broker's `max_payload_size`; the two must agree, because rumqttd answers an
 /// oversized publish by dropping the publisher's whole connection. The gateway's own
 /// traffic is tiny (the biggest message, a full 16-node `node_list` reply, is ~3 KB).
-pub(crate) const MAX_PAYLOAD: usize = 64 * 1024;
+pub const MAX_PAYLOAD: usize = 64 * 1024;
 
 /// Largest packet a TOWER client *accepts*. Deliberately ≥ [`MAX_PAYLOAD`] (everything the
 /// embedded broker forwards is receivable) with headroom for external brokers that don't
 /// cap payloads: rumqttc answers an oversized inbound packet by dropping the connection, so
 /// a 20 KiB publish on a subscribed command topic used to kill the gateway's link (last-will
 /// "offline") and, retained, kill it again on every reconnect, forever.
-pub(crate) const MAX_INCOMING: usize = 1024 * 1024;
+pub const MAX_INCOMING: usize = 1024 * 1024;
 
 /// rumqttc request-channel depth (publishes/subscribes waiting for the event loop).
 const REQUEST_CAP: usize = 100;
@@ -57,12 +57,12 @@ const REQUEST_CAP: usize = 100;
 const _: () = assert!(MAX_INCOMING >= MAX_PAYLOAD);
 
 /// Env var for the MQTT password (argv is visible in `ps`; the environment is not).
-pub(crate) const PASSWORD_ENV: &str = "TOWER_MQTT_PASSWORD";
+pub const PASSWORD_ENV: &str = "TOWER_MQTT_PASSWORD";
 
 /// One MQTT login (user + password). Deliberately no `Debug`: the password must never land
 /// in a log line or a panic message.
 #[derive(Clone)]
-pub(crate) struct Credentials {
+pub struct Credentials {
     pub user: String,
     pub password: String,
 }
@@ -73,7 +73,7 @@ pub(crate) struct Credentials {
 /// a user. A password that only came from the *environment* is ambient configuration and is
 /// ignored without a user: exporting `TOWER_MQTT_PASSWORD` must not break a bare
 /// `tower gateway` / `tower nodes list` against an anonymous loopback broker.
-pub(crate) fn credentials(user: Option<&str>, password: Option<&str>) -> Result<Option<Credentials>> {
+pub fn credentials(user: Option<&str>, password: Option<&str>) -> Result<Option<Credentials>> {
     let from_env = password.is_some() && std::env::var(PASSWORD_ENV).ok().as_deref() == password;
     pair_credentials(user, password, from_env).map_err(anyhow::Error::msg)
 }
@@ -104,7 +104,7 @@ fn pair_credentials(
 /// (`0.0.0.0` / `::`) means "every interface", not a connectable destination (connecting
 /// to it is platform-defined at best), so use the matching loopback instead.
 #[cfg(any(feature = "embedded-broker", test))]
-pub(crate) fn connect_addr(listen: SocketAddr) -> SocketAddr {
+pub fn connect_addr(listen: SocketAddr) -> SocketAddr {
     match listen.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), listen.port())
@@ -119,7 +119,7 @@ pub(crate) fn connect_addr(listen: SocketAddr) -> SocketAddr {
 /// What the embedded broker's access policy decided for one configuration.
 /// Deliberately no `Debug`: the table holds the password.
 #[cfg(any(feature = "embedded-broker", test))]
-pub(crate) struct BrokerAccess {
+pub struct BrokerAccess {
     /// rumqttd's static `user → password` table; `None` = anonymous.
     pub auth: Option<HashMap<String, String>>,
     /// A one-line warning to print at startup (plain MQTT allowed off loopback), if any.
@@ -140,7 +140,7 @@ pub(crate) struct BrokerAccess {
 /// Loopback is 127.0.0.0/8 and `::1`, incl. the IPv4-mapped form; "other" includes the
 /// wildcards `0.0.0.0` / `::`. A configured login is enforced on any bind.
 #[cfg(any(feature = "embedded-broker", test))]
-pub(crate) fn broker_access(
+pub fn broker_access(
     listen: SocketAddr,
     creds: Option<&Credentials>,
     tls: bool,
@@ -185,7 +185,7 @@ pub(crate) fn broker_access(
 }
 
 /// Broker connection parameters (resolved from the `tower gateway` flags).
-pub(crate) struct MqttParams {
+pub struct MqttParams {
     pub target: Target,
     pub credentials: Option<Credentials>,
     pub client_id: String,
@@ -196,7 +196,7 @@ pub(crate) struct MqttParams {
 /// connector, and the login, if any. rumqttc dials `target.host` and hands the same string to
 /// the TLS stack as the name the broker's certificate must hold: what the operator typed is
 /// what gets verified.
-pub(crate) fn options(client_id: String, target: &Target, creds: Option<&Credentials>) -> MqttOptions {
+pub fn options(client_id: String, target: &Target, creds: Option<&Credentials>) -> MqttOptions {
     let mut opts = MqttOptions::new(client_id, target.host.clone(), target.port);
     opts.set_keep_alive(Duration::from_secs(15));
     opts.set_max_packet_size(MAX_INCOMING, MAX_PAYLOAD);
@@ -213,7 +213,7 @@ pub(crate) fn options(client_id: String, target: &Target, creds: Option<&Credent
 
 /// Build the client. The LWT publishes `gateway/status = offline` (retained) so
 /// subscribers see a dead gateway without any timeout logic of their own.
-pub(crate) fn client(params: &MqttParams, prefix: &str) -> (Client, Connection) {
+pub fn client(params: &MqttParams, prefix: &str) -> (Client, Connection) {
     let mut opts = options(
         params.client_id.clone(),
         &params.target,
@@ -234,7 +234,7 @@ pub(crate) fn client(params: &MqttParams, prefix: &str) -> (Client, Connection) 
 /// password, an untrusted certificate or an unreachable broker is visible instead of failing
 /// silently forever. `host` is what the client dials (named in the TLS handshake hint). Runs
 /// until the engine hangs up.
-pub(crate) fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
+pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
     let mut was_up = false;
     let mut last_err: Option<String> = None;
     for event in connection.iter() {
@@ -281,7 +281,7 @@ pub(crate) fn run(mut connection: Connection, input: Sender<Input>, host: &str) 
 
 /// The broker-bound half of the rumqttc client, as the [`Publisher`] needs it: a trait so
 /// the back-pressure policy is unit-testable with a fake whose queue can be "full".
-pub(crate) trait Sink {
+pub trait Sink {
     /// Queue one QoS-1 publish without blocking; `false` = the request channel is full.
     fn try_publish(&self, topic: &str, retain: bool, payload: &[u8]) -> bool;
     /// Queue one QoS-1 subscribe without blocking; `false` = the request channel is full.
@@ -315,7 +315,7 @@ const BACKLOG_CAP: usize = 256;
 ///
 /// Subscribes that don't fit are retried too. [`Publisher::flush`] runs before every
 /// engine batch (≥ 1 Hz via the ticker), so held items drain promptly on reconnect.
-pub(crate) struct Publisher<S: Sink> {
+pub struct Publisher<S: Sink> {
     sink: S,
     prefix: String,
     link_up: bool,
@@ -328,7 +328,7 @@ pub(crate) struct Publisher<S: Sink> {
 }
 
 impl<S: Sink> Publisher<S> {
-    pub(crate) fn new(sink: S, prefix: String) -> Self {
+    pub fn new(sink: S, prefix: String) -> Self {
         Self {
             sink,
             prefix,
@@ -342,11 +342,11 @@ impl<S: Sink> Publisher<S> {
     }
 
     /// Track the broker link (from the `MqttUp`/`MqttDown` inputs).
-    pub(crate) fn set_link(&mut self, up: bool) {
+    pub fn set_link(&mut self, up: bool) {
         self.link_up = up;
     }
 
-    pub(crate) fn subscribe(&mut self, filter: String) {
+    pub fn subscribe(&mut self, filter: String) {
         self.flush();
         // Once anything is held, later subscribes queue behind it (order is preserved).
         if (!self.subs.is_empty() || !self.sink.try_subscribe(&filter)) && !self.subs.contains(&filter) {
@@ -354,7 +354,7 @@ impl<S: Sink> Publisher<S> {
         }
     }
 
-    pub(crate) fn publish(&mut self, topic: String, payload: Vec<u8>, retain: bool) {
+    pub fn publish(&mut self, topic: String, payload: Vec<u8>, retain: bool) {
         self.flush();
         if retain {
             if self.retained.is_empty() && self.sink.try_publish(&topic, true, &payload) {
@@ -384,7 +384,7 @@ impl<S: Sink> Publisher<S> {
     }
 
     /// Re-offer everything held, in order, until the client queue refuses again.
-    pub(crate) fn flush(&mut self) {
+    pub fn flush(&mut self) {
         let sink = &self.sink;
         self.subs.retain(|f| !sink.try_subscribe(f));
         while let Some((t, p)) = self.retained.first() {
@@ -404,7 +404,7 @@ impl<S: Sink> Publisher<S> {
     }
 
     /// Operator notes (queue-full / recovered edges) for the frontend log.
-    pub(crate) fn take_notes(&mut self) -> Vec<String> {
+    pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
     }
 
@@ -443,7 +443,7 @@ impl<S: Sink> Publisher<S> {
 /// behind the front end (see [`embedded_broker`]). All of them speak plain MQTT (rumqttd is
 /// built without TLS) and enforce the same login table.
 #[cfg(feature = "embedded-broker")]
-pub(crate) fn broker_config(
+pub fn broker_config(
     listeners: &[(&str, SocketAddr)],
     auth: Option<HashMap<String, String>>,
 ) -> rumqttd::Config {
@@ -515,7 +515,7 @@ fn free_loopback_pair() -> std::io::Result<(SocketAddr, SocketAddr)> {
 /// threads and loopback listeners end with the process, which the gateway's end is.
 #[cfg(feature = "embedded-broker")]
 #[must_use = "dropping it stops the TLS front end"]
-pub(crate) struct EmbeddedBroker {
+pub struct EmbeddedBroker {
     /// Where the gateway's own client connects: plain MQTT, the public listener or (TLS) a
     /// loopback one of its own.
     pub own: SocketAddr,
@@ -547,7 +547,7 @@ pub(crate) struct EmbeddedBroker {
 /// broker's login table, and loopback is the trust boundary the policy already draws: a local
 /// process that skips TLS through them gains no access the TLS port does not give.
 #[cfg(feature = "embedded-broker")]
-pub(crate) fn embedded_broker(
+pub fn embedded_broker(
     listen: SocketAddr,
     creds: Option<&Credentials>,
     tls: Option<&BrokerIdentity>,
@@ -595,7 +595,7 @@ pub(crate) fn embedded_broker(
                 Err(e) => e.to_string(),
             };
             if died_tx.send(why.clone()).is_err() {
-                eprintln!("[tower] embedded MQTT broker stopped: {why}");
+                tracing::warn!("embedded MQTT broker stopped: {why}");
             }
         })
         .context("spawning the embedded broker thread")?;
@@ -645,9 +645,9 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     #[cfg(feature = "embedded-broker")]
-    use crate::gateway::tls::{self, test_pki};
+    use crate::tls::{self, test_pki};
     #[cfg(feature = "embedded-broker")]
-    use crate::gateway::tls_front::test_peer::closed_within;
+    use crate::tls_front::test_peer::closed_within;
 
     fn creds() -> Credentials {
         Credentials {
@@ -722,7 +722,7 @@ mod tests {
                 e.contains("--broker-tls-identity") && e.contains("--broker-allow-plaintext"),
                 "{e}"
             );
-            assert!(e.contains(crate::gateway::tls::BROKER_PASSWORD_ENV), "{e}");
+            assert!(e.contains(crate::tls::BROKER_PASSWORD_ENV), "{e}");
             // Login + TLS: served, no warning.
             let acc = broker_access(a(l), Some(&creds()), true, false).unwrap();
             assert_eq!(table(&acc), Some((1, Some("s3cret".into()))));

@@ -11,7 +11,7 @@ use tower_protocol::props;
 /// Version of this topic/payload tree, carried in the retained `gateway/status`; clients
 /// refuse a mismatch. Bump it with any change an external subscriber would notice (a topic or
 /// key renamed, removed or retyped). Units live in the field docs, not in the key names.
-pub(crate) const SCHEMA: u32 = 5;
+pub const SCHEMA: u32 = 5;
 
 /// `gateway/status` (retained). The LWT publishes only `{state:"offline", schema}`
 /// (the broker can't know the rest once we're gone), so every other field is
@@ -19,7 +19,7 @@ pub(crate) const SCHEMA: u32 = 5;
 /// payload that means "gateway died", which is the state the command exists to report.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
-pub(crate) struct Status {
+pub struct Status {
     /// `online` (serial + mqtt up) | `degraded` (serial down) | `offline` (LWT).
     pub state: String,
     pub schema: u32,
@@ -36,7 +36,7 @@ pub(crate) struct Status {
 
 /// This build's schema tags as `Status.wire` shows them (and `system resource print` on a
 /// device): `console 0xXXXX radio 0xXXXX`.
-pub(crate) fn wire_tags() -> String {
+pub fn wire_tags() -> String {
     format!(
         "console {:#06x} radio {:#06x}",
         tower_protocol::CONSOLE_TAG,
@@ -46,14 +46,14 @@ pub(crate) fn wire_tags() -> String {
 
 impl Status {
     /// The last-will payload: everything a broker can say once we're gone.
-    pub(crate) fn offline() -> serde_json::Value {
+    pub fn offline() -> serde_json::Value {
         serde_json::json!({ "state": "offline", "schema": SCHEMA })
     }
 }
 
 /// `gateway/stats` (retained, refreshed on a slow tick).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct Stats {
+pub struct Stats {
     pub uptime: u64,
     pub nodes: u32,
     pub uplinks: u64,
@@ -65,7 +65,7 @@ pub(crate) struct Stats {
 
 /// `gateway/pairing` (retained).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct Pairing {
+pub struct Pairing {
     /// `idle` | `open`.
     pub state: String,
     /// Seconds until the open window closes.
@@ -84,13 +84,13 @@ pub(crate) struct Pairing {
 }
 
 /// A pairing SAS as both ends log it: 6 digits, zero-padded (`net: pairing: SAS 012345`).
-pub(crate) fn sas_str(sas: u32) -> String {
+pub fn sas_str(sas: u32) -> String {
     format!("{sas:06}")
 }
 
 /// `nodes/{addr}` (retained; an empty MQTT payload, not JSON, clears a removed node).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct Node {
+pub struct Node {
     pub addr: String,
     pub name: String,
     /// Device kind derived from the node's reported firmware name (e.g. `button`);
@@ -112,14 +112,14 @@ pub(crate) struct Node {
 /// `nodes/{addr}/state/{prop}` (retained): a property's current value, as its type says (`true`,
 /// `21.5`, `"auto"`; see [`prop_value`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct State {
+pub struct State {
     pub value: serde_json::Value,
     pub ts: u64,
 }
 
 /// `nodes/{addr}/event/{prop}`: one event.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct PropEvent {
+pub struct PropEvent {
     /// The event's detail, as its type says (`"click"`, a count).
     pub value: serde_json::Value,
     /// The node's running count of this event since its boot (a gap = events lost on the air).
@@ -131,7 +131,7 @@ pub(crate) struct PropEvent {
 
 /// A property's wire value as JSON: a boolean, a number (fixed-point values exact: `21.5`), or an
 /// enum's name (an out-of-range index stays a number).
-pub(crate) fn prop_value(ty: &props::Type, value: i32) -> serde_json::Value {
+pub fn prop_value(ty: &props::Type, value: i32) -> serde_json::Value {
     match *ty {
         props::Type::Bool => serde_json::Value::Bool(value != 0),
         props::Type::Number { decimals: 0, .. } => value.into(),
@@ -151,7 +151,7 @@ pub(crate) fn prop_value(ty: &props::Type, value: i32) -> serde_json::Value {
 
 /// Parse a `nodes/{addr}/set/{prop}` payload into the property's wire value: a JSON value
 /// (`21.5`, `true`, `"auto"`), an object `{"value": ...}`, or plain text (`on`, `21.5`, `auto`).
-pub(crate) fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
+pub fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
     let text = std::str::from_utf8(data)
         .map_err(|_| "the payload is not UTF-8".to_string())?
         .trim();
@@ -181,7 +181,7 @@ pub(crate) fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
 
 /// `nodes/{addr}/uplink`: the raw decoded envelope (debug feed).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct UplinkDebug {
+pub struct UplinkDebug {
     pub counter: u32,
     pub rssi: i16,
     pub lqi: u8,
@@ -192,7 +192,7 @@ pub(crate) struct UplinkDebug {
 
 /// `nodes/{addr}/shell/req` (client → gateway): enqueue one remote-shell line.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct ShellReq {
+pub struct ShellReq {
     /// Client-minted correlation id (uuid) echoed in every `ShellRsp` chunk.
     pub id: String,
     pub line: String,
@@ -203,7 +203,7 @@ pub(crate) struct ShellReq {
 
 /// `nodes/{addr}/shell/rsp` (gateway → clients): one response chunk.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct ShellRsp {
+pub struct ShellRsp {
     pub id: String,
     pub chunk: u16,
     pub text: String,
@@ -219,7 +219,7 @@ pub(crate) struct ShellRsp {
 
 /// One entry of `nodes/{addr}/shell/pending` (retained; whole queue mirrored per node).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct PendingEntry {
+pub struct PendingEntry {
     /// The gateway's queue item id, the `nodes dequeue` handle.
     pub r#ref: u16,
     /// The originating request's correlation id.
@@ -229,7 +229,7 @@ pub(crate) struct PendingEntry {
 
 /// `radio/rssi`: ambient channel sample.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct RadioRssi {
+pub struct RadioRssi {
     pub dbm: i16,
     pub channel: u8,
     pub ts: u64,
@@ -237,7 +237,7 @@ pub(crate) struct RadioRssi {
 
 /// `radio/rx`: one received packet (graph marker).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct RadioRx {
+pub struct RadioRx {
     pub src: String,
     pub rssi: i16,
     pub lqi: u8,
@@ -247,7 +247,7 @@ pub(crate) struct RadioRx {
 
 /// `radio/tx`: one gateway TX attempt (graph marker + queue outcome).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct RadioTx {
+pub struct RadioTx {
     pub dest: String,
     /// Queue item id (0 = not a queue item).
     pub item: u16,
@@ -259,7 +259,7 @@ pub(crate) struct RadioTx {
 
 /// `gateway/cmd`: an RPC request from a client command.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct RpcRequest {
+pub struct RpcRequest {
     /// Client-minted uuid; the response arrives on `gateway/rsp/{id}`.
     pub id: String,
     pub op: String,
@@ -269,7 +269,7 @@ pub(crate) struct RpcRequest {
 
 /// `gateway/rsp/{uuid}`: the RPC response.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub(crate) struct RpcResponse {
+pub struct RpcResponse {
     pub id: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -279,7 +279,7 @@ pub(crate) struct RpcResponse {
 }
 
 /// Longest accepted request correlation id (`RpcRequest.id` / `ShellReq.id`). A uuid is 36.
-pub(crate) const MAX_REQUEST_ID: usize = 64;
+pub const MAX_REQUEST_ID: usize = 64;
 
 /// Is `id` an acceptable client correlation id? Non-empty, ≤ [`MAX_REQUEST_ID`] bytes,
 /// uuid-ish charset (`[A-Za-z0-9_.-]`). The id is echoed into a response *topic*
@@ -287,7 +287,7 @@ pub(crate) const MAX_REQUEST_ID: usize = 64;
 /// `/`, `+` or `#` would forge or invalidate the topic, and a multi-KB id would push the
 /// response past the MQTT outgoing packet cap, which makes rumqttc drop the gateway's whole
 /// broker link (last-will "offline") instead of failing the one reply.
-pub(crate) fn valid_request_id(id: &str) -> bool {
+pub fn valid_request_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_REQUEST_ID
         && id
@@ -310,7 +310,7 @@ const REDACTED: &str = "\"<redacted>\"";
 /// JSON still gets every recognizable secret value blanked. Key names are compared
 /// *decoded*, so an escaped spelling (`"key"`) is caught too. Borrows when nothing was
 /// redacted.
-pub(crate) fn redact_secrets(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+pub fn redact_secrets(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::borrow::Cow;
     let Ok(raw) = std::str::from_utf8(payload) else {
         return Cow::Borrowed(payload); // not JSON text; the mirror shows only "(N B binary)"
@@ -413,7 +413,7 @@ pub(crate) fn redact_secrets(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 /// Map a `mgmt::TX_*` outcome code to its wire string.
-pub(crate) fn tx_outcome_str(code: u8) -> &'static str {
+pub fn tx_outcome_str(code: u8) -> &'static str {
     match code {
         tower_protocol::mgmt::TX_DELIVERED => "delivered",
         tower_protocol::mgmt::TX_NOT_DELIVERED => "not-delivered",
@@ -425,7 +425,7 @@ pub(crate) fn tx_outcome_str(code: u8) -> &'static str {
 }
 
 /// Map a `mgmt::MGMT_*` result code to a human error string (`None` = ok).
-pub(crate) fn mgmt_error_str(code: u8) -> Option<&'static str> {
+pub fn mgmt_error_str(code: u8) -> Option<&'static str> {
     use tower_protocol::mgmt as m;
     match code {
         m::MGMT_OK => None,

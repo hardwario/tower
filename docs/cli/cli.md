@@ -494,8 +494,10 @@ power-cycle it as well.
 
 ## Build from source
 
-The crate is a member of the repository's host workspace; the toolchain is pinned by the
-repo-root `rust-toolchain.toml` (rustup installs it). On Linux the `serialport` dependency
+The crate is a member of the repository's host workspace. Its console session and the MQTT
+bridge are libraries it shares with the desktop app, TOWER Playground (`crates/host`,
+`crates/mqtt`), so the app runs the same bridge. The toolchain is pinned by the repo-root
+`rust-toolchain.toml` (rustup installs it). On Linux the `serialport` dependency
 needs libudev, and OpenSSL (the TLS stack of the MQTT links there) is built from source and
 linked statically, which needs perl, make and a C compiler (macOS and Windows use the OS TLS
 stack):
@@ -503,20 +505,21 @@ stack):
 ```sh
 sudo apt-get install -y libudev-dev pkg-config perl make gcc   # Debian/Ubuntu
 cargo build --release -p tower-cli               # at the repo root; binary at target/release/tower
-cargo test -p tower-cli                          # no hardware needed
+cargo test -p tower-cli -p tower-host -p tower-mqtt   # no hardware needed
 ```
 
 ### Tests
 
-`cargo test -p tower-cli` needs no board and no broker. Besides the unit tests and the tests of
-the binary's command line (`tests/cli.rs`), it holds what an integrator relies on:
+The tests of the CLI and of its two libraries need no board and no broker. Besides the unit
+tests and the tests of the binary's command line (`tests/cli.rs`), they hold what an integrator
+relies on:
 
-- **The MQTT API.** [mqtt-api.md](mqtt-api.md) is read as data
-  (`src/gateway/engine/tests/contract.rs`): its topic table, its field tables, its JSON examples,
-  its RPC, error and property tables and the limits it states are compared with what the bridge
-  subscribes to, publishes (and retains), accepts and answers in a scripted session. The page
-  and the code change together, or a test fails and names the row.
-- **The TUI frames.** Both TUIs are drawn into ratatui's test backend at three terminal sizes and
+- **The MQTT API** (`cargo test -p tower-mqtt`). [mqtt-api.md](mqtt-api.md) is read as data
+  (`crates/mqtt/src/engine/tests/contract.rs`): its topic table, its field tables, its JSON
+  examples, its RPC, error and property tables and the limits it states are compared with what
+  the bridge subscribes to, publishes (and retains), accepts and answers in a scripted session.
+  The page and the code change together, or a test fails and names the row.
+- **The TUI frames** (`cargo test -p tower-cli`). Both TUIs are drawn into ratatui's test backend at three terminal sizes and
   compared with the committed snapshots (`src/snapshots/`, `src/gateway/snapshots/`): the screen
   as text, a map of every cell's colours and attributes with its legend, and the cursor. A
   frame that changed fails its test and leaves a `.snap.new` next to its snapshot:

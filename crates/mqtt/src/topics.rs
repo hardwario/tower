@@ -24,7 +24,7 @@
 
 /// Normalize a user-supplied prefix: trailing `/` guaranteed, empty allowed ("" = no
 /// prefix). `tower` and `tower/` both become `tower/`.
-pub(crate) fn normalize_prefix(prefix: &str) -> String {
+pub fn normalize_prefix(prefix: &str) -> String {
     let p = prefix.trim_matches('/');
     if p.is_empty() {
         String::new()
@@ -35,7 +35,7 @@ pub(crate) fn normalize_prefix(prefix: &str) -> String {
 
 /// Refuse a prefix that cannot form valid topics: the MQTT wildcards `+`/`#` are illegal in a
 /// publish topic (every publish would be refused) and a NUL is illegal anywhere.
-pub(crate) fn check_prefix(prefix: &str) -> Result<(), String> {
+pub fn check_prefix(prefix: &str) -> Result<(), String> {
     if prefix.contains(['+', '#', '\0']) {
         Err(format!(
             "invalid MQTT topic prefix \"{}\": `+`, `#` and NUL are not allowed",
@@ -47,12 +47,12 @@ pub(crate) fn check_prefix(prefix: &str) -> Result<(), String> {
 }
 
 /// Canonical hex form of a node addr, as used in topics: `0x` + 8 lowercase hex digits.
-pub(crate) fn node_hex(addr: u32) -> String {
+pub fn node_hex(addr: u32) -> String {
     format!("0x{addr:08x}")
 }
 
 /// Parse the canonical hex form (strict: exactly what [`node_hex`] emits, case-insensitive).
-pub(crate) fn parse_node_hex(s: &str) -> Option<u32> {
+pub fn parse_node_hex(s: &str) -> Option<u32> {
     let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
     if hex.len() != 8 {
         return None;
@@ -60,67 +60,67 @@ pub(crate) fn parse_node_hex(s: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-pub(crate) fn gateway_status(prefix: &str) -> String {
+pub fn gateway_status(prefix: &str) -> String {
     format!("{prefix}gateway/status")
 }
-pub(crate) fn gateway_stats(prefix: &str) -> String {
+pub fn gateway_stats(prefix: &str) -> String {
     format!("{prefix}gateway/stats")
 }
-pub(crate) fn gateway_pairing(prefix: &str) -> String {
+pub fn gateway_pairing(prefix: &str) -> String {
     format!("{prefix}gateway/pairing")
 }
-pub(crate) fn gateway_cmd(prefix: &str) -> String {
+pub fn gateway_cmd(prefix: &str) -> String {
     format!("{prefix}gateway/cmd")
 }
-pub(crate) fn gateway_rsp(prefix: &str, rpc_id: &str) -> String {
+pub fn gateway_rsp(prefix: &str, rpc_id: &str) -> String {
     format!("{prefix}gateway/rsp/{rpc_id}")
 }
 /// The ONE response filter every client shares (`gateway/rsp/+`), correlating by id. A
 /// per-RPC `gateway/rsp/{uuid}` subscription would cost the embedded broker a fresh commit
 /// log per call that rumqttd never frees on unsubscribe: unbounded growth for a long-lived
 /// broker. One shared filter = one bounded log.
-pub(crate) fn gateway_rsp_filter(prefix: &str) -> String {
+pub fn gateway_rsp_filter(prefix: &str) -> String {
     format!("{prefix}gateway/rsp/+")
 }
 /// The gateway's remote-shell request subscription (`nodes/+/shell/req`).
-pub(crate) fn shell_req_filter(prefix: &str) -> String {
+pub fn shell_req_filter(prefix: &str) -> String {
     format!("{prefix}nodes/+/shell/req")
 }
-pub(crate) fn node(prefix: &str, addr: u32) -> String {
+pub fn node(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}", node_hex(addr))
 }
 /// A property's retained value (`nodes/{addr}/state/{prop}`), named by the node kind's table
 /// (`tower_protocol::props`).
-pub(crate) fn node_state(prefix: &str, addr: u32, prop: &str) -> String {
+pub fn node_state(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/state/{prop}", node_hex(addr))
 }
 /// An event property (`nodes/{addr}/event/{prop}`).
-pub(crate) fn node_event(prefix: &str, addr: u32, prop: &str) -> String {
+pub fn node_event(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/event/{prop}", node_hex(addr))
 }
 /// The gateway's property-command subscription (`nodes/+/set/+`).
-pub(crate) fn set_filter(prefix: &str) -> String {
+pub fn set_filter(prefix: &str) -> String {
     format!("{prefix}nodes/+/set/+")
 }
-pub(crate) fn node_uplink(prefix: &str, addr: u32) -> String {
+pub fn node_uplink(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/uplink", node_hex(addr))
 }
-pub(crate) fn node_shell_req(prefix: &str, addr: u32) -> String {
+pub fn node_shell_req(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/shell/req", node_hex(addr))
 }
-pub(crate) fn node_shell_rsp(prefix: &str, addr: u32) -> String {
+pub fn node_shell_rsp(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/shell/rsp", node_hex(addr))
 }
-pub(crate) fn node_shell_pending(prefix: &str, addr: u32) -> String {
+pub fn node_shell_pending(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/shell/pending", node_hex(addr))
 }
-pub(crate) fn radio_rssi(prefix: &str) -> String {
+pub fn radio_rssi(prefix: &str) -> String {
     format!("{prefix}radio/rssi")
 }
-pub(crate) fn radio_rx(prefix: &str) -> String {
+pub fn radio_rx(prefix: &str) -> String {
     format!("{prefix}radio/rx")
 }
-pub(crate) fn radio_tx(prefix: &str) -> String {
+pub fn radio_tx(prefix: &str) -> String {
     format!("{prefix}radio/tx")
 }
 
@@ -128,7 +128,7 @@ pub(crate) fn radio_tx(prefix: &str) -> String {
 /// high-rate, superseded within a second, worthless once stale. The publisher drops these
 /// first when the broker link is down or backlogged; events, replies and retained state are
 /// never in this class.
-pub(crate) fn is_diagnostic(prefix: &str, topic: &str) -> bool {
+pub fn is_diagnostic(prefix: &str, topic: &str) -> bool {
     let Some(rest) = topic.strip_prefix(prefix) else {
         return false;
     };
@@ -137,7 +137,7 @@ pub(crate) fn is_diagnostic(prefix: &str, topic: &str) -> bool {
 
 /// What an inbound (subscribed) topic means to the gateway engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Inbound {
+pub enum Inbound {
     /// `gateway/cmd`: an RPC request.
     Cmd,
     /// `nodes/{addr}/shell/req`: a remote-shell enqueue for `addr`.
@@ -151,7 +151,7 @@ pub(crate) enum Inbound {
 /// The node a topic belongs to: `nodes/{addr}` or `nodes/{addr}/…` under `prefix`
 /// → that address; anything else (gateway/*, radio/*, foreign) → `None`. Drives the
 /// TUI's per-node MQTT-feed filter.
-pub(crate) fn node_of(prefix: &str, topic: &str) -> Option<u32> {
+pub fn node_of(prefix: &str, topic: &str) -> Option<u32> {
     let tail = topic.strip_prefix(prefix)?.strip_prefix("nodes/")?;
     let hex = tail.split('/').next()?;
     parse_node_hex(hex)
@@ -159,7 +159,7 @@ pub(crate) fn node_of(prefix: &str, topic: &str) -> Option<u32> {
 
 /// Classify an inbound topic (the engine subscribes to `gateway/cmd`, `nodes/+/shell/req` and
 /// `nodes/+/set/+`).
-pub(crate) fn classify(prefix: &str, topic: &str) -> Inbound {
+pub fn classify(prefix: &str, topic: &str) -> Inbound {
     let Some(rest) = topic.strip_prefix(prefix) else {
         return Inbound::Other;
     };

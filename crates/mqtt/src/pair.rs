@@ -26,14 +26,14 @@ use tower_host::port::open_console;
 
 /// The gateway's network parameters a provisioned node must be told.
 #[derive(Clone, Copy)]
-pub(crate) struct GwParams {
+pub struct GwParams {
     pub addr: u32,
     pub band: u8,
     pub channel: u8,
 }
 
 /// Worker → TUI progress stream.
-pub(crate) enum CableMsg {
+pub enum CableMsg {
     /// One human-readable step line for the modal.
     Progress(String),
     /// Paired: the node's address (the modal closes; the log records it).
@@ -47,7 +47,7 @@ static RPC_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Spawn the cable-pairing worker for `node_port`. Detached: the thread owns its
 /// channel ends and simply runs the flow to a terminal `Done`/`Failed` message.
-pub(crate) fn spawn(
+pub fn spawn(
     node_port: String,
     gw: GwParams,
     input: Sender<Input>,

@@ -1,0 +1,80 @@
+[package]
+name = "tower-mqtt"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The host MQTT bridge of a HARDWARIO TOWER radio network: the bridge engine, its serial and MQTT threads, the embedded broker with its TLS front end, the MQTT API's topics and payloads, cable pairing, the RPC client. Shared by the `tower` CLI and TOWER Playground."
+
+[features]
+# The embedded MQTT broker (`tower gateway --broker`, the zero-config default). Default-on;
+# opt out (`default-features = false`) if rumqttd's dependency weight ever hurts a build target;
+# external-broker mode keeps working without it. tokio + tokio-native-tls are its TLS front end
+# (`src/tls_front.rs`). The CLI forwards a feature of the same name.
+default = ["embedded-broker"]
+embedded-broker = ["dep:rumqttd", "dep:tokio", "dep:tokio-native-tls"]
+
+# Library only: it never prints; its notices are `tracing` events.
+[dependencies]
+anyhow = "1"
+# The local wall clock the engine stamps into a node's time sync.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# `use-std`: the engine builds owned frames/records with `to_stdvec` (a host crate; the
+# no-alloc discipline is the firmware's constraint, not ours).
+postcard = { workspace = true, features = ["use-std"] }
+serde = { workspace = true, features = ["std"] }
+serialport.workspace = true
+tracing = "0.1"
+tower-protocol.workspace = true
+# The console's host side: the port, the session, the mgmt channel (crates/host).
+tower-host.workspace = true
+# The MQTT side (the bridge + the `nodes`/`net` client). rumqttc's synchronous
+# Client/Connection API keeps the crate's no-async idiom: tokio is an internal dependency of
+# these two crates, and our code uses it in one place only, the embedded broker's
+# TLS front end (below). Default features OFF: both default to `use-rustls` (+ rumqttd
+# `websocket`), and the rustls they build against (rustls 0.22/0.23, rustls-webpki 0.102,
+# unmaintained rustls-pemfile) carries RustSec advisories that fail `cargo audit`. MQTT over
+# TLS uses rumqttc's `use-native-tls` backend instead: the platform's own TLS stack
+# (Security.framework on macOS, SChannel on Windows, OpenSSL on Linux, see below). rumqttd gets
+# no TLS feature at all: it serves plain MQTT on loopback only, and the front end terminates
+# TLS for it. Never enable a rustls feature here.
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
+rumqttd = { version = "0.20", optional = true, default-features = false }
+# The embedded broker's TLS front end (`src/tls_front.rs`): rumqttd ran every TLS
+# handshake inside its accept loop, so one stalled peer kept all others out; the front end
+# accepts, handshakes under a deadline and proxies to rumqttd on loopback. The same tokio and
+# tokio-native-tls that rumqttc builds anyway.
+tokio = { version = "1", optional = true, features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+tokio-native-tls = { version = "0.3", optional = true }
+# Built directly for the client connector (extra root CAs, a client identity) and the broker's
+# server identity (validated and loaded once at startup); the same crate rumqttc and
+# tokio-native-tls use underneath.
+native-tls = "0.2"
+serde_json = "1"
+# RPC correlation ids for the MQTT request/response topics.
+uuid = { version = "1", features = ["v4"] }
+# CSPRNG for minting per-node AES keys (the device PRNGs are explicitly
+# non-cryptographic, so the host is the only place keys may be generated).
+getrandom = { version = "0.4", features = ["std"] }
+
+[dev-dependencies]
+# Tests build wire frames with the protocol's own message types, some of which carry
+# `heapless::Vec` fields. The workspace's heapless, i.e. the one tower-protocol builds with.
+heapless.workspace = true
+# The TLS tests mint a throwaway CA + server/client identities at test time (short validity, so
+# nothing can expire in the tree, and within the 825-day limit macOS applies to every TLS
+# server certificate): rcgen for the certificates (ring backend), p12-keystore to wrap them as
+# the PKCS#12 files the CLI takes. Test-only: neither reaches the `tower` binary.
+rcgen = "0.14"
+p12-keystore = "0.4"
+
+# native-tls is OpenSSL on Linux. `vendored` builds OpenSSL from source and links it
+# statically, so a release binary keeps running on any glibc distribution regardless of its
+# libssl version (needs perl + make + a C compiler at build time: the CI runners and the
+# `cross` images have them, Cross.toml makes sure). The system's root CAs are still found at
+# run time (native-tls probes the usual certificate locations). macOS and Windows use the OS
+# stack and never build OpenSSL.
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }

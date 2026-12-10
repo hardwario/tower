@@ -38,20 +38,20 @@ use tokio_native_tls::{TlsAcceptor, TlsStream};
 /// honest handshake is two or three round trips and one signature, well under a second even on a
 /// lossy Wi-Fi link that retransmits; 10 s keeps a wide margin over that, while a peer that never
 /// finishes holds its slot for no longer.
-pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// TLS handshakes in flight at once. An honest one holds its slot for milliseconds, so only a
 /// flood fills them: to keep new clients out, a peer has to hold this many sockets open and renew
 /// them every [`HANDSHAKE_TIMEOUT`], where one idle socket used to be enough. Below
 /// [`MAX_CONNECTIONS`], so stalled handshakes alone never use up the connection slots.
-pub(crate) const MAX_HANDSHAKES: usize = 32;
+pub const MAX_HANDSHAKES: usize = 32;
 
 /// Connections open at once, handshaking or proxied. Each proxied one costs three descriptors in
 /// this process (the client's socket and both ends of the hop to rumqttd): 64 stays within the
 /// 256 a macOS shell grants by default, so a flood runs into this limit instead of descriptor
 /// exhaustion (which would fail the serial port and the bridge too), and it is far more than the
 /// clients a 16-node network needs (rumqttd's own limit, 128 sessions, covers every listener).
-pub(crate) const MAX_CONNECTIONS: usize = 64;
+pub const MAX_CONNECTIONS: usize = 64;
 
 /// How long a closing connection waits to send its TLS `close_notify` to a peer that may not be
 /// reading.
@@ -63,7 +63,7 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// The front end's limits: [`Limits::DEFAULT`] in the product; the tests shorten them.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub struct Limits {
     /// See [`HANDSHAKE_TIMEOUT`].
     pub handshake_timeout: Duration,
     /// See [`MAX_HANDSHAKES`].
@@ -73,7 +73,7 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(crate) const DEFAULT: Self = Self {
+    pub const DEFAULT: Self = Self {
         handshake_timeout: HANDSHAKE_TIMEOUT,
         handshakes: MAX_HANDSHAKES,
         connections: MAX_CONNECTIONS,
@@ -82,7 +82,7 @@ impl Limits {
 
 /// The running front end. Dropping it stops it: the accept loop and every connection task end
 /// with its runtime, their sockets close, and the port is free once `drop` returns.
-pub(crate) struct TlsFront {
+pub struct TlsFront {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -99,7 +99,7 @@ impl Drop for TlsFront {
 
 /// Serve TLS on `listener` (bound by the caller, which reports a bind error in its own words)
 /// with `acceptor`, handing every connection to the plain MQTT listener at `upstream`.
-pub(crate) fn start(
+pub fn start(
     listener: std::net::TcpListener,
     acceptor: native_tls::TlsAcceptor,
     upstream: SocketAddr,
@@ -222,14 +222,14 @@ async fn proxy(tls: TlsStream<TcpStream>, broker: TcpStream) {
 
 /// A peer's view of its connection to the front end, for the tests here and in `mqtt`.
 #[cfg(test)]
-pub(crate) mod test_peer {
+pub mod test_peer {
     use std::io::Read;
     use std::net::TcpStream;
     use std::time::Duration;
 
     /// Read `s` until the front end closes it: the bytes it sent before closing (a TLS alert,
     /// say), or `None` if it stays open through `wait` of silence.
-    pub(crate) fn closed_within(s: &mut TcpStream, wait: Duration) -> Option<Vec<u8>> {
+    pub fn closed_within(s: &mut TcpStream, wait: Duration) -> Option<Vec<u8>> {
         use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
 
         s.set_read_timeout(Some(wait)).unwrap();
@@ -255,7 +255,7 @@ mod tests {
 
     use super::test_peer::closed_within;
     use super::*;
-    use crate::gateway::tls::{self, test_pki};
+    use crate::tls::{self, test_pki};
 
     /// A front end on a free loopback port with the test PKI's server identity, in front of a
     /// port nothing listens on: these tests never get past a handshake.
