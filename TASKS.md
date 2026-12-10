@@ -18,38 +18,6 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
-### T37. The host bridge as libraries (`crates/host`, `crates/mqtt`)
-
-Status: in progress (2026-12-10)
-
-**Why.** `tower-cli` is a binary only: every gateway item is `pub(crate)`. The GUI embeds the
-same gateway (D21, D22), so the gateway and the console primitives move into two library crates,
-the CLI's behaviour, output, tests and snapshots unchanged. The design:
-`docs/architecture.md` ("Crates and layout", "The extraction").
-
-- [x] `crates/host` (`tower-host`): `port`, `session`, `mgmt`, `term` moved, `paths` added; the
-      prints become tracing events and the CLI's `[tower]` stderr layer reproduces them (compared
-      by hand); `cli/src/devices.rs`; the layout tables (AGENTS.md, README.md, docs/README.md).
-      The shell history moved into the data folder (`docs/cli/cli.md`); the session helpers only
-      tests call are behind a `test-util` feature. Stderr compared on two Core Modules (`exec
-      --reset`, the auto-pick error, the gateway's role refusal, exit 126): identical (2026-12-10)
-- [x] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
-      with `GatewayConfig` / `Gateway::start` / `Refusal`; the `embedded-broker` feature forwarded
-      from the CLI; the contract test's `include_str!` path; `crates/mqtt/AGENTS.md` with the
-      MQTT/TLS and contract rules moved out of `cli/AGENTS.md`; the paths in
-      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`. The startup notices
-      are tracing events where they happen (not `Started.notes`, which reordered them). Stderr and
-      exit codes compared with the installed `tower` on seven paths; on the bench (a Radio Dongle,
-      two Core Modules with `radio_button`, one reflashed from `radio_gateway` and re-paired by
-      cable), the new build bridged button and tilt events and delivered a queued remote shell
-      command to each node, both answered (2026-12-10)
-- [ ] `crates/rules` (`tower-rules`) skeleton: the engine's type signatures, one test
-- [ ] `just check` green after each step; `Cargo.lock` committed with each step; the rustdoc
-      `-A rustdoc::private-intra-doc-links` in the `doc` recipe and the host job
-
-**Done when.** The CLI's commands, output, exit codes, `tests/cli.rs` and the TUI snapshots are
-unchanged; the contract test runs in `tower-mqtt`; the docs' paths are updated.
-
 ### T36. Graphical interface
 
 Status: in progress (2026-12-08). The GUI's own tasks and decisions live in
@@ -65,7 +33,7 @@ monorepo-wide parts (the crate split, the workspace, CI and the release line) ar
 - [x] The design: `docs/architecture.md` (the crates, the service, the rules engine, the
       store, the REST API, build and release) and `docs/gui/design.md` (the pages, the dashboard
       generation, the IPC contract, the phases); D22 to D24 answered (2026-12-09)
-- [ ] T37, T38, then `gui/TASKS.md` GT1 to GT8
+- [ ] T37 (done 2026-12-10), T38, then `gui/TASKS.md` GT1 to GT8
 
 ### T35. Every thermometer of a climate node on MQTT
 
@@ -888,6 +856,22 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T37. The host bridge as libraries** (`crates/host`, `crates/mqtt`, `crates/rules`): the CLI
+  was a binary only, so the console's host side (`port`, `session`, `mgmt`, `term`, and a new
+  `paths` for the data folder `com.hardwario.tower`, where the shell history moved) became
+  `tower-host`, and the bridge (engine, threads, embedded broker and TLS front end, topics and
+  payloads, cable pairing, RPC client) `tower-mqtt`, with `Gateway::start` and a typed `Refusal`
+  in place of `gateway::run`; `tower-rules` is a skeleton (the rule data, the engine's
+  plumbing, the `Rule` trait; data rules act from GT6). The libraries never print: their
+  notices are tracing events the CLI writes as the old `[tower]` lines, in the old order (the
+  design's `Started.notes` would have reordered them). The CLI's output, exit codes,
+  `tests/cli.rs` and TUI snapshots are unchanged; the MQTT contract test runs in `tower-mqtt`;
+  the rustdoc gate allows public docs to link private items. Bench: stderr identical to the
+  installed `tower` on seven paths; a Radio Dongle and two `radio_button` Core Modules (one
+  reflashed from `radio_gateway`, re-paired by cable) carried button and tilt events and a
+  remote shell command each way. `just check` green after each step. 2026-12-10 (da7ef45,
+  2131db7; the `tower-rules` skeleton with this entry).
 
 - **T34. The relays by their kind: `power-relay` and `signal-relay`** (the maintainer's answer
   to D16): the Power Module's relay was `relay` and the Relay Module's `relay-module`. The

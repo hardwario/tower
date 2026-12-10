@@ -1,0 +1,18 @@
+[package]
+name = "tower-rules"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The sans-IO rules engine of HARDWARIO TOWER's host side: the rule data TOWER Playground edits (rules.json), the engine that turns property changes, events and timers into actions, and the trait a rule written in Rust implements. No I/O, no clock."
+
+# serde only: no tower-protocol (the service that runs the engine brings the property tables for
+# validation, templates and units), so a headless runner with rules written in Rust is a
+# one-crate build.
+[dependencies]
+serde = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+serde_json = "1"

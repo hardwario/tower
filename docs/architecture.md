@@ -215,6 +215,8 @@ its log file.
 
 ### Step order (each commit leaves `just check` green)
 
+Steps 1 to 4 were done on 2026-12-10 (T37, in *Done*); step 5 is GT1.
+
 1. T37 opened in TASKS.md with this checklist (done with this design).
 2. **`crates/host`**: create the crate; move `port` / `session` / `mgmt` / `term`; add `paths`;
    the visibility change; replace the prints with tracing; add the CLI's `[tower]` subscriber;
@@ -438,7 +440,9 @@ testing*) is separate: it mocks the IPC in TypeScript and needs no Rust.
 `std`; deps `serde` only (`serde_json` as a dev-dependency); no `tower-protocol` (the service
 brings the property tables for validation, templates and units), so a headless runner with
 Rust-written rules is a one-crate build. The user-facing guide (`docs/rules.md`) is written
-with phase 5.
+with phase 5. The skeleton is in (T37): the data below, the engine's plumbing (the World,
+timers routed to the rule that armed them, event de-duplication, `replace`) and the `Rule`
+trait, with a Rust rule and a JSON round trip as tests; `DataRule` does not act until GT6.
 
 ### The rule data (what the GUI edits, what `rules.json` holds)
 
@@ -470,10 +474,10 @@ pub enum Trigger {
 pub struct StateCond { pub prop: PropRef, pub op: Cmp /* Eq | Ne | Lt | Le | Gt | Ge */, pub value: Value }
 pub enum Condition { PropertyIs(StateCond), TimeWindow { from: TimeOfDay, to: TimeOfDay, weekdays: u8 } }  // from > to wraps midnight
 pub enum Action {
-    Set     { prop: PropRef, value: SetValue /* Value(v) | Toggle | Next(Vec<Value>) | Step(f64) */ },
+    Set     { prop: PropRef, value: SetValue /* Value(v) | Toggle | Next(Vec<Value>) | Step(f64); {"kind": "toggle"}, {"kind": "value", "value": true} */ },
     Wait    { ms: u64 },
     Notify  { title: String, body: String },                                  // templates
-    Webhook { url: String, method: Method /* Get | Post | Put */, headers: Vec<(String, String)>, body: String, content_type: String },
+    Webhook(WebhookSpec /* url, method: Get | Post | Put, headers: Vec<(String, String)>, body, content_type */),
     Log     { message: String },
 }
 ```
