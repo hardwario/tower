@@ -187,6 +187,10 @@ it alone, so:
   *Done*; an answered decision gets the answer and its date and moves to *Decided*.
 - Numbers are never reused or renumbered. Refer to items by number (`T3`, `D6`) in commits,
   comments and reports.
+- Every section (*In progress*, *Decisions*, *Tasks*, *Decided*, *Done*) lists its items by
+  number, highest first; a new item goes on top of its section, a moved one to its place.
+- The GUI keeps its own list in [gui/TASKS.md](gui/TASKS.md) (`GT` / `GD` items, the same
+  rules); the root's T36 points there.
 
 The file changes with the work it tracks and is committed with it (commits still only when the
 user asks).

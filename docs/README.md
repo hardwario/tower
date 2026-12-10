@@ -21,17 +21,19 @@ decisions.
 | [Test plan](firmware/test-plan.md) | The hardware validation suite: every subsystem's pass signals and edge cases |
 | [Hardware test scripts](firmware/hwtest.md) | `firmware/tools/hwtest/`; recorded runs in [`results/`](firmware/results/) |
 
-## Host (`cli/`)
+## Host (`cli/`, `crates/host`, `crates/mqtt`, `crates/hub`, `crates/rules`)
 
 | Guide | What it covers |
 |---|---|
+| [Architecture](architecture.md) | The host crates (`host`, `mqtt`, `rules`, `hub`) and the CLI's extraction into them, the service, the rules engine, the history store, the local REST API, building and releasing the CLI and the desktop app together (planned: no code yet) |
 | [CLI](cli/cli.md) | The `tower` binary: install, usage, the gateway and MQTT bridge, flashing, exit codes |
 | [MQTT API](cli/mqtt-api.md) | The topics and payloads of `tower gateway` |
 
-## GUI (planned, no code yet)
+## GUI (`gui/`, planned: no code yet)
 
 | Guide | What it covers |
 |---|---|
+| [Design](gui/design.md) | TOWER Playground's window and pages, the dashboard generated from the property tables, the IPC contract, i18n, testing, the delivery phases |
 | [Node-RED](gui/node-red.md) | What the previous generation's Node-RED flows did, why Playground bundled it, the GUI without it (D21) |
 
 ## Shared crates (`crates/`)

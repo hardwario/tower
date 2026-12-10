@@ -12,15 +12,17 @@ Every working session keeps this file current, so the next one can resume from i
 - **Once resolved**, the task is marked `done` with the date and its commits and moves to *Done*;
   an answered decision gets the answer and its date and moves to *Decided*.
 - Numbers are never reused or renumbered: `D5` and `T7` mean the same item forever.
+- Every section lists its items by number, highest first; each item carries its own dates.
 
 Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `done`.
 
 ## In progress
 
-### T36. Graphical interface (stub)
+### T36. Graphical interface
 
-Status: in progress (2026-12-08). A stub: there is no GUI code yet. Once the GUI has its own
-directory, its tasks and decisions go to a `TASKS.md` there and this entry only points to it.
+Status: in progress (2026-12-08). The GUI's own tasks and decisions live in
+[gui/TASKS.md](gui/TASKS.md) (`GT` / `GD` items); this entry only points there. The
+monorepo-wide parts (the crate split, the workspace, CI and the release line) are T37 and T38.
 
 - [x] Survey of the current tools and the neighbouring projects (tower-bridge, HARDWARIO
       Playground) (2026-12-08)
@@ -28,9 +30,75 @@ directory, its tasks and decisions go to a `TASKS.md` there and this entry only 
       `docs/gui/node-red.md` (2026-12-09)
 - [x] D21: no bundled Node-RED; a core that works on its own, composable and hackable from
       outside (2026-12-09)
-- [ ] General rules (when / and only if / then, timing, notifications, webhooks) in a crate
-      without UI dependencies, so rules written in Rust stay possible
-- [ ] History in the back end, readable over a local REST API (tower-bridge's model)
+- [x] The design: `docs/architecture.md` (the crates, the service, the rules engine, the
+      store, the REST API, build and release) and `docs/gui/design.md` (the pages, the dashboard
+      generation, the IPC contract, the phases); D22 to D24 answered (2026-12-09)
+- [ ] T37, T38, then `gui/TASKS.md` GT1 to GT8
+
+### T35. Every thermometer of a climate node on MQTT
+
+Status: waiting (the bench: no board was connected when it was written and reworked,
+2026-11-10 and 2026-11-11). Committed and pushed 2026-11-14, hardware-free as it is
+
+**What.** D17 as finally answered (2026-11-10): the thermometers are a group of their own on
+MQTT, a level per source, and the plain `temperature` is gone.
+
+| Topic under `nodes/{addr}/state/` | What | When |
+|---|---|---|
+| `temperature/system` | The Core Module's TMP112: the common property of **every** kind (it was `temperature`) | Always |
+| `temperature/climate` | The Climate Module's thermometer (its TMP112; the SHT30 on the second revision) | While the module is fitted |
+| `temperature/hygrometer`, `temperature/barometer`, `temperature/co2` | The other sensors' own | While their sensor is fitted (no setting: D19) |
+
+**First version (flat names, `temperature` kept as the ambient one), superseded but its
+groundwork stays:**
+
+- [x] `tower-taf`: `Reporter` in 8 B instead of 12 (a "never sent" time in place of an
+      `Option`), so a report slot is 16 B. `just mutants taf`: no survivor
+- [x] `tower::climate_module`: the module's TMP112 converts once per round (shut down in
+      between) and is `Readings::temperature` (the SHT30's on the second revision); the
+      barometer's die temperature with every pressure; the SHT20's own with `measure(true)`
+- [x] `radio_climate`: the sources while the setting is on (they leave the reports when it
+      goes off or their sensor goes away), `climate print` with all
+
+**The rework (done 2026-11-10, hardware-free):**
+
+- [x] The name rule: a `State` property may be `group/member` (one `/`, each part of
+      lowercase letters, digits and `-`); a settable one or an event never; no property is
+      named as a group alone (a topic is a value or a parent, not both).
+      `crates/protocol/tests/props.rs` holds it
+- [x] The table: common id 0 is `temperature/system` (`common::TEMPERATURE_SYSTEM`); the
+      `climate` kind has `temperature/climate`, `temperature/hygrometer`,
+      `temperature/barometer`, `temperature/co2` (ids 25 to 28) and `temperature-sources` (29)
+- [x] The runtime: `taf::app_reports_temperature` removed (it reports the Core Module's in
+      every kind again); ten report slots (the most an app reports is nine)
+- [x] `radio_climate`: `temperature/climate` always (the TMP112's, else the SHT30's), the
+      three others with the setting; an SHT30 without a TMP112 is not reported twice
+      (`temperature/hygrometer` would be the same reading)
+- [x] The bridge: nothing but tests changed (a state topic is built from the name; a `set`
+      stays one level, `topics::classify` has a test for it); the engine and contract tests,
+      the TUI's demo feed and its snapshots; `payload::SCHEMA` 4 to 5 (topics renamed: this
+      and T34's relays); `soak.py` takes a two-level state; the HIL modules group
+- [x] Docs: mqtt-api.md (*Names*, `state/#`, the tables, the Home Assistant example),
+      taf.md, modules.md, the bench record
+- [x] `just check` green (the radio tag then: 0x5a6c)
+**D19 (2026-11-11): no `temperature-sources` setting, every thermometer always:**
+
+- [x] The `climate` kind without the setting (ids 25 to 28 stay); `radio_climate` reports
+      every thermometer it has with each round (`ClimateModule::measure(true)`: the SHT20's
+      second conversion every round); the HIL group and the docs follow
+- [x] A report of ten values (`MAX_REPORT`, 8 before), so the nine states of a full climate
+      node are one uplink with the heartbeat; ten of the widest values are 64 of the frame's
+      74 bytes (the capacity test holds it). It costs 16 B of RAM in every app, and the budget
+      passes: `radio_control` on the r2 is 32 B above the floor (48 before)
+- [x] `just check` green (the audit on a second run: the advisory database could not be
+      fetched during the first). The radio tag of this tree: 0x0e89. `radio_control` on the
+      r2: 1032 B of flash free; `radio_thermostat`: 2004 B (T32)
+- [ ] **The bench, none of it done**: the HIL modules group; the topics on MQTT through a
+      gateway; the SHT20's two conversions in a row and the TMP112's one-shot on the module;
+      one uplink per round and per heartbeat (nine values in one report);
+      `mosquitto_sub -t 'tower/nodes/+/state/temperature/+'` showing every
+      thermometer. Then the CLI reinstalled and the boards reflashed: the installed `tower`
+      and the boards as they were left are on the tag before T35 (0xbc0f)
 
 ### T32. Flash headroom of `radio_control`
 
@@ -281,94 +349,81 @@ old), install-action v2.90.3, action-gh-release v3.0.4. To honour the cooldown i
 **Done when.** Every pin is at its newest stable release or listed here with the reason it is
 not, the gates and the bench pass, and the release dry run is green on that commit.
 
-### T35. Every thermometer of a climate node on MQTT
-
-Status: waiting (the bench: no board was connected when it was written and reworked,
-2026-11-10 and 2026-11-11). Committed and pushed 2026-11-14, hardware-free as it is
-
-**What.** D17 as finally answered (2026-11-10): the thermometers are a group of their own on
-MQTT, a level per source, and the plain `temperature` is gone.
-
-| Topic under `nodes/{addr}/state/` | What | When |
-|---|---|---|
-| `temperature/system` | The Core Module's TMP112: the common property of **every** kind (it was `temperature`) | Always |
-| `temperature/climate` | The Climate Module's thermometer (its TMP112; the SHT30 on the second revision) | While the module is fitted |
-| `temperature/hygrometer`, `temperature/barometer`, `temperature/co2` | The other sensors' own | While their sensor is fitted (no setting: D19) |
-
-**First version (flat names, `temperature` kept as the ambient one), superseded but its
-groundwork stays:**
-
-- [x] `tower-taf`: `Reporter` in 8 B instead of 12 (a "never sent" time in place of an
-      `Option`), so a report slot is 16 B. `just mutants taf`: no survivor
-- [x] `tower::climate_module`: the module's TMP112 converts once per round (shut down in
-      between) and is `Readings::temperature` (the SHT30's on the second revision); the
-      barometer's die temperature with every pressure; the SHT20's own with `measure(true)`
-- [x] `radio_climate`: the sources while the setting is on (they leave the reports when it
-      goes off or their sensor goes away), `climate print` with all
-
-**The rework (done 2026-11-10, hardware-free):**
-
-- [x] The name rule: a `State` property may be `group/member` (one `/`, each part of
-      lowercase letters, digits and `-`); a settable one or an event never; no property is
-      named as a group alone (a topic is a value or a parent, not both).
-      `crates/protocol/tests/props.rs` holds it
-- [x] The table: common id 0 is `temperature/system` (`common::TEMPERATURE_SYSTEM`); the
-      `climate` kind has `temperature/climate`, `temperature/hygrometer`,
-      `temperature/barometer`, `temperature/co2` (ids 25 to 28) and `temperature-sources` (29)
-- [x] The runtime: `taf::app_reports_temperature` removed (it reports the Core Module's in
-      every kind again); ten report slots (the most an app reports is nine)
-- [x] `radio_climate`: `temperature/climate` always (the TMP112's, else the SHT30's), the
-      three others with the setting; an SHT30 without a TMP112 is not reported twice
-      (`temperature/hygrometer` would be the same reading)
-- [x] The bridge: nothing but tests changed (a state topic is built from the name; a `set`
-      stays one level, `topics::classify` has a test for it); the engine and contract tests,
-      the TUI's demo feed and its snapshots; `payload::SCHEMA` 4 to 5 (topics renamed: this
-      and T34's relays); `soak.py` takes a two-level state; the HIL modules group
-- [x] Docs: mqtt-api.md (*Names*, `state/#`, the tables, the Home Assistant example),
-      taf.md, modules.md, the bench record
-- [x] `just check` green (the radio tag then: 0x5a6c)
-**D19 (2026-11-11): no `temperature-sources` setting, every thermometer always:**
-
-- [x] The `climate` kind without the setting (ids 25 to 28 stay); `radio_climate` reports
-      every thermometer it has with each round (`ClimateModule::measure(true)`: the SHT20's
-      second conversion every round); the HIL group and the docs follow
-- [x] A report of ten values (`MAX_REPORT`, 8 before), so the nine states of a full climate
-      node are one uplink with the heartbeat; ten of the widest values are 64 of the frame's
-      74 bytes (the capacity test holds it). It costs 16 B of RAM in every app, and the budget
-      passes: `radio_control` on the r2 is 32 B above the floor (48 before)
-- [x] `just check` green (the audit on a second run: the advisory database could not be
-      fetched during the first). The radio tag of this tree: 0x0e89. `radio_control` on the
-      r2: 1032 B of flash free; `radio_thermostat`: 2004 B (T32)
-- [ ] **The bench, none of it done**: the HIL modules group; the topics on MQTT through a
-      gateway; the SHT20's two conversions in a row and the TMP112's one-shot on the module;
-      one uplink per round and per heartbeat (nine values in one report);
-      `mosquitto_sub -t 'tower/nodes/+/state/temperature/+'` showing every
-      thermometer. Then the CLI reinstalled and the boards reflashed: the installed `tower`
-      and the boards as they were left are on the tag before T35 (0xbc0f)
-
 ## Decisions
 
 (None.)
 
 ## Tasks
 
-### T22. The LCD thermostat: what the bench left open
+### T38. `gui/` in the workspace, CI and the one release line
 
-Status: waiting (a PPK2): the SAS on the screen done 2026-11-09
+Status: open (after T37)
 
-- [x] **The pairing SAS on the screen.** The runtime reports each step of an OTA pairing
-  (`taf::pairing`: `Started`, then `Paired { sas }` or `Failed`), whoever started it; the screen
-  shows "pairing", then the page *Paired* with the SAS in the big digits (60 s, or until a press)
-  or "pairing failed" (30 s). The CLI's hints and the docs name the screen. Bench: the three
-  pages by `lcd dump`, SAS 819990 on the screen and in `tower nodes add --ota`; stack peak
-  7136 B of 8312 B, 3492 B of flash free (docs/firmware/results/2026-11-09.md). 2026-11-09.
-- [ ] **PPK2**: the idle floor with the module attached, a VCOM toggle, a page-mode show (its
-  drawing runs sixteen times per show; estimated a few ms of CPU at 16 MHz).
-- [x] **The `button simulate` command** stayed mounted on the thermostat with the module, where
-  it did nothing (the LCD driver owns the button). The runtime now records that it started
-  without the Core button, and the command refuses there (result 1) and names `lcd press core`.
-  Bench: refused on the thermostat with the module, `lcd press core` works there; on
-  `radio_control` a simulated click still reaches MQTT. 2026-11-09.
+**Why.** The app's crate joins the host workspace, its front end needs Node in CI, and the GUI
+and the CLI release together under one tag (D23). The design: `docs/architecture.md`
+("Build and release").
+
+- [ ] Root `Cargo.toml`: `gui/src-tauri` in `members`; `[workspace.package] version` shared by
+      `tower-cli` and `tower-gui`; the new workspace dependencies; `[profile.release]` (D25)
+- [ ] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices`; `check-host`
+      and `doc` exclude `tower-gui`; `audit` runs `npm audit`; `.gitignore`
+- [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
+      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `host` excludes
+      `tower-gui`, `host-os` tests the new crates, `audit` adds `npm audit`; Dependabot `npm`
+- [ ] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
+      configs, `preview.html`, `src/repo.test.ts`) and `gui/src-tauri` (`Cargo.toml`,
+      `tauri.conf.json`, `capabilities/default.json`, icons, `Info.plist`)
+- [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
+      sign, sign-macos, publish; a dry run on `main`; the asset names
+- [ ] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`
+- [ ] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
+      Node check
+- [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
+      design)
+
+### T37. The host bridge as libraries (`crates/host`, `crates/mqtt`)
+
+Status: open
+
+**Why.** `tower-cli` is a binary only: every gateway item is `pub(crate)`. The GUI embeds the
+same gateway (D21, D22), so the gateway and the console primitives move into two library crates,
+the CLI's behaviour, output, tests and snapshots unchanged. The design:
+`docs/architecture.md` ("Crates and layout", "The extraction").
+
+- [ ] `crates/host` (`tower-host`): `port`, `session`, `mgmt`, `term` moved, `paths` added; the
+      prints become tracing events and the CLI's `[tower]` stderr layer reproduces them (compared
+      by hand); `cli/src/devices.rs`; the layout tables (AGENTS.md, README.md, docs/README.md)
+- [ ] `crates/mqtt` (`tower-mqtt`): the gateway files and the RPC client moved; `gateway.rs`
+      with `GatewayConfig` / `Gateway::start` / `Refusal`; the `embedded-broker` feature forwarded
+      from the CLI; the contract test's `include_str!` path; `crates/mqtt/AGENTS.md` with the
+      MQTT/TLS and contract rules moved out of `cli/AGENTS.md`; the paths in
+      `docs/security-model.md`, `docs/test-strategy.md`, `docs/cli/cli.md`
+- [ ] `crates/rules` (`tower-rules`) skeleton: the engine's type signatures, one test
+- [ ] `just check` green after each step; `Cargo.lock` committed with each step; the rustdoc
+      `-A rustdoc::private-intra-doc-links` in the `doc` recipe and the host job
+
+**Done when.** The CLI's commands, output, exit codes, `tests/cli.rs` and the TUI snapshots are
+unchanged; the contract test runs in `tower-mqtt`; the docs' paths are updated.
+
+### T33. A board that was the gateway loses its node pairing
+
+Status: open (found 2026-11-10)
+
+**Why.** `radio_gateway` keeps its registry format marker at `NS_APP` local `0x00`, and a taf
+node keeps its provisioning (its gateway and key) at the same local. The gateway's boot stamps
+the marker over "another app's record" on purpose (`apps/radio_gateway.rs`), so a node board
+flashed with `radio_gateway` for an hour comes back as a node without its pairing. That cost
+the bench's r1 its pairing with the dongle on 2026-11-10 (it served as the gateway while the
+dongle was away). The registry buckets (`0x10..=0x15`) sit on the thermostat's records
+(`0x10`, `0x11`) in the same way.
+
+**What it takes.** Locals of its own for the gateway (the table of `NS_APP` locals in
+docs/firmware/taf.md gets its rows), or a namespace of its own; no migration (AGENTS.md,
+*Compatibility*): a gateway reflashed across the change reads an empty registry, and its nodes
+are added again (docs/cli/cli.md, *Moving a node key*).
+
+**Done when.** A Core Module flashed with `radio_gateway` and back with its node app is still
+paired, and the reverse (a gateway's registry survives an hour as a node).
 
 ### T31. The Climate, CO2 and Relay Modules: what the bench left open
 
@@ -396,172 +451,112 @@ T5, T6 and T29 are done on the console, over the radio and in the HIL group
       filter over (as the legacy SDK did). Keeping it in EEPROM would cost a 23-byte record per
       measurement; once a day, or before a planned reboot, would do.
 
-### T33. A board that was the gateway loses its node pairing
+### T22. The LCD thermostat: what the bench left open
 
-Status: open (found 2026-11-10)
+Status: waiting (a PPK2): the SAS on the screen done 2026-11-09
 
-**Why.** `radio_gateway` keeps its registry format marker at `NS_APP` local `0x00`, and a taf
-node keeps its provisioning (its gateway and key) at the same local. The gateway's boot stamps
-the marker over "another app's record" on purpose (`apps/radio_gateway.rs`), so a node board
-flashed with `radio_gateway` for an hour comes back as a node without its pairing. That cost
-the bench's r1 its pairing with the dongle on 2026-11-10 (it served as the gateway while the
-dongle was away). The registry buckets (`0x10..=0x15`) sit on the thermostat's records
-(`0x10`, `0x11`) in the same way.
+- [x] **The pairing SAS on the screen.** The runtime reports each step of an OTA pairing
+  (`taf::pairing`: `Started`, then `Paired { sas }` or `Failed`), whoever started it; the screen
+  shows "pairing", then the page *Paired* with the SAS in the big digits (60 s, or until a press)
+  or "pairing failed" (30 s). The CLI's hints and the docs name the screen. Bench: the three
+  pages by `lcd dump`, SAS 819990 on the screen and in `tower nodes add --ota`; stack peak
+  7136 B of 8312 B, 3492 B of flash free (docs/firmware/results/2026-11-09.md). 2026-11-09.
+- [ ] **PPK2**: the idle floor with the module attached, a VCOM toggle, a page-mode show (its
+  drawing runs sixteen times per show; estimated a few ms of CPU at 16 MHz).
+- [x] **The `button simulate` command** stayed mounted on the thermostat with the module, where
+  it did nothing (the LCD driver owns the button). The runtime now records that it started
+  without the Core button, and the command refuses there (result 1) and names `lcd press core`.
+  Bench: refused on the thermostat with the module, `lcd press core` works there; on
+  `radio_control` a simulated click still reaches MQTT. 2026-11-09.
 
-**What it takes.** Locals of its own for the gateway (the table of `NS_APP` locals in
-docs/firmware/taf.md gets its rows), or a namespace of its own; no migration (AGENTS.md,
-*Compatibility*): a gateway reflashed across the change reads an empty registry, and its nodes
-are added again (docs/cli/cli.md, *Moving a node key*).
+### T15. Retire the previous TOWER generation
 
-**Done when.** A Core Module flashed with `radio_gateway` and back with its node app is still
-paired, and the reverse (a gateway's registry survives an hour as a node).
+Status: open (after T14)
 
-### T4. Battery Module: battery voltage, power numbers, a long soak
+**Why.** The new generation (this repository) replaces the C-SDK TOWER line, which still lives in
+40+ repositories in the hardwario organization: `twr-sdk`, the `twr-radio-*` / `twr-lora-*`
+application firmwares, `twr-gateway-radio-dongle`, `bch-firmware-tool`, `hardwario-playground`,
+`hardwario-code`, `hardwario-tower-vscode-extension`, `twr-zephyr`, `twr-skeleton` and others.
+Decided 2026-10-17: they will be made obsolete later; until then, work only on the new
+generation and leave them untouched.
 
-Status: open
+**When.** Not before the new generation covers what users of the old line rely on (at least the
+product apps they deploy) and the compatibility gate (T14) is done.
 
-**Why.** The taf apps have run on USB power only. The sleeping apps are meant for batteries.
+**What it takes.** An inventory of which old repositories have users and what replaces each; a
+migration path for deployed devices (re-flash and re-pair, or a documented end of support);
+README notices pointing to hardwario/tower; then archive (not delete) the old repositories so
+existing links and releases keep working. Keep `twr-hardware` and `twr-enclosures` if the new
+generation still targets the same modules.
 
-**What it takes.** A Battery Module driver and the battery voltage as a common property of every
-sleeping app; the PPK2 power numbers of each sleeping app (idle floor, energy per report and per
-event); a long soak on batteries.
+### T14. Compatibility gate (before the first users)
 
-**Done when.** Every sleeping app reports its battery voltage over MQTT, docs/firmware/taf.md
-lists the measured power per app, and a soak of a day or more on batteries passes.
+Status: open (not before the first users)
 
-### T8. Root cause of the first failed EEPROM program
+**Why.** Until TOWER has users, AGENTS.md says "no backward compatibility anywhere": formats and
+protocols change freely and stale peers are only *detected* (schema tags), never supported. That
+is right for development and wrong for a fleet in the field: sleeping nodes update slowly, a
+gateway and its nodes will run different firmware during a rollout, and integrations read the
+MQTT payloads. Decided 2026-10-17: keep compatibility out until then, and gate the first users on
+this checklist.
 
-Status: open (waiting for the bench to catch one)
+**When.** Before the first external user, the first product shipment, or any public release
+announcement, whichever comes first.
 
-**Why.** 8a24fe5 clears stale flash error flags before each EEPROM program and retries once, so
-one failure no longer wedges storage (see D6). What made the first program fail on the bench is
-unknown.
+**Decide and reintroduce** (each becomes a decision here when the gate starts):
+- **Console wire** (`crates/protocol`): is rejection by schema tag enough, or does the host need
+  to decode older firmware (a negotiated version plus a support window)?
+- **Radio protocol and pairing** (`crates/net`, `firmware/src/radio`): mixed fleets during a
+  rollout. Nodes and gateways from adjacent releases must interoperate, or the rollout order and
+  the failure mode must be defined and documented.
+- **EEPROM layouts** (`crates/kv`, lane records, the gateway registry buckets, settings): a
+  firmware update must migrate what the previous release stored (keys, TX watermarks, pairing),
+  power-loss safely. Losing a TX watermark on update would reuse CCM nonces.
+- **MQTT topics and payloads** (`cli/src/gateway`): version the schema for integrations (the
+  `schema` field exists) and define a deprecation policy.
+- **CLI surface**: flags, exit codes and output formats scripts rely on; semver for `tower` from
+  then on.
+- **Release process**: changelogs for user-facing artifacts, semver, a deprecation window, and a
+  firmware update path that users can follow.
+- **Remove** the "Compatibility: none" section from AGENTS.md and the matching "Don't" line.
 
-**What it takes.** Watch for `storage: EEPROM program at ... failed: ... (SR ...)`; the logged
-`FLASH_SR` names the error (write protection, alignment, size), then find its source.
+**Done when.** Each bullet has a written decision (in the relevant docs) and the implementation
+or test that backs it; AGENTS.md states the compatibility guarantees instead of their absence.
 
-**Done when.** The cause is known and fixed, or shown harmless and documented in
-docs/firmware/storage.md.
-
-### T9. Two-board verification of the 2026-10-17 batch
-
-Status: waiting (a PPK2): everything else re-run and passed on the taf firmware
-2026-11-09 (docs/firmware/results/2026-11-09.md)
-
-**Why.** The night of 2026-10-17 changed pairing (the node commits its key only on an ACKed
-uplink, the 12 s re-pair hold, the SAS in `Paired`/`Joined`, the window rule), replay and nonce
-safety (counter floors on moved keys, per-accept node lanes, host uplink dedup), the push
-button's backoff and the gateway's request pacing. Everything that needs only one board was
-checked on hardware (KATs, watchdog, gateway end to end, key floors, a join with no gateway in
-range); nothing that needs a node and a gateway on air was.
-
-**What to run** (a Core Module with `radio_button`, a Radio Dongle with `radio_gateway`, `tower`
-from the same commit, EEPROM wiped first):
-- OTA pairing: `tower nodes add --ota`, hold 1 s; the node's `net: pairing: SAS`, the CLI's
-  `paired ... (SAS n)` and the gateway log show the same six digits; `node: paired with gateway
-  ...` follows on the node and its NodeInfo names it.
-- Lost confirm (a temporary patch that skips the JOIN_CONFIRM transmit): the node discards the
-  key after its commit round and pairs again on the next hold.
-- Re-pair: a 12 s hold on a paired node is refused while it is registered; after `tower nodes
-  remove` it pairs again with a new SAS.
-- Window end: `--window 5` with a late hold is refused, never committed behind the host's back.
-- Backoff: with the gateway off, the node's periodic uplinks space out up to the heartbeat and
-  come back on a press.
-- Replay: reboot the dongle under a running `tower gateway`; no event is published twice.
-- Key move: `tower nodes show --keys`, wipe the gateway, `node_add` with the floors; the node's
-  uplinks and remote-shell downlinks keep working.
-- The HIL gateway group (`just hil bench`), and a PPK2 look at the node's idle floor with the new
-  watchdog pet interval (~7.4 s).
-
-**Done when.** Each item passes on the bench and the results are noted in
-`docs/firmware/test-plan.md`.
-
-**Status 2026-10-18** (three-board bench, results in
-[docs/firmware/results/2026-10-18.md](docs/firmware/results/2026-10-18.md)):
-OTA pairing, lost confirm, re-pair, window end, backoff, key move and the HIL gateway group
-pass. Open: the replay item (nothing can reboot the dongle under a running `tower gateway`; D8)
-and the PPK2 look at the idle floor (no PPK2 on the bench).
-
-**Re-run 2026-11-09** (since 10-18 the node side is taf: the power-up gesture instead of the
-holds, the `Info` retry; `radio_button` on the motion board, the HIL [core] slot, EEPROM wiped):
-- [x] OTA pairing with the gesture: one SAS on the node, the CLI and the gateway; named on its
-      first `Info`
-- [x] Re-pair: refused while registered (the old pairing keeps working), a new SAS after removal
-- [x] Window end: a join in a window's last seconds refused, nothing committed
-- [x] Lost confirm (a node build that skips its confirm, not committed): key discarded, a
-      second gesture pairs after the removal
-- [x] Backoff: the gateway held in its bootloader, the node's uplinks space out; a click ends it.
-      First run FAILED (a taf regression): an undelivered report stays due and every sample
-      retried it, an uplink every `report-period` forever; fixed (reports wait out the backoff),
-      re-run: attempts 31, 61, 121 s apart, a click delivered at once with the held report
-- [x] Key move: keys exported, the gateway wiped, every node re-added with its floors; uplinks
-      and remote-shell downlinks keep working
-- [x] The HIL gateway group (`just hil bench`)
-- [x] Replay: with the `reboot` RPC (T21), under traffic: no event published twice
-- [ ] The PPK2 idle floor: needs a PPK2
-- [x] The bench restored (`radio_motion` back on its board, every node paired and named);
-      results in docs/firmware/results/2026-11-09.md, test-plan.md points to them; commit
-
-### T10. FHSS in the product apps (US 915): remaining verification
-
-Status: open (needs the PPK2 and a lab, not the code)
-
-**Done 2026-10-18.** `radio_gateway` and `radio_button` hop on `us915` (FCC §15.247): the gateway
-is the hop master, the node follows the schedule with every send, pairs on the rendezvous carrier
-at low power (§15.249) and re-acquires after a sleep by prediction on the crystal clock
-(`clock::now_ms`; embassy's `Instant` runs on HSI16, ±1 %). docs/firmware/radio.md
-(*Spectrum-access modes*, "In the product apps") and docs/firmware/gateway.md (*US 915*) describe
-it. Bench (Radio Dongle + two Core Modules, `us915`): OTA pairing of both nodes at low power;
-clicks delivered within one slot; remote shell downlink in the uplink's slot, the reply one chunk
-per slot; both nodes booting at once (a collision, then the random retry backoff); the gateway
-beaconing every slot (all 80 channels, even per-channel airtime in `gateway status`).
-
-**Still to verify:**
-- The receive cost of re-acquisition (a predicted beacon catch after a sleep, the 15 min resync,
-  the 24-48 s rescan after pairing or a reboot) and the STOP floor with the RTC sub-second counter
-  at 1024 Hz (`board::init`; the asynchronous prescaler dropped from 127 to 31).
-- The EIRP of `config::PA_INDEX_LOW` (about -6 dBm estimated from the PA ramp) against §15.249,
-  with the product antenna.
-- The §15.247 numbers (channel count, dwell, bandwidth) against the current FCC KDB, with an
-  accredited lab, before any product claim. Until then: no US deployment claims.
-
-**2026-11-10: asked for, not done.** Each of the three needs an instrument the bench does not
-have: the first a PPK2 (a current, and the STOP floor), the second a calibrated receiver or a
-spectrum analyser with the product antenna, the third an accredited lab. Nothing in the code is
-open. The first item's *times* (how long the receiver is on for a predicted catch, a resync, a
-rescan) can be read from the log without a PPK2 and would turn into charge with the SPIRIT1's
-datasheet current; that is an estimate, not the verification this task asks for.
-
-### T11. STOP-mode regulator bits after every wake (power)
+### T13. Provisioned ATSHA204A as a secure element (manufacturing)
 
 Status: open
 
-**Why.** `board::apply_stop_tuning` sets `PWR_CR.LPSDSR` (low-power regulator in deep sleep) and
-`ULP` (VREFINT off) for the measured ~5 µA STOP floor. embassy's L0 `exit_stop` re-inits the
-RCC on every wake from STOP, and `rcc/l.rs` writes the whole `PWR_CR` (`write`, not `modify`),
-which clears both bits. Only the console manager's 500 ms VBUS poll re-applies them, so after
-any other wake (watchdog feeder, temperature read, LED pattern, the 5 ms button poll, a radio
-IRQ) the next STOP runs on the main regulator until the next poll: about 2 % of the idle time on
-a quiet node, nearly all of it while an LED pattern runs. (Review of 2026-10-17; the share is
-arithmetic, not a measurement.)
+**Why.** Every Core Module carries an ATSHA204A (I2C 0x64), which the SDK today only puts to
+sleep (`board::atsha_sleep`, the `AtshaGuard` bus wrapper). Provisioned in production, it would
+give the radio network two things the MCU alone can't:
+- **Device attestation**: during the keyed join (E4, docs/firmware/radio.md), the gateway sends a
+  random challenge and the node answers with the ATSHA's HMAC-SHA256 over it under a secret slot
+  key that never leaves the chip, so the host knows it is talking to a genuine, provisioned
+  board and not to a clone holding a copied link key.
+- **Keys at rest**: the link keys (today plain records in the data EEPROM, protected only by the
+  flash readout protection) stored in, or wrapped by, an ATSHA slot, so an EEPROM dump no longer
+  yields them.
 
-**Why it is not a one-line fix.** A hook that re-applies the bits before every sleep (embassy-
-executor's `trace` feature calls `_embassy_trace_executor_idle` right before the low-power
-executor sleeps) would also set LPSDSR when embassy decides on plain Sleep instead of STOP (a
-peripheral holds STOP off, e.g. the console UART with USB attached). LPSDSR also puts the
-regulator in low-power mode in Sleep (RM0367 PWR_CR), which at the 16 MHz HSI16 clock is out of
-spec. The same applies, rarely, to the current poll-based scheme: after a poll wake, an idle
-pass that cannot STOP sleeps with LPSDSR set. ULP without FWU also lengthens the wake by the
-VREFINT start-up; ST's low-power examples pair ULP with FWU.
+**What's needed.**
+- A manufacturing step that writes a per-device secret into a slot (random per device, or
+  diversified from a factory master key and the device identity) and records it host-side for
+  the attestation check, then **locks the config zone and the data zone** (one-time, irreversible:
+  slot policies must be final before the first production run).
+- An SDK driver: wake / command / sleep over the shared I2C2 bus (the wake and sleep handling in
+  `board.rs` already exists), the HMAC and nonce commands, CRC-16 framing.
+- A keyed-join extension carrying the challenge and the HMAC answer, a host-side verifier, and a
+  policy for unprovisioned boards (development kits).
+- A power check on the PPK2: every ATSHA command wakes the chip (hundreds of µA while awake).
 
-**What's needed.** Set the bits on the STOP path only: upstream in embassy (L0 `enter_stop` sets
-LPSDSR + ULP + FWU and `exit_stop` clears LPSDSR; `rcc/l.rs` modifies `PWR_CR` instead of
-writing it), carried here with a `[patch.crates-io]` until it is released; then drop the console
-manager's re-apply.
+**Decided (2026-10-17).** The ATSHA204A's 72-bit serial number is **not** used as an identity:
+anyone with the board can read it and it proves nothing without a provisioned secret. The device
+identity is the MCU's factory unique ID (`board::unique_id`, shown as `uid:` in `system resource
+print`).
 
-**Done when.** PPK2: a node with an LED background pattern and a 1 s timer task idles at the
-same floor as `lowpower`; with USB attached the board runs with LPSDSR clear; the radio KATs and
-a two-board confirmed uplink with a downlink still pass.
+**Done when.** A provisioned board keyed-joins with a verified attestation and an unprovisioned
+or cloned one is refused (logged), the link keys survive a reboot without being readable from
+the EEPROM, and the manufacturing procedure (provision, lock, record) is documented.
 
 ### T12. Test layers to add
 
@@ -622,142 +617,208 @@ with it, unchanged: a remote shell reply chunk lost when two nodes answer at onc
 the bench before the 2026-10-18 fixes, 0 in 48 in the soak after them), and `radio_afa`
 delivering 14 of 19 confirmed sends.
 
-### T13. Provisioned ATSHA204A as a secure element (manufacturing)
+### T11. STOP-mode regulator bits after every wake (power)
 
 Status: open
 
-**Why.** Every Core Module carries an ATSHA204A (I2C 0x64), which the SDK today only puts to
-sleep (`board::atsha_sleep`, the `AtshaGuard` bus wrapper). Provisioned in production, it would
-give the radio network two things the MCU alone can't:
-- **Device attestation**: during the keyed join (E4, docs/firmware/radio.md), the gateway sends a
-  random challenge and the node answers with the ATSHA's HMAC-SHA256 over it under a secret slot
-  key that never leaves the chip, so the host knows it is talking to a genuine, provisioned
-  board and not to a clone holding a copied link key.
-- **Keys at rest**: the link keys (today plain records in the data EEPROM, protected only by the
-  flash readout protection) stored in, or wrapped by, an ATSHA slot, so an EEPROM dump no longer
-  yields them.
+**Why.** `board::apply_stop_tuning` sets `PWR_CR.LPSDSR` (low-power regulator in deep sleep) and
+`ULP` (VREFINT off) for the measured ~5 µA STOP floor. embassy's L0 `exit_stop` re-inits the
+RCC on every wake from STOP, and `rcc/l.rs` writes the whole `PWR_CR` (`write`, not `modify`),
+which clears both bits. Only the console manager's 500 ms VBUS poll re-applies them, so after
+any other wake (watchdog feeder, temperature read, LED pattern, the 5 ms button poll, a radio
+IRQ) the next STOP runs on the main regulator until the next poll: about 2 % of the idle time on
+a quiet node, nearly all of it while an LED pattern runs. (Review of 2026-10-17; the share is
+arithmetic, not a measurement.)
 
-**What's needed.**
-- A manufacturing step that writes a per-device secret into a slot (random per device, or
-  diversified from a factory master key and the device identity) and records it host-side for
-  the attestation check, then **locks the config zone and the data zone** (one-time, irreversible:
-  slot policies must be final before the first production run).
-- An SDK driver: wake / command / sleep over the shared I2C2 bus (the wake and sleep handling in
-  `board.rs` already exists), the HMAC and nonce commands, CRC-16 framing.
-- A keyed-join extension carrying the challenge and the HMAC answer, a host-side verifier, and a
-  policy for unprovisioned boards (development kits).
-- A power check on the PPK2: every ATSHA command wakes the chip (hundreds of µA while awake).
+**Why it is not a one-line fix.** A hook that re-applies the bits before every sleep (embassy-
+executor's `trace` feature calls `_embassy_trace_executor_idle` right before the low-power
+executor sleeps) would also set LPSDSR when embassy decides on plain Sleep instead of STOP (a
+peripheral holds STOP off, e.g. the console UART with USB attached). LPSDSR also puts the
+regulator in low-power mode in Sleep (RM0367 PWR_CR), which at the 16 MHz HSI16 clock is out of
+spec. The same applies, rarely, to the current poll-based scheme: after a poll wake, an idle
+pass that cannot STOP sleeps with LPSDSR set. ULP without FWU also lengthens the wake by the
+VREFINT start-up; ST's low-power examples pair ULP with FWU.
 
-**Decided (2026-10-17).** The ATSHA204A's 72-bit serial number is **not** used as an identity:
-anyone with the board can read it and it proves nothing without a provisioned secret. The device
-identity is the MCU's factory unique ID (`board::unique_id`, shown as `uid:` in `system resource
-print`).
+**What's needed.** Set the bits on the STOP path only: upstream in embassy (L0 `enter_stop` sets
+LPSDSR + ULP + FWU and `exit_stop` clears LPSDSR; `rcc/l.rs` modifies `PWR_CR` instead of
+writing it), carried here with a `[patch.crates-io]` until it is released; then drop the console
+manager's re-apply.
 
-**Done when.** A provisioned board keyed-joins with a verified attestation and an unprovisioned
-or cloned one is refused (logged), the link keys survive a reboot without being readable from
-the EEPROM, and the manufacturing procedure (provision, lock, record) is documented.
+**Done when.** PPK2: a node with an LED background pattern and a 1 s timer task idles at the
+same floor as `lowpower`; with USB attached the board runs with LPSDSR clear; the radio KATs and
+a two-board confirmed uplink with a downlink still pass.
 
-### T14. Compatibility gate (before the first users)
+### T10. FHSS in the product apps (US 915): remaining verification
 
-Status: open (not before the first users)
+Status: open (needs the PPK2 and a lab, not the code)
 
-**Why.** Until TOWER has users, AGENTS.md says "no backward compatibility anywhere": formats and
-protocols change freely and stale peers are only *detected* (schema tags), never supported. That
-is right for development and wrong for a fleet in the field: sleeping nodes update slowly, a
-gateway and its nodes will run different firmware during a rollout, and integrations read the
-MQTT payloads. Decided 2026-10-17: keep compatibility out until then, and gate the first users on
-this checklist.
+**Done 2026-10-18.** `radio_gateway` and `radio_button` hop on `us915` (FCC §15.247): the gateway
+is the hop master, the node follows the schedule with every send, pairs on the rendezvous carrier
+at low power (§15.249) and re-acquires after a sleep by prediction on the crystal clock
+(`clock::now_ms`; embassy's `Instant` runs on HSI16, ±1 %). docs/firmware/radio.md
+(*Spectrum-access modes*, "In the product apps") and docs/firmware/gateway.md (*US 915*) describe
+it. Bench (Radio Dongle + two Core Modules, `us915`): OTA pairing of both nodes at low power;
+clicks delivered within one slot; remote shell downlink in the uplink's slot, the reply one chunk
+per slot; both nodes booting at once (a collision, then the random retry backoff); the gateway
+beaconing every slot (all 80 channels, even per-channel airtime in `gateway status`).
 
-**When.** Before the first external user, the first product shipment, or any public release
-announcement, whichever comes first.
+**Still to verify:**
+- The receive cost of re-acquisition (a predicted beacon catch after a sleep, the 15 min resync,
+  the 24-48 s rescan after pairing or a reboot) and the STOP floor with the RTC sub-second counter
+  at 1024 Hz (`board::init`; the asynchronous prescaler dropped from 127 to 31).
+- The EIRP of `config::PA_INDEX_LOW` (about -6 dBm estimated from the PA ramp) against §15.249,
+  with the product antenna.
+- The §15.247 numbers (channel count, dwell, bandwidth) against the current FCC KDB, with an
+  accredited lab, before any product claim. Until then: no US deployment claims.
 
-**Decide and reintroduce** (each becomes a decision here when the gate starts):
-- **Console wire** (`crates/protocol`): is rejection by schema tag enough, or does the host need
-  to decode older firmware (a negotiated version plus a support window)?
-- **Radio protocol and pairing** (`crates/net`, `firmware/src/radio`): mixed fleets during a
-  rollout. Nodes and gateways from adjacent releases must interoperate, or the rollout order and
-  the failure mode must be defined and documented.
-- **EEPROM layouts** (`crates/kv`, lane records, the gateway registry buckets, settings): a
-  firmware update must migrate what the previous release stored (keys, TX watermarks, pairing),
-  power-loss safely. Losing a TX watermark on update would reuse CCM nonces.
-- **MQTT topics and payloads** (`cli/src/gateway`): version the schema for integrations (the
-  `schema` field exists) and define a deprecation policy.
-- **CLI surface**: flags, exit codes and output formats scripts rely on; semver for `tower` from
-  then on.
-- **Release process**: changelogs for user-facing artifacts, semver, a deprecation window, and a
-  firmware update path that users can follow.
-- **Remove** the "Compatibility: none" section from AGENTS.md and the matching "Don't" line.
+**2026-11-10: asked for, not done.** Each of the three needs an instrument the bench does not
+have: the first a PPK2 (a current, and the STOP floor), the second a calibrated receiver or a
+spectrum analyser with the product antenna, the third an accredited lab. Nothing in the code is
+open. The first item's *times* (how long the receiver is on for a predicted catch, a resync, a
+rescan) can be read from the log without a PPK2 and would turn into charge with the SPIRIT1's
+datasheet current; that is an estimate, not the verification this task asks for.
 
-**Done when.** Each bullet has a written decision (in the relevant docs) and the implementation
-or test that backs it; AGENTS.md states the compatibility guarantees instead of their absence.
+### T9. Two-board verification of the 2026-10-17 batch
 
-### T15. Retire the previous TOWER generation
+Status: waiting (a PPK2): everything else re-run and passed on the taf firmware
+2026-11-09 (docs/firmware/results/2026-11-09.md)
 
-Status: open (after T14)
+**Why.** The night of 2026-10-17 changed pairing (the node commits its key only on an ACKed
+uplink, the 12 s re-pair hold, the SAS in `Paired`/`Joined`, the window rule), replay and nonce
+safety (counter floors on moved keys, per-accept node lanes, host uplink dedup), the push
+button's backoff and the gateway's request pacing. Everything that needs only one board was
+checked on hardware (KATs, watchdog, gateway end to end, key floors, a join with no gateway in
+range); nothing that needs a node and a gateway on air was.
 
-**Why.** The new generation (this repository) replaces the C-SDK TOWER line, which still lives in
-40+ repositories in the hardwario organization: `twr-sdk`, the `twr-radio-*` / `twr-lora-*`
-application firmwares, `twr-gateway-radio-dongle`, `bch-firmware-tool`, `hardwario-playground`,
-`hardwario-code`, `hardwario-tower-vscode-extension`, `twr-zephyr`, `twr-skeleton` and others.
-Decided 2026-10-17: they will be made obsolete later; until then, work only on the new
-generation and leave them untouched.
+**What to run** (a Core Module with `radio_button`, a Radio Dongle with `radio_gateway`, `tower`
+from the same commit, EEPROM wiped first):
+- OTA pairing: `tower nodes add --ota`, hold 1 s; the node's `net: pairing: SAS`, the CLI's
+  `paired ... (SAS n)` and the gateway log show the same six digits; `node: paired with gateway
+  ...` follows on the node and its NodeInfo names it.
+- Lost confirm (a temporary patch that skips the JOIN_CONFIRM transmit): the node discards the
+  key after its commit round and pairs again on the next hold.
+- Re-pair: a 12 s hold on a paired node is refused while it is registered; after `tower nodes
+  remove` it pairs again with a new SAS.
+- Window end: `--window 5` with a late hold is refused, never committed behind the host's back.
+- Backoff: with the gateway off, the node's periodic uplinks space out up to the heartbeat and
+  come back on a press.
+- Replay: reboot the dongle under a running `tower gateway`; no event is published twice.
+- Key move: `tower nodes show --keys`, wipe the gateway, `node_add` with the floors; the node's
+  uplinks and remote-shell downlinks keep working.
+- The HIL gateway group (`just hil bench`), and a PPK2 look at the node's idle floor with the new
+  watchdog pet interval (~7.4 s).
 
-**When.** Not before the new generation covers what users of the old line rely on (at least the
-product apps they deploy) and the compatibility gate (T14) is done.
+**Done when.** Each item passes on the bench and the results are noted in
+`docs/firmware/test-plan.md`.
 
-**What it takes.** An inventory of which old repositories have users and what replaces each; a
-migration path for deployed devices (re-flash and re-pair, or a documented end of support);
-README notices pointing to hardwario/tower; then archive (not delete) the old repositories so
-existing links and releases keep working. Keep `twr-hardware` and `twr-enclosures` if the new
-generation still targets the same modules.
+**Status 2026-10-18** (three-board bench, results in
+[docs/firmware/results/2026-10-18.md](docs/firmware/results/2026-10-18.md)):
+OTA pairing, lost confirm, re-pair, window end, backoff, key move and the HIL gateway group
+pass. Open: the replay item (nothing can reboot the dongle under a running `tower gateway`; D8)
+and the PPK2 look at the idle floor (no PPK2 on the bench).
+
+**Re-run 2026-11-09** (since 10-18 the node side is taf: the power-up gesture instead of the
+holds, the `Info` retry; `radio_button` on the motion board, the HIL [core] slot, EEPROM wiped):
+- [x] OTA pairing with the gesture: one SAS on the node, the CLI and the gateway; named on its
+      first `Info`
+- [x] Re-pair: refused while registered (the old pairing keeps working), a new SAS after removal
+- [x] Window end: a join in a window's last seconds refused, nothing committed
+- [x] Lost confirm (a node build that skips its confirm, not committed): key discarded, a
+      second gesture pairs after the removal
+- [x] Backoff: the gateway held in its bootloader, the node's uplinks space out; a click ends it.
+      First run FAILED (a taf regression): an undelivered report stays due and every sample
+      retried it, an uplink every `report-period` forever; fixed (reports wait out the backoff),
+      re-run: attempts 31, 61, 121 s apart, a click delivered at once with the held report
+- [x] Key move: keys exported, the gateway wiped, every node re-added with its floors; uplinks
+      and remote-shell downlinks keep working
+- [x] The HIL gateway group (`just hil bench`)
+- [x] Replay: with the `reboot` RPC (T21), under traffic: no event published twice
+- [ ] The PPK2 idle floor: needs a PPK2
+- [x] The bench restored (`radio_motion` back on its board, every node paired and named);
+      results in docs/firmware/results/2026-11-09.md, test-plan.md points to them; commit
+
+### T8. Root cause of the first failed EEPROM program
+
+Status: open (waiting for the bench to catch one)
+
+**Why.** 8a24fe5 clears stale flash error flags before each EEPROM program and retries once, so
+one failure no longer wedges storage (see D6). What made the first program fail on the bench is
+unknown.
+
+**What it takes.** Watch for `storage: EEPROM program at ... failed: ... (SR ...)`; the logged
+`FLASH_SR` names the error (write protection, alignment, size), then find its source.
+
+**Done when.** The cause is known and fixed, or shown harmless and documented in
+docs/firmware/storage.md.
+
+### T4. Battery Module: battery voltage, power numbers, a long soak
+
+Status: open
+
+**Why.** The taf apps have run on USB power only. The sleeping apps are meant for batteries.
+
+**What it takes.** A Battery Module driver and the battery voltage as a common property of every
+sleeping app; the PPK2 power numbers of each sleeping app (idle floor, energy per report and per
+event); a long soak on batteries.
+
+**Done when.** Every sleeping app reports its battery voltage over MQTT, docs/firmware/taf.md
+lists the measured power per app, and a soak of a day or more on batteries passes.
 
 ## Decided
 
-
-- **D1. The LCD thermostat (RAM).** A page-mode LCD driver, later (T2). 2026-11-09.
-- **D2. Push the overnight taf work.** Yes, pushed with the morning follow-ups (to 29fdf5f).
-  2026-11-09.
-- **D3. The new node apps in the release firmware bundle.** Yes (af0ea69). 2026-11-09.
-- **D4. Listening nodes on US 915.** Later (T3). 2026-11-09.
-- **D5. Where the bridge remembers node kinds across its own restart.** (a) The gateway
-  registry: a kind byte per entry, read with the node list at start (T23). 2026-11-09.
-- **D9. Nested `AGENTS.md`.** (a) Keep them, trimmed to the rules for working in that component;
-  knowledge moves to `docs/`, the `CLAUDE.md` stubs stay (T16). 2026-11-09.
-- **D10. Component READMEs.** (a) Their content moves to `docs/`; a short README per component
-  stays (what it is, how to build or run it, links into `docs/`) (T16). 2026-11-09.
-- **D11. The layout of `docs/`.** (a) By component, mirroring the code: `docs/firmware/`,
-  `docs/cli/`, `docs/hil/`, `docs/protocol.md`, `docs/flasher.md`, `docs/fuzzing.md`, an index
-  (T16). 2026-11-09.
-- **D12. The power-up gesture and the BOOT button.** (a) The sequence starts right after
-  power-up: the LED blinks once, the button pressed within 3 s and held runs the stages (T20).
-  2026-11-09.
-- **D13. A node's own button actions.** (a) Kept on top of the reported `button` events
-  (`radio_control`'s click and hold) (T20). 2026-11-09.
-- **D8. The replay check of the 2026-10-17 batch.** Add a reboot command to the bridge (T21),
-  then run the check (T9). 2026-11-09.
-- **D14. Flash for the LCD thermostat.** First answer: the `tower-sdk` package at `opt-level =
-  "z"`, provided the LED strip passed on the bench. It did not: effects up to 2.2 times slower,
-  1 to 3 underruns per sweep of the 18 effects (none at "s"), and keeping `tower-strip` at "s"
-  doesn't help under fat LTO. Final answer: "z" for `radio_thermostat` only (cargo profile
-  `release-z`, the justfile's `z_apps`), every other app at "s" as before (T2). The options
-  passed over were "z" for every app despite the strip, and parking the screen. 2026-11-09.
-
-- **D15. `radio_climate` at opt-level "z".** Decided by Claude (the maintainer away, "decide
-  things yourself"): the module drivers and the app cost 14 KB at "s", which left the r1 build
-  2.4 KB of flash; at "z" 28 KB (r2) and 14 KB (r1). The app drives no LED strip, so D14's
-  objection does not apply. In `z_apps` with the thermostat. The option passed over was to keep
-  "s" and slim the sensors task (9.2 KB of it is one poll function). 2026-11-10.
-- **D16. The Relay Module in `radio_control`: a control of its own.** Decided by Claude, as
-  above, so a node with both modules switches two loads; named by the maintainer the next
-  morning: `signal-relay` for the Relay Module's and `power-relay` for the Power Module's
-  (they were `relay-module` and `relay` overnight; T34). Both follow `relay-boot`; a click of the Core button switches both (the Relay Module's
-  follows the Power Module's). The option passed over was one `relay` property driving both
-  relays (no new property, no independent control). 2026-11-10.
-- **D6. Report the embassy-stm32 EEPROM error-flag bug upstream.** Check first that upstream
-  still has it; if so, an issue with the fix (T24). 2026-11-09.
-- **D7. The next CLI release.** `cli-v1.2.0`, now, before T26 (which changes the build and its
-  dependencies and gets a release of its own): the dry run passed on 0ec5ca8 (T25), nothing in
-  the build changed since (T28). 2026-11-09.
+- **D26. `tower gateway --service` running the full hub (store, rules, API) headless, for a
+  Raspberry Pi (T36).** Options: (a) later, once the hub is proven in the GUI (the Pi scenario
+  already works: `tower gateway` with its broker on the Pi, the GUI attached remotely); (b) now,
+  in T37, which keeps the CLI's build small no longer. (a) (the maintainer): it is also the
+  path for unattended automation, since closing the app stops its rules (GD2). 2026-12-10.
+- **D25. `[profile.release]` at the workspace root (T38).** Options: (a) `lto = true`,
+  `codegen-units = 1`, `strip = true`, `opt-level = "s"` for every host binary (tower-bridge's
+  profile; a smaller CLI too; slower release builds, CI's dev builds unaffected); (b) a named
+  profile only the app's release build selects. (a) (the maintainer). 2026-12-10.
+- **D24. Product name and identifier (T36).** Options: TOWER Playground, TOWER Studio, TOWER
+  Desktop, HARDWARIO Playground. **TOWER Playground** (the maintainer): continuity with
+  HARDWARIO Playground, a sibling of TOWER Bridge. Bundle identifier `com.hardwario.tower`; the
+  data folder `dirs::data_local_dir()/com.hardwario.tower`, shared with the CLI (its shell history
+  moves there); package and binary `tower-gui`; directory `gui/`. 2026-12-09.
+- **D23. The release line of the GUI (T36).** Options: (a) one line, tag `vX.Y.Z`, one workspace
+  version shared by `tower-cli` and `tower-gui` continuing the CLI's line at 1.3.0,
+  `release-cli.yml` becoming `release.yml` with the CLI archives, the app installers and one
+  matched firmware zip; (b) a separate `gui-v*` line with its own firmware zip; (c) `gui-v*`
+  pointing at a `cli-v*` release of the same commit. (a) (the maintainer): the firmware zip is
+  the matched image set for both programs. 2026-12-09.
+- **D22. Names of the new shared crates (T36).** Options: (a) `crates/host` (`tower-host`),
+  `crates/mqtt` (`tower-mqtt`), `crates/rules` (`tower-rules`), `crates/hub` (`tower-hub`); (b)
+  `console` and `link` instead of `host` and `mqtt`; (c) `automation` instead of `rules` (an
+  unrelated `tower-rules` exists on crates.io, harmless for a path dependency). (a) (the
+  maintainer). `tower-service`, `tower-layer` and `tower-http` are taken by axum's dependency
+  tree, already in `Cargo.lock` through rumqttd, so the service crate could not be `service`.
+  2026-12-09.
+- **D21. Does the GUI bundle Node-RED? (T36)** Options: (a) no, (b) (a) plus an optional
+  Node-RED sidecar for automation, (c) bundled for automation and dashboards, as in Playground.
+  (a) (the maintainer): the core works on its own (dashboards generated from the property
+  tables, general rules, notifications, webhooks, history, base examples); integrations and
+  custom logic compose from outside (an external Node-RED or Home Assistant over the MQTT API,
+  history over a local REST API as in tower-bridge), with a guide and example flows. Rules
+  written in Rust and a public database schema stay possible, decided once a working app exists.
+  The survey and the reasons: [docs/gui/node-red.md](docs/gui/node-red.md). 2026-12-09.
+- **D20. Integer sub-seconds in embassy-stm32's RTC read (T32).** embassy-stm32 0.6.0's
+  `RtcTimeProvider::now` computes the RTC's sub-seconds in `f32` at every wake from STOP, so every
+  taf app carries the soft-float routines (1.5 KB in `radio_control`) for one division; in
+  integers it is `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32`. Options: (a)
+  propose it upstream, (b) leave it. (b): not proposed (the maintainer). 2026-12-08.
+- **D19. `temperature-sources`: keep the setting, or publish every thermometer always.** (a)
+  Drop it: a climate node always publishes every thermometer it has (T35). What the setting
+  saved a battery node was small: the SHT20's second conversion (85 ms at 0.3 mA, about 25 µC
+  per round, 36 mC a day at a 60 s round, against about 440 mC a day for a bare Core Module
+  asleep and about 1 C a day for a CO2 Module at its default period) and one more uplink per
+  heartbeat (nine values in a report of eight; a report of ten values was to be tried with
+  it). The barometer's and the CO2 sensor's temperatures cost nothing to measure. 2026-11-11.
+- **D18. Push the night's work of 2026-11-10.** (a) Pushed as it was (27 commits), with T34
+  and T35 on top as a commit each. What a push leaves to do: every board needs the new
+  firmware and the installed `tower` a reinstall (the radio tag moved; T35's bench item), and
+  the bench's two Core Modules a new pairing with the dongle (T33, and the last section of
+  [the record](docs/firmware/results/2026-11-10.md)). Two choices made that night stand until
+  the maintainer says otherwise: D15, and D16's shape. 2026-11-14.
 - **D17. Which thermometer a climate node reports.** Every one, each under its own name, and
   none as the plain `temperature`: the thermometers are the group `temperature/` on MQTT with a
   level per source. `temperature/system` is the Core Module's, in every kind (the name is the
@@ -772,36 +833,53 @@ generation still targets the same modules.
   chose a level per source over the flat names, for `nodes/+/state/temperature/+` (the
   recommendation had been to stay flat: a property is no longer exactly one topic level, and
   `state/+` no longer lists every state). 2026-11-10.
-- **D19. `temperature-sources`: keep the setting, or publish every thermometer always.** (a)
-  Drop it: a climate node always publishes every thermometer it has (T35). What the setting
-  saved a battery node was small: the SHT20's second conversion (85 ms at 0.3 mA, about 25 µC
-  per round, 36 mC a day at a 60 s round, against about 440 mC a day for a bare Core Module
-  asleep and about 1 C a day for a CO2 Module at its default period) and one more uplink per
-  heartbeat (nine values in a report of eight; a report of ten values was to be tried with
-  it). The barometer's and the CO2 sensor's temperatures cost nothing to measure. 2026-11-11.
-- **D18. Push the night's work of 2026-11-10.** (a) Pushed as it was (27 commits), with T34
-  and T35 on top as a commit each. What a push leaves to do: every board needs the new
-  firmware and the installed `tower` a reinstall (the radio tag moved; T35's bench item), and
-  the bench's two Core Modules a new pairing with the dongle (T33, and the last section of
-  [the record](docs/firmware/results/2026-11-10.md)). Two choices made that night stand until
-  the maintainer says otherwise: D15, and D16's shape. 2026-11-14.
-- **D20. Integer sub-seconds in embassy-stm32's RTC read (T32).** embassy-stm32 0.6.0's
-  `RtcTimeProvider::now` computes the RTC's sub-seconds in `f32` at every wake from STOP, so every
-  taf app carries the soft-float routines (1.5 KB in `radio_control`) for one division; in
-  integers it is `((prediv - ss) as u64 * 1_000_000 / (prediv + 1)) as u32`. Options: (a)
-  propose it upstream, (b) leave it. (b): not proposed (the maintainer). 2026-12-08.
-- **D21. Does the GUI bundle Node-RED? (T36)** Options: (a) no, (b) (a) plus an optional
-  Node-RED sidecar for automation, (c) bundled for automation and dashboards, as in Playground.
-  (a) (the maintainer): the core works on its own (dashboards generated from the property
-  tables, general rules, notifications, webhooks, history, base examples); integrations and
-  custom logic compose from outside (an external Node-RED or Home Assistant over the MQTT API,
-  history over a local REST API as in tower-bridge), with a guide and example flows. Rules
-  written in Rust and a public database schema stay possible, decided once a working app exists.
-  The survey and the reasons: [docs/gui/node-red.md](docs/gui/node-red.md). 2026-12-09.
+- **D16. The Relay Module in `radio_control`: a control of its own.** Decided by Claude, as
+  above, so a node with both modules switches two loads; named by the maintainer the next
+  morning: `signal-relay` for the Relay Module's and `power-relay` for the Power Module's
+  (they were `relay-module` and `relay` overnight; T34). Both follow `relay-boot`; a click of the Core button switches both (the Relay Module's
+  follows the Power Module's). The option passed over was one `relay` property driving both
+  relays (no new property, no independent control). 2026-11-10.
+- **D15. `radio_climate` at opt-level "z".** Decided by Claude (the maintainer away, "decide
+  things yourself"): the module drivers and the app cost 14 KB at "s", which left the r1 build
+  2.4 KB of flash; at "z" 28 KB (r2) and 14 KB (r1). The app drives no LED strip, so D14's
+  objection does not apply. In `z_apps` with the thermostat. The option passed over was to keep
+  "s" and slim the sensors task (9.2 KB of it is one poll function). 2026-11-10.
+- **D14. Flash for the LCD thermostat.** First answer: the `tower-sdk` package at `opt-level =
+  "z"`, provided the LED strip passed on the bench. It did not: effects up to 2.2 times slower,
+  1 to 3 underruns per sweep of the 18 effects (none at "s"), and keeping `tower-strip` at "s"
+  doesn't help under fat LTO. Final answer: "z" for `radio_thermostat` only (cargo profile
+  `release-z`, the justfile's `z_apps`), every other app at "s" as before (T2). The options
+  passed over were "z" for every app despite the strip, and parking the screen. 2026-11-09.
+- **D13. A node's own button actions.** (a) Kept on top of the reported `button` events
+  (`radio_control`'s click and hold) (T20). 2026-11-09.
+- **D12. The power-up gesture and the BOOT button.** (a) The sequence starts right after
+  power-up: the LED blinks once, the button pressed within 3 s and held runs the stages (T20).
+  2026-11-09.
+- **D11. The layout of `docs/`.** (a) By component, mirroring the code: `docs/firmware/`,
+  `docs/cli/`, `docs/hil/`, `docs/protocol.md`, `docs/flasher.md`, `docs/fuzzing.md`, an index
+  (T16). 2026-11-09.
+- **D10. Component READMEs.** (a) Their content moves to `docs/`; a short README per component
+  stays (what it is, how to build or run it, links into `docs/`) (T16). 2026-11-09.
+- **D9. Nested `AGENTS.md`.** (a) Keep them, trimmed to the rules for working in that component;
+  knowledge moves to `docs/`, the `CLAUDE.md` stubs stay (T16). 2026-11-09.
+- **D8. The replay check of the 2026-10-17 batch.** Add a reboot command to the bridge (T21),
+  then run the check (T9). 2026-11-09.
+- **D7. The next CLI release.** `cli-v1.2.0`, now, before T26 (which changes the build and its
+  dependencies and gets a release of its own): the dry run passed on 0ec5ca8 (T25), nothing in
+  the build changed since (T28). 2026-11-09.
+- **D6. Report the embassy-stm32 EEPROM error-flag bug upstream.** Check first that upstream
+  still has it; if so, an issue with the fix (T24). 2026-11-09.
+- **D5. Where the bridge remembers node kinds across its own restart.** (a) The gateway
+  registry: a kind byte per entry, read with the node list at start (T23). 2026-11-09.
+- **D4. Listening nodes on US 915.** Later (T3). 2026-11-09.
+- **D3. The new node apps in the release firmware bundle.** Yes (af0ea69). 2026-11-09.
+- **D2. Push the overnight taf work.** Yes, pushed with the morning follow-ups (to 29fdf5f).
+  2026-11-09.
+- **D1. The LCD thermostat (RAM).** A page-mode LCD driver, later (T2). 2026-11-09.
 
 ## Done
 
-(Newest first; one line each.)
+(Highest number first; one line each.)
 
 - **T34. The relays by their kind: `power-relay` and `signal-relay`** (the maintainer's answer
   to D16): the Power Module's relay was `relay` and the Relay Module's `relay-module`. The
@@ -812,22 +890,6 @@ generation still targets the same modules.
   0xbc0f): the CLI reinstalled, both bench boards reflashed. `just check` green; bench: the
   modules HIL group passed with the new lines (315 s). 2026-11-10 (5bc0220).
 
-- **T3. Listening node on US 915**: `radio_control` follows the gateway's hop schedule all the
-  time (`Net::fhss_node_listen`: receive slices on the current slot's channel, placed around the
-  time the gateway sends at, `tower_net::slot`; a hop with every slot; the rendezvous scan when
-  the schedule is lost), and the gateway sends a listening node's downlink in the current slot,
-  125 ms in, unless an uplink took the slot. The class of a node is marked on its queue items
-  (no registry lookup per loop turn). The refusal of `us915` for a listening kind is gone. The
-  bench then showed the node losing the schedule about once in forty downlinks: a beacon's
-  receive time, stamped late under an EEPROM write, moved the slot clock late for good. Fixed
-  in the tracking of every hopping node (`tower_net::epoch::tracked_boundary_ms`). Bench (the
-  r1 as the gateway, no Dongle): OTA pairing on `us915` with one SAS on the node, the gateway
-  and the CLI, the schedule locked 57 s later (40 s after a boot); 200 of 200 sets from MQTT
-  confirmed, median 0.63 s, the slowest 1.4 s (budget 2.5 s); all 80 channels used, the busiest
-  7 % above the mean airtime; EU 868 and the sleeping class on both bands checked again
-  (docs/firmware/results/2026-11-10.md). Not run: `hil/tests/listening.rs` on `us915` (it
-  needs the Dongle), a real LED strip on the node (T31). 2026-11-10.
-
 - **T30. Sets beyond the gateway's queue were dropped without a word**: the gateway holds two
   commands per node (four in all); the bridge logged every `set` as queued and said nothing when
   the gateway refused the third as full. Found setting the climate node's seven settings at
@@ -837,33 +899,12 @@ generation still targets the same modules.
   Bench: seven sets at once, two queued and five waiting, all seven delivered within 8 s of the
   sleeping node's next uplink. 2026-11-10.
 
-- **T6. Relay Module for `radio_control`** (D16): `tower::relay_module` (the latching relay's
-  H-bridge on a TCA9534A: a 20 ms coil pulse per switch, the coil released whatever the bus
-  does, the LEDs dark unless asked for, nothing drawn between switches), `relay-module` in the
-  `control` kind. The app finds the module at start and every 10 s while it is missing, pulses
-  it to `relay-boot`, switches it with the click and from MQTT. Bench: found and set at boot,
-  four clicks (42 ms from the click to the switch), `set/relay-module` confirmed within a
-  second, stack peak 5.3 KB of 8.2 KB; 2.8 KB of flash left on the r2 (was 5.4 KB) and 24 B
-  above the RAM floor, after the first version failed both. Left open: T31. 2026-11-10.
-
 - **T29. CO2 Module for `radio_climate`**: `tower::sc16is740`, the LP8's frames in
   `tower-modules`, `tower::co2_module` (the capacitor charged for a minute at first and 5 s
   before each further measurement, the sensor powered for the 0.6 s of one, the UART bridge
   asleep in between; the sensor state carried in RAM, a baseline correction every 8 days),
   `co2`, `co2-delta` and `co2-period` in the `climate` kind. Bench: 695 to 721 ppm in a closed
   room, the first value 67 s after boot, no failed measurement. Left open: T31. 2026-11-10.
-
-- **T5. Climate Module sensors for `radio_climate`** (D15, D17): the new crate `crates/modules`
-  (`tower-modules`: conversions, checksums, frames, pin patterns; 25 host tests), the part
-  drivers `tower::sht20`, `sht30`, `opt3001`, `mpl3115a2` and `tower::climate_module` over them
-  (every part one-shot and asleep between rounds, the module's TMP112 shut down), `humidity`,
-  `illuminance`, `pressure` and a delta setting for each in the `climate` kind. The runtime got
-  `taf::report_delta`, `taf::forget` and `taf::round` (the app's sensors in the runtime's
-  sampling round: one uplink per round). `i2cscan` finds every part now and names it; the HIL
-  group `hil/tests/modules.rs` needs the Core alone (`bench_or_fail_core`). Bench: every value
-  on the console and on MQTT, one uplink per round, `sensors: none` on a board without the
-  module, stack peak 5.3 KB of 10.0 KB (docs/firmware/results/2026-11-10.md,
-  docs/firmware/modules.md). Left open: T31. 2026-11-10.
 
 - **T28. `tower` 1.2.0** (D7): `cli/Cargo.toml`, `Cargo.lock` and AGENTS.md at 1.2.0; the tag
   `cli-v1.2.0` goes on this commit once its CI run finished green, and `release-cli.yml`
@@ -878,20 +919,6 @@ generation still targets the same modules.
   `off`; `hil/tests/sleeping.rs` expects `off`. Bench (r2): `get` the same before and after a
   `set`, `set led false` shown as `off`; the HIL sleeping group passed again; about 90 B of flash
   per app (docs/firmware/results/2026-11-09.md). 2026-11-09.
-
-- **T7. HIL: OTA pairing of a taf node and a sleeping-node `set`**: the group
-  `hil/tests/sleeping.rs` (the Dongle with `radio_gateway`, the Core with `radio_button`, no
-  bridge) and `Console::mgmt_send` / `mgmt_reply` for a request that answers late. It pairs over
-  the air without hands (`PairingOpen` on the gateway, `JoinOpen` on the node, the gesture's
-  pairing with its commit round): both ends name each other with one SAS, the node is registered
-  sleeping and unnamed, its `Info` arrives under the new key. Then a `set` (`led` off) queued
-  while the node sleeps: held on the gateway, not sent before the node's own next uplink,
-  delivered in its window and confirmed by the settings report. The bound is not one
-  `report-period` (a sample goes up only when its value moved) but the node's longest silence:
-  a value is sent again once its last send is a `heartbeat` old, looked at every
-  `report-period`; the test runs the node at 60 s + 5 s and allows 75 s. Bench: paired in 4.4 s,
-  the set delivered 48.5 s after it was queued and confirmed at 49.6 s, twice; the bench restored
-  (docs/firmware/results/2026-11-09.md). Found on the way: T27. 2026-11-09.
 
 - **T25. Dry run of the CLI release** (D7): `release-cli.yml` run by hand on `main` (0ec5ca8,
   run 42694611103): the checks, the six CLI builds and the firmware build green, the tag gate
@@ -920,6 +947,91 @@ generation still targets the same modules.
   sent a second later was queued for both, delivered and confirmed by each node's report
   (control at once, r2 with its next heartbeat; docs/firmware/results/2026-11-09.md).
   `btn-r1` (r1, unplugged) is registered and gets its kind at its next wake. 2026-11-09.
+
+- **T21. A reboot command for the gateway** (D8): the `reboot` RPC, the bridge pulses the
+  dongle's reset line through the port it holds (no firmware or wire change, works on a wedged
+  gateway); `tower net reboot` waits for the new session. Bench: back within a second, the resync
+  logged, no event published twice under traffic (T9's replay check). 2026-11-09.
+
+- **T20. The Core button the same in every node app; pairing and factory reset at power-up**
+  (D12 (a), D13 (a)): the gestures common and reported by the runtime, the power-up gesture
+  (press within 3 s of the boot flash: 10 s pairs, 20 s resets, 25 s stuck), the old gestures
+  gone. Bench: a click from every node; on the motion board 7 s (nothing), 27 s (stuck at 25 s),
+  12 s (pairing), 22 s (factory reset, then paired again with the gesture: SAS 215391 on both
+  ends); the stage timer bug it found fixed. 2026-11-09.
+
+- **T19. A lost `Info` is resent only with the next heartbeat**: an undelivered `Info` (a
+  heartbeat's or a `Describe`'s) is retried 30 s later, doubling, never later than the heartbeat.
+  Bench: the gateway held in its ROM bootloader while the motion and r1 thermostat nodes booted
+  (both boot `Info`s lost), released after 12 s: both retried 30 s later, the restarted bridge
+  knew both kinds 32 s after boot and the thermostat synced its time. 2026-11-09.
+
+- **T18. Flash headroom**: 5.7 KB back in every app (no checked `str` slices: their panic linked
+  the Unicode tables), `opt-level = "z"` measured and rejected (strip underruns), free flash and a
+  2 KB warning in `just fw ci`: `radio_control` (r2) 6.3 KB, `radio_thermostat` (r1) 5.6 KB.
+  2026-11-09.
+
+- **T17. Thermometer and accelerometer in the taf runtime, for every node app**: `tilt` and
+  `accel` common, the runtime's sensor task, `accel` applied at once. Bench (motion, control, r1
+  thermostat): armed at boot, temperature on MQTT, an `accel` set re-armed in 70 ms, a tilt of
+  each board on MQTT (the face, 10 s apart), stack peaks 5.2 KB on each. Flash headroom: T18; a
+  lost boot `Info` found on the way: T19. 2026-11-09, 4d976ed.
+
+- **T16. Repository topology; domain documentation into `docs/`** (D9, D10, D11): the docs
+  moved to `docs/` by component with every reference rewritten, the nested `AGENTS.md` trimmed
+  to their rules, short component READMEs. 2026-11-09, 102ff61 and the short READMEs after it.
+
+- **T7. HIL: OTA pairing of a taf node and a sleeping-node `set`**: the group
+  `hil/tests/sleeping.rs` (the Dongle with `radio_gateway`, the Core with `radio_button`, no
+  bridge) and `Console::mgmt_send` / `mgmt_reply` for a request that answers late. It pairs over
+  the air without hands (`PairingOpen` on the gateway, `JoinOpen` on the node, the gesture's
+  pairing with its commit round): both ends name each other with one SAS, the node is registered
+  sleeping and unnamed, its `Info` arrives under the new key. Then a `set` (`led` off) queued
+  while the node sleeps: held on the gateway, not sent before the node's own next uplink,
+  delivered in its window and confirmed by the settings report. The bound is not one
+  `report-period` (a sample goes up only when its value moved) but the node's longest silence:
+  a value is sent again once its last send is a `heartbeat` old, looked at every
+  `report-period`; the test runs the node at 60 s + 5 s and allows 75 s. Bench: paired in 4.4 s,
+  the set delivered 48.5 s after it was queued and confirmed at 49.6 s, twice; the bench restored
+  (docs/firmware/results/2026-11-09.md). Found on the way: T27. 2026-11-09.
+
+- **T6. Relay Module for `radio_control`** (D16): `tower::relay_module` (the latching relay's
+  H-bridge on a TCA9534A: a 20 ms coil pulse per switch, the coil released whatever the bus
+  does, the LEDs dark unless asked for, nothing drawn between switches), `relay-module` in the
+  `control` kind. The app finds the module at start and every 10 s while it is missing, pulses
+  it to `relay-boot`, switches it with the click and from MQTT. Bench: found and set at boot,
+  four clicks (42 ms from the click to the switch), `set/relay-module` confirmed within a
+  second, stack peak 5.3 KB of 8.2 KB; 2.8 KB of flash left on the r2 (was 5.4 KB) and 24 B
+  above the RAM floor, after the first version failed both. Left open: T31. 2026-11-10.
+
+- **T5. Climate Module sensors for `radio_climate`** (D15, D17): the new crate `crates/modules`
+  (`tower-modules`: conversions, checksums, frames, pin patterns; 25 host tests), the part
+  drivers `tower::sht20`, `sht30`, `opt3001`, `mpl3115a2` and `tower::climate_module` over them
+  (every part one-shot and asleep between rounds, the module's TMP112 shut down), `humidity`,
+  `illuminance`, `pressure` and a delta setting for each in the `climate` kind. The runtime got
+  `taf::report_delta`, `taf::forget` and `taf::round` (the app's sensors in the runtime's
+  sampling round: one uplink per round). `i2cscan` finds every part now and names it; the HIL
+  group `hil/tests/modules.rs` needs the Core alone (`bench_or_fail_core`). Bench: every value
+  on the console and on MQTT, one uplink per round, `sensors: none` on a board without the
+  module, stack peak 5.3 KB of 10.0 KB (docs/firmware/results/2026-11-10.md,
+  docs/firmware/modules.md). Left open: T31. 2026-11-10.
+
+- **T3. Listening node on US 915**: `radio_control` follows the gateway's hop schedule all the
+  time (`Net::fhss_node_listen`: receive slices on the current slot's channel, placed around the
+  time the gateway sends at, `tower_net::slot`; a hop with every slot; the rendezvous scan when
+  the schedule is lost), and the gateway sends a listening node's downlink in the current slot,
+  125 ms in, unless an uplink took the slot. The class of a node is marked on its queue items
+  (no registry lookup per loop turn). The refusal of `us915` for a listening kind is gone. The
+  bench then showed the node losing the schedule about once in forty downlinks: a beacon's
+  receive time, stamped late under an EEPROM write, moved the slot clock late for good. Fixed
+  in the tracking of every hopping node (`tower_net::epoch::tracked_boundary_ms`). Bench (the
+  r1 as the gateway, no Dongle): OTA pairing on `us915` with one SAS on the node, the gateway
+  and the CLI, the schedule locked 57 s later (40 s after a boot); 200 of 200 sets from MQTT
+  confirmed, median 0.63 s, the slowest 1.4 s (budget 2.5 s); all 80 channels used, the busiest
+  7 % above the mean airtime; EU 868 and the sleeping class on both bands checked again
+  (docs/firmware/results/2026-11-10.md). Not run: `hil/tests/listening.rs` on `us915` (it
+  needs the Dongle), a real LED strip on the node (T31). 2026-11-10.
+
 - **T2. LCD thermostat**: `tower-hmi` canvas windows (bands; a host test checks bands against a
   frame in every rotation), `tower::lcd` page mode (`init_paged`, `Lcd<Paged>::show`, buttons
   only, band signatures, the frame linked only in frame mode, `lcd::probe`), the thermostat's
@@ -932,32 +1044,5 @@ generation still targets the same modules.
   stored and read back, OTA pairing from the menu (SAS on both ends), stack peak 7.1 KB of 8.3 KB,
   4.5 KB of flash free; the strip at "s" unchanged (timings as before, 0 underruns). 2026-11-09.
 
-- **T21. A reboot command for the gateway** (D8): the `reboot` RPC, the bridge pulses the
-  dongle's reset line through the port it holds (no firmware or wire change, works on a wedged
-  gateway); `tower net reboot` waits for the new session. Bench: back within a second, the resync
-  logged, no event published twice under traffic (T9's replay check). 2026-11-09.
-- **T19. A lost `Info` is resent only with the next heartbeat**: an undelivered `Info` (a
-  heartbeat's or a `Describe`'s) is retried 30 s later, doubling, never later than the heartbeat.
-  Bench: the gateway held in its ROM bootloader while the motion and r1 thermostat nodes booted
-  (both boot `Info`s lost), released after 12 s: both retried 30 s later, the restarted bridge
-  knew both kinds 32 s after boot and the thermostat synced its time. 2026-11-09.
-- **T20. The Core button the same in every node app; pairing and factory reset at power-up**
-  (D12 (a), D13 (a)): the gestures common and reported by the runtime, the power-up gesture
-  (press within 3 s of the boot flash: 10 s pairs, 20 s resets, 25 s stuck), the old gestures
-  gone. Bench: a click from every node; on the motion board 7 s (nothing), 27 s (stuck at 25 s),
-  12 s (pairing), 22 s (factory reset, then paired again with the gesture: SAS 215391 on both
-  ends); the stage timer bug it found fixed. 2026-11-09.
-- **T18. Flash headroom**: 5.7 KB back in every app (no checked `str` slices: their panic linked
-  the Unicode tables), `opt-level = "z"` measured and rejected (strip underruns), free flash and a
-  2 KB warning in `just fw ci`: `radio_control` (r2) 6.3 KB, `radio_thermostat` (r1) 5.6 KB.
-  2026-11-09.
-- **T17. Thermometer and accelerometer in the taf runtime, for every node app**: `tilt` and
-  `accel` common, the runtime's sensor task, `accel` applied at once. Bench (motion, control, r1
-  thermostat): armed at boot, temperature on MQTT, an `accel` set re-armed in 70 ms, a tilt of
-  each board on MQTT (the face, 10 s apart), stack peaks 5.2 KB on each. Flash headroom: T18; a
-  lost boot `Info` found on the way: T19. 2026-11-09, 4d976ed.
-- **T16. Repository topology; domain documentation into `docs/`** (D9, D10, D11): the docs
-  moved to `docs/` by component with every reference rewritten, the nested `AGENTS.md` trimmed
-  to their rules, short component READMEs. 2026-11-09, 102ff61 and the short READMEs after it.
 - **T1. Merge TODO.md and firmware/TODO.md into TASKS.md**, with the session rule in AGENTS.md.
   2026-11-09, 2a5bfa1.
