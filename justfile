@@ -29,12 +29,12 @@ default:
 
 # === Gates ========================================================================================
 
-# The hardware-free gates of both workspaces, the app and the audits: what CI runs (plus a real
-# `just fw build example blinky`, which also needs cargo-binutils). Needs flip-link,
-# cargo-binutils, cargo-audit, python3 >= 3.11, Node >= 24 with npm, Chrome (the UI smoke test)
-# and network access for the advisory DB.
-# Run every gate (host, firmware, audit, the app).
-check: check-host check-firmware audit gui-check
+# The hardware-free gates of both workspaces, the app, the audits and the third-party notices:
+# what CI runs (plus a real `just fw build example blinky`, which also needs cargo-binutils).
+# Needs flip-link, cargo-binutils, cargo-audit, python3 >= 3.11, Node >= 24 with npm, Chrome (the
+# UI smoke test) and network access for the advisory DB.
+# Run every gate (host, firmware, audit, the app, the notices).
+check: check-host check-firmware audit gui-check (notices "--check")
 
 # `tower-hil --features power` adds the PPK2 power group (compiled, never run). The fuzz targets
 # (their own workspace, fuzzed on nightly) are checked on the stable pin, so a wire or API change
@@ -67,6 +67,14 @@ audit:
     cargo audit --file firmware/Cargo.lock
     cargo audit --file fuzz/Cargo.lock
     cd gui && npm audit --audit-level=moderate
+
+# THIRD-PARTY-NOTICES.md lists every crate and npm package the app and the CLI ship, with the
+# license texts (tools/notices.py). Its npm half builds the front end's bundle to see what is in
+# it, so it needs the front end's packages (`just gui-install`); `check` runs it after
+# `gui-check`, which installs them.
+# Regenerate the third-party notices after a dependency change (`--check`: fail while stale).
+notices *args:
+    python3 tools/notices.py {{args}}
 
 # Build the host libraries' rustdoc, failing on any warning but a public doc's link to a private
 # item: the comments of the code moved out of the CLI (tower-host, tower-mqtt) narrate the
@@ -125,18 +133,17 @@ hil *args:
 gui-install:
     npm ci
 
-# What CI's `gui` job runs: svelte-check, the unit tests, the UI smoke test in the browser
-# preview (Chrome; `npm run test:ui:webkit` for WebKit), the production bundle, the third-party
-# notices up to date, then clippy and the tests of the Tauri crate (in dev mode it embeds no
-# bundle, so it needs no `dist`).
-# The app's gates: front-end check, tests, UI smoke, bundle, notices, clippy, tests of tower-gui.
+# What CI's `gui` job runs: svelte-check (the app, the scripts and the configs: all
+# TypeScript), the unit tests, the UI smoke test in the browser preview (Chrome; `npm run
+# test:ui:webkit` for WebKit), the production bundle, then clippy and the tests of the Tauri crate
+# (in dev mode it embeds no bundle, so it needs no `dist`).
+# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui.
 [working-directory: "gui"]
 gui-check: gui-install
     npm run check
     npm test
     npm run test:ui
     npm run build
-    npm run notices -- --check
     cargo clippy -p tower-gui --all-targets --locked -- -D warnings
     cargo test -p tower-gui --locked
 
@@ -144,13 +151,6 @@ gui-check: gui-install
 [working-directory: "gui"]
 gui-dev:
     npx tauri dev
-
-# THIRD-PARTY-NOTICES.md (the repository root) lists every crate and npm package the app and the
-# CLI ship, with the license texts; `gui-check` fails while it is stale.
-# Regenerate the third-party notices after a dependency change.
-[working-directory: "gui"]
-gui-notices:
-    npm run notices
 
 # e.g. `just gui-build --bundles app`. The release workflow builds the published installers.
 # Build the app's release bundle for this machine.

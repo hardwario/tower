@@ -8,7 +8,7 @@
 version: 2
 updates:
   # The host workspace: Cargo.lock at the root (crates/*, cli, hil, gui/src-tauri). A bump that
-  # changes the shipped crates needs `just gui-notices` pushed onto the PR (CI checks the notices).
+  # changes the shipped crates needs `just notices` pushed onto the PR (CI checks the notices).
   - package-ecosystem: cargo
     directory: /
     schedule:

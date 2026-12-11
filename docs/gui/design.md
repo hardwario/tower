@@ -444,8 +444,9 @@ test), `lib/i18n/{index.svelte.ts, plural.ts, i18n.test.ts}`, `lib/components/Ic
 new Lucide paths: message, link, shell, send, pin, pause, play, trash, edit, flash, usb, clock,
 webhook, rule, sleep, signal), `Banner`, `Section`, `Field`, `Toggle`, `SegmentedControl`,
 `CopyBlock`, `DragHandle`, `ColorPicker`, `ChartLegend`, `ChartStats`, `ResetView`, `Rich`,
-`PrefsSwitcher`, `views/Manual.svelte` + `lib/manual.ts` (+ test), `scripts/{ui-smoke, notices,
-svgo.config, check-version, manual-screenshots}.mjs` (the structure; new cases),
+`PrefsSwitcher`, `views/Manual.svelte` + `lib/manual.ts` (+ test), `scripts/{ui-smoke,
+svgo.config, manual-screenshots}.mjs` (the structure, rewritten in TypeScript as `.ts`; new
+cases; the notices are the root's `tools/notices.py`, the version check is the release's),
 `src/repo.test.ts` (the long-dash test over `gui/` and `docs/gui/`).
 
 **Adapted**: `App.svelte` (the tabs, the status block, the badges, About), `lib/api.ts` (the
@@ -604,7 +605,7 @@ done | error`), `update`, `notify`, `simulated`.
 
 ### The UI smoke test
 
-`scripts/ui-smoke.mjs` in CI (Chrome; WebKit locally and on the Linux job): for every shipped
+`scripts/ui-smoke.ts` in CI (Chrome; WebKit locally and on the Linux job): for every shipped
 language x both themes one long walk through every page's interactions (the controls listed per
 page above), then one case per banner, device and node-count state and the folded sidebar; the
 checks as tower-bridge's: no page or console errors, no visible `undefined` / `NaN` /

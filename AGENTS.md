@@ -116,7 +116,7 @@ just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not 
 just gui-dev                   # TOWER Playground in development mode (hot reload)
 just gui-check                 # the app's gates (also part of `just check`)
 just gui-build [args]          # the app's release bundle for this machine (`tauri build`)
-just gui-notices               # regenerate THIRD-PARTY-NOTICES.md after a dependency change
+just notices [--check]         # regenerate THIRD-PARTY-NOTICES.md after a dependency change (tools/notices.py)
 ```
 
 `just check` = `check-host` (fmt, clippy `-D warnings`, tests, tower-net's tests on the
@@ -125,7 +125,8 @@ compile, the no_std build of the shared crates, rustdoc) + `check-firmware` (`ju
 MCU build, RAM budget, clippy + the five role variants, rustdoc, example / app list drift; plus
 `just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
 on the app's) + `gui-check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
-browser preview in Chrome, the bundle, the notices up to date, clippy and tests of `tower-gui`).
+browser preview in Chrome, the bundle, clippy and tests of `tower-gui`) + `notices --check`
+(`THIRD-PARTY-NOTICES.md` up to date).
 It needs `flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11, Node >= 24 with npm,
 Chrome, and network access for the advisory DB.
 
@@ -237,6 +238,12 @@ user asks).
   together (Dependabot's rust-toolchain PRs need the workflow lines added).
 - **Formatting:** one `rustfmt.toml` (110 cols, stable options only; comment content is never
   reflowed), `cargo fmt --all` in both workspaces (`just fmt`), gated in CI.
+- **Languages besides Rust:** repository tooling is **Python 3** (the standard library only, no
+  packages to install; `tools/` at the root when it spans components, a component's own
+  `tools/` otherwise; typed). The desktop app's front end, its tests, its scripts and its
+  configs are **TypeScript** with strict types (`gui/tsconfig.json`; svelte-check checks them
+  all, Node runs the scripts as they are): no plain JavaScript files. Don't add a third
+  language.
 - **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`, `firmware`,
   `audit`) and `release.yml`. Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
   comment (Dependabot bumps them weekly with a 7-day cooldown); workflow tokens are read-only by

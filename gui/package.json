@@ -11,9 +11,8 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "test:ui": "node scripts/ui-smoke.mjs",
-    "test:ui:webkit": "node scripts/ui-smoke.mjs --webkit",
-    "notices": "node scripts/notices.mjs",
+    "test:ui": "node scripts/ui-smoke.ts",
+    "test:ui:webkit": "node scripts/ui-smoke.ts --webkit",
     "tauri": "tauri"
   },
   "dependencies": {

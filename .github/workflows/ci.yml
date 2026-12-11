@@ -183,9 +183,11 @@ jobs:
       - name: bundle
         run: npm run build
       # The notices cover every shipped platform from any one (cargo metadata --filter-platform).
+      # tools/notices.py needs only the standard library (Python >= 3.10, the runner's own).
       - name: third-party notices up to date
         if: runner.os == 'Linux'
-        run: npm run notices -- --check
+        working-directory: .
+        run: python3 tools/notices.py --check
       - name: clippy (tower-gui, -D warnings)
         run: cargo clippy -p tower-gui --all-targets --locked -- -D warnings
       - name: test (tower-gui)

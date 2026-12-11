@@ -8,6 +8,7 @@ allowed-tools:
   - Bash(just check-firmware)
   - Bash(just audit)
   - Bash(just gui-check)
+  - Bash(just notices --check)
   - Bash(just test)
   - Bash(just doc)
   - Bash(just fw ci)
@@ -41,8 +42,9 @@ Argument `$ARGUMENTS`:
   3. `just audit`: `cargo audit` on all three lockfiles, host, firmware and fuzz, and `npm
      audit` on the app's (needs network for the advisory DBs);
   4. `just gui-check`: `npm ci`, svelte-check, the unit tests, the UI smoke test in Chrome, the
-     bundle, the third-party notices up to date, clippy and tests of `tower-gui` (needs Node >=
-     24 and Chrome); stale notices after a dependency change: `just gui-notices`, then commit;
+     bundle, clippy and tests of `tower-gui` (needs Node >= 24 and Chrome);
+  5. `just notices --check`: `THIRD-PARTY-NOTICES.md` is up to date (after a dependency change:
+     `just notices`, then commit the file);
 - `host`, `firmware`, `audit` or `gui`: only that part (`just check-host`, ..., `just
   gui-check`);
 - `example <name>` or `app <name>`: build one flashable firmware artifact,

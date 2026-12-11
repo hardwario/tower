@@ -45,7 +45,8 @@ Status: open (after GT7; GD6)
 - [ ] The Console sub-view on Devices (GD6); the radio RSSI sparkline on the gateway card
 - [ ] Dashboard customisation (hidden props, property cards, titles; GD5)
 - [ ] Open at login (the window opens at login; closing it quits, GD2)
-- [ ] `gui/scripts/notices.mjs`, `THIRD-PARTY-NOTICES.md`, the About page's notices
+- [ ] The About page's notices (`THIRD-PARTY-NOTICES.md`, written by `tools/notices.py` since
+      T38); the fonts and icons the shell brings added to its list
 - [ ] The release dry run (`release.yml` by `workflow_dispatch` on `main`); the signing
       environment and its secrets (the maintainer's step, listed in the architecture)
 
@@ -146,7 +147,7 @@ Status: open (after T38 and GT1)
 
 - [ ] The copied shell and style (`app.css`, fonts, logos, `App.svelte`, the sidebar, the status
       block, badges, About); i18n `en` + `cs`; `src/preview.ts` mocking the phase's commands;
-      `scripts/ui-smoke.mjs` with the phase's cases (T38 left a placeholder page, a preview
+      `scripts/ui-smoke.ts` with the phase's cases (T38 left a placeholder page, a preview
       that mocks only the version, one smoke case and `src/repo.test.ts`)
 - [ ] The app's own icon (`gui/src-tauri/icons`: T38 copied tower-bridge's as a placeholder)
 - [ ] The `gui` CI job green (T38)

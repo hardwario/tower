@@ -1,6 +1,6 @@
 // Development preview: runs the app in a plain browser with a mocked backend (no Tauri, no
 // hardware). `npm run dev`, then open http://localhost:1420/preview.html. The UI smoke test
-// (scripts/ui-smoke.mjs) drives the same page.
+// (scripts/ui-smoke.ts) drives the same page.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { mount } from "svelte";

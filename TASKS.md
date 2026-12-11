@@ -20,7 +20,8 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ### T38. `gui/` in the workspace, CI and the one release line
 
-Status: in progress (2026-12-10)
+Status: in progress (2026-12-10); the build side is done (2026-12-11), what is left waits for the
+first release, which waits for an app worth exploring (D27)
 
 **Why.** The app's crate joins the host workspace, its front end needs Node in CI, and the GUI
 and the CLI release together under one tag (D23). The design: `docs/architecture.md`
@@ -36,7 +37,7 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       `members` with the crate, item 4.) The `tower` binary went from 8.9 to 4.0 MB (macOS
       arm64; a clean release build 50 s instead of 34 s) and ran on the bench; `Cargo.lock`
       unchanged; `just check` green (2026-12-10)
-- [x] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices` (with the
+- [x] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `notices` (with the
       notices); `check-host`, `test` and `doc` exclude `tower-gui`; `check` runs
       `gui-check`; `audit` runs `npm audit`; `.gitignore`; CI's `host` job excludes `tower-gui`
       and `host-os` tests the host libraries (2026-12-11)
@@ -45,7 +46,7 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       of `tower-gui` on all three), `audit` adds `npm audit`; Dependabot `npm`. The WebKit smoke
       run passes locally too (2026-12-11; CI sees it at the next push)
 - [x] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
-      configs, `preview.html`, `src/repo.test.ts`, a first `scripts/ui-smoke.mjs`) and
+      configs, `preview.html`, `src/repo.test.ts`, a first `scripts/ui-smoke.ts`) and
       `gui/src-tauri` (`Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, icons;
       no `Info.plist`: GD2 needs no `LSUIElement`), joined to `members`; a placeholder page
       that shows the version through the IPC. Tauri adds 248 crates to `Cargo.lock`, none of
@@ -55,16 +56,21 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       that named `cli-v*` (AGENTS.md "Tags and releases", README, `docs/cli/cli.md`, SECURITY.md,
       the security model). A local `tauri build --bundles app` gave the bundle the workflow
       expects (2026-12-11)
-- [ ] The release dry run on `main` (`gh workflow run release.yml --ref main`) after the push
-- [x] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`: tower-gui and tower-cli on the
+- [ ] The release dry run on `main` (`gh workflow run release.yml --ref main`) after the push;
+      it publishes nothing, but its value is highest right before the first tag (D27)
+- [x] `tools/notices.py` and `THIRD-PARTY-NOTICES.md`: tower-gui and tower-cli on the
       six release targets (550 crates) plus the bundle's npm packages; the vendored OpenSSL
       (a build dependency whose code is linked) is listed; the Boost license is recognised as
       one license (`clipboard-win` and `error-code`, rustyline's on Windows, need its text);
-      `--check` in `gui-check` (2026-12-11)
+      `--check` in `just check` (2026-12-11). First written in JavaScript in `gui/scripts/`
+      (tower-bridge's layout, where the npm project is the repository root); moved to the root
+      in Python, with the same output, by the maintainer's rule: Python for tooling, TypeScript
+      with strict types for the app (`ui-smoke.ts`, `svelte.config.ts`, all type-checked), no
+      third language (AGENTS.md, "Languages besides Rust") (2026-12-11)
 - [x] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
       Node check (and `/build`'s `gui` part), `docs/README.md` (2026-12-11)
 - [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
-      design)
+      design), before the first `v*` tag (D27)
 
 ### T36. Graphical interface
 
@@ -784,6 +790,10 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 ## Decided
 
+- **D27. When the first `v*` release (TOWER Playground with the CLI, T38).** The maintainer:
+  no new version is published until the app has something to click and explore, for example
+  working with devices (`gui/TASKS.md` GT2 and on); until then no `v*` tag, the workspace
+  version stays 1.2.0 and `release.yml` runs only as a dry run. 2026-12-11.
 - **D26. `tower gateway --service` running the full hub (store, rules, API) headless, for a
   Raspberry Pi (T36).** Options: (a) later, once the hub is proven in the GUI (the Pi scenario
   already works: `tower gateway` with its broker on the Pi, the GUI attached remotely); (b) now,

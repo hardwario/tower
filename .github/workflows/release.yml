@@ -147,7 +147,8 @@ jobs:
           npm run check
           npm test
           npm run build
-          npm run notices -- --check
+      - name: Third-party notices up to date
+        run: python3 tools/notices.py --check
       - name: Clippy + test (tower-gui)
         run: |
           cargo clippy -p tower-gui --all-targets --locked -- -D warnings
