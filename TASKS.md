@@ -18,6 +18,40 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T38. `gui/` in the workspace, CI and the one release line
+
+Status: in progress (2026-12-10)
+
+**Why.** The app's crate joins the host workspace, its front end needs Node in CI, and the GUI
+and the CLI release together under one tag (D23). The design: `docs/architecture.md`
+("Build and release").
+
+- [x] Root `Cargo.toml`: `[workspace.package] version` (1.2.0 until the first `v*` release
+      bumps it to 1.3.0) inherited by `tower-cli` (and `tower-gui` when it exists); the release
+      gate and AGENTS.md read it from there; the third-party crates two members share (anyhow,
+      serde_json, tracing, tracing-subscriber, chrono, rumqttc, uuid, getrandom) and
+      `tower-rules` as workspace dependencies (rusqlite, crossbeam-channel, parking_lot,
+      tempfile and `tower-hub` come with the hub, GT1); `[profile.release]` (D25), its effect
+      on the CLI measured; `unsafe_code = "deny"` on host, mqtt, rules. (`gui/src-tauri` joins
+      `members` with the crate, item 4.) The `tower` binary went from 8.9 to 4.0 MB (macOS
+      arm64; a clean release build 50 s instead of 34 s) and ran on the bench; `Cargo.lock`
+      unchanged; `just check` green (2026-12-10)
+- [ ] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices`; `check-host`
+      and `doc` exclude `tower-gui`; `audit` runs `npm audit`; `.gitignore`
+- [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
+      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `host` excludes
+      `tower-gui`, `host-os` tests the new crates, `audit` adds `npm audit`; Dependabot `npm`
+- [ ] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
+      configs, `preview.html`, `src/repo.test.ts`) and `gui/src-tauri` (`Cargo.toml`,
+      `tauri.conf.json`, `capabilities/default.json`, icons, `Info.plist`)
+- [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
+      sign, sign-macos, publish; a dry run on `main`; the asset names
+- [ ] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`
+- [ ] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
+      Node check
+- [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
+      design)
+
 ### T36. Graphical interface
 
 Status: in progress (2026-12-08). The GUI's own tasks and decisions live in
@@ -355,31 +389,21 @@ not, the gates and the bench pass, and the release dry run is green on that comm
 
 ## Tasks
 
-### T38. `gui/` in the workspace, CI and the one release line
+### T39. `node status` right after a reset says "not paired"
 
-Status: open (after T37)
+Status: open (found 2026-12-10)
 
-**Why.** The app's crate joins the host workspace, its front end needs Node in CI, and the GUI
-and the CLI release together under one tag (D23). The design: `docs/architecture.md`
-("Build and release").
+**Why.** On a paired `radio_button` node (`0x5a64fba2` on the bench), `tower exec --reset "node
+status"` answers `addr 0x00000000, not paired`, while the same command without `--reset`
+answers `addr 0x5a64fba2, kind button (sleeping), gateway 0xde7726e7`, and the node keeps
+sending uplinks the gateway accepts. Both the installed `tower` and the T38 build give the same
+answer, so it is the firmware: the shell answers before the node has loaded its provisioning
+from EEPROM, which `exec --reset` (it sends right after the boot `Hello`) hits every time. A
+script or a HIL test that checks the pairing after a reset reads the wrong state.
 
-- [ ] Root `Cargo.toml`: `gui/src-tauri` in `members`; `[workspace.package] version` shared by
-      `tower-cli` and `tower-gui`; the new workspace dependencies; `[profile.release]` (D25)
-- [ ] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices`; `check-host`
-      and `doc` exclude `tower-gui`; `audit` runs `npm audit`; `.gitignore`
-- [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
-      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `host` excludes
-      `tower-gui`, `host-os` tests the new crates, `audit` adds `npm audit`; Dependabot `npm`
-- [ ] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
-      configs, `preview.html`, `src/repo.test.ts`) and `gui/src-tauri` (`Cargo.toml`,
-      `tauri.conf.json`, `capabilities/default.json`, icons, `Info.plist`)
-- [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
-      sign, sign-macos, publish; a dry run on `main`; the asset names
-- [ ] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`
-- [ ] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
-      Node check
-- [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
-      design)
+- [ ] Find where `node status` reads the provisioning and when the taf runtime loads it at boot
+- [ ] Load it before the console accepts commands, or answer "starting" until it is loaded
+- [ ] A HIL check: `exec --reset "node status"` on a paired node names its address
 
 ### T33. A board that was the gateway loses its node pairing
 

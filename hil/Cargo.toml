@@ -36,7 +36,7 @@ serde = { workspace = true, features = ["std"] }
 # The gateway group mints a fresh node key per run, like `tower nodes add --port` (a fixed key
 # re-provisioned onto a board whose store was wiped would restart its counter under that key:
 # CCM nonce reuse). The same crate and version the CLI mints with (no new lockfile entry).
-getrandom = { version = "0.4", features = ["std"] }
+getrandom.workspace = true
 
 [features]
 default = []

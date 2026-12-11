@@ -49,13 +49,14 @@ jobs:
           fetch-depth: 0 # full history + origin/main for the ancestry check
           persist-credentials: false
 
-      - name: Verify tag matches cli/Cargo.toml
+      # tower-cli inherits the workspace's version (`[workspace.package]` in the root Cargo.toml).
+      - name: Verify tag matches the workspace version
         run: |
           tag="${GITHUB_REF_NAME#cli-v}"
-          cargo_ver="$(grep -m1 '^version = ' cli/Cargo.toml | sed -E 's/version = "(.*)"/\1/')"
+          cargo_ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           echo "tag=$tag  cargo=$cargo_ver"
           if [ "$tag" != "$cargo_ver" ]; then
-            echo "::error::Tag cli-v$tag does not match cli/Cargo.toml version $cargo_ver"
+            echo "::error::Tag cli-v$tag does not match the workspace version $cargo_ver (Cargo.toml)"
             exit 1
           fi
 

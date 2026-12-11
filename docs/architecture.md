@@ -896,23 +896,28 @@ pane. Other notifications (the settings above): the gateway lost or back, a node
 
 ### Root `Cargo.toml`
 
+Done on 2026-12-10 (T38, the first item), except what waits for its crate:
+
 - `members = ["crates/*", "cli", "hil", "gui/src-tauri"]` (the new crates come in through the
-  glob).
-- `[workspace.package] version = "1.3.0"`; `version.workspace = true` in `cli/Cargo.toml` and
-  `gui/src-tauri/Cargo.toml`; `crates/*` stay `0.0.0`. One place to bump; the release gate
-  checks tag == workspace version == `gui/package.json`.
-- `[workspace.dependencies]` additions: `tower-host`, `tower-mqtt`, `tower-rules`, `tower-hub`
-  (paths); `anyhow = "1"`, `serde_json = "1"`, `tracing = "0.1"`, `tracing-subscriber = {
-  version = "0.3", features = ["env-filter"] }`, `thiserror = "2"`, `crossbeam-channel =
-  "0.5"`, `parking_lot = "0.12"`, `chrono = { version = "0.4", default-features = false,
-  features = ["clock", "std"] }`, `rumqttc = { version = "0.25", default-features = false,
-  features = ["use-native-tls"] }` (with the never-rustls comment moved here), `rusqlite = {
-  version = "0.41", features = ["bundled"] }`, `tokio = "1"` (features per crate), `tempfile =
-  "3"`. Keep `serde`, `postcard`, `heapless` as they are (no_std-safe defaults).
+  glob); `gui/src-tauri` joins with the crate itself.
+- `[workspace.package] version`, inherited by `tower-cli` (`version.workspace = true`) and by
+  `tower-gui` when it exists; `crates/*` stay `0.0.0`. One place to bump; the release gate reads
+  it with `tomllib` and checks tag == workspace version (== `gui/package.json` once the app is
+  in). It stays 1.2.0 until the first `v*` release bumps it to 1.3.0.
+- `[workspace.dependencies]`: `tower-host`, `tower-mqtt` (default features off), `tower-rules`
+  (paths); the third-party crates two members share: `anyhow`, `chrono` (`clock`),
+  `getrandom` (`std`), `rumqttc` (`default-features = false`, `use-native-tls`, with the
+  never-rustls comment), `serde_json`, `tracing`, `tracing-subscriber` (`registry`, `std`; the
+  app adds `env-filter` and `fmt`), `uuid` (`v4`). With the hub (GT1): `tower-hub`, `rusqlite`
+  (`bundled`), `crossbeam-channel`, `parking_lot`, `thiserror`, `tokio`, `tempfile`, as they
+  gain a second user or the hub needs them. `serde`, `postcard`, `heapless` keep their no_std-safe
+  defaults.
 - `[profile.release]` (D25): `lto = true`, `codegen-units = 1`, `strip = true`,
-  `opt-level = "s"` for every host binary.
-- Lints: keep the repository's set (no `unwrap_used` deny; the CLI uses `expect`);
-  `unsafe_code = "deny"` on the new crates through `[lints]`.
+  `opt-level = "s"` for every host binary. Measured on the `tower` CLI (macOS arm64): 8.9 MB
+  became 4.0 MB; a clean release build took about 50 s instead of 34 s.
+- Lints: the repository's set (no `unwrap_used` deny; the CLI uses `expect`);
+  `unsafe_code = "deny"` on the new crates (`tower-host`, `tower-mqtt`, `tower-rules`) through
+  `[lints.rust]`.
 
 ### justfile
 

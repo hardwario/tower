@@ -1,6 +1,6 @@
 [package]
 name = "tower-cli"
-version = "1.2.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -27,20 +27,20 @@ rustyline = "19"
 # Both TUIs anchor their panes at the bottom (the newest line on the last row), which needs that
 # count exactly: ratatui wraps at words, so no estimate from the text's width matches it.
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
-anyhow = "1"
+anyhow.workspace = true
 # Flash/erase progress bars (tower-flasher is UI-free and reports `Progress` events).
 indicatif = "0.18"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 # `use-std`: the gateway engine builds owned frames/records with `to_stdvec` (this is
 # a host binary; the no-alloc discipline is the firmware's constraint, not ours).
 postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
-# The client commands read the broker's stream themselves (`nodes`). Default features OFF, as in
-# tower-mqtt (its manifest says why): never enable a rustls feature here.
-rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
-serde_json = "1"
+# The client commands read the broker's stream themselves (`nodes`); never rustls (the workspace
+# dependency says why).
+rumqttc.workspace = true
+serde_json.workspace = true
 # The correlation id of a shell request sent over MQTT (`nodes shell`).
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true
 # Single source of truth for the wire format, shared with the firmware and the HIL harness:
 # all three build this one source tree by path (crates/protocol), so they cannot drift.
 tower-protocol.workspace = true
@@ -53,8 +53,8 @@ tower-host.workspace = true
 # Playground.
 tower-mqtt.workspace = true
 # The libraries' notices are tracing events; `main` renders them as `[tower] ...` on stderr.
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # The session helpers the tests drive (tick-less waits, `Option`-like outcome conveniences).

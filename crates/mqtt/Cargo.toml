@@ -18,15 +18,15 @@ embedded-broker = ["dep:rumqttd", "dep:tokio", "dep:tokio-native-tls"]
 
 # Library only: it never prints; its notices are `tracing` events.
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 # The local wall clock the engine stamps into a node's time sync.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 # `use-std`: the engine builds owned frames/records with `to_stdvec` (a host crate; the
 # no-alloc discipline is the firmware's constraint, not ours).
 postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
 serialport.workspace = true
-tracing = "0.1"
+tracing.workspace = true
 tower-protocol.workspace = true
 # The console's host side: the port, the session, the mgmt channel (crates/host).
 tower-host.workspace = true
@@ -40,7 +40,7 @@ tower-host.workspace = true
 # (Security.framework on macOS, SChannel on Windows, OpenSSL on Linux, see below). rumqttd gets
 # no TLS feature at all: it serves plain MQTT on loopback only, and the front end terminates
 # TLS for it. Never enable a rustls feature here.
-rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
+rumqttc.workspace = true
 rumqttd = { version = "0.20", optional = true, default-features = false }
 # The embedded broker's TLS front end (`src/tls_front.rs`): rumqttd ran every TLS
 # handshake inside its accept loop, so one stalled peer kept all others out; the front end
@@ -52,12 +52,12 @@ tokio-native-tls = { version = "0.3", optional = true }
 # server identity (validated and loaded once at startup); the same crate rumqttc and
 # tokio-native-tls use underneath.
 native-tls = "0.2"
-serde_json = "1"
+serde_json.workspace = true
 # RPC correlation ids for the MQTT request/response topics.
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true
 # CSPRNG for minting per-node AES keys (the device PRNGs are explicitly
 # non-cryptographic, so the host is the only place keys may be generated).
-getrandom = { version = "0.4", features = ["std"] }
+getrandom.workspace = true
 
 [dev-dependencies]
 # Tests build wire frames with the protocol's own message types, some of which carry
@@ -78,3 +78,7 @@ p12-keystore = "0.4"
 # stack and never build OpenSSL.
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
+
+# Safe Rust only: the host libraries need no unsafe code of their own.
+[lints.rust]
+unsafe_code = "deny"

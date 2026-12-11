@@ -15,4 +15,8 @@ description = "The sans-IO rules engine of HARDWARIO TOWER's host side: the rule
 serde = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-serde_json = "1"
+serde_json.workspace = true
+
+# Safe Rust only: the host libraries need no unsafe code of their own.
+[lints.rust]
+unsafe_code = "deny"

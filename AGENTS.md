@@ -59,9 +59,12 @@ Two Cargo workspaces:
 
 - **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil"]`, one root
   `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.99.1, MIT, repository)
-  inherited by every member, shared versions in `[workspace.dependencies]`. The internal library
-  crates (`crates/*`) are `version = "0.0.0"`, `publish = false`; `tower-cli` keeps its release
-  version (1.2.0) and the firmware SDK its own (shown to humans in the boot `Hello`).
+  inherited by every member, shared versions in `[workspace.dependencies]`, and one
+  `[profile.release]` for every host binary (LTO, one codegen unit, stripped, `opt-level = "s"`;
+  D25). `[workspace.package]` also holds the release line's version (1.2.0), which `tower-cli`
+  inherits (and the desktop app will); the internal library crates (`crates/*`) are `version =
+  "0.0.0"`, `publish = false`, and the firmware SDK has its own (shown to humans in the boot
+  `Hello`).
 - **Firmware workspace** (`firmware/`, excluded from the host workspace): only the SDK package,
   with `firmware/.cargo/config.toml` (target `thumbv6m-none-eabi`, linker `flip-link`), the
   size-tuned profiles and its own `firmware/Cargo.lock`. It depends on `../crates/*` by path.
@@ -157,16 +160,16 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
 ## Tags and releases
 
 - `cli-vX.Y.Z` releases the `tower` binary: `.github/workflows/release-cli.yml` checks that the
-  tag matches `cli/Cargo.toml`, the commit is on `main` and CI is green for it, then builds
-  cross-platform archives (`tower-cli-vX.Y.Z-<target>`, every Linux target in a cross image so
-  the binary needs glibc 2.18 at most) plus `tower-firmware-cli-vX.Y.Z.zip` (the product
-  firmware of the same commit, the matched set for that binary), with checksums and signed
-  build-provenance attestations.
+  tag matches the workspace version (`[workspace.package]` in the root `Cargo.toml`), the commit
+  is on `main` and CI is green for it, then builds cross-platform archives
+  (`tower-cli-vX.Y.Z-<target>`, every Linux target in a cross image so the binary needs glibc
+  2.18 at most) plus `tower-firmware-cli-vX.Y.Z.zip` (the product firmware of the same commit,
+  the matched set for that binary), with checksums and signed build-provenance attestations.
 - Tags are immutable (a ruleset), so a release whose build fails burns its version. Before
   tagging, after any change to the build or its dependencies, dry-run the release: run the
   workflow by hand on `main` (`gh workflow run release-cli.yml --ref main`); it runs the checks
   and every build and uploads the archives as workflow artifacts, but skips the tag gate and
-  publishes nothing. Bump `cli/Cargo.toml` and `Cargo.lock` together (every build is
+  publishes nothing. Bump the workspace version and `Cargo.lock` together (every build is
   `--locked`), and tag only a commit whose CI run finished green (not cancelled). Tagging is the
   user's call.
 - `tower-protocol`, `tower-flasher` and the other `crates/*` are internal path dependencies

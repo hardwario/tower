@@ -14,8 +14,12 @@ members = ["crates/*", "cli", "hil"]
 exclude = ["firmware", "fuzz"]
 resolver = "3"
 
-# Inherited by every member (`edition.workspace = true`, ...). `version` stays per crate.
+# Inherited by every member (`edition.workspace = true`, ...). `version` is the one release line's
+# (D23: tag `vX.Y.Z`): `tower-cli` and the desktop app `tower-gui` inherit it, so there is one
+# place to bump, and the release gate checks the tag against it. The internal `crates/*` keep
+# their own `0.0.0`, `hil` its own.
 [workspace.package]
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
@@ -28,6 +32,7 @@ tower-flasher = { path = "crates/flasher" }
 tower-host = { path = "crates/host" }
 # Default features off: a member turns `embedded-broker` on (the CLI forwards it).
 tower-mqtt = { path = "crates/mqtt", default-features = false }
+tower-rules = { path = "crates/rules" }
 
 # Third-party crates shared by several members. Declared no_std-safe (default features off)
 # because the firmware workspace builds the `crates/*` that inherit these for thumbv6m; a host
@@ -36,3 +41,26 @@ serde = { version = "1.0", default-features = false, features = ["derive"] }
 postcard = { version = "1.1", default-features = false }
 heapless = { version = "0.9", default-features = false, features = ["serde"] }
 serialport = "4.10"
+
+# Third-party crates of the host members (the CLI, the host libraries, the harness); std crates,
+# which the firmware never builds. A member adds its own features.
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = { version = "0.4", features = ["std"] }
+# MQTT over TLS uses the platform's TLS stack (`use-native-tls`). Default features OFF: they are
+# `use-rustls`, and the rustls versions rumqttc and rumqttd build against fail `cargo audit`
+# (crates/mqtt/Cargo.toml has the whole story). Never enable a rustls feature.
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Every host release binary (the `tower` CLI, the desktop app) is built small (D25): fat LTO, one
+# codegen unit, symbols stripped, optimised for size. Dev and test builds are unaffected; the
+# firmware has its own profiles in its own workspace.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
