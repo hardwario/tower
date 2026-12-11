@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:ui": "node scripts/ui-smoke.mjs",
     "test:ui:webkit": "node scripts/ui-smoke.mjs --webkit",
+    "notices": "node scripts/notices.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

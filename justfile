@@ -126,15 +126,17 @@ gui-install:
     npm ci
 
 # What CI's `gui` job runs: svelte-check, the unit tests, the UI smoke test in the browser
-# preview (Chrome; `npm run test:ui:webkit` for WebKit), the production bundle, then clippy and
-# the tests of the Tauri crate (in dev mode it embeds no bundle, so it needs no `dist`).
-# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui.
+# preview (Chrome; `npm run test:ui:webkit` for WebKit), the production bundle, the third-party
+# notices up to date, then clippy and the tests of the Tauri crate (in dev mode it embeds no
+# bundle, so it needs no `dist`).
+# The app's gates: front-end check, tests, UI smoke, bundle, notices, clippy, tests of tower-gui.
 [working-directory: "gui"]
 gui-check: gui-install
     npm run check
     npm test
     npm run test:ui
     npm run build
+    npm run notices -- --check
     cargo clippy -p tower-gui --all-targets --locked -- -D warnings
     cargo test -p tower-gui --locked
 
@@ -142,6 +144,13 @@ gui-check: gui-install
 [working-directory: "gui"]
 gui-dev:
     npx tauri dev
+
+# THIRD-PARTY-NOTICES.md (the repository root) lists every crate and npm package the app and the
+# CLI ship, with the license texts; `gui-check` fails while it is stale.
+# Regenerate the third-party notices after a dependency change.
+[working-directory: "gui"]
+gui-notices:
+    npm run notices
 
 # e.g. `just gui-build --bundles app`. The release workflow builds the published installers.
 # Build the app's release bundle for this machine.

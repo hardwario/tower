@@ -36,8 +36,8 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       `members` with the crate, item 4.) The `tower` binary went from 8.9 to 4.0 MB (macOS
       arm64; a clean release build 50 s instead of 34 s) and ran on the bench; `Cargo.lock`
       unchanged; `just check` green (2026-12-10)
-- [x] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build` (`gui-notices` comes with
-      the notices); `check-host`, `test` and `doc` exclude `tower-gui`; `check` runs
+- [x] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices` (with the
+      notices); `check-host`, `test` and `doc` exclude `tower-gui`; `check` runs
       `gui-check`; `audit` runs `npm audit`; `.gitignore`; CI's `host` job excludes `tower-gui`
       and `host-os` tests the host libraries (2026-12-11)
 - [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
@@ -51,7 +51,11 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       the existing ones moved (2026-12-11)
 - [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
       sign, sign-macos, publish; a dry run on `main`; the asset names
-- [ ] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`
+- [x] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`: tower-gui and tower-cli on the
+      six release targets (550 crates) plus the bundle's npm packages; the vendored OpenSSL
+      (a build dependency whose code is linked) is listed; the Boost license is recognised as
+      one license (`clipboard-win` and `error-code`, rustyline's on Windows, need its text);
+      `--check` in `gui-check` (2026-12-11)
 - [ ] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
       Node check
 - [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the

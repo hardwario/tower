@@ -921,8 +921,7 @@ Done on 2026-12-10 (T38, the first item), except what waits for its crate:
 
 ### justfile
 
-Done on 2026-12-11 as below, except `gui-notices` and the `notices --check` line, which come with
-the notices script.
+Done on 2026-12-11 as below.
 
 ```
 # === GUI (needs Node >= 24 and npm; `tauri dev` also needs the platform's WebView) ===
@@ -1001,8 +1000,8 @@ its `beforeBuildCommand` makes it. What Tauri needs on Linux to compile is the s
 The skeleton landed on 2026-12-11: everything below, with a placeholder page (the product name
 and the version, read through the IPC so the preview's mock and the capability are exercised)
 and a first UI smoke case. What waits for its user: `uplot` (the charts, GT3) and `marked` (the
-Manual, GT8) join the dependencies with their pages, the `notices` script with the notices, the
-`manual:screenshots` script with the Manual. The icons are tower-bridge's until the app has its
+Manual, GT8) join the dependencies with their pages, the `manual:screenshots` script with the
+Manual. The icons are tower-bridge's until the app has its
 own (GT2).
 
 `package.json`: `"name": "tower-gui"`, private, the workspace version, `"type": "module"`,
@@ -1078,12 +1077,15 @@ side an Entra app with the "Artifact Signing Certificate Profile Signer" role on
 profile and a federated credential for `repo:hardwario/tower:environment:signing`
 (tower-bridge's `docs/release.md` describes the setup).
 
-Third-party notices: `gui/scripts/notices.mjs` ported from tower-bridge, walking the resolve
-graph of `cargo metadata --locked --filter-platform ...` from the `tower-gui` and `tower-cli`
-nodes (not the whole workspace, which would list `hil`'s dependencies) plus Vite's bundle
-modules and the static entries (Inter, Roboto Mono, Lucide); output `THIRD-PARTY-NOTICES.md` at
-the repo root (shipped in the app's About and the CLI archives; exempt from the dash rule);
-`--check` in CI.
+Third-party notices (done 2026-12-11): `gui/scripts/notices.mjs` ported from tower-bridge,
+walking the resolve graph of `cargo metadata --locked --filter-platform ...` (the CLI's six
+release targets) from the `tower-gui` and `tower-cli` nodes (not the whole workspace, which
+would list `hil`'s dependencies) along normal dependencies, plus the build dependencies whose
+code is linked (`openssl-src`, the Linux CLI's vendored OpenSSL), plus Vite's bundle modules
+and the static entries (the AppImage's Ubuntu libraries today; Inter, Roboto Mono and Lucide
+with the shell, GT2); output `THIRD-PARTY-NOTICES.md` at the repo root (shipped in the app's
+About and the CLI archives; exempt from the dash rule); `--check` in `gui-check` and CI, so a
+dependency bump (a Dependabot PR included) regenerates it with `just gui-notices`.
 
 ## What changes elsewhere, and when
 
