@@ -39,7 +39,7 @@ Each subsystem has a guide: [`docs/firmware/console.md`](console.md),
 
 ```sh
 # One-time: cargo install --locked just flip-link cargo-binutils
-#           (Rust 1.99.1 + thumbv6m + llvm-tools come from the repo-root rust-toolchain.toml)
+#           (Rust 1.100.1 + thumbv6m + llvm-tools come from the repo-root rust-toolchain.toml)
 #           install the `tower` CLI for UART flashing + console: `just install-cli` at the
 #           repo root (= cargo install --locked --path cli)
 #           (add probe-rs-tools only for SWD `cargo run`; tower UART flashing doesn't need it)
@@ -248,7 +248,7 @@ See `thermometer.rs` (≈12 lines of logic) for the minimal real example.
 Prerequisites (one-time): `cargo install --locked just flip-link cargo-binutils`.
 `flip-link` is the linker `.cargo/config.toml` selects (nothing links without it) and
 `cargo-binutils` provides the `cargo objcopy`/`cargo size` that `just build` runs. The Rust
-toolchain itself (1.99.1, the `thumbv6m-none-eabi` target, `rustfmt`/`clippy`/`llvm-tools`) is
+toolchain itself (1.100.1, the `thumbv6m-none-eabi` target, `rustfmt`/`clippy`/`llvm-tools`) is
 pinned in the repo-root [`rust-toolchain.toml`](../../rust-toolchain.toml) and installed by rustup.
 Add `probe-rs-tools` only for SWD flashing (`cargo run`). `just check` compile-checks the
 library, every app and every example for the MCU; `just ci` runs every hardware-free firmware

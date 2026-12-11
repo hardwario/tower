@@ -9,7 +9,7 @@ out-of-bounds index), a hang or runaway memory is a finding.
 `fuzz/` is a **standalone** package with its own workspace and its own `Cargo.lock`
 (committed): the root host workspace lists it in `exclude`. It is the one part of the repo that
 needs **nightly** (cargo-fuzz passes nightly-only sanitizer flags to rustc), so
-`fuzz/rust-toolchain.toml` selects nightly; everything else stays on the pinned 1.99.1. The crates
+`fuzz/rust-toolchain.toml` selects nightly; everything else stays on the pinned 1.100.1. The crates
 under test are path dependencies, so a fuzz build always exercises the tree it sits in.
 
 ## Setup
@@ -44,7 +44,7 @@ Other cargo-fuzz commands, from the repo root:
 cargo +nightly fuzz build                        # build every target (a quick compile gate)
 cargo +nightly fuzz list
 cargo +nightly fuzz coverage kv_store fuzz/corpus/kv_store fuzz/seeds/kv_store  # needs llvm-tools on nightly
-cargo +1.99.1 fmt --manifest-path fuzz/Cargo.toml   # the pinned rustfmt + the root rustfmt.toml
+cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml   # the pinned rustfmt + the root rustfmt.toml
 ```
 
 ## The targets

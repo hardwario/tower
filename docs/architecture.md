@@ -994,7 +994,7 @@ its `beforeBuildCommand` makes it. What Tauri needs on Linux to compile is the s
   2.39; check the runner's availability when the job is written.)
 - `audit`: unchanged `cargo-audit` (one lockfile covers Tauri) plus setup-node and `npm audit
   --audit-level=moderate` in `gui/`. Its toolchain grep requires every workflow file to carry
-  `RUST_TOOLCHAIN: "1.99.1"`: the new `release.yml` must too.
+  the pinned `RUST_TOOLCHAIN`: the new `release.yml` must too.
 - Dependabot: `package-ecosystem: npm`, `directory: /gui`, weekly, `cooldown: 7`, a group for
   minor and patch.
 

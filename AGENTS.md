@@ -59,7 +59,7 @@ prefixed packages; the Rust crate name is `tower_X`).
 Two Cargo workspaces:
 
 - **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil", "gui/src-tauri"]`,
-  one root `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.99.1, MIT,
+  one root `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.100.1, MIT,
   repository) inherited by every member, shared versions in `[workspace.dependencies]`, and one
   `[profile.release]` for every host binary (LTO, one codegen unit, stripped, `opt-level = "s"`;
   D25). `[workspace.package]` also holds the release line's version (1.2.0), which `tower-cli` and
@@ -72,7 +72,7 @@ Two Cargo workspaces:
   That cargo config applies only when cargo runs **inside** `firmware/`, so never build it with
   `--manifest-path firmware/...` from the root: go through `just fw <recipe>`.
 
-One `rust-toolchain.toml` (channel 1.99.1 + rustfmt, clippy, llvm-tools + thumbv6m), one
+One `rust-toolchain.toml` (channel 1.100.1 + rustfmt, clippy, llvm-tools + thumbv6m), one
 `rustfmt.toml` (110 columns, applied to everything: there are no hand-formatted crates any
 more), one `LICENSE`, one `SECURITY.md`, one `.github/`.
 
@@ -232,7 +232,7 @@ user asks).
 - Regulatory citations in the radio code (FCC §15.247, EN 300 220, the EU duty cycle) are real
   and load-bearing: **never** remove or alter them.
 - The design-rationale comments are load-bearing everywhere; don't strip them.
-- **Toolchain:** `rust-toolchain.toml` pins Rust (channel 1.99.1; `rust-version` is inherited
+- **Toolchain:** `rust-toolchain.toml` pins Rust (channel 1.100.1; `rust-version` is inherited
   from `[workspace.package]`, the firmware sets its own). CI installs exactly that channel via
   the `RUST_TOOLCHAIN` env of each workflow; the `audit` job fails if they differ, so bump them
   together (Dependabot's rust-toolchain PRs need the workflow lines added).

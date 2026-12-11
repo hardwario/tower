@@ -39,9 +39,8 @@ pub enum ImageError {
     /// Word 1 (the reset vector) is not a Thumb address inside the image itself.
     #[error(
         "its reset vector 0x{pc:08X} (word 1) is not a Thumb (odd) address inside the image \
-         [0x{:08X}, 0x{end:08X}); not a Cortex-M image linked for 0x{:08X}",
-        target::FLASH_BASE,
-        target::FLASH_BASE
+         [0x{base:08X}, 0x{end:08X}); not a Cortex-M image linked for 0x{base:08X}",
+        base = target::FLASH_BASE
     )]
     BadResetVector { pc: u32, end: u32 },
 }

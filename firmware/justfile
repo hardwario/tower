@@ -62,7 +62,7 @@ host := trim(`rustc --print host-tuple`)
 # under this checkout) they took about 2 KB of `radio_control`, an amount that depended on where
 # the checkout and cargo's home are. Remapped, the images are the same size wherever they are
 # built; the panic handler reports only a path's tail anyway (`console::short_path`). Cargo's
-# `trim-paths` profile option would say this in Cargo.toml, but it is unstable on Rust 1.99.1.
+# `trim-paths` profile option would say this in Cargo.toml, but it is unstable on Rust 1.100.1.
 # Exported to every recipe, so they all build with one set of flags (no cache thrash), and cargo
 # appends this variable to .cargo/config.toml's rustflags (the sha2 cfg stays). A bare `cargo
 # build` in this directory skips it: about 2 KB larger, and `ram-budget` fails on its images.

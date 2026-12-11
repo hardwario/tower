@@ -32,7 +32,7 @@ env:
   RUST_BACKTRACE: 1
   # The repo's pinned stable (MUST equal `channel` in rust-toolchain.toml; ci.yml's `audit` job
   # checks every workflow).
-  RUST_TOOLCHAIN: "1.99.1"
+  RUST_TOOLCHAIN: "1.100.1"
   CARGO_MUTANTS_VERSION: "27.1.0"
   # Two mutants at a time on the runner's four cores: each test run is itself parallel, and the
   # timeout that catches a hanging mutant is measured on an unloaded run.

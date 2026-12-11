@@ -3,7 +3,7 @@
 # A standalone package with its OWN workspace (the empty `[workspace]` table below) and its own
 # Cargo.lock: it is not a member of the root host workspace (the root Cargo.toml lists `fuzz` in
 # `exclude`), because cargo-fuzz needs a nightly toolchain (`-Zsanitizer`, SanitizerCoverage) and
-# the rest of the monorepo is pinned to stable 1.99.1. `fuzz/rust-toolchain.toml` selects nightly
+# the rest of the monorepo is pinned to stable 1.100.1. `fuzz/rust-toolchain.toml` selects nightly
 # for this directory; from the repo root use `cargo +nightly fuzz ...` or `just fuzz`.
 #
 # The crates under test are path dependencies, exactly like every other consumer in the monorepo,

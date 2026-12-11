@@ -36,7 +36,7 @@ env:
   RUST_BACKTRACE: 1
   # The repo's pinned stable (MUST equal `channel` in rust-toolchain.toml; ci.yml's `audit` job
   # checks every workflow). Here it only builds cargo-fuzz: the fuzz targets need nightly.
-  RUST_TOOLCHAIN: "1.99.1"
+  RUST_TOOLCHAIN: "1.100.1"
   CARGO_FUZZ_VERSION: "0.13.2"
 
 jobs:

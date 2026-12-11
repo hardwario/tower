@@ -48,7 +48,7 @@ repositories, whose full histories were imported here).
 tower/
 ├── Cargo.toml            host workspace: crates/*, cli, hil, gui/src-tauri (firmware/ excluded)
 ├── Cargo.lock            host lockfile (firmware/Cargo.lock is the firmware's own)
-├── rust-toolchain.toml   the one toolchain (1.99.1 + rustfmt, clippy, llvm-tools, thumbv6m)
+├── rust-toolchain.toml   the one toolchain (1.100.1 + rustfmt, clippy, llvm-tools, thumbv6m)
 ├── rustfmt.toml          the one house style (110 columns), applied everywhere
 ├── justfile              just check / test / fw / hil / gui-*
 ├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, modules,

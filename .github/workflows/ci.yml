@@ -37,7 +37,7 @@ env:
   RUST_BACKTRACE: 1
   # MUST equal `channel` in rust-toolchain.toml (the `audit` job enforces it), so CI builds with
   # exactly the toolchain a local checkout uses. Bump both together (release.yml too).
-  RUST_TOOLCHAIN: "1.99.1"
+  RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
   # 1. The host workspace: the shared crates, the `tower` CLI and the HIL harness. The app's crate

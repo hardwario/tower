@@ -171,7 +171,7 @@ the RAM floor. The image holds 66 source paths (panic locations), 4226 B: 31 sta
 66-character `~/.cargo/registry/src/index.crates.io-<hash>/`, 8 with the checkout's absolute
 path. Built with `--remap-path-prefix` of those two to nothing: 2184 B smaller, about 3.3 KB
 free. The panic handler cuts every location to its tail anyway (`console::short_path`), so the
-record loses nothing. Cargo's `trim-paths`, the tidy way to say this, is unstable on 1.99.1.
+record loses nothing. Cargo's `trim-paths`, the tidy way to say this, is unstable on 1.100.1.
 Soft-float is 1448 B, `memmove` + `memcpy` 1824 B, and `u64_div_rem` 892 B (caller unknown).
 RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
 
@@ -296,8 +296,8 @@ with the strip's timing unchanged on the bench.
 
 ### T26. Every component at its latest production version
 
-Status: in progress: the 2026-12-11 round (below); from the first round, the bench and the release
-dry run still wait
+Status: waiting: the 2026-12-11 round done but for the yanked serde (Dependabot's, below); from
+the first round, the bench and the release dry run still wait
 
 **The 2026-12-11 round.** Seven Dependabot PRs open, five red (#12, #20, #21, #22, #24 failing;
 #23, #25, #26 green). The maintainer's answers, 2026-12-11:
@@ -310,11 +310,28 @@ dry run still wait
 - [x] TypeScript 7 (#24): `svelte-check` 4.7.9, the newest, accepts TypeScript `^5.0.0 ||
       ^6.0.0` only, so `npm ci` fails (ERESOLVE). `.github/dependabot.yml` ignores TypeScript's
       majors in `/gui` until a svelte-check release accepts 7; #24 closed with the reason
+- [x] Rust 1.100.1 (#12): `rust-toolchain.toml`, `RUST_TOOLCHAIN` in the four workflows (ci,
+      release, fuzz, mutants), `rust-version` in both workspaces, the docs that name the version
+      (`trim-paths` is still unstable on 1.100.1). New lints: clippy's `duplicated_attributes`
+      on a repeated `#[error]` argument (`tower-flasher`, now a named one) and
+      `needless_range_loop` in `tower-hmi`'s `draw_turned` and the WS2812 driver's half fill;
+      cargo's new `unused_workspace_dependencies` on `tower-rules` (no member uses it yet: the
+      entry goes, and comes back with `tower-hub`, GT1). Firmware on 1.100.1 against 1.99.1,
+      same tree: RAM unchanged, flash 8 to 112 B smaller on the r2 (`radio_control` 3376 B free,
+      `radio_thermostat` 5168 B), -20 to +80 B on the r1
 - [x] Node 26 (#26, `@types/node` 26), looked at and not taken: Node 24 ("Krypton") is still a
       supported LTS line (to 2028-04), 26 ("Lithium") the active one; nothing in the app's tree
       needs 26 (vitest accepts 24 or 26, Vite 22.12 or later), and `@types/node` follows the floor
       (types for 26 would let a script use an API 24 lacks). The floor stays at 24; #26 closed
       with the reason, no ignore (the maintainer, 2026-12-11)
+- [x] `just check` green on the round (1096 tests, `cargo audit` and `npm audit` clean)
+- [x] Bench 2026-12-11, the HIL sleeping-node group (`hil/tests/sleeping.rs`, the roster pointed
+      at the boards of the day for the run only): the Radio Dongle on `radio_gateway` and a Core
+      Module on `radio_button`, both built on 1.100.1 with sha2 0.11.3; OTA pairing in 4.5 s, one
+      SAS on both ends, a queued `set` delivered on the node's next uplink. Pass
+- [ ] serde 1.0.229, in all three lockfiles, was yanked; 1.0.230 (2026-12-08) is inside the
+      cooldown until 2026-12-15, 1.0.228 the newest older one. `cargo audit` only warns. Wait
+      for Dependabot to offer 1.0.230 (the maintainer, 2026-12-11), then take it in all three
 
 **The 2026-12-07 round.** `cargo audit` failed on `main` (new advisories since the last green
 run, 2026-11-14) and every Dependabot cargo PR (#16, #17, #18) was red: each moves one lockfile
@@ -350,8 +367,8 @@ flash by 648 B.
       `.github/dependabot.yml` is unchanged, so postcard comes back with each new release
 - [x] #20 and #21: postcard 1.2.0 (not taken) and sha2 0.11.1 -> 0.11.3, under the pairing
       handshake's SHA-256 / HMAC / HKDF (held back on 2026-12-07 by the cooldown, past it on
-      2026-12-08). sha2 taken on `main` in the 2026-12-11 round (above); the PRs stay open for
-      postcard alone
+      2026-12-08). sha2 taken on `main` in the 2026-12-11 round (above), the bench's OTA pairing
+      on it; the PRs stay open for postcard alone
 
 **Why.** What the repository pins should be the newest stable release of each thing. Dependabot
 proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major

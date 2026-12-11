@@ -41,7 +41,7 @@ just bench-full   # bench: everything, on the fully-cabled bench
 Prerequisites: the [`tower` CLI](../../cli) (`just install-cli` at the repo root) and
 [`just`](https://just.systems) on `PATH`; the power group also needs
 [`probe-rs`](https://probe.rs) and `python3` (the `ppk2d.py` PPK2 sidecar; real hardware needs
-its `.venv`, see [`docs/hil/bench.md`](bench.md)). The Rust toolchain (1.99.1) is pinned in the
+its `.venv`, see [`docs/hil/bench.md`](bench.md)). The Rust toolchain (1.100.1) is pinned in the
 repo-root `rust-toolchain.toml`. Linux builds need `libudev-dev` + `pkg-config` (the `serialport`
 dependency). The images under test are built by the firmware's own `just` recipes, so its
 prerequisites (`flip-link`, `cargo-binutils`) apply too; see the [firmware SDK

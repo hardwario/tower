@@ -21,7 +21,7 @@ resolver = "3"
 [workspace.package]
 version = "1.2.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/hardwario/tower"
 
@@ -32,7 +32,6 @@ tower-flasher = { path = "crates/flasher" }
 tower-host = { path = "crates/host" }
 # Default features off: a member turns `embedded-broker` on (the CLI forwards it).
 tower-mqtt = { path = "crates/mqtt", default-features = false }
-tower-rules = { path = "crates/rules" }
 
 # Third-party crates shared by several members. Declared no_std-safe (default features off)
 # because the firmware workspace builds the `crates/*` that inherit these for thumbv6m; a host

@@ -38,7 +38,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job enforces it).
-  RUST_TOOLCHAIN: "1.99.1"
+  RUST_TOOLCHAIN: "1.100.1"
 
 # Every action is pinned to a full commit SHA (the comment names the release); Dependabot keeps
 # the pins current. No build cache anywhere: a cache saved under a tag is never reused, and a

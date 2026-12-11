@@ -125,7 +125,7 @@ impl<const STRIDE: usize, const H: usize> Frame<STRIDE, H> {
             let mut sy = (cy + ((-s * dx0 + c * dy) >> 16)) as i32;
             let (step_x, step_y) = (c as i32, -s as i32);
             let mut changed = false;
-            for b in 0..STRIDE {
+            for byte in self.rows[y].iter_mut() {
                 let mut v = 0u8;
                 for bit in 0..8 {
                     let (px, py) = (sx >> 16, sy >> 16);
@@ -140,8 +140,8 @@ impl<const STRIDE: usize, const H: usize> Frame<STRIDE, H> {
                     sx += step_x;
                     sy += step_y;
                 }
-                if self.rows[y][b] != v {
-                    self.rows[y][b] = v;
+                if *byte != v {
+                    *byte = v;
                     changed = true;
                 }
             }

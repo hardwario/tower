@@ -470,11 +470,11 @@ impl<'d, const N: usize> Ws2812<'d, N> {
         STREAM.len.store(len, Relaxed);
         STREAM.pos.store(0, Relaxed);
         STREAM.done.store(false, Relaxed);
-        for h in 0..2 {
+        for (h, slot) in STREAM.zero.iter().enumerate() {
             // SAFETY: stopped stream, and `levels` holds `len` bytes for the whole stream:
             // `send` keeps `self` borrowed until `guard` below has stopped it.
             let zero = unsafe { fill_half(h) };
-            STREAM.zero[h].store(zero, Relaxed);
+            slot.store(zero, Relaxed);
         }
         // Stops the stream on every way out, a cancel included, before `levels` is free.
         let guard = StopGuard;

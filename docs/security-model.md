@@ -265,7 +265,7 @@ registered address by design (an authenticated host action: the re-provision pat
 
 ### 4.7 Supply chain and CI (`.github/`)
 
-- One pinned Rust toolchain (1.99.1), committed lockfiles, `--locked` everywhere, `cargo audit`
+- One pinned Rust toolchain (1.100.1), committed lockfiles, `--locked` everywhere, `cargo audit`
   on every lockfile in CI, Dependabot (cargo, actions, toolchain) with a cooldown.
 - Every GitHub Action pinned to a full commit SHA; workflows default to a read-only token;
   write permission only in the release publish job.
