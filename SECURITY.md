@@ -15,7 +15,7 @@ you and the maintainers until an advisory is published.
 
 Helpful details:
 
-- the affected version (a `cli-vX.Y.Z` release or a commit SHA) and
+- the affected version (a `vX.Y.Z` release or a commit SHA) and
   component (directory);
 - what the issue is and its impact as you understand it;
 - steps to reproduce or a proof of concept (hardware setup, if any).
@@ -53,5 +53,6 @@ Of particular interest, by component:
 
 ## Supported versions
 
-Security fixes are made on `main` and ship in the next `cli-vX.Y.Z` release (for the CLI) or as
-a firmware update built from `main`. Older versions are not patched; update to the latest.
+Security fixes are made on `main` and ship in the next `vX.Y.Z` release (the CLI, TOWER
+Playground and the firmware together) or as a firmware update built from `main`. Older versions
+are not patched; update to the latest.

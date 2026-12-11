@@ -17,7 +17,7 @@
 # Flashing + console use the `tower` CLI (../cli): it programs the STM32L0 over the UART
 # bootloader (the tower-flasher engine, ../crates/flasher) AND decodes the firmware's framed console
 # (`tower logs`, not a raw serial terminal). Install it on your PATH (`cargo install --locked
-# --path cli` from the repo root, or grab a `cli-v*` release binary).
+# --path cli` from the repo root, or grab a `v*` release binary).
 # Device control on its own (logs, console, reset, erase, devices) is `tower`'s job. Call the
 # CLI directly; the justfile only wraps the steps that need the kind/name/features build context.
 #

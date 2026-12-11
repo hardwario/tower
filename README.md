@@ -101,9 +101,11 @@ Open it here and run `/bootstrap`; `AGENTS.md` gives it the whole-stack context.
 
 ## Releases
 
-- `cli-vX.Y.Z` tags release the `tower` binary: cross-platform archives
-  (`tower-cli-vX.Y.Z-<target>`) with checksums and signed build-provenance attestations
-  (`gh attestation verify <archive> --repo hardwario/tower`).
+- `vX.Y.Z` tags release TOWER Playground (macOS dmg, Linux AppImage, Windows portable exe),
+  the `tower` binary (cross-platform archives `tower-cli-vX.Y.Z-<target>`) and the product
+  firmware of the same commit (`tower-firmware-vX.Y.Z.zip`), signed on macOS and Windows, with
+  checksums and signed build-provenance attestations (`gh attestation verify <file> --repo
+  hardwario/tower`). Until `v1.3.0` the line was `cli-vX.Y.Z` (the `tower` binary alone).
 - The other crates are internal path dependencies (version `0.0.0`, never published) and are not
   released on their own. The wire has no version: every frame and radio envelope carries a schema
   tag derived from `crates/protocol`'s types, so a board or a `tower` binary built from another

@@ -36,7 +36,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   # MUST equal `channel` in rust-toolchain.toml (the `audit` job enforces it), so CI builds with
-  # exactly the toolchain a local checkout uses. Bump both together (release-cli.yml too).
+  # exactly the toolchain a local checkout uses. Bump both together (release.yml too).
   RUST_TOOLCHAIN: "1.99.1"
 
 jobs:

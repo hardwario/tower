@@ -50,8 +50,12 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       no `Info.plist`: GD2 needs no `LSUIElement`), joined to `members`; a placeholder page
       that shows the version through the IPC. Tauri adds 248 crates to `Cargo.lock`, none of
       the existing ones moved (2026-12-11)
-- [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
-      sign, sign-macos, publish; a dry run on `main`; the asset names
+- [x] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
+      sign, sign-macos, publish; the asset names; the macOS CLI one universal binary; the docs
+      that named `cli-v*` (AGENTS.md "Tags and releases", README, `docs/cli/cli.md`, SECURITY.md,
+      the security model). A local `tauri build --bundles app` gave the bundle the workflow
+      expects (2026-12-11)
+- [ ] The release dry run on `main` (`gh workflow run release.yml --ref main`) after the push
 - [x] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`: tower-gui and tower-cli on the
       six release targets (550 crates) plus the bundle's npm packages; the vendored OpenSSL
       (a build dependency whose code is linked) is listed; the Boost license is recognised as

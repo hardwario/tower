@@ -285,7 +285,7 @@ just flash example blinky --no-verify  # extra args pass through to `tower flash
 
 Flashing + console use the [`tower`](../../cli) CLI (it programs the STM32L0 over the UART
 bootloader and decodes the framed console); install it on your `PATH` with `just install-cli`
-at the repo root (or grab a `cli-v*` release archive). Set
+at the repo root (or grab a `v*` release archive). Set
 `TOWER_DEVICE=/dev/cu.usbserial-XXXX` if more than one serial port is present.
 `cargo run --release --example blinky` also flashes via the SWD probe-rs runner in
 `.cargo/config.toml` if you use a J-Link/ST-Link instead.

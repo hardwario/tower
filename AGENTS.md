@@ -159,22 +159,27 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
 
 ## Tags and releases
 
-- `cli-vX.Y.Z` releases the `tower` binary: `.github/workflows/release-cli.yml` checks that the
-  tag matches the workspace version (`[workspace.package]` in the root `Cargo.toml`), the commit
-  is on `main` and CI is green for it, then builds cross-platform archives
-  (`tower-cli-vX.Y.Z-<target>`, every Linux target in a cross image so the binary needs glibc
-  2.18 at most) plus `tower-firmware-cli-vX.Y.Z.zip` (the product firmware of the same commit,
-  the matched set for that binary), with checksums and signed build-provenance attestations.
+- `vX.Y.Z` releases the one release line (D23): `.github/workflows/release.yml` checks that the
+  tag matches the workspace version (`[workspace.package]` in the root `Cargo.toml`) and
+  `gui/package.json`'s, the commit is on `main` and CI is green for it, then builds TOWER
+  Playground (`tower-gui-vX.Y.Z-macos-universal.dmg`, `-linux-x86_64.AppImage`,
+  `-windows-x64-portable.exe`), the `tower` archives (`tower-cli-vX.Y.Z-<target>`, every Linux
+  target in a cross image so the binary needs glibc 2.28 at most, macOS one universal binary) and
+  `tower-firmware-vX.Y.Z.zip` (the product firmware of the same commit, the matched set for both
+  programs; the app downloads it by that name), with checksums and signed build-provenance
+  attestations. The macOS and Windows files are signed in the `signing` environment (release
+  tags only; its secrets are listed in `docs/architecture.md`, "Release").
 - Tags are immutable (a ruleset), so a release whose build fails burns its version. Before
   tagging, after any change to the build or its dependencies, dry-run the release: run the
-  workflow by hand on `main` (`gh workflow run release-cli.yml --ref main`); it runs the checks
-  and every build and uploads the archives as workflow artifacts, but skips the tag gate and
-  publishes nothing. Bump the workspace version and `Cargo.lock` together (every build is
-  `--locked`), and tag only a commit whose CI run finished green (not cancelled). Tagging is the
-  user's call.
+  workflow by hand on `main` (`gh workflow run release.yml --ref main`); it runs the checks and
+  every build and uploads the results as workflow artifacts, but skips the tag gate, signs
+  nothing and publishes nothing. Bump the workspace version, `Cargo.lock`, `gui/package.json`
+  and `gui/package-lock.json` together (every build is `--locked`), and tag only a commit whose
+  CI run finished green (not cancelled). Tagging is the user's call.
 - `tower-protocol`, `tower-flasher` and the other `crates/*` are internal path dependencies
-  (`0.0.0`, `publish = false`): no releases, no tags. `cli-v*` are the only tags; the line
-  started at `cli-v1.0.0` (the tags imported with the old repositories' histories were deleted).
+  (`0.0.0`, `publish = false`): no releases, no tags. `v*` are the only new tags; the line
+  started as `cli-v1.0.0` to `cli-v1.2.0` (the `tower` binary alone) and continues at `v1.3.0`
+  (the tags imported with the old repositories' histories were deleted).
 
 ---
 
@@ -217,7 +222,7 @@ user asks).
 - **Formatting:** one `rustfmt.toml` (110 cols, stable options only; comment content is never
   reflowed), `cargo fmt --all` in both workspaces (`just fmt`), gated in CI.
 - **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `firmware`,
-  `audit`) and `release-cli.yml`. Every GitHub Action is pinned to a full commit
+  `audit`) and `release.yml`. Every GitHub Action is pinned to a full commit
   SHA with a `# vX.Y.Z` comment (Dependabot bumps them weekly with a 7-day cooldown); workflow
   tokens are read-only by default (`permissions: contents: read`; write only in the release
   `publish` job); checkouts use `persist-credentials: false`; every cargo call is `--locked`;

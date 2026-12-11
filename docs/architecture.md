@@ -1033,24 +1033,29 @@ minimumSystemVersion "11.0", signingIdentity "-", linux.appimage.bundleMediaFram
 `capabilities/default.json`: windows `["main"]`, permissions `["core:default"]` (narrow later,
 tower-bridge's TODO). No tray icon and no `LSUIElement` (GD2): the window opens at every
 launch and closing it quits, Tauri's default when the last window closes (no `prevent_exit`);
-a second launch focuses the window through the single-instance plugin. Windows
-crt-static through the release workflow's `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS`
-(verify `tauri build` passes it through). The library is `tower_gui_lib` (the `_lib`
-suffix keeps its output files apart from the binary's on Windows), an `rlib` alone: the
-`staticlib` / `cdylib` of Tauri's template are for the mobile targets.
+a second launch focuses the window through the single-instance plugin. On Windows the app
+needs no crt-static: `tauri-build` links the VC runtime statically and the Universal CRT
+(part of every Windows 10 and 11) dynamically, and the release checks the exe imports no VC
+runtime DLL (the CLI keeps crt-static and is checked for no C runtime DLL at all). The library
+is `tower_gui_lib` (the `_lib` suffix keeps its output files apart from the binary's on
+Windows), an `rlib` alone: the `staticlib` / `cdylib` of Tauri's template are for the mobile
+targets.
 
 ### Release: one line, `release.yml` on `v[0-9]+.*` (D23)
 
-`release-cli.yml` is renamed and extended (git keeps the history). Jobs:
+Done on 2026-12-11: `release-cli.yml` renamed and extended (git keeps the history), as below;
+a local `tauri build --bundles app` checked the bundle's name, paths, identifier, version and
+minimum macOS. The dry run on `main` waits for the next push. Jobs:
 
 1. `verify` (tag only): tag == `[workspace.package].version` == `gui/package.json` version (a
-   shell step or `gui/scripts/check-version.mjs` ported from tower-bridge), the commit on
-   `main`, CI green (today's logic).
+   shell step), the commit on `main`, CI green (today's logic).
 2. `checks`: fmt, clippy `--workspace --exclude tower-gui`, test, plus the `gui` steps (npm ci /
    check / test / build / notices `--check`, clippy and test of `tower-gui`) on ubuntu-22.04.
-3. `build-cli`: the six targets exactly as today (cross 0.2.5 + Cross.toml, the glibc floor
-   check 2.28, crt-static), archives `tower-cli-vX.Y.Z-<target>.{tar.gz,zip}` + `.sha256`;
-   `THIRD-PARTY-NOTICES.md` added next to `LICENSE` and `cli.md`.
+3. `build-cli`: the Linux targets as before (cross 0.2.5 + Cross.toml, the glibc floor check
+   2.28), Windows (crt-static, now with a dumpbin check that no C runtime DLL is imported) and
+   macOS as one `universal-apple-darwin` binary (lipo of the two builds); archives
+   `tower-cli-vX.Y.Z-<target>.{tar.gz,zip}` + `.sha256`; `THIRD-PARTY-NOTICES.md` added next to
+   `LICENSE` and `cli.md`.
 4. `build-gui`: macOS (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`, `npx tauri
    build --target universal-apple-darwin --bundles app`, `MACOSX_DEPLOYMENT_TARGET=11.0`), Linux
    (`ubuntu-22.04`, `--bundles appimage`, `APPIMAGE_EXTRACT_AND_RUN=1`, apt adds `libfuse2`),

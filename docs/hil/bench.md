@@ -81,7 +81,7 @@ USB: the supported setup is a **data-only** FTDI adapter (no VBUS line), which m
 just hil check        # at the repo root: compile-check every group incl. power, no hardware
 
 # Host tools on PATH
-#  - tower  (just install-cli at the repo root, or a cli-v* release archive)
+#  - tower  (just install-cli at the repo root, or a v* release archive)
 #  - just   (https://just.systems)
 #  - probe-rs (power group only): cargo install probe-rs-tools
 #  - python3 (power group only; runs the ppk2d.py sidecar)

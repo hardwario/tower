@@ -22,9 +22,9 @@ From a checkout of the repository (the usual way while developing firmware), at 
 cargo install --locked --path cli      # or: just install-cli
 ```
 
-Or grab the archive for your platform from a `cli-vX.Y.Z`
-[release](https://github.com/hardwario/tower/releases), extract it, and put `tower` on your
-`PATH`:
+Or grab the archive for your platform from a `vX.Y.Z`
+[release](https://github.com/hardwario/tower/releases) (the one release line of the CLI, TOWER
+Playground and the firmware), extract it, and put `tower` on your `PATH`:
 
 ```sh
 # macOS / Linux
@@ -36,11 +36,14 @@ shasum -a 256 -c tower-cli-vX.Y.Z-<target>.tar.gz.sha256
 gh attestation verify tower-cli-vX.Y.Z-<target>.tar.gz --repo hardwario/tower
 ```
 
-On Windows, extract the `.zip` and put `tower.exe` on your `PATH`. The TOWER boards' USB serial
+On Windows, extract the `.zip` and put `tower.exe` on your `PATH`. The macOS binary is
+universal (Apple Silicon and Intel), signed with HARDWARIO's Developer ID and notarized;
+`tower.exe` carries HARDWARIO's Authenticode signature. The TOWER boards' USB serial
 bridge is an FTDI chip: Windows Update usually installs its driver, otherwise take the VCP
-driver from FTDI. On macOS, an archive downloaded with a browser is quarantined; clear it with
-`xattr -d com.apple.quarantine /usr/local/bin/tower` (archives fetched with `curl` or `gh` are
-not).
+driver from FTDI. On macOS, an archive downloaded with a browser is quarantined, and Gatekeeper
+checks the binary's notarization online before its first run; should it still refuse (offline,
+for one), clear the flag with `xattr -d com.apple.quarantine /usr/local/bin/tower` (archives
+fetched with `curl` or `gh` are not quarantined).
 
 On Linux, the serial ports belong to the `dialout` group (`uucp` on Arch). Join it once and log
 out and back in, or every open fails with "Permission denied":
@@ -51,20 +54,19 @@ sudo usermod -aG dialout $USER
 
 A `tower` binary talks only to firmware built from the same source: every frame carries a schema
 tag of the wire types, and a mismatch is refused (exit `125`). Each release therefore also ships
-`tower-firmware-cli-vX.Y.Z.zip`, the product firmware of the same commit for `tower flash`
+`tower-firmware-vX.Y.Z.zip`, the product firmware of the same commit for `tower flash`
 (the radio nodes `radio_button.bin`, `radio_climate.bin`, `radio_motion.bin`,
 `radio_control.bin` and `radio_thermostat.bin` for the Core Module r2, the gateway
 `radio_gateway.bin`, and `blinky.bin`); to build
 firmware yourself with a release binary, build it from the release's tag (`git checkout
-cli-vX.Y.Z`). `tower --version` prints the tags it speaks.
+vX.Y.Z`). `tower --version` prints the tags it speaks.
 
 | Platform | Target |
 |----------|--------|
 | Linux x86_64 | `x86_64-unknown-linux-gnu` |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` |
 | Linux ARMv7 (Raspberry Pi) | `armv7-unknown-linux-gnueabihf` |
-| macOS Intel | `x86_64-apple-darwin` |
-| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS (Apple Silicon and Intel) | `universal-apple-darwin` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` |
 
 ## Usage

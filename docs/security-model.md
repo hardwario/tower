@@ -269,9 +269,14 @@ registered address by design (an authenticated host action: the re-provision pat
   on every lockfile in CI, Dependabot (cargo, actions, toolchain) with a cooldown.
 - Every GitHub Action pinned to a full commit SHA; workflows default to a read-only token;
   write permission only in the release publish job.
-- Releases (`cli-v*` tags) build `tower` archives with `--locked`, publish SHA-256 checksums and
-  signed build-provenance attestations (`gh attestation verify <archive> --repo hardwario/tower`),
-  and gate on: tag equals the crate version, the commit is on `main`, CI passed for that commit.
+- Releases (`v*` tags, `release.yml`) build the `tower` archives, TOWER Playground and the
+  firmware zip with `--locked`, publish SHA-256 checksums and signed build-provenance attestations
+  (`gh attestation verify <file> --repo hardwario/tower`), and gate on: tag equals the workspace
+  and the app's versions, the commit is on `main`, CI passed for that commit. The macOS app, dmg
+  and `tower` are signed with a Developer ID and notarized, the Windows exes Authenticode-signed
+  (Azure Artifact Signing), in jobs of their own in the `signing` environment (release tags only,
+  a required reviewer), so no build script runs next to a signing credential; branch dry runs
+  stay unsigned.
 - Repository rulesets: no force-push or deletion on `main`; all tags are immutable. Secret
   scanning with push protection, private vulnerability reporting, Dependabot security updates,
   immutable releases and CodeQL (Actions, Python) are enabled.

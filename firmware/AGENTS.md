@@ -33,7 +33,7 @@ with [sdk.md](../docs/firmware/sdk.md); [docs/README.md](../docs/README.md) is t
 - **Measure sizes through `just`.** The justfile exports `--remap-path-prefix` flags that keep
   absolute source paths out of the images (2.1 to 3.1 KB each; docs/firmware/sdk.md, "Build /
   flash / logs"). A bare `cargo build` / `cargo size` here gives larger images than the ones that
-  ship, and `just ram-budget` fails on them. Keep `.github/workflows/release-cli.yml`'s copy of
+  ship, and `just ram-budget` fails on them. Keep `.github/workflows/release.yml`'s copy of
   the flags in step with the justfile's.
 - `just ci` (= CI's `firmware` job) runs every hardware-free firmware gate: fmt, the MCU build
   of lib + apps + examples, the RAM budget, clippy + the five role-feature variants, role

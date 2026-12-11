@@ -1,0 +1,830 @@
+# Release the one release line (TASKS.md, D23) on a `vX.Y.Z` tag: TOWER Playground (gui/, package
+# tower-gui) for macOS, Linux and Windows, the `tower` CLI (cli/, package tower-cli) for every
+# platform, and the product firmware built from the same commit. All three are a matched set: a
+# program and firmware from other sources refuse each other's frames (the schema tags), and the
+# app downloads `tower-firmware-v<its version>.zip` from its own release, so that name is stable.
+#
+# The other crates are internal path dependencies with no releases or tags of their own.
+#
+# Dry run: start the workflow by hand on main (Actions > Release > Run workflow, or `gh workflow
+# run release.yml --ref main`). It runs the checks and every build and uploads the results as
+# workflow artifacts, but skips the tag gate, signs nothing (the `signing` environment admits only
+# release tags) and publishes nothing. Tags are immutable here, so a build or a signature that
+# fails after tagging burns the version for both programs: dry-run a release first whenever the
+# build or its dependencies changed.
+#
+# Signing (tag runs only, in the `signing` environment; docs/architecture.md lists its secrets and
+# variables): Developer ID, hardened runtime and notarization for the macOS app, its dmg and the
+# universal `tower`; Azure Artifact Signing (Authenticode) for the two Windows exes. The sign jobs
+# are separate from the builds, so no dependency's build script ever runs next to a credential.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.*'
+  workflow_dispatch: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+# Least privilege: everything is read-only except the jobs that need more: `sign` (the OIDC token
+# of the Azure login) and `publish` (the release and its attestations).
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job enforces it).
+  RUST_TOOLCHAIN: "1.99.1"
+
+# Every action is pinned to a full commit SHA (the comment names the release); Dependabot keeps
+# the pins current. No build cache anywhere: a cache saved under a tag is never reused, and a
+# release should not restore one.
+jobs:
+  # Gate 1: only a tag that names a commit already on main, whose CI went green, may release:
+  # pushing a tag must not be a way to ship an unreviewed or red commit.
+  verify:
+    name: Verify tag (version, on main, CI green)
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # read the CI workflow's runs for the tagged commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history + origin/main for the ancestry check
+          persist-credentials: false
+
+      # tower-cli and tower-gui inherit the workspace's version (`[workspace.package]` in the root
+      # Cargo.toml); the app's npm project carries it too (gui/src/repo.test.ts holds them equal).
+      - name: Verify tag matches the workspace and the app's versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          npm_ver="$(python3 -c 'import json; print(json.load(open("gui/package.json"))["version"])')"
+          echo "tag=$tag  cargo=$cargo_ver  npm=$npm_ver"
+          if [ "$tag" != "$cargo_ver" ] || [ "$tag" != "$npm_ver" ]; then
+            echo "::error::Tag v$tag does not match the workspace version $cargo_ver (Cargo.toml) and the app's $npm_ver (gui/package.json)"
+            exit 1
+          fi
+
+      - name: Verify the tagged commit is on main
+        run: |
+          sha="$(git rev-parse "${GITHUB_REF}^{commit}")"
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null \
+            || { echo "::error::origin/main not fetched"; exit 1; }
+          if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+            echo "::error::${GITHUB_REF_NAME} -> $sha is not an ancestor of origin/main; release only commits that landed on main"
+            exit 1
+          fi
+          echo "$sha is on main"
+
+      # Waits (up to 60 min) for ci.yml on the tagged commit: the tag is usually pushed right
+      # after main, so CI may still be running. Any successful CI run for this exact commit
+      # passes; a run that finished red/cancelled with none pending fails; no run at all after
+      # 10 min fails (CI runs per push HEAD; tag a commit that was the head of a push).
+      - name: Verify CI succeeded for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse "${GITHUB_REF}^{commit}")"
+          while :; do
+            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=100")"
+            ok="$(jq '[.workflow_runs[] | select(.conclusion == "success")] | length' <<<"$runs")"
+            pending="$(jq '[.workflow_runs[] | select(.status != "completed")] | length' <<<"$runs")"
+            total="$(jq '.workflow_runs | length' <<<"$runs")"
+            if [ "$ok" -gt 0 ]; then echo "CI succeeded for $sha"; break; fi
+            if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
+              echo "::error::CI finished for $sha without success: fix main (or re-run CI), then re-run this release"
+              exit 1
+            fi
+            if [ "$total" -eq 0 ] && [ "$SECONDS" -gt 600 ]; then
+              echo "::error::no CI run exists for $sha; tag a commit CI ran on"
+              exit 1
+            fi
+            if [ "$SECONDS" -gt 3600 ]; then echo "::error::timed out waiting for CI on $sha"; exit 1; fi
+            echo "CI for $sha: $pending of $total run(s) still in progress, waiting"
+            sleep 30
+          done
+
+  # Gate 2: on the exact tagged tree, the host workspace's fmt, clippy and tests, and the app's
+  # checks (the front end, the notices, clippy and the tests of tower-gui), on the release's
+  # Linux runner.
+  checks:
+    name: fmt + clippy + test (workspace and app)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install libudev and the WebView's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev pkg-config libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+      - name: Install Rust (rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: thumbv6m-none-eabi
+          components: rustfmt, clippy, llvm-tools
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --exclude tower-gui --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --exclude tower-gui --locked
+      - name: The app's front end (check, tests, bundle, notices)
+        working-directory: gui
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+          npm run notices -- --check
+      - name: Clippy + test (tower-gui)
+        run: |
+          cargo clippy -p tower-gui --all-targets --locked -- -D warnings
+          cargo test -p tower-gui --locked
+
+  # The `tower` CLI, an archive per platform (macOS one universal binary). The Linux archives are
+  # final here; the macOS and Windows folders go to the sign jobs, which sign, pack and checksum
+  # them (a dry run leaves them unsigned as workflow artifacts).
+  build-cli:
+    name: CLI (${{ matrix.target }})
+    needs: [verify, checks]
+    # A dry run skips `verify`; a skipped need would otherwise skip this job too.
+    if: >-
+      ${{ !cancelled() && needs.checks.result == 'success' &&
+          (needs.verify.result == 'success' ||
+           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every Linux target builds in a cross image (an old glibc), so the binary runs on any
+          # current distribution: a native build on ubuntu-latest needs that runner's glibc.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+          - target: armv7-unknown-linux-gnueabihf
+            os: ubuntu-latest
+            cross: true
+          # Both Mac architectures in one binary (lipo), signed and notarized once.
+          - target: universal-apple-darwin
+            os: macos-latest
+            cross: false
+            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            cross: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml's components + targets are installed too, so rustup never has to
+      # auto-install anything when cargo reads it.
+      - name: Install Rust (rust-toolchain.toml pin + target)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.rust-targets || matrix.target }}, thumbv6m-none-eabi
+          components: rustfmt, clippy, llvm-tools
+
+      # The Linux builds get libudev and the vendored OpenSSL's perl + make inside the cross
+      # images (the root Cross.toml).
+      - name: Install cross
+        if: matrix.cross
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cross@0.2.5
+
+      # crt-static: tower.exe carries the C runtime instead of needing the VC++ redistributable.
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          USE_CROSS: ${{ matrix.cross }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          if [ "$USE_CROSS" = "true" ]; then
+            cross build --locked --release -p tower-cli --target "$TARGET"
+          elif [ "$TARGET" = universal-apple-darwin ]; then
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --locked --release -p tower-cli --target "$t"
+            done
+            mkdir -p target/universal-apple-darwin/release
+            lipo -create -output target/universal-apple-darwin/release/tower \
+              target/aarch64-apple-darwin/release/tower target/x86_64-apple-darwin/release/tower
+            lipo -info target/universal-apple-darwin/release/tower
+          else
+            cargo build --locked --release -p tower-cli --target "$TARGET"
+          fi
+
+      # The newest glibc symbol the binary needs: what the oldest distribution it runs on must
+      # have. Fail above 2.28 (Debian 10, RHEL 8).
+      - name: glibc floor (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          floor="$(readelf -W --version-info "target/${TARGET}/release/tower" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          echo "needs ${floor}"
+          if [ "$(printf '%s\nGLIBC_2.28\n' "$floor" | sort -V | tail -1)" != "GLIBC_2.28" ]; then
+            echo "::error::${TARGET} needs ${floor}, newer than GLIBC_2.28"
+            exit 1
+          fi
+
+      # crt-static links the whole C runtime: the exe must import none of it.
+      - name: No C runtime DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
+          $deps = & $dumpbin.FullName /nologo /dependents target\x86_64-pc-windows-msvc\release\tower.exe
+          $deps
+          $crt = $deps -match 'vcruntime|msvcp|api-ms-win-crt|ucrtbase'
+          if ($crt) { Write-Error "tower.exe depends on the C runtime: $crt"; exit 1 }
+
+      # Archive name = tag + target, e.g. tower-cli-v1.3.0-aarch64-unknown-linux-gnu.tar.gz (a dry
+      # run names it after the branch).
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="tower-cli-${GITHUB_REF_NAME//\//-}-${TARGET}"
+          mkdir -p "out/$name"
+          cp docs/cli/cli.md "out/$name/README.md"
+          cp LICENSE THIRD-PARTY-NOTICES.md "out/$name/"
+          case "$TARGET" in
+            *-windows-*) cp "target/$TARGET/release/tower.exe" "out/$name/" ;;
+            *) cp "target/$TARGET/release/tower" "out/$name/" ;;
+          esac
+          cd out
+          if [ "$RUNNER_OS" = Linux ]; then
+            tar -czf "$name.tar.gz" "$name"
+            rm -r "$name"
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          ls -la
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not `cond && '' || 'unsigned-'`: an empty string counts as false (tower-bridge shipped
+          # a release without its Linux archives that way).
+          name: ${{ runner.os == 'Linux' && format('cli-{0}', matrix.target) || format('unsigned-cli-{0}', matrix.target) }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # TOWER Playground: the macOS app (universal; signed, notarized and put in a dmg by sign-macos),
+  # the Linux AppImage (final here; ubuntu-22.04 sets its glibc floor) and the Windows portable
+  # exe (signed by sign). Built by `tauri build`, which runs `npm run build` first.
+  build-gui:
+    name: App (${{ matrix.name }})
+    needs: [verify, checks]
+    if: >-
+      ${{ !cancelled() && needs.checks.result == 'success' &&
+          (needs.verify.result == 'success' ||
+           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app
+          - name: linux
+            os: ubuntu-22.04
+            rust-targets: ""
+            args: --bundles appimage
+          - name: windows
+            os: windows-latest
+            rust-targets: ""
+            args: --no-bundle
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Rust (rust-toolchain.toml pin + targets)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.rust-targets && format('{0}, thumbv6m-none-eabi', matrix.rust-targets) || 'thumbv6m-none-eabi' }}
+          components: rustfmt, clippy, llvm-tools
+      - name: Install the WebView's libraries and the AppImage tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf libfuse2
+      # No signing secrets here: the build runs every dependency's build script. The macOS app
+      # comes out ad-hoc signed, the Windows exe unsigned; the sign jobs sign them.
+      - name: Build
+        working-directory: gui
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          npm ci
+          npx tauri build ${{ matrix.args }}
+      # The portable exe must start on a Windows without the Visual C++ runtime. tauri-build
+      # links the VC runtime statically and the Universal CRT dynamically (static_vcruntime);
+      # the UCRT is part of every Windows 10 and 11, so only the VC runtime DLLs fail the check.
+      - name: No Visual C++ runtime DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
+          $deps = & $dumpbin.FullName /nologo /dependents target\release\tower-gui.exe
+          $deps
+          $crt = $deps -match 'vcruntime|msvcp'
+          if ($crt) { Write-Error "tower-gui.exe depends on the Visual C++ runtime: $crt"; exit 1 }
+      - name: Collect
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME//\//-}"
+          mkdir -p out
+          case "$NAME" in
+            macos)   ditto -c -k --keepParent "target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app" out/tower-gui-app.zip ;;
+            linux)   cp target/release/bundle/appimage/*.AppImage "out/tower-gui-$v-linux-x86_64.AppImage"
+                     (cd out && sha256sum "tower-gui-$v-linux-x86_64.AppImage" > "tower-gui-$v-linux-x86_64.AppImage.sha256") ;;
+            windows) cp target/release/tower-gui.exe "out/tower-gui-$v-windows-x64-portable.exe" ;;
+          esac
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name == 'linux' && 'linux' || format('unsigned-{0}', matrix.name) }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The product firmware from the same commit, as raw images for `tower flash`: the matched set
+  # for this release's `tower` and TOWER Playground (same schema tags), so a kit user needs no
+  # embedded toolchain.
+  firmware:
+    name: Build firmware images
+    needs: [verify, checks]
+    if: >-
+      ${{ !cancelled() && needs.checks.result == 'success' &&
+          (needs.verify.result == 'success' ||
+           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: thumbv6m-none-eabi
+          components: rustfmt, clippy, llvm-tools
+      - name: Install flip-link (the firmware linker)
+        run: cargo install --locked --version 0.1.12 flip-link
+      # Inside firmware/, so its .cargo/config.toml (target + flip-link) applies. The images are
+      # what `just fw build app <name>` makes (objcopy -O binary of the release ELF).
+      - name: Build + package
+        shell: bash
+        working-directory: firmware
+        run: |
+          # Each app at its profile, as `just fw build` does: `z_apps` (firmware/justfile) at
+          # opt-level "z" (profile release-z), the rest at "s" (TASKS.md, D14).
+          apps=(radio_button radio_motion radio_control radio_gateway)
+          z_apps=(radio_climate radio_thermostat)
+          examples=(blinky)
+          # Relative source paths in the images, as the justfile exports them (its `_registry` and
+          # `_root`; TASKS.md, T32): about 2 KB per image, and the same size wherever built.
+          registry="${CARGO_HOME:-$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/"
+          export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS="--remap-path-prefix=$registry= --remap-path-prefix=$(cd .. && pwd)/="
+          args=()
+          for a in "${apps[@]}"; do args+=(--bin "$a"); done
+          for e in "${examples[@]}"; do args+=(--example "$e"); done
+          cargo build --locked --release "${args[@]}"
+          z_args=()
+          for a in "${z_apps[@]}"; do z_args+=(--bin "$a"); done
+          cargo build --locked --profile release-z "${z_args[@]}"
+          # The budget gate on exactly these images: RAM floor, and no absolute source path left.
+          budget=("${apps[@]}")
+          for a in "${z_apps[@]}"; do budget+=("$a@release-z"); done
+          python3 tools/check_ram_budget.py "${budget[@]}"
+          objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
+          staging="tower-firmware-${GITHUB_REF_NAME//\//-}"
+          mkdir "../$staging"
+          for a in "${apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/$a" "../$staging/$a.bin"; done
+          for a in "${z_apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release-z/$a" "../$staging/$a.bin"; done
+          for e in "${examples[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/examples/$e" "../$staging/$e.bin"; done
+          cp ../LICENSE "../$staging/"
+          cat > "../$staging/README.md" <<EOF
+          # TOWER firmware ${GITHUB_REF_NAME}
+
+          Raw images for \`tower flash <image>.bin\` (the \`tower\` binary of the same release; TOWER
+          Playground of the same release reads this archive and flashes them too):
+
+          - \`radio_button.bin\`: the push-button node (Core Module)
+          - \`radio_climate.bin\`: the climate node (Core Module; Climate Module, CO2 Module)
+          - \`radio_motion.bin\`: the motion node (Core Module, PIR Module)
+          - \`radio_control.bin\`: the relay and LED strip node (Core Module; Power Module, Relay Module)
+          - \`radio_thermostat.bin\`: the thermostat node (Core Module)
+          - \`radio_gateway.bin\`: the gateway (Radio Dongle)
+          - \`blinky.bin\`: the LED blink example
+
+          The node images are for the Core Module r2. For a Core Module r1, build from the tag
+          with the \`core-module-r1\` feature (docs/firmware/console.md, "Core Module rev 1.3 (native
+          USB)").
+
+          In https://github.com/hardwario/tower, docs/firmware/taf.md describes the nodes and
+          docs/firmware/gateway.md the gateway.
+          EOF
+          cd ..
+          zip -qr "$staging.zip" "$staging"
+          sha256sum "$staging.zip" > "$staging.zip.sha256"
+          ls -l "$staging"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          path: |
+            tower-firmware-*.zip
+            tower-firmware-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  # Authenticode signing of the two Windows exes (the app and `tower`) with Azure Artifact
+  # Signing. A job of its own, so only these steps can get the OIDC token, in the `signing`
+  # environment, which admits only release tags.
+  sign:
+    name: Sign (Windows)
+    needs: [build-cli, build-gui]
+    # A pushed release tag, or a dry run started on one; branch dry runs stay unsigned and are
+    # never published.
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    environment: signing
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*windows*
+          path: unsigned
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Our own two exes only: both link everything else statically, and there is no installer.
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://weu.codesigning.azure.net/
+          signing-account-name: hardwario
+          certificate-profile-name: hardwario
+          files-folder: ${{ github.workspace }}\unsigned
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          # The certificates live about three days; only the timestamp keeps a signature valid
+          # after that.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: HARDWARIO TOWER
+          description-url: https://github.com/hardwario/tower
+          # Its tools fresh from their sources: a cached copy could have been saved by a build job
+          # (whose npm and Cargo build scripts run) and would then run here, with the signing
+          # login active.
+          cache-dependencies: false
+          # The Azure CLI login above; the other credential types would only be tried and fail
+          # first.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify the signatures
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem unsigned -Recurse -Filter *.exe
+          if ($files.Count -ne 2) { Write-Error "expected the app and the CLI, found: $($files.FullName -join ', ')"; exit 1 }
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            "{0}: {1}, signed by {2}, timestamped by {3}" -f $f.Name, $sig.Status, $sig.SignerCertificate.Subject, $sig.TimeStamperCertificate.Subject
+            if ($sig.Status -ne 'Valid') { Write-Error "$($f.Name): signature $($sig.Status): $($sig.StatusMessage)"; exit 1 }
+            if ($sig.SignerCertificate.Subject -notlike '*HARDWARIO a.s.*') { Write-Error "$($f.Name): signed by $($sig.SignerCertificate.Subject)"; exit 1 }
+            if (-not $sig.TimeStamperCertificate) { Write-Error "$($f.Name): no timestamp"; exit 1 }
+          }
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp unsigned/unsigned-windows/tower-gui-*-windows-x64-portable.exe out/
+          cd unsigned/unsigned-cli-x86_64-pc-windows-msvc
+          name=$(echo tower-cli-*)
+          7z a -bd "../../out/$name.zip" "$name" > /dev/null
+          cd ../../out
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          ls -la
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  # Developer ID signing and notarization of the macOS app, its dmg and the universal `tower`, in
+  # a job of its own for the same reason as `sign`: the certificate and the API key never meet
+  # the build scripts.
+  sign-macos:
+    name: Sign and notarize (macOS)
+    needs: [build-cli, build-gui]
+    if: github.ref_type == 'tag'
+    runs-on: macos-latest
+    environment: signing
+    permissions:
+      contents: read
+    env:
+      APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos
+          path: unsigned/unsigned-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-cli-universal-apple-darwin
+          path: unsigned/unsigned-cli-universal-apple-darwin
+      - name: Import the certificate and the API key
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # In front of the existing keychains (xargs undoes their quotes).
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application: [^"]*"' | head -n 1 | tr -d '"')
+          if [ -z "$identity" ]; then echo "::error::no Developer ID Application identity in APPLE_CERTIFICATE"; exit 1; fi
+          echo "Signing as $identity"
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          { echo "IDENTITY=$identity"; echo "KEYCHAIN=$keychain"; } >> "$GITHUB_ENV"
+      - name: Sign, notarize and staple
+        run: |
+          set -euo pipefail
+          sign() { codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" "$@"; }
+          # Waits for Apple's verdict; anything but Accepted prints the log and fails.
+          notarize() {
+            local result id status
+            result=$(xcrun notarytool submit "$1" --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m --output-format json)
+            id=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' <<< "$result")
+            status=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])' <<< "$result")
+            echo "$(basename "$1"): $status ($id)"
+            if [ "$status" != Accepted ]; then
+              xcrun notarytool log "$id" --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+              exit 1
+            fi
+          }
+          mkdir -p work out
+          # The app, stapled so that it opens offline too.
+          ditto -x -k unsigned/unsigned-macos/tower-gui-app.zip work
+          app="work/TOWER Playground.app"
+          sign "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" work/app.zip
+          notarize work/app.zip
+          xcrun stapler staple "$app"
+          # The dmg: the app and a link to Applications.
+          mkdir work/dmg
+          ditto "$app" "work/dmg/TOWER Playground.app"
+          ln -s /Applications work/dmg/Applications
+          dmg="out/tower-gui-${GITHUB_REF_NAME}-macos-universal.dmg"
+          hdiutil create -volname "TOWER Playground" -srcfolder work/dmg -fs HFS+ -format UDZO -ov "$dmg"
+          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" "$dmg"
+          notarize "$dmg"
+          xcrun stapler staple "$dmg"
+          # The CLI: a bare binary cannot be stapled; macOS checks it online.
+          cd unsigned/unsigned-cli-universal-apple-darwin
+          name=$(echo tower-cli-*)
+          # Artifacts do not keep file modes (tower-bridge's v1.0.0 shipped its CLI without +x).
+          chmod 755 "$name/tower"
+          sign "$name/tower"
+          ditto -c -k --keepParent "$name/tower" ../../work/cli.zip
+          notarize ../../work/cli.zip
+          tar -czf "../../out/$name.tar.gz" "$name"
+      - name: Verify
+        run: |
+          set -euo pipefail
+          spctl --assess --type execute --verbose=2 "work/TOWER Playground.app"
+          xcrun stapler validate "work/TOWER Playground.app"
+          dmg=$(echo out/*.dmg)
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          xcrun stapler validate "$dmg"
+          cli=$(echo unsigned/unsigned-cli-universal-apple-darwin/tower-cli-*/tower)
+          codesign --verify --strict --verbose=2 "$cli"
+          info=$(codesign -dvv "$cli" 2>&1)
+          grep -q "Authority=Developer ID Application" <<< "$info" || { echo "::error::the CLI is not signed with Developer ID"; exit 1; }
+          grep -q "^Timestamp=" <<< "$info" || { echo "::error::the CLI signature has no timestamp"; exit 1; }
+          grep -q "flags=0x10000(runtime)" <<< "$info" || { echo "::error::the CLI lacks the hardened runtime"; exit 1; }
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd out
+          for f in *; do shasum -a 256 "$f" > "$f.sha256"; done
+          ls -la
+      - name: Remove the keychain and the API key
+        if: always()
+        run: |
+          [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: out/*
+          if-no-files-found: error
+
+  # The only job with write access: check that exactly the expected files arrived, attest build
+  # provenance for every one (verifiable with `gh attestation verify <file> --repo
+  # hardwario/tower`), then create the release as a draft, upload, and publish, so users never
+  # see a half-populated release, and assets are attached before publication (required once
+  # immutable releases are enabled).
+  publish:
+    name: Attest + publish release
+    needs: [build-cli, build-gui, firmware, sign, sign-macos]
+    # Only a pushed tag: a dry run started on a tag must not replace the assets of its release.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release + upload assets
+      id-token: write # OIDC token for the Sigstore signing certificate
+      attestations: write # persist the provenance attestation
+    steps:
+      # The release's artifacts by name: the signed builds and the ones that need no signature,
+      # never the unsigned ones the sign jobs started from.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: artifacts/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: artifacts/macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: artifacts/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*-linux-*
+          path: artifacts/cli-linux
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware
+          path: artifacts/firmware
+
+      - name: Collect the release files
+        run: |
+          set -euo pipefail
+          mkdir dist
+          problems=0
+          for f in artifacts/*/*; do
+            name=$(basename "$f")
+            # Two artifacts with one file name: neither may silently win.
+            if [ -e "dist/$name" ]; then echo "::error::$name is in two artifacts"; problems=1; fi
+            cp "$f" dist/
+          done
+          cd dist
+          ls -la
+          # Every file of a release, each with its checksum, and nothing else.
+          v="$GITHUB_REF_NAME"
+          expected=()
+          for f in "tower-gui-$v-macos-universal.dmg" "tower-gui-$v-linux-x86_64.AppImage" \
+                   "tower-gui-$v-windows-x64-portable.exe" \
+                   "tower-cli-$v-x86_64-unknown-linux-gnu.tar.gz" "tower-cli-$v-aarch64-unknown-linux-gnu.tar.gz" \
+                   "tower-cli-$v-armv7-unknown-linux-gnueabihf.tar.gz" "tower-cli-$v-universal-apple-darwin.tar.gz" \
+                   "tower-cli-$v-x86_64-pc-windows-msvc.zip" "tower-firmware-$v.zip"; do
+            if [ ! -f "$f" ] || [ ! -f "$f.sha256" ]; then echo "::error::missing $f or its checksum"; problems=1; fi
+            expected+=("$f" "$f.sha256")
+          done
+          for f in *; do
+            if [[ ! " ${expected[*]} " == *" $f "* ]]; then echo "::error::unexpected file $f"; problems=1; fi
+          done
+          for f in *.sha256; do sha256sum -c "$f" || problems=1; done
+          exit $problems
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.exe
+            dist/*.tar.gz
+            dist/*.zip
+
+      - name: Create draft release + upload assets
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          draft: true
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true
+          body: |
+            ## HARDWARIO TOWER ${{ github.ref_name }}
+
+            One release of the TOWER host software and firmware, built from the same commit:
+            **TOWER Playground** (the desktop app), the **`tower` CLI** and the **product
+            firmware**. They are a matched set: the programs talk only to firmware of the same
+            sources, so flash these images (or build from the tag).
+
+            ### TOWER Playground
+            The desktop app: pair nodes to the Radio Dongle, watch what they report, run rules
+            on it, bridge it to MQTT and flash the firmware.
+
+            | Platform | File |
+            |----------|------|
+            | macOS 11 or later (Apple Silicon and Intel) | `tower-gui-${{ github.ref_name }}-macos-universal.dmg` |
+            | Linux x86_64 | `tower-gui-${{ github.ref_name }}-linux-x86_64.AppImage` |
+            | Windows 10 and 11 x64 | `tower-gui-${{ github.ref_name }}-windows-x64-portable.exe` |
+
+            ### tower CLI
+            The host CLI/TUI for the TOWER console link (`cli/` in this repository): decodes the
+            framed serial protocol of the TOWER firmware (logs, events, shell), flashes, erases,
+            resets and identifies boards over the STM32 UART bootloader, and bridges the radio
+            network to MQTT (`tower gateway`). Extract the archive for your platform and put
+            `tower` on your `PATH`:
+            ```sh
+            tar -xzf tower-cli-${{ github.ref_name }}-<target>.tar.gz   # .zip on Windows
+            sudo mv tower-cli-*/tower /usr/local/bin/                  # macOS / Linux
+            ```
+
+            | Platform | Target |
+            |----------|--------|
+            | Linux x86_64 | `x86_64-unknown-linux-gnu` |
+            | Linux ARM64 | `aarch64-unknown-linux-gnu` |
+            | Linux ARMv7 (Raspberry Pi) | `armv7-unknown-linux-gnueabihf` |
+            | macOS (Apple Silicon and Intel) | `universal-apple-darwin` |
+            | Windows x86_64 | `x86_64-pc-windows-msvc` |
+
+            ### Firmware
+            `tower-firmware-${{ github.ref_name }}.zip` holds the product firmware: the radio
+            nodes for the Core Module r2 (`radio_button.bin`, `radio_climate.bin`,
+            `radio_motion.bin`, `radio_control.bin`, `radio_thermostat.bin`), the gateway
+            (`radio_gateway.bin`) and `blinky.bin`. Flash them with `tower flash
+            radio_button.bin` or from TOWER Playground.
+
+            ### Verify
+            The macOS app, dmg and CLI are signed with HARDWARIO's Developer ID and notarized;
+            the Windows exes carry HARDWARIO's Authenticode signature. Every file has a matching
+            `.sha256` and a signed build-provenance attestation:
+            ```sh
+            gh attestation verify <file> --repo hardwario/tower
+            ```
+
+      - name: Publish release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          draft: false
