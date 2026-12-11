@@ -40,9 +40,10 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       notices); `check-host`, `test` and `doc` exclude `tower-gui`; `check` runs
       `gui-check`; `audit` runs `npm audit`; `.gitignore`; CI's `host` job excludes `tower-gui`
       and `host-os` tests the host libraries (2026-12-11)
-- [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
-      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `audit` adds
-      `npm audit`; Dependabot `npm`
+- [x] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
+      check / test / test:ui in Chrome and WebKit / notices on Linux, the bundle, clippy and test
+      of `tower-gui` on all three), `audit` adds `npm audit`; Dependabot `npm`. The WebKit smoke
+      run passes locally too (2026-12-11; CI sees it at the next push)
 - [x] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
       configs, `preview.html`, `src/repo.test.ts`, a first `scripts/ui-smoke.mjs`) and
       `gui/src-tauri` (`Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, icons;

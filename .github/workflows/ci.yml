@@ -127,6 +127,70 @@ jobs:
       - name: Test
         run: cargo test --locked -p tower-cli -p tower-host -p tower-mqtt -p tower-rules -p tower-flasher -p tower-protocol
 
+  # 1c. The desktop app (gui/): the Svelte front end and the Tauri crate tower-gui, on the three
+  #     platforms it ships for. The front end's checks are the same everywhere, so they run once
+  #     (Linux, with the UI smoke test in Chrome, as Windows renders the app, and in WebKit, as
+  #     macOS and Linux do); every OS builds the bundle and compiles the crate against its own
+  #     WebView. In dev mode (no `custom-protocol`) the crate embeds no bundle, so clippy and the
+  #     tests need no `dist`. ubuntu-22.04 keeps the AppImage's glibc floor (the release builds
+  #     there too).
+  gui:
+    name: desktop app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+      - name: Install the WebView's libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf
+      - name: Install Rust (rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: thumbv6m-none-eabi
+          components: rustfmt, clippy, llvm-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - name: svelte-check
+        if: runner.os == 'Linux'
+        run: npm run check
+      - name: unit tests
+        if: runner.os == 'Linux'
+        run: npm test
+      - name: UI smoke test (Chrome)
+        if: runner.os == 'Linux'
+        run: npm run test:ui
+      - name: UI smoke test (WebKit)
+        if: runner.os == 'Linux'
+        run: |
+          npx playwright-core install --with-deps webkit
+          npm run test:ui:webkit
+      - name: bundle
+        run: npm run build
+      # The notices cover every shipped platform from any one (cargo metadata --filter-platform).
+      - name: third-party notices up to date
+        if: runner.os == 'Linux'
+        run: npm run notices -- --check
+      - name: clippy (tower-gui, -D warnings)
+        run: cargo clippy -p tower-gui --all-targets --locked -- -D warnings
+      - name: test (tower-gui)
+        run: cargo test -p tower-gui --locked
+
   # 2. The firmware workspace (thumbv6m). Runs inside firmware/ so its .cargo/config.toml (target
   #    + flip-link) applies; `just fw ci` is the same set locally.
   firmware:
@@ -194,7 +258,7 @@ jobs:
       - name: just examples / apps match examples/*.rs / apps/*.rs
         run: just lists
 
-  # 3. RustSec advisories for all three lockfiles. Vulnerabilities fail the job; informational
+  # 3. RustSec advisories for all three lockfiles, and npm's for the app's. Vulnerabilities fail the job; informational
   #    warnings (unmaintained / unsound / yanked) are printed but do not, notably `bare-metal`
   #    (unmaintained, RUSTSEC-2026-0110), pulled in by cortex-m 0.7 with no maintained
   #    replacement upstream yet.
@@ -230,3 +294,10 @@ jobs:
         run: cargo-audit audit --file firmware/Cargo.lock
       - name: cargo audit (fuzz harness)
         run: cargo-audit audit --file fuzz/Cargo.lock
+      # The app's npm packages (gui/package-lock.json): moderate and worse fail.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: npm audit (the app's front end)
+        working-directory: gui
+        run: npm audit --audit-level=moderate

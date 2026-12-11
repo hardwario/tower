@@ -7,7 +7,8 @@
 # the wire-format lockstep needs no ignore rules any more.
 version: 2
 updates:
-  # The host workspace: Cargo.lock at the root (crates/*, cli, hil).
+  # The host workspace: Cargo.lock at the root (crates/*, cli, hil, gui/src-tauri). A bump that
+  # changes the shipped crates needs `just gui-notices` pushed onto the PR (CI checks the notices).
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -36,6 +37,17 @@ updates:
       default-days: 7
     groups:
       cargo-minor-patch:
+        update-types: [minor, patch]
+  # The desktop app's front end: gui/package-lock.json (Svelte, Vite, Tauri's API, ...). The
+  # notices list the bundled packages too, so the same holds.
+  - package-ecosystem: npm
+    directory: /gui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /

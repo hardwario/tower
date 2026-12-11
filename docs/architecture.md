@@ -966,6 +966,11 @@ The `/bootstrap` skill gets a Node >= 24 check; AGENTS.md's Commands section lis
 
 ### CI (`.github/workflows/ci.yml`)
 
+Done on 2026-12-11 as below; the front end's checks (svelte-check, the unit tests, the smoke test
+in Chrome and WebKit, the notices) give the same result on every OS, so they run on the Linux
+leg only, as tower-bridge's `frontend` job does; the bundle, clippy and the tests of `tower-gui`
+run on all three.
+
 Verified 2026-12-09 from Tauri's sources: `tauri`'s `build.rs` sets `dev = !custom-protocol`,
 and `generate_context!` embeds nothing and does not check `frontendDist` when `dev &&
 devUrl.is_some()`. So with `build.devUrl` set, `cargo clippy -p tower-gui` and `cargo test -p
