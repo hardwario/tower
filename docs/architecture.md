@@ -899,9 +899,9 @@ pane. Other notifications (the settings above): the gateway lost or back, a node
 Done on 2026-12-10 (T38, the first item), except what waits for its crate:
 
 - `members = ["crates/*", "cli", "hil", "gui/src-tauri"]` (the new crates come in through the
-  glob); `gui/src-tauri` joins with the crate itself.
-- `[workspace.package] version`, inherited by `tower-cli` (`version.workspace = true`) and by
-  `tower-gui` when it exists; `crates/*` stay `0.0.0`. One place to bump; the release gate reads
+  glob); `gui/src-tauri` joined with the crate itself (2026-12-11).
+- `[workspace.package] version`, inherited by `tower-cli` and `tower-gui` (`version.workspace =
+  true`); `crates/*` stay `0.0.0`. One place to bump; the release gate reads
   it with `tomllib` and checks tag == workspace version (== `gui/package.json` once the app is
   in). It stays 1.2.0 until the first `v*` release bumps it to 1.3.0.
 - `[workspace.dependencies]`: `tower-host`, `tower-mqtt` (default features off), `tower-rules`
@@ -920,6 +920,9 @@ Done on 2026-12-10 (T38, the first item), except what waits for its crate:
   `[lints.rust]`.
 
 ### justfile
+
+Done on 2026-12-11 as below, except `gui-notices` and the `notices --check` line, which come with
+the notices script.
 
 ```
 # === GUI (needs Node >= 24 and npm; `tauri dev` also needs the platform's WebView) ===
@@ -942,8 +945,8 @@ gui-build *args:    npx tauri build {{args}}
 gui-notices:        npm run notices
 ```
 
-`check` = `check-host check-firmware audit gui-check`. `check-host` adds `--exclude tower-gui`
-to the clippy and test lines and `doc` adds `--exclude tower-gui` plus
+`check` = `check-host check-firmware audit gui-check`. `check-host` and `test` add `--exclude
+tower-gui` to the clippy and test lines and `doc` adds `--exclude tower-gui` plus
 `-A rustdoc::private-intra-doc-links`, so a Linux developer without the WebKit packages still
 runs `check-host`; `gui-check` is the only recipe that compiles Tauri. `audit` gains `npm audit
 --audit-level=moderate` in `gui/`. `[working-directory]` needs just >= 1.38 (CI pins 1.59.0).
@@ -995,6 +998,13 @@ its `beforeBuildCommand` makes it. What Tauri needs on Linux to compile is the s
 
 ### The `gui/` npm project and `tauri.conf.json`
 
+The skeleton landed on 2026-12-11: everything below, with a placeholder page (the product name
+and the version, read through the IPC so the preview's mock and the capability are exercised)
+and a first UI smoke case. What waits for its user: `uplot` (the charts, GT3) and `marked` (the
+Manual, GT8) join the dependencies with their pages, the `notices` script with the notices, the
+`manual:screenshots` script with the Manual. The icons are tower-bridge's until the app has its
+own (GT2).
+
 `package.json`: `"name": "tower-gui"`, private, the workspace version, `"type": "module"`,
 `engines.node >= 24`; scripts `dev`, `build`, `check` (svelte-check), `test` (vitest run),
 `test:ui`, `test:ui:webkit`, `tauri`, `notices`, `manual:screenshots`; deps `@tauri-apps/api
@@ -1005,7 +1015,7 @@ No eslint or prettier packages (prettier style at 120 columns by convention, as 
 `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `preview.html`: copied
 from tower-bridge (port 1420 strict, HMR 1421, the watch ignore list extended with `../crates`
 and `../target`, es2022). `src/repo.test.ts`: the long-dash test over the whole `gui/` tree and
-`docs/gui/`.
+`docs/gui/`, and a check that `package.json`'s version is the workspace's.
 
 `tauri.conf.json`: `productName "TOWER Playground"`, `mainBinaryName "tower-gui"`, `identifier
 "com.hardwario.tower"`, `build { beforeDevCommand "npm run dev", devUrl
@@ -1021,8 +1031,9 @@ tower-bridge's TODO). No tray icon and no `LSUIElement` (GD2): the window opens 
 launch and closing it quits, Tauri's default when the last window closes (no `prevent_exit`);
 a second launch focuses the window through the single-instance plugin. Windows
 crt-static through the release workflow's `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS`
-(verify `tauri build` passes it through). The `[lib] crate-type`: `rlib` alone unless the
-bundler needs tower-bridge's `staticlib` / `cdylib` set.
+(verify `tauri build` passes it through). The library is `tower_gui_lib` (the `_lib`
+suffix keeps its output files apart from the binary's on Windows), an `rlib` alone: the
+`staticlib` / `cdylib` of Tauri's template are for the mobile targets.
 
 ### Release: one line, `release.yml` on `v[0-9]+.*` (D23)
 

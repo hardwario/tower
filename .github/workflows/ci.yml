@@ -1,7 +1,7 @@
 # CI for the HARDWARIO TOWER monorepo.
 #
-# Two Cargo workspaces: the HOST workspace at the root (crates/*, cli, hil) and the FIRMWARE
-# workspace in firmware/ (thumbv6m-none-eabi + the flip-link linker, via firmware/.cargo/
+# Two Cargo workspaces: the HOST workspace at the root (crates/*, cli, hil, gui/src-tauri) and the
+# FIRMWARE workspace in firmware/ (thumbv6m-none-eabi + the flip-link linker, via firmware/.cargo/
 # config.toml, which only applies when cargo runs inside firmware/). The firmware, the `tower`
 # CLI and the HIL harness all build crates/protocol by path, so the wire-format lockstep is a
 # compile-time fact; an installed artifact from another checkout is caught at run time by the
@@ -40,7 +40,8 @@ env:
   RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
-  # 1. The host workspace: the shared crates, the `tower` CLI and the HIL harness.
+  # 1. The host workspace: the shared crates, the `tower` CLI and the HIL harness. The app's crate
+  #    (tower-gui) needs the WebView's system libraries and Node: the `gui` job has it.
   host:
     name: host workspace (fmt, clippy, test, rustdoc)
     runs-on: ubuntu-latest
@@ -62,12 +63,12 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
       - name: clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude tower-gui --all-targets --locked -- -D warnings
       # The PPK2 power group is feature-gated (`power`), so the plain workspace pass skips it.
       - name: clippy (tower-hil --features power)
         run: cargo clippy -p tower-hil --all-targets --features power --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude tower-gui --locked
       # The firmware builds SHA-256 with sha2's compact software backend (firmware/.cargo/
       # config.toml); run the pairing kernel's tests on exactly that backend (`just
       # test-sha2-compact`), in a target dir of its own.
@@ -96,12 +97,13 @@ jobs:
       # link to a private item (the comments of the code moved out of the CLI narrate the
       # internals that way) until the first release (TASKS.md T14); broken links still fail.
       - name: rustdoc (libraries, -D warnings)
-        run: cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil
+        run: cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil --exclude tower-gui
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
 
   # 1b. The CLI ships for macOS and Windows too: run its (and its libraries') behavioural tests
-  #     there (TTY/SIGPIPE handling, serial enumeration and timeouts are platform-sensitive).
+  #     there (TTY/SIGPIPE handling, serial enumeration and timeouts are platform-sensitive; the
+  #     desktop app runs the same host libraries).
   host-os:
     name: tower CLI build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -123,7 +125,7 @@ jobs:
       - name: Build (release)
         run: cargo build --locked --release -p tower-cli
       - name: Test
-        run: cargo test --locked -p tower-cli -p tower-flasher -p tower-protocol
+        run: cargo test --locked -p tower-cli -p tower-host -p tower-mqtt -p tower-rules -p tower-flasher -p tower-protocol
 
   # 2. The firmware workspace (thumbv6m). Runs inside firmware/ so its .cargo/config.toml (target
   #    + flip-link) applies; `just fw ci` is the same set locally.

@@ -145,8 +145,10 @@ history, rules.
 Status: open (after T38 and GT1)
 
 - [ ] The copied shell and style (`app.css`, fonts, logos, `App.svelte`, the sidebar, the status
-      block, badges, About); i18n `en` + `cs`; `preview.html` + `src/preview.ts`;
-      `scripts/ui-smoke.mjs` with the phase's cases; `src/repo.test.ts`
+      block, badges, About); i18n `en` + `cs`; `src/preview.ts` mocking the phase's commands;
+      `scripts/ui-smoke.mjs` with the phase's cases (T38 left a placeholder page, a preview
+      that mocks only the version, one smoke case and `src/repo.test.ts`)
+- [ ] The app's own icon (`gui/src-tauri/icons`: T38 copied tower-bridge's as a placeholder)
 - [ ] The `gui` CI job green (T38)
 - [ ] The Tauri shell: the window (`main`, 1060 x 820, min 780 x 560), `logging.rs`, single
       instance, update notices, `AppObserver` turning Observer calls into events, the commands

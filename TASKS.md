@@ -36,14 +36,19 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       `members` with the crate, item 4.) The `tower` binary went from 8.9 to 4.0 MB (macOS
       arm64; a clean release build 50 s instead of 34 s) and ran on the bench; `Cargo.lock`
       unchanged; `just check` green (2026-12-10)
-- [ ] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build`, `gui-notices`; `check-host`
-      and `doc` exclude `tower-gui`; `audit` runs `npm audit`; `.gitignore`
+- [x] justfile: `gui-install`, `gui-check`, `gui-dev`, `gui-build` (`gui-notices` comes with
+      the notices); `check-host`, `test` and `doc` exclude `tower-gui`; `check` runs
+      `gui-check`; `audit` runs `npm audit`; `.gitignore`; CI's `host` job excludes `tower-gui`
+      and `host-os` tests the host libraries (2026-12-11)
 - [ ] CI: the `gui` job (setup-node pinned by SHA, the WebKit packages on ubuntu-22.04, npm
-      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `host` excludes
-      `tower-gui`, `host-os` tests the new crates, `audit` adds `npm audit`; Dependabot `npm`
-- [ ] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
-      configs, `preview.html`, `src/repo.test.ts`) and `gui/src-tauri` (`Cargo.toml`,
-      `tauri.conf.json`, `capabilities/default.json`, icons, `Info.plist`)
+      check / test / test:ui / build / notices, clippy and test of `tower-gui`), `audit` adds
+      `npm audit`; Dependabot `npm`
+- [x] The npm project (`gui/package.json` with tower-bridge's versions, the Vite and Svelte
+      configs, `preview.html`, `src/repo.test.ts`, a first `scripts/ui-smoke.mjs`) and
+      `gui/src-tauri` (`Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, icons;
+      no `Info.plist`: GD2 needs no `LSUIElement`), joined to `members`; a placeholder page
+      that shows the version through the IPC. Tauri adds 248 crates to `Cargo.lock`, none of
+      the existing ones moved (2026-12-11)
 - [ ] `release.yml` replacing `release-cli.yml`: verify, checks, build-cli, build-gui, firmware,
       sign, sign-macos, publish; a dry run on `main`; the asset names
 - [ ] `gui/scripts/notices.mjs` and `THIRD-PARTY-NOTICES.md`

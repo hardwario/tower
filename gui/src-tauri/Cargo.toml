@@ -1,0 +1,24 @@
+[package]
+name = "tower-gui"
+description = "TOWER Playground, the desktop app of HARDWARIO TOWER"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+default-run = "tower-gui"
+
+# The `_lib` suffix keeps the library's output files apart from the binary's (they would
+# collide on Windows, where both write `tower_gui.pdb`).
+[lib]
+name = "tower_gui_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[lints.rust]
+unsafe_code = "deny"

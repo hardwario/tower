@@ -2,8 +2,16 @@
 /target
 /firmware/target
 
-# Release archives / staged binaries (e.g. `tower-cli-v1.0.0-aarch64-apple-darwin{,.tar.gz}`).
+# The GUI's front end (gui/): npm packages, the Vite bundle, Tauri's generated capability schemas.
+/gui/node_modules
+/gui/dist
+/gui/src-tauri/gen
+
+# Release archives / staged binaries of the one release line (e.g.
+# `tower-cli-v1.3.0-aarch64-apple-darwin{,.tar.gz}`, `tower-firmware-v1.3.0.zip`).
 /tower-cli-v*
+/tower-gui-v*
+/tower-firmware-v*
 
 # cargo-mutants run without `--output` (`just mutants` writes to target/mutants/<crate>/).
 /mutants.out*/

@@ -10,7 +10,7 @@
 # so the firmware, the `tower` CLI and the HIL harness all compile against the one
 # `crates/protocol` source tree: the wire-format lockstep is a compile-time fact.
 [workspace]
-members = ["crates/*", "cli", "hil"]
+members = ["crates/*", "cli", "hil", "gui/src-tauri"]
 exclude = ["firmware", "fuzz"]
 resolver = "3"
 

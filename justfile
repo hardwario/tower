@@ -1,11 +1,13 @@
 # HARDWARIO TOWER monorepo: task runner (https://just.systems)
 #
-# Two Cargo workspaces live here: the HOST workspace (this directory: crates/*, cli, hil) and the
-# FIRMWARE workspace (firmware/, thumbv6m + flip-link via firmware/.cargo/config.toml). The host
-# recipes below run cargo from this directory; the firmware ones delegate to firmware/justfile,
-# whose recipes run inside firmware/ so its cargo config applies.
+# Two Cargo workspaces live here: the HOST workspace (this directory: crates/*, cli, hil,
+# gui/src-tauri) and the FIRMWARE workspace (firmware/, thumbv6m + flip-link via
+# firmware/.cargo/config.toml). The host recipes below run cargo from this directory; the firmware
+# ones delegate to firmware/justfile, whose recipes run inside firmware/ so its cargo config
+# applies. The desktop app (gui/: a Svelte front end and the `tower-gui` crate) has recipes of
+# its own (`gui-*`); they need Node >= 24 and npm.
 #
-#   just check                     # every hardware-free gate CI runs (both workspaces)
+#   just check                     # every hardware-free gate CI runs (both workspaces, the app)
 #   just test                      # host workspace tests
 #   just fw build example blinky   # any firmware/justfile recipe (`just fw` lists them)
 #   just hil check                 # any hil/justfile recipe (`just hil` lists them)
@@ -27,23 +29,26 @@ default:
 
 # === Gates ========================================================================================
 
-# The hardware-free gates of both workspaces and the RustSec audit: what CI runs (plus a real
+# The hardware-free gates of both workspaces, the app and the audits: what CI runs (plus a real
 # `just fw build example blinky`, which also needs cargo-binutils). Needs flip-link,
-# cargo-binutils, cargo-audit, python3 >= 3.11 and network access for the advisory DB.
-# Run every gate (host, firmware, audit).
-check: check-host check-firmware audit
+# cargo-binutils, cargo-audit, python3 >= 3.11, Node >= 24 with npm, Chrome (the UI smoke test)
+# and network access for the advisory DB.
+# Run every gate (host, firmware, audit, the app).
+check: check-host check-firmware audit gui-check
 
 # `tower-hil --features power` adds the PPK2 power group (compiled, never run). The fuzz targets
 # (their own workspace, fuzzed on nightly) are checked on the stable pin, so a wire or API change
 # that breaks one fails here on the day of the change, as in CI. The no_std build proves the
 # shared crates still build for the MCU on their own (the firmware job builds them with the SDK's
-# feature set). Rustdoc covers the libraries; cli and hil are binaries/harness.
+# feature set). Rustdoc covers the libraries; cli and hil are binaries/harness. The app's crate
+# (tower-gui) is left to `gui-check`, the only recipe that compiles Tauri, so `check-host` runs
+# without the WebView's system libraries (webkit2gtk and rsvg on Linux).
 # Host workspace gates: fmt, clippy, tests, fuzz targets compile, the no_std build, rustdoc.
 check-host: doc test-sha2-compact
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --exclude tower-gui --all-targets --locked -- -D warnings
     cargo clippy -p tower-hil --all-targets --features power --locked -- -D warnings
-    cargo test --workspace --locked
+    cargo test --workspace --exclude tower-gui --locked
     cargo test -p tower-hil --features power --no-run --locked
     CARGO_TARGET_DIR=target/fuzz-check cargo check --locked --manifest-path fuzz/Cargo.toml --bins
     cargo build --locked --target thumbv6m-none-eabi -p tower-protocol -p tower-kv -p tower-net -p tower-radio -p tower-gateway -p tower-shell -p tower-hmi -p tower-strip -p tower-taf -p tower-modules
@@ -56,19 +61,21 @@ check-firmware:
     {{just}} -f firmware/justfile build example blinky
 
 # Vulnerabilities fail; informational warnings (unmaintained, yanked) do not.
-# RustSec audit of all three lockfiles (host workspace, firmware, fuzz).
+# RustSec audit of all three lockfiles (host workspace, firmware, fuzz) and npm's of the app's.
 audit:
     cargo audit
     cargo audit --file firmware/Cargo.lock
     cargo audit --file fuzz/Cargo.lock
+    cd gui && npm audit --audit-level=moderate
 
 # Build the host libraries' rustdoc, failing on any warning but a public doc's link to a private
 # item: the comments of the code moved out of the CLI (tower-host, tower-mqtt) narrate the
 # internals with such links (broken links still fail). Only until the first release: TASKS.md
 # T14 removes the allowance and those links.
+# Build the host libraries' rustdoc (-D warnings).
 [env("RUSTDOCFLAGS", "-D warnings -A rustdoc::private-intra-doc-links")]
 doc:
-    cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil
+    cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil --exclude tower-gui
 
 # The firmware builds SHA-256 with sha2's compact software backend (the `sha2_backend_soft` cfg
 # in firmware/.cargo/config.toml), which no other host build exercises: run the pairing kernel's
@@ -80,10 +87,11 @@ doc:
 test-sha2-compact:
     cargo test -p tower-net --locked
 
-# Extra args go to `cargo test`, e.g. `just test -p tower-protocol`.
+# Extra args go to `cargo test`, e.g. `just test -p tower-protocol`. The app's crate is
+# `gui-check`'s (see `check-host`).
 # Run the host workspace tests.
 test *args:
-    cargo test --workspace --locked {{args}}
+    cargo test --workspace --exclude tower-gui --locked {{args}}
 
 # Apply rustfmt to both workspaces (one root rustfmt.toml covers everything).
 fmt:
@@ -106,6 +114,40 @@ fw *args:
 # Run a hil/justfile recipe (inside hil/).
 hil *args:
     {{just}} -f hil/justfile {{args}}
+
+
+# === The desktop app (gui/) =======================================================================
+
+# The front end is a Vite + Svelte 5 project in gui/, the Tauri crate `tower-gui` is
+# gui/src-tauri (a member of the host workspace). `npm ci` installs exactly gui/package-lock.json.
+# Install the front end's npm packages (exactly the lockfile).
+[working-directory: "gui"]
+gui-install:
+    npm ci
+
+# What CI's `gui` job runs: svelte-check, the unit tests, the UI smoke test in the browser
+# preview (Chrome; `npm run test:ui:webkit` for WebKit), the production bundle, then clippy and
+# the tests of the Tauri crate (in dev mode it embeds no bundle, so it needs no `dist`).
+# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui.
+[working-directory: "gui"]
+gui-check: gui-install
+    npm run check
+    npm test
+    npm run test:ui
+    npm run build
+    cargo clippy -p tower-gui --all-targets --locked -- -D warnings
+    cargo test -p tower-gui --locked
+
+# Run the app in development mode (hot reload of the front end, the Rust side rebuilt on change).
+[working-directory: "gui"]
+gui-dev:
+    npx tauri dev
+
+# e.g. `just gui-build --bundles app`. The release workflow builds the published installers.
+# Build the app's release bundle for this machine.
+[working-directory: "gui"]
+gui-build *args:
+    npx tauri build {{args}}
 
 
 # === Fuzzing ======================================================================================
