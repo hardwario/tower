@@ -54,7 +54,7 @@ jobs:
       - name: Install libudev
         run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
       - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-10-16
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: thumbv6m-none-eabi
@@ -116,7 +116,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-10-16
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: thumbv6m-none-eabi
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -159,7 +159,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf
       - name: Install Rust (rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-10-16
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: thumbv6m-none-eabi
@@ -206,7 +206,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-10-16
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: thumbv6m-none-eabi
@@ -285,7 +285,7 @@ jobs:
             fi
           done
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-audit@0.22.2
       # `cargo-audit audit`, not `cargo audit`: it only reads the lockfile, so no toolchain is
@@ -297,7 +297,7 @@ jobs:
       - name: cargo audit (fuzz harness)
         run: cargo-audit audit --file fuzz/Cargo.lock
       # The app's npm packages (gui/package-lock.json): moderate and worse fail.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: npm audit (the app's front end)
