@@ -296,8 +296,17 @@ with the strip's timing unchanged on the bench.
 
 ### T26. Every component at its latest production version
 
-Status: waiting: the 2026-12-07 round done 2026-12-08 but for Dependabot's #20 and #21 (below);
-from the first round, the bench and the release dry run still wait
+Status: in progress: the 2026-12-11 round (below); from the first round, the bench and the release
+dry run still wait
+
+**The 2026-12-11 round.** Seven Dependabot PRs open, five red (#12, #20, #21, #22, #24 failing;
+#23, #25, #26 green). The maintainer's answers, 2026-12-11:
+
+- [x] sha2 0.11.1 -> 0.11.3 on `main` in the host and firmware lockfiles (the fuzz one has no
+      sha2), postcard held: only sha2's version and checksum moved; postcard, postcard-schema,
+      postcard-derive and serde untouched, so the schema tags did not move; `just notices`
+- [x] postcard 1.2.0 (#20, #21, #22 for the fuzz harness) stays visible: no Dependabot ignore,
+      the PRs stay open; the maintainer revisits the RAM and flash limits soon
 
 **The 2026-12-07 round.** `cargo audit` failed on `main` (new advisories since the last green
 run, 2026-11-14) and every Dependabot cargo PR (#16, #17, #18) was red: each moves one lockfile
@@ -331,10 +340,10 @@ flash by 648 B.
       another way") and opened #19 (fuzz), #20 (firmware) and #21 (host). #19 held only postcard
       1.2.0, held at 1.1.3 ("Not taken" below): closed with the reason, 2026-12-08.
       `.github/dependabot.yml` is unchanged, so postcard comes back with each new release
-- [ ] #20 and #21: postcard 1.2.0 (not taken) and sha2 0.11.1 -> 0.11.3, under the pairing
+- [x] #20 and #21: postcard 1.2.0 (not taken) and sha2 0.11.1 -> 0.11.3, under the pairing
       handshake's SHA-256 / HMAC / HKDF (held back on 2026-12-07 by the cooldown, past it on
-      2026-12-08). Take sha2 on `main` in all three lockfiles with postcard held, as this round
-      did, the bench's OTA pairing on it; Dependabot then closes them
+      2026-12-08). sha2 taken on `main` in the 2026-12-11 round (above); the PRs stay open for
+      postcard alone
 
 **Why.** What the repository pins should be the newest stable release of each thing. Dependabot
 proposes the weekly minor and patch bumps of the three lockfiles and the Actions, but a major

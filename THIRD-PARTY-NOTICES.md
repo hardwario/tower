@@ -2804,7 +2804,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - serialport 4.10.1: MPL-2.0, https://github.com/serialport/serialport-rs
 - servo_arc 0.5.0: MIT OR Apache-2.0, used under MIT, https://github.com/servo/stylo
 - sha2 0.10.9: MIT OR Apache-2.0, used under MIT, https://github.com/RustCrypto/hashes
-- sha2 0.11.1: MIT OR Apache-2.0, used under MIT, https://github.com/RustCrypto/hashes
+- sha2 0.11.3: MIT OR Apache-2.0, used under MIT, https://github.com/RustCrypto/hashes
 - sharded-slab 0.1.7: MIT, https://github.com/hawkw/sharded-slab
 - signal-hook 0.3.18: Apache-2.0/MIT, used under MIT, https://github.com/vorner/signal-hook
 - signal-hook-mio 0.2.5: MIT OR Apache-2.0, used under MIT, https://github.com/vorner/signal-hook
@@ -8811,7 +8811,7 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: sha2 0.11.1</summary>
+<summary>MIT: sha2 0.11.3</summary>
 
 ```text
 Copyright (c) 2016-2026 The RustCrypto Project Developers
