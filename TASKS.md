@@ -307,6 +307,14 @@ dry run still wait
       postcard-derive and serde untouched, so the schema tags did not move; `just notices`
 - [x] postcard 1.2.0 (#20, #21, #22 for the fuzz harness) stays visible: no Dependabot ignore,
       the PRs stay open; the maintainer revisits the RAM and flash limits soon
+- [x] TypeScript 7 (#24): `svelte-check` 4.7.9, the newest, accepts TypeScript `^5.0.0 ||
+      ^6.0.0` only, so `npm ci` fails (ERESOLVE). `.github/dependabot.yml` ignores TypeScript's
+      majors in `/gui` until a svelte-check release accepts 7; #24 closed with the reason
+- [x] Node 26 (#26, `@types/node` 26), looked at and not taken: Node 24 ("Krypton") is still a
+      supported LTS line (to 2028-04), 26 ("Lithium") the active one; nothing in the app's tree
+      needs 26 (vitest accepts 24 or 26, Vite 22.12 or later), and `@types/node` follows the floor
+      (types for 26 would let a script use an API 24 lacks). The floor stays at 24; #26 closed
+      with the reason, no ignore (the maintainer, 2026-12-11)
 
 **The 2026-12-07 round.** `cargo audit` failed on `main` (new advisories since the last green
 run, 2026-11-14) and every Dependabot cargo PR (#16, #17, #18) was red: each moves one lockfile

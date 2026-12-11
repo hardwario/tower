@@ -46,6 +46,12 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # TypeScript's majors wait for svelte-check: its peer range (4.7.9: `^5.0.0 || ^6.0.0`) makes
+    # `npm ci` refuse a TypeScript it does not list (T26, #24). Lift this once a svelte-check
+    # release accepts TypeScript 7, and bump both in one commit.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
