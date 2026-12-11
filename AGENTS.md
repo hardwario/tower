@@ -1,11 +1,11 @@
 # AGENTS.md: the TOWER monorepo
 
-This repository (`github.com/hardwario/tower`) holds the whole HARDWARIO TOWER software stack:
-the shared wire protocol, the firmware SDK and product apps, the host `tower` CLI, the
-bootloader engine and the HIL bench harness. It used to be a control plane over five
-submodule repos; their full histories were imported, and every sibling is now a **path
-dependency**, so the wire-format lockstep is a compile-time fact instead of a tag-pinning
-discipline.
+This repository (`github.com/hardwario/tower`) holds the whole HARDWARIO TOWER software stack: the
+shared wire protocol, the firmware SDK and product apps, the host `tower` CLI and its libraries, the
+desktop app TOWER Playground, the bootloader engine and the HIL bench harness. It used to be a
+control plane over five submodule repos; their full histories were imported, and every sibling is
+now a **path dependency**, so the wire-format lockstep is a compile-time fact instead of a
+tag-pinning discipline.
 
 **Rules here, knowledge in `docs/`.** This file governs the layout, the naming, and the changes
 that span several components. A component with rules of its own (`firmware/`, `cli/`, `hil/`,
@@ -53,18 +53,19 @@ prefixed packages; the Rust crate name is `tower_X`).
 | `crates/rules` | `tower-rules` | The sans-IO rules engine of the host side: the rule data TOWER Playground edits (`rules.json`), the engine (the World, timers routed to their rule, event de-duplication) and the `Rule` trait a rule written in Rust implements. serde only, no I/O, no clock. A skeleton until phase 5 (`gui/TASKS.md`, GT6): a data rule does not act yet. |
 | `firmware/` | `tower-sdk` (lib `tower`) | Embassy firmware SDK for the Core Module, `examples/` (demos) and `apps/` (TOWER IoT Kit products). Its **own Cargo workspace** (thumbv6m + flip-link). |
 | `cli/` | `tower-cli` (bin `tower`) | Host CLI/TUI: logs, events, shell, flash / erase / reset / chip, the `tower gateway` radio-to-MQTT bridge, `tower nodes` / `tower net`. Version 1.2.0. |
+| `gui/` | `tower-gui` (npm project + `gui/src-tauri`) | TOWER Playground, the desktop app (Tauri 2 + Svelte 5; product name, identifier `com.hardwario.tower`, the data folder it shares with the CLI: D24). A skeleton (one window, a placeholder page) until `gui/TASKS.md` GT2; its own task list there, its design in `docs/gui/design.md` and `docs/architecture.md`. Version: the workspace's. |
 | `hil/` | `tower-hil` | Hardware-in-the-loop bench harness: builds images from `../firmware`, flashes real boards, decodes the console natively, measures power (PPK2). |
 
 Two Cargo workspaces:
 
-- **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil"]`, one root
-  `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.99.1, MIT, repository)
-  inherited by every member, shared versions in `[workspace.dependencies]`, and one
+- **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil", "gui/src-tauri"]`,
+  one root `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.99.1, MIT,
+  repository) inherited by every member, shared versions in `[workspace.dependencies]`, and one
   `[profile.release]` for every host binary (LTO, one codegen unit, stripped, `opt-level = "s"`;
-  D25). `[workspace.package]` also holds the release line's version (1.2.0), which `tower-cli`
-  inherits (and the desktop app will); the internal library crates (`crates/*`) are `version =
-  "0.0.0"`, `publish = false`, and the firmware SDK has its own (shown to humans in the boot
-  `Hello`).
+  D25). `[workspace.package]` also holds the release line's version (1.2.0), which `tower-cli` and
+  `tower-gui` inherit (and `gui/package.json` repeats); the internal library crates (`crates/*`) are
+  `version = "0.0.0"`, `publish = false`, and the firmware SDK has its own (shown to humans in the
+  boot `Hello`).
 - **Firmware workspace** (`firmware/`, excluded from the host workspace): only the SDK package,
   with `firmware/.cargo/config.toml` (target `thumbv6m-none-eabi`, linker `flip-link`), the
   size-tuned profiles and its own `firmware/Cargo.lock`. It depends on `../crates/*` by path.
@@ -81,12 +82,14 @@ more), one `LICENSE`, one `SECURITY.md`, one `.github/`.
                      crates/protocol  (COBS + CRC-32 + postcard frames)
                      ▲  path dep             ▲ path dep              ▲ path dep
    ┌─────────────────┴──────────┐   ┌────────┴──────────────────┐   ┌┴──────────────────────┐
-   │ firmware/ (device)          │   │ cli/  `tower` (host)       │   │ hil/ (bench harness)   │
-   │ STM32L083CZ, Embassy        │──▶│ decodes logs/events/shell  │   │ builds ../firmware,    │
-   │ framed console over USB UART│◀──│ flash/erase/reset/chip     │   │ flashes, decodes,      │
-   │ uses crates/kv net radio    │   │ (crates/flasher), MQTT     │   │ measures (PPK2)        │
-   │ gateway shell hmi           │   └────────────────────────────┘   └────────────────────────┘
-   └─────────────────────────────┘
+   │ firmware/ (device)          │   │ crates/host, crates/mqtt   │   │ hil/ (bench harness)   │
+   │ STM32L083CZ, Embassy        │──▶│ console session, flashing  │   │ builds ../firmware,    │
+   │ framed console over USB UART│◀──│ (crates/flasher), the MQTT │   │ flashes, decodes,      │
+   │ uses crates/kv net radio    │   │ bridge (host libraries)    │   │ measures (PPK2)        │
+   │ gateway shell hmi           │   └──────▲─────────────▲───────┘   └────────────────────────┘
+   └─────────────────────────────┘          │ path dep    │ path dep
+                                     cli/ `tower`     gui/ TOWER Playground
+                                     (CLI, TUI)       (desktop app: Tauri 2, Svelte 5)
 ```
 
 Every end decodes with the same `crates/protocol` source tree, so a build can never mix
@@ -102,29 +105,42 @@ the CLI (`just install-cli`).
 ## Commands (root `justfile`)
 
 ```bash
-just check                     # every hardware-free gate CI runs, both workspaces (see below)
-just test                      # host workspace tests (cargo test --workspace --locked)
+just check                     # every hardware-free gate CI runs, both workspaces and the app (see below)
+just test                      # host workspace tests (cargo test --workspace --exclude tower-gui --locked)
 just fw <recipe...>            # a firmware/justfile recipe, run inside firmware/
 just hil <recipe...>           # a hil/justfile recipe, run inside hil/
 just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just fuzz <target> [secs]      # cargo-fuzz one target (nightly + cargo-fuzz; docs/fuzzing.md), `just fuzz-all` = all
 just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not in check; docs/test-strategy.md)
+just gui-dev                   # TOWER Playground in development mode (hot reload)
+just gui-check                 # the app's gates (also part of `just check`)
+just gui-build [args]          # the app's release bundle for this machine (`tauri build`)
+just gui-notices               # regenerate THIRD-PARTY-NOTICES.md after a dependency change
 ```
 
 `just check` = `check-host` (fmt, clippy `-D warnings`, tests, tower-net's tests on the
 firmware's compact SHA-256 backend (`test-sha2-compact`), `tower-hil --features power` clippy +
 compile, the no_std build of the shared crates, rustdoc) + `check-firmware` (`just fw ci`: fmt,
 MCU build, RAM budget, clippy + the five role variants, rustdoc, example / app list drift; plus
-`just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles). It needs
-`flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11 and network access for the
-advisory DB.
+`just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
+on the app's) + `gui-check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
+browser preview in Chrome, the bundle, the notices up to date, clippy and tests of `tower-gui`).
+It needs `flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11, Node >= 24 with npm,
+Chrome, and network access for the advisory DB.
 
 Firmware day to day (`just fw` lists everything): `just fw examples`, `just fw build example
 blinky`, `just fw flash example blinky` and `just fw run app radio_button` (these two need
 the `tower` CLI on `PATH` and a board), `just fw test` (host tests of the shared crates the
 firmware builds on). HIL: `just hil check` compiles the harness; `just hil bench`,
 `bench-power`, `bench-full` FLASH the bench: only when the user asks and the bench is cabled.
+
+The desktop app (`gui/`): the front end is an npm project (Vite, Svelte 5), the Rust side the
+Tauri crate `tower-gui`; `just gui-dev` runs both. `check-host`, `test` and `doc` exclude
+`tower-gui`, so the host gates need neither Node nor the WebView's libraries; `gui-check` is the
+only recipe that compiles Tauri (Linux needs `libwebkit2gtk-4.1-dev` and `librsvg2-dev` for it).
+`npm run test:ui:webkit` repeats the smoke test in WebKit, which macOS and Linux render the app
+with (once: `npx playwright-core install webkit`); CI runs both.
 
 Plain cargo works for the host workspace from the root: `cargo test -p tower-protocol`,
 `cargo build --release -p tower-cli` (binary `target/release/tower`). Linux needs
@@ -221,16 +237,17 @@ user asks).
   together (Dependabot's rust-toolchain PRs need the workflow lines added).
 - **Formatting:** one `rustfmt.toml` (110 cols, stable options only; comment content is never
   reflowed), `cargo fmt --all` in both workspaces (`just fmt`), gated in CI.
-- **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `firmware`,
-  `audit`) and `release.yml`. Every GitHub Action is pinned to a full commit
-  SHA with a `# vX.Y.Z` comment (Dependabot bumps them weekly with a 7-day cooldown); workflow
-  tokens are read-only by default (`permissions: contents: read`; write only in the release
-  `publish` job); checkouts use `persist-credentials: false`; every cargo call is `--locked`;
-  `cargo-audit` checks all three lockfiles (host, firmware, fuzz; vulnerabilities fail,
-  unmaintained warnings don't).
-  Security reports go through GitHub private vulnerability reporting (`SECURITY.md`). The threat
-  model, mechanisms and residual risks are in `docs/security-model.md`: update it with any change
-  to keys, counters, pairing, the MQTT access policy or readout protection.
+- **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`, `firmware`,
+  `audit`) and `release.yml`. Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
+  comment (Dependabot bumps them weekly with a 7-day cooldown); workflow tokens are read-only by
+  default (`permissions: contents: read`; write only in the release `publish` job, and the release
+  `sign` job's OIDC token for Azure); checkouts use `persist-credentials: false`; every cargo call
+  is `--locked`; `cargo-audit` checks all three lockfiles (host, firmware, fuzz; vulnerabilities
+  fail, unmaintained warnings don't) and `npm audit` the app's (`npm ci` installs exactly
+  `gui/package-lock.json`). Security reports go through GitHub private vulnerability reporting
+  (`SECURITY.md`). The threat model, mechanisms and residual risks are in `docs/security-model.md`:
+  update it with any change to keys, counters, pairing, the MQTT access policy or readout
+  protection.
 
 ## Compatibility: none, until the first users
 

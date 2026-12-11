@@ -1,12 +1,13 @@
 ---
 name: build
-description: Run the TOWER monorepo gates (the root `just check`, or one part of it: host, firmware, audit) against the committed lockfiles; stops at the first failure. Hardware-free, never flashes. Use after a change, before committing, or to check that a cross-component change compiles.
-argument-hint: "[host|firmware|audit] [example <name> | app <name>]"
+description: Run the TOWER monorepo gates (the root `just check`, or one part of it: host, firmware, audit, gui) against the committed lockfiles; stops at the first failure. Hardware-free, never flashes. Use after a change, before committing, or to check that a cross-component change compiles.
+argument-hint: "[host|firmware|audit|gui] [example <name> | app <name>]"
 allowed-tools:
   - Bash(just check)
   - Bash(just check-host)
   - Bash(just check-firmware)
   - Bash(just audit)
+  - Bash(just gui-check)
   - Bash(just test)
   - Bash(just doc)
   - Bash(just fw ci)
@@ -24,21 +25,26 @@ allowed-tools:
 # Run the TOWER gates
 
 The root `justfile` holds every gate CI runs (`.github/workflows/ci.yml`), for both Cargo
-workspaces (the host workspace at the root, the firmware workspace in `firmware/`). Run them
+workspaces (the host workspace at the root, the firmware workspace in `firmware/`) and the
+desktop app (`gui/`). Run them
 through `just` so the firmware's `.cargo/config.toml` (thumbv6m target + flip-link linker)
 applies: never `cargo build --manifest-path firmware/...` from the root, which silently builds
 for the host or links without flip-link's stack-overflow protection.
 
 Argument `$ARGUMENTS`:
 - nothing: `just check`, every gate, in this order (stop at the first failure):
-  1. `just check-host`: fmt, clippy `-D warnings` (workspace + `tower-hil --features power`),
-     `cargo test --workspace`, tower-net's tests on the firmware's SHA-256 backend, the HIL
+  1. `just check-host`: fmt, clippy `-D warnings` (workspace but `tower-gui`, + `tower-hil
+     --features power`), `cargo test --workspace --exclude tower-gui`, tower-net's tests on the firmware's SHA-256 backend, the HIL
      harness compile, the no_std build of the shared crates, rustdoc;
   2. `just check-firmware`: `just fw ci` (fmt, MCU build, RAM budget, clippy + the five role
      variants, rustdoc, example/app list drift) and `just fw build example blinky`;
-  3. `just audit`: `cargo audit` on all three lockfiles, host, firmware and fuzz (needs
-     network for the advisory DB);
-- `host`, `firmware` or `audit`: only that part (`just check-host`, ...);
+  3. `just audit`: `cargo audit` on all three lockfiles, host, firmware and fuzz, and `npm
+     audit` on the app's (needs network for the advisory DBs);
+  4. `just gui-check`: `npm ci`, svelte-check, the unit tests, the UI smoke test in Chrome, the
+     bundle, the third-party notices up to date, clippy and tests of `tower-gui` (needs Node >=
+     24 and Chrome); stale notices after a dependency change: `just gui-notices`, then commit;
+- `host`, `firmware`, `audit` or `gui`: only that part (`just check-host`, ..., `just
+  gui-check`);
 - `example <name>` or `app <name>`: build one flashable firmware artifact,
   `just fw build example <name>` / `just fw build app <name>` (needs cargo-binutils; output
   `firmware/target/firmware.bin`). List names with `just fw examples` / `just fw apps`.
@@ -55,7 +61,7 @@ their failures are downstream.
 
 Never run `just fw flash` / `just fw run` or the hil bench recipes (`just hil bench`, `bench-power`,
 `bench-full`): they flash real hardware. Missing tools (`flip-link`, `cargo-binutils`,
-`cargo-audit`, `just`): point at `/bootstrap`.
+`cargo-audit`, `just`, Node): point at `/bootstrap`.
 
 ## Report
 

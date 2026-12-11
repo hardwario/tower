@@ -1,8 +1,9 @@
 # TOWER
 
 **The HARDWARIO TOWER software stack in one repository:** the shared wire protocol, the
-Embassy firmware SDK and product apps for the Core Module, the host `tower` CLI, the STM32
-bootloader engine and the hardware-in-the-loop bench harness.
+Embassy firmware SDK and product apps for the Core Module, the host `tower` CLI and its
+libraries, the desktop app TOWER Playground, the STM32 bootloader engine and the
+hardware-in-the-loop bench harness.
 
 TOWER is HARDWARIO's wireless, modular IoT kit. The Core Module is an **STM32L083CZ** (Arm
 Cortex-M0+) with a **SPIRIT1 sub-GHz radio** (EU 868 / US 915 MHz, AES-128-CCM secured). The
@@ -31,6 +32,7 @@ loaded over the wire (`tower flash`, or SWD); there is no over-the-air update pa
 | [`crates/rules`](crates/rules) | `tower-rules` | The rules engine of the host side (no I/O, no clock): the rule data TOWER Playground edits, the engine, the `Rule` trait for rules written in Rust. |
 | [`firmware/`](firmware) | `tower-sdk` (lib `tower`) | Embassy firmware SDK, `examples/` and the TOWER IoT Kit product `apps/`. Its own Cargo workspace for `thumbv6m-none-eabi`. |
 | [`cli/`](cli) | `tower-cli` (bin `tower`) | Host CLI/TUI: logs, events, shell, flash / erase / reset / chip / protect, `tower gateway` (radio to MQTT), `tower nodes`, `tower net`. |
+| [`gui/`](gui) | `tower-gui` | TOWER Playground, the desktop app (Tauri 2 + Svelte 5): pairing, watching, rules, MQTT and flashing in one window. A skeleton for now; the design is [`docs/gui/design.md`](docs/gui/design.md), the work [`gui/TASKS.md`](gui/TASKS.md). |
 | [`hil/`](hil) | `tower-hil` | HIL bench harness: builds images from `firmware/`, flashes real boards, decodes the console natively, measures power (PPK2). |
 
 **Naming rule:** the directory `crates/X` holds the package `tower-X`. Short directories,
@@ -44,14 +46,16 @@ repositories, whose full histories were imported here).
 
 ```
 tower/
-├── Cargo.toml            host workspace: crates/*, cli, hil (firmware/ excluded)
+├── Cargo.toml            host workspace: crates/*, cli, hil, gui/src-tauri (firmware/ excluded)
 ├── Cargo.lock            host lockfile (firmware/Cargo.lock is the firmware's own)
 ├── rust-toolchain.toml   the one toolchain (1.99.1 + rustfmt, clippy, llvm-tools, thumbv6m)
 ├── rustfmt.toml          the one house style (110 columns), applied everywhere
-├── justfile              just check / test / fw / hil
-├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, flasher
+├── justfile              just check / test / fw / hil / gui-*
+├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, modules,
+│                         flasher, host, mqtt, rules
 ├── firmware/             tower-sdk: src/, examples/, apps/, tools/ (own workspace)
 ├── cli/                  tower-cli: the `tower` binary
+├── gui/                  TOWER Playground: the npm project and src-tauri (tower-gui)
 ├── hil/                  tower-hil: the bench harness
 ├── fuzz/                 cargo-fuzz targets for the decoders and kernels (own workspace)
 ├── docs/                 all documentation, by component (index: docs/README.md)
@@ -59,15 +63,16 @@ tower/
 ├── SECURITY.md           vulnerability reporting
 ├── TASKS.md              open work and decisions (every session keeps it current)
 ├── .claude/skills/       /bootstrap, /build
-└── .github/              CI, the CLI release workflow, Dependabot
+├── THIRD-PARTY-NOTICES.md  the licenses of what the app and the CLI ship (generated)
+└── .github/              CI, the release workflow, Dependabot
 ```
 
 ## Documentation
 
 Everything is in [`docs/`](docs/README.md), by component: the firmware SDK and its subsystem
 guides (console, radio, storage, taf and the apps, the gateway, the LCD, the LED strip, PIR), the
-`tower` CLI and its MQTT API, the protocol and the flasher, testing (HIL, fuzzing) and the
-security model. [TASKS.md](TASKS.md) holds the open work and the decisions.
+`tower` CLI and its MQTT API, the host architecture and the desktop app's design, the protocol
+and the flasher, testing (HIL, fuzzing) and the security model. [TASKS.md](TASKS.md) holds the open work and the decisions.
 
 ## Quick start
 
@@ -76,7 +81,8 @@ the toolchain pinned in `rust-toolchain.toml`), [`just`](https://just.systems) >
 `python3` >= 3.11, and for the firmware `cargo install --locked flip-link cargo-binutils`. On
 Linux also `libudev-dev` + `pkg-config`, and `perl` + `make` + a C compiler (the `tower` CLI
 builds OpenSSL from source for MQTT over TLS); join the `dialout` group to open serial ports
-(`sudo usermod -aG dialout $USER`, then log in again).
+(`sudo usermod -aG dialout $USER`, then log in again). For the desktop app: Node >= 24 with npm,
+and on Linux `libwebkit2gtk-4.1-dev` + `librsvg2-dev`.
 
 ```bash
 git clone https://github.com/hardwario/tower.git
@@ -90,6 +96,8 @@ just fw flash example blinky       # build + flash over the UART bootloader (boa
 tower logs                         # decoded console
 tower                              # the console TUI: events, shell and logs
 tower exec "system resource print"  # one shell command, its reply, exit
+
+just gui-dev                       # TOWER Playground in development mode
 ```
 
 The radio products (a push button node, a Radio Dongle gateway, MQTT) are described in

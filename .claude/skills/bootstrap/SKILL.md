@@ -1,7 +1,7 @@
 ---
 name: bootstrap
-description: First-run check of a TOWER monorepo clone; verify rustup and the pinned Rust toolchain (components + thumbv6m target), just, flip-link, cargo-binutils, python3 >= 3.11 and the `tower` CLI build, and report what is missing. Installs only rustup toolchains/targets/components. Run explicitly as /bootstrap on a fresh clone.
-argument-hint: "[host|firmware|hil]"
+description: First-run check of a TOWER monorepo clone; verify rustup and the pinned Rust toolchain (components + thumbv6m target), just, flip-link, cargo-binutils, python3 >= 3.11, Node >= 24 with npm (the desktop app) and the `tower` CLI build, and report what is missing. Installs only rustup toolchains/targets/components. Run explicitly as /bootstrap on a fresh clone.
+argument-hint: "[host|firmware|hil|gui]"
 disable-model-invocation: true
 allowed-tools:
   - Bash(git log -1 --oneline)
@@ -21,6 +21,8 @@ allowed-tools:
   - Bash(tower --version)
   - Bash(probe-rs --version)
   - Bash(python3 --version)
+  - Bash(node --version)
+  - Bash(npm --version)
   - Bash(which *)
   - Bash(ls *)
   - Read
@@ -31,10 +33,10 @@ allowed-tools:
 
 You are checking a fresh clone of the **TOWER monorepo** (`hardwario/tower`) so the user can work
 on the whole stack from this one session. There are no submodules: every component is a
-directory here (`crates/*`, `firmware/`, `cli/`, `hil/`; see `AGENTS.md`).
+directory here (`crates/*`, `firmware/`, `cli/`, `gui/`, `hil/`; see `AGENTS.md`).
 
-Optional argument `$ARGUMENTS`: `host` (crates/*, cli, hil), `firmware`, or `hil` limits the
-checks to what that part needs. Bootstrap verifies setup; to run the gates, use `/build`.
+Optional argument `$ARGUMENTS`: `host` (crates/*, cli, hil), `firmware`, `hil` or `gui` (the
+desktop app) limits the checks to what that part needs. Bootstrap verifies setup; to run the gates, use `/build`.
 
 Work through these steps and report a concise status table at the end. Stop and surface any
 error rather than pushing past it. Bootstrap never installs cargo tools itself; it reports what
@@ -79,6 +81,15 @@ for both workspaces, and CI installs exactly that channel. Then:
     flashing via `tower` does not need it.
 - `cargo-audit` (for `just audit` / `just check`): `cargo install --list`; install:
   `cargo install --locked cargo-audit`.
+- **gui** (the desktop app, `gui/`; also needed by `just check`, which runs `gui-check`):
+  - Node >= 24 with npm (`node --version`, `npm --version`); install from https://nodejs.org or
+    a package manager. `just gui-install` (`npm ci`) then installs the front end's packages; the
+    user runs it.
+  - Chrome: the UI smoke test (`npm run test:ui`) drives the installed one (`CHROME_PATH`
+    overrides it). Optional: Playwright's WebKit for `npm run test:ui:webkit`
+    (`npx playwright-core install webkit`).
+  - Linux only: Tauri compiles against the WebView: `libwebkit2gtk-4.1-dev`, `librsvg2-dev`
+    (plus `libudev-dev` and `pkg-config` as above).
 
 ## 4. The `tower` CLI
 

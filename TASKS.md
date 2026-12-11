@@ -61,8 +61,8 @@ and the CLI release together under one tag (D23). The design: `docs/architecture
       (a build dependency whose code is linked) is listed; the Boost license is recognised as
       one license (`clipboard-win` and `error-code`, rustyline's on Windows, need its text);
       `--check` in `gui-check` (2026-12-11)
-- [ ] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
-      Node check
+- [x] AGENTS.md (Commands, CI, "Tags and releases", the diagram), README.md, the `/bootstrap`
+      Node check (and `/build`'s `gui` part), `docs/README.md` (2026-12-11)
 - [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
       design)
 
