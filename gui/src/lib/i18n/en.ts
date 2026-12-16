@@ -210,7 +210,7 @@ export const en = {
     chooseTitle: "Choose the firmware",
     showAll: "Show all",
     noImages: "No firmware images in {dir}.",
-    noImagesDev: "A development build takes them from the checkout: run `just gui-firmware`.",
+    noImagesDev: "A development build takes them from the checkout: run `just gui firmware`.",
     built: "built {when}",
     next: "Next",
     back: "Back",

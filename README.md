@@ -51,7 +51,7 @@ tower/
 ├── Cargo.lock            host lockfile (firmware/Cargo.lock is the firmware's own)
 ├── rust-toolchain.toml   the one toolchain (1.100.1 + rustfmt, clippy, llvm-tools, thumbv6m)
 ├── rustfmt.toml          the one house style (110 columns), applied everywhere
-├── justfile              just check / test / fw / hil / gui-*
+├── justfile              just check / test / fw / hil / gui
 ├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, modules,
 │                         flasher, host, mqtt, hub, rules
 ├── firmware/             tower-sdk: src/, examples/, apps/, tools/ (own workspace)
@@ -98,7 +98,7 @@ tower logs                         # decoded console
 tower                              # the console TUI: events, shell and logs
 tower exec "system resource print"  # one shell command, its reply, exit
 
-just gui-dev                       # TOWER Playground in development mode
+just gui dev                       # TOWER Playground in development mode
 ```
 
 The radio products (a push button node, a Radio Dongle gateway, MQTT) are described in

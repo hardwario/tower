@@ -1,3 +1,3 @@
-# The matched firmware set of a development build (`just gui-firmware`): images, not sources, so a
+# The matched firmware set of a development build (`just gui firmware`): images, not sources, so a
 # rebuilt image does not restart `tauri dev`.
 firmware/

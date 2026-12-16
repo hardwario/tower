@@ -7,7 +7,7 @@ allowed-tools:
   - Bash(just check-host)
   - Bash(just check-firmware)
   - Bash(just audit)
-  - Bash(just gui-check)
+  - Bash(just gui check)
   - Bash(just notices --check)
   - Bash(just test)
   - Bash(just doc)
@@ -41,12 +41,12 @@ Argument `$ARGUMENTS`:
      variants, rustdoc, example/app list drift) and `just fw build example blinky`;
   3. `just audit`: `cargo audit` on all three lockfiles, host, firmware and fuzz, and `npm
      audit` on the app's (needs network for the advisory DBs);
-  4. `just gui-check`: `npm ci`, svelte-check, the unit tests, the UI smoke test in Chrome, the
+  4. `just gui check`: `npm ci`, svelte-check, the unit tests, the UI smoke test in Chrome, the
      bundle, clippy and tests of `tower-gui` (needs Node >= 24 and Chrome);
   5. `just notices --check`: `THIRD-PARTY-NOTICES.md` is up to date (after a dependency change:
      `just notices`, then commit the file);
-- `host`, `firmware`, `audit` or `gui`: only that part (`just check-host`, ..., `just
-  gui-check`);
+- `host`, `firmware`, `audit` or `gui`: only that part (`just check-host`, ..., `just gui
+  check`);
 - `example <name>` or `app <name>`: build one flashable firmware artifact,
   `just fw build example <name>` / `just fw build app <name>` (needs cargo-binutils; output
   `firmware/target/firmware.bin`). List names with `just fw examples` / `just fw apps`.

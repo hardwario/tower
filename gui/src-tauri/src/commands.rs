@@ -279,7 +279,7 @@ pub async fn reset_device(state: State<'_, AppState>, port: String) -> CmdResult
 }
 
 /// Where the matched firmware set is: `TOWER_FIRMWARE_DIR` when set; in a debug build
-/// `gui/src-tauri/firmware`, which `just gui-firmware` fills from the checkout; in a release
+/// `gui/src-tauri/firmware`, which `just gui firmware` fills from the checkout; in a release
 /// build the bundled resources' `firmware` folder (T43).
 fn firmware_dir(app: &AppHandle) -> PathBuf {
     if let Some(dir) = std::env::var_os("TOWER_FIRMWARE_DIR").filter(|d| !d.is_empty()) {

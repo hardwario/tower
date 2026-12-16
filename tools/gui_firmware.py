@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Build the matched firmware set of a development build of TOWER Playground (TASKS.md, T43).
+"""Build the matched firmware set of a development build of TOWER Playground.
 
 A release bundles the images the release workflow builds from its commit (`tower-firmware-v*`);
-a development build (`just gui-dev`) has no release to take them from, so this builds the same set
+a development build (`just gui dev`) has no release to take them from, so this builds the same set
 from the checkout, one image at a time with `just fw build`, into gui/src-tauri/firmware/ (not
 committed), which a debug build of the app reads. The images then always match the app's schema.
 
-    just gui-firmware              every image of the set
-    just gui-firmware radio_button only these
+    just gui firmware              every image of the set
+    just gui firmware radio_button only these
 
 Keep IMAGES in step with the release workflow's `apps`, `z_apps` and `examples` lists. Python >=
 3.10; no packages beyond the standard library.
