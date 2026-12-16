@@ -1,0 +1,125 @@
+# TOWER Playground's build, the one both workflows call: ci.yml on every pull request and every
+# push to main, so each run leaves the app to try, and release.yml for a release and its dry run.
+# One file, so what CI builds on every change is exactly what a release builds: tags are
+# immutable, and a build that first fails on a tag burns the version.
+#
+# The artifacts: `unsigned-macos` (the universal app zipped for release.yml's sign-macos, and an
+# unsigned dmg to try), `linux` (the AppImage with its checksum, final: ubuntu-22.04 sets its
+# glibc floor) and `unsigned-windows` (the portable exe, which release.yml's sign job signs).
+# The files carry the ref's name: the tag in a release (`v1.3.0`), `<number>-merge` in a pull
+# request, the branch otherwise.
+#
+# Supply chain as in ci.yml: actions pinned to full commit SHAs, a read-only token, no persisted
+# checkout credentials, `--locked` builds. No build cache and no secrets: a release must not
+# restore a cache, and the build runs every dependency's build script.
+
+name: Build the app
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job enforces it). A called
+  # workflow does not see its caller's `env`, so the pin is repeated here.
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  # Built by `tauri build`, which runs `npm run build` first.
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app
+          - name: linux
+            os: ubuntu-22.04
+            rust-targets: ""
+            args: --bundles appimage
+          - name: windows
+            os: windows-latest
+            rust-targets: ""
+            args: --no-bundle
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install Rust (rust-toolchain.toml pin + targets)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.rust-targets && format('{0}, thumbv6m-none-eabi', matrix.rust-targets) || 'thumbv6m-none-eabi' }}
+          components: rustfmt, clippy, llvm-tools
+      - name: Install the WebView's libraries and the AppImage tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf libfuse2
+      # No signing secrets here: the build runs every dependency's build script. The macOS app
+      # comes out ad-hoc signed, the Windows exe unsigned; the sign jobs sign them. What follows
+      # `--` goes to cargo: `tauri build` calls it without `--locked`, and every build here is
+      # held to the committed Cargo.lock.
+      - name: Build
+        working-directory: gui
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          npm ci
+          npx tauri build ${{ matrix.args }} -- --locked
+      # The portable exe must start on a Windows without the Visual C++ runtime. tauri-build
+      # links the VC runtime statically and the Universal CRT dynamically (static_vcruntime);
+      # the UCRT is part of every Windows 10 and 11, so only the VC runtime DLLs fail the check.
+      - name: No Visual C++ runtime DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
+          $deps = & $dumpbin.FullName /nologo /dependents target\release\tower-gui.exe
+          $deps
+          $crt = $deps -match 'vcruntime|msvcp'
+          if ($crt) { Write-Error "tower-gui.exe depends on the Visual C++ runtime: $crt"; exit 1 }
+      - name: Collect
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME//\//-}"
+          mkdir -p out
+          case "$NAME" in
+            macos)   app="target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app"
+                     # For release.yml's sign-macos, which signs the app and packs the dmg that ships.
+                     ditto -c -k --keepParent "$app" out/tower-gui-app.zip
+                     # For trying this build: the same dmg (the app and a link to Applications),
+                     # unsigned, so macOS asks before it opens the app.
+                     mkdir -p work/dmg
+                     ditto "$app" "work/dmg/TOWER Playground.app"
+                     ln -s /Applications work/dmg/Applications
+                     hdiutil create -volname "TOWER Playground" -srcfolder work/dmg -fs HFS+ -format UDZO -ov "out/tower-gui-$v-macos-universal-unsigned.dmg" ;;
+            linux)   cp target/release/bundle/appimage/*.AppImage "out/tower-gui-$v-linux-x86_64.AppImage"
+                     (cd out && sha256sum "tower-gui-$v-linux-x86_64.AppImage" > "tower-gui-$v-linux-x86_64.AppImage.sha256") ;;
+            windows) cp target/release/tower-gui.exe "out/tower-gui-$v-windows-x64-portable.exe" ;;
+          esac
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name == 'linux' && 'linux' || format('unsigned-{0}', matrix.name) }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7

@@ -185,10 +185,15 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
   `tower-firmware-vX.Y.Z.zip` (the product firmware of the same commit, the matched set for both
   programs; the app downloads it by that name), with checksums and signed build-provenance
   attestations. The macOS and Windows files are signed in the `signing` environment (release
-  tags only; its secrets are listed in `release.yml`'s header).
+  tags only; its secrets are listed in `release.yml`'s header). The app's build is
+  `.github/workflows/build-gui.yml`, which `ci.yml` calls on every change too (job
+  `gui-installers`), so every CI run leaves the app to try, unsigned and kept 7 days: macOS asks
+  before it opens it (System Settings, Privacy & Security, Open Anyway), Windows SmartScreen shows
+  "More info", then "Run anyway".
 - Tags are immutable (a ruleset), so a release whose build fails burns its version. Before
   tagging, after any change to the build or its dependencies, dry-run the release: run the
-  workflow by hand on `main` (`gh workflow run release.yml --ref main`); it runs the checks and
+  workflow by hand on `main` (`gh workflow run release.yml --ref main`, or `--ref <branch>` to
+  try a branch's build before it merges); it runs the checks and
   every build and uploads the results as workflow artifacts, but skips the tag gate, signs
   nothing and publishes nothing. Bump the workspace version, `Cargo.lock`, `gui/package.json`
   and `gui/package-lock.json` together (every build is `--locked`), and tag only a commit whose
@@ -245,8 +250,9 @@ user asks).
   configs are **TypeScript** with strict types (`gui/tsconfig.json`; svelte-check checks them
   all, Node runs the scripts as they are): no plain JavaScript files. Don't add a third
   language.
-- **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`, `firmware`,
-  `audit`) and `release.yml`. Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
+- **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`,
+  `gui-installers`, `firmware`, `audit`), `release.yml` and `build-gui.yml` (the app's build, which
+  both call). Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
   comment (bumped with a 7-day cooldown; by hand until D28 names Dependabot's successor); workflow
   tokens are read-only by default (`permissions: contents: read`; write only in the release
   `publish` job, and the release `sign` job's OIDC token for Azure); checkouts use

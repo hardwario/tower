@@ -19,6 +19,31 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T50. Installers from every CI run
+
+Status: in progress (2026-12-16). Every pull request and every push to `main` leaves TOWER
+Playground to try: the AppImage, the portable exe and an unsigned dmg, kept 7 days. The build is
+the release's own: `release.yml`'s `build-gui` job moves into `.github/workflows/build-gui.yml`,
+which `release.yml` and `ci.yml` (job `gui-installers`) both call, so a change that breaks the
+release's build fails in CI and not on a tag (tags are immutable). Signing and the release stay
+out of scope, and so does starting the installers by hand on Ubuntu, macOS and Windows: this
+task ends when they can be downloaded. The installers hold no firmware images yet (T43's open
+item: the matched images bundled at build time), so their Devices page shows the "no images"
+hint.
+
+- [x] `build-gui.yml`: the job's matrix and steps as they were, its own `RUST_TOOLCHAIN`, the
+      unsigned dmg next to the zipped app `sign-macos` takes; artifact names unchanged
+- [x] `--locked` for the app's build too: `tauri build` calls cargo without it, so the workflow
+      passes it through (`npx tauri build <args> -- --locked`; tried on macOS, the universal
+      build)
+- [x] `release.yml`: `build-gui` calls it (its `needs` and `if` kept); `ci.yml`: `gui-installers`
+- [x] `AGENTS.md`: the CI jobs, the release's build file, the dry run on a branch, how to open
+      the unsigned installers
+- [x] Verified locally (2026-12-16): `actionlint` 1.7.12 clean on the three workflows,
+      `just check`
+- [ ] On GitHub: the release dry run on the branch, then the PR's `gui-installers` green on the
+      three runners with the three artifacts
+
 ### T43. Phase 3: firmware (GT4)
 
 Status: in progress (2026-12-14), the Devices page first (flash and pair by cable from the app,
@@ -122,7 +147,8 @@ banners and the rest of the shell.
       `scripts/ui-smoke.ts` with the phase's cases (T38 left a placeholder page, a preview
       that mocks only the version, one smoke case and `src/repo.test.ts`)
 - [ ] The app's own icon (`gui/src-tauri/icons`: T38 copied tower-bridge's as a placeholder)
-- [ ] The `gui` CI job green (T38)
+- [x] The `gui` CI job green (T38): green since 2026-12-15 on Ubuntu 22.04 and 24.04, macOS
+      and Windows
 - [ ] The Tauri shell: the window (`main`, 1060 x 820, min 780 x 560), `logging.rs`, single
       instance, update notices, `AppObserver` turning Observer calls into events, the commands
       of the phase
