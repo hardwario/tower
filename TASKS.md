@@ -41,8 +41,11 @@ hint.
       the unsigned installers
 - [x] Verified locally (2026-12-16): `actionlint` 1.7.12 clean on the three workflows,
       `just check`
-- [ ] On GitHub: the release dry run on the branch, then the PR's `gui-installers` green on the
-      three runners with the three artifacts
+- [x] On GitHub: the release dry run on the branch (2026-12-16, run 49787290818 on `49555ae`):
+      green in 16 minutes; `App / macos`, `App / linux` and `App / windows` built through
+      `build-gui.yml` with `--locked`, the sign and publish jobs skipped; the artifacts hold the
+      AppImage with its checksum, the portable exe, the zipped app and the unsigned dmg
+- [ ] The PR's `gui-installers` green on the three runners with the three artifacts
 
 ### T43. Phase 3: firmware (GT4)
 
