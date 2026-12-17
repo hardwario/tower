@@ -6,7 +6,7 @@
 /gui/node_modules
 /gui/dist
 /gui/src-tauri/gen
-# The matched firmware set of a development build (`just gui-firmware`; T43).
+# The matched firmware set of a development build (`just gui firmware`).
 /gui/src-tauri/firmware
 
 # Release archives / staged binaries of the one release line (e.g.

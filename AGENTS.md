@@ -110,13 +110,11 @@ just check                     # every hardware-free gate CI runs, both workspac
 just test                      # host workspace tests (cargo test --workspace --exclude tower-gui --locked)
 just fw <recipe...>            # a firmware/justfile recipe, run inside firmware/
 just hil <recipe...>           # a hil/justfile recipe, run inside hil/
+just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, install)
 just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just fuzz <target> [secs]      # cargo-fuzz one target (nightly + cargo-fuzz; docs/fuzzing.md), `just fuzz-all` = all
 just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not in check; docs/test-strategy.md)
-just gui-dev                   # TOWER Playground in development mode (hot reload)
-just gui-check                 # the app's gates (also part of `just check`)
-just gui-build [args]          # the app's release bundle for this machine (`tauri build`)
 just notices [--check]         # regenerate THIRD-PARTY-NOTICES.md after a dependency change (tools/notices.py)
 ```
 
@@ -125,7 +123,7 @@ firmware's compact SHA-256 backend (`test-sha2-compact`), `tower-hil --features 
 compile, the no_std build of the shared crates, rustdoc) + `check-firmware` (`just fw ci`: fmt,
 MCU build, RAM budget, clippy + the five role variants, rustdoc, example / app list drift; plus
 `just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
-on the app's) + `gui-check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
+on the app's) + `gui check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
 browser preview in Chrome, the bundle, clippy and tests of `tower-gui`) + `notices --check`
 (`THIRD-PARTY-NOTICES.md` up to date).
 It needs `flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11, Node >= 24 with npm,
@@ -138,8 +136,9 @@ firmware builds on). HIL: `just hil check` compiles the harness; `just hil bench
 `bench-power`, `bench-full` FLASH the bench: only when the user asks and the bench is cabled.
 
 The desktop app (`gui/`): the front end is an npm project (Vite, Svelte 5), the Rust side the
-Tauri crate `tower-gui`; `just gui-dev` runs both. `check-host`, `test` and `doc` exclude
-`tower-gui`, so the host gates need neither Node nor the WebView's libraries; `gui-check` is the
+Tauri crate `tower-gui`; `just gui dev` runs both (`just gui` lists the app's recipes; inside
+`gui/` they run as plain `just dev`, `just check`). `check-host`, `test` and `doc` exclude
+`tower-gui`, so the host gates need neither Node nor the WebView's libraries; `gui check` is the
 only recipe that compiles Tauri (Linux needs `libwebkit2gtk-4.1-dev` and `librsvg2-dev` for it).
 `npm run test:ui:webkit` repeats the smoke test in WebKit, which macOS and Linux render the app
 with (once: `npx playwright-core install webkit`); CI runs both.

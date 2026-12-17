@@ -24,7 +24,7 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 Status: in progress (2026-12-14), the Devices page first (flash and pair by cable from the app,
 asked for after a board without TOWER firmware could not be paired); like the MQTT page it rests
 on the device protocol and the flasher, not on the menu, so the official plan is unlikely to
-change it. The images of a development build come from the checkout (`just gui-firmware`).
+change it. The images of a development build come from the checkout (`just gui firmware`).
 
 - [ ] `tower-flasher` in the app (UART and DFU), `target.rs` moved to `tower-host`
   - [x] The hub's `devices` module: the TOWER boards on USB (the gateway's port marked), `Describe`
@@ -49,7 +49,7 @@ change it. The images of a development build come from the checkout (`just gui-f
   - [ ] Later: Browse for a `.bin` (needs a file dialog plugin)
 - [ ] The matched images bundled at build time (the `firmware` CI job's artifacts as Tauri
       resources; a dev build downloads the release's `tower-firmware-v<version>.zip`)
-  - [x] Development builds: `just gui-firmware` builds the release's set into
+  - [x] Development builds: `just gui firmware` builds the release's set into
         `gui/src-tauri/firmware/` (not committed), which a debug build reads
 - [ ] The gateway pause while its dongle is flashed (the started engine cannot stop: its serial
       thread has to let the port go); the `wrong_firmware` / `schema_mismatch` banner actions
@@ -1190,6 +1190,16 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T49. `just gui <recipe>`: the app's recipes in `gui/justfile`**: the app got the layout of
+  the firmware and the HIL harness; its recipes moved from the root (`gui-install`, `gui-check`,
+  `gui-dev`, `gui-firmware`, `gui-build`) into `gui/justfile`, reached through a `gui *args`
+  forwarder like `fw` and `hil` (`just gui check`; inside `gui/` plain `just check`). A forwarder,
+  not a `just` module: inside a module `justfile_directory()` is the root's, which would move the
+  firmware's `--remap-path-prefix` flags, and `just fw::flash` would be a second spelling. The one
+  change of behaviour: `npm run tauri` in place of `npx tauri`, which without `node_modules`
+  fetched the unrelated `tauri` package from the registry; `dev` takes extra args like `build`.
+  Every caller of the old names updated. 2026-12-16 (the commit with this entry).
 
 - **T48. One task list; the standalone GUI plan retired**: the GUI's work now comes as tasks
   from Hynek, so the plan written before the GUI code no longer leads it. `docs/architecture.md`

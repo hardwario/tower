@@ -4,13 +4,14 @@
 # gui/src-tauri) and the FIRMWARE workspace (firmware/, thumbv6m + flip-link via
 # firmware/.cargo/config.toml). The host recipes below run cargo from this directory; the firmware
 # ones delegate to firmware/justfile, whose recipes run inside firmware/ so its cargo config
-# applies. The desktop app (gui/: a Svelte front end and the `tower-gui` crate) has recipes of
-# its own (`gui-*`); they need Node >= 24 and npm.
+# applies. The desktop app (gui/: a Svelte front end and the `tower-gui` crate) has its own
+# gui/justfile; its recipes need Node >= 24 and npm.
 #
 #   just check                     # every hardware-free gate CI runs (both workspaces, the app)
 #   just test                      # host workspace tests
 #   just fw build example blinky   # any firmware/justfile recipe (`just fw` lists them)
 #   just hil check                 # any hil/justfile recipe (`just hil` lists them)
+#   just gui dev                   # any gui/justfile recipe (`just gui` lists them)
 #
 # Nothing here flashes hardware except what you explicitly forward to `fw` (flash/run) or `hil`
 # (the hil* bench recipes).
@@ -34,14 +35,14 @@ default:
 # Needs flip-link, cargo-binutils, cargo-audit, python3 >= 3.11, Node >= 24 with npm, Chrome (the
 # UI smoke test) and network access for the advisory DB.
 # Run every gate (host, firmware, audit, the app, the notices).
-check: check-host check-firmware audit gui-check (notices "--check")
+check: check-host check-firmware audit (gui "check") (notices "--check")
 
 # `tower-hil --features power` adds the PPK2 power group (compiled, never run). The fuzz targets
 # (their own workspace, fuzzed on nightly) are checked on the stable pin, so a wire or API change
 # that breaks one fails here on the day of the change, as in CI. The no_std build proves the
 # shared crates still build for the MCU on their own (the firmware job builds them with the SDK's
 # feature set). Rustdoc covers the libraries; cli and hil are binaries/harness. The app's crate
-# (tower-gui) is left to `gui-check`, the only recipe that compiles Tauri, so `check-host` runs
+# (tower-gui) is left to `gui check`, the only recipe that compiles Tauri, so `check-host` runs
 # without the WebView's system libraries (webkit2gtk and rsvg on Linux).
 # Host workspace gates: fmt, clippy, tests, fuzz targets compile, the no_std build, rustdoc.
 check-host: doc test-sha2-compact
@@ -70,8 +71,8 @@ audit:
 
 # THIRD-PARTY-NOTICES.md lists every crate and npm package the app and the CLI ship, with the
 # license texts (tools/notices.py). Its npm half builds the front end's bundle to see what is in
-# it, so it needs the front end's packages (`just gui-install`); `check` runs it after
-# `gui-check`, which installs them.
+# it, so it needs the front end's packages (`just gui install`); `check` runs it after
+# `gui check`, which installs them.
 # Regenerate the third-party notices after a dependency change (`--check`: fail while stale).
 notices *args:
     python3 tools/notices.py {{args}}
@@ -96,7 +97,7 @@ test-sha2-compact:
     cargo test -p tower-net --locked
 
 # Extra args go to `cargo test`, e.g. `just test -p tower-protocol`. The app's crate is
-# `gui-check`'s (see `check-host`).
+# `gui check`'s (see `check-host`).
 # Run the host workspace tests.
 test *args:
     cargo test --workspace --exclude tower-gui --locked {{args}}
@@ -123,46 +124,10 @@ fw *args:
 hil *args:
     {{just}} -f hil/justfile {{args}}
 
-
-# === The desktop app (gui/) =======================================================================
-
-# The front end is a Vite + Svelte 5 project in gui/, the Tauri crate `tower-gui` is
-# gui/src-tauri (a member of the host workspace). `npm ci` installs exactly gui/package-lock.json.
-# Install the front end's npm packages (exactly the lockfile).
-[working-directory: "gui"]
-gui-install:
-    npm ci
-
-# What CI's `gui` job runs: svelte-check (the app, the scripts and the configs: all
-# TypeScript), the unit tests, the UI smoke test in the browser preview (Chrome; `npm run
-# test:ui:webkit` for WebKit), the production bundle, then clippy and the tests of the Tauri crate
-# (in dev mode it embeds no bundle, so it needs no `dist`).
-# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui.
-[working-directory: "gui"]
-gui-check: gui-install
-    npm run check
-    npm test
-    npm run test:ui
-    npm run build
-    cargo clippy -p tower-gui --all-targets --locked -- -D warnings
-    cargo test -p tower-gui --locked
-
-# Run the app in development mode (hot reload of the front end, the Rust side rebuilt on change).
-[working-directory: "gui"]
-gui-dev:
-    npx tauri dev
-
-# The images the Devices page flashes, for a development build: the release's set, built from
-# this checkout into gui/src-tauri/firmware/ (tools/gui_firmware.py); names select a few.
-# Build the matched firmware set a development build of the app offers.
-gui-firmware *names:
-    python3 tools/gui_firmware.py {{names}}
-
-# e.g. `just gui-build --bundles app`. The release workflow builds the published installers.
-# Build the app's release bundle for this machine.
-[working-directory: "gui"]
-gui-build *args:
-    npx tauri build {{args}}
+# e.g. `just gui dev`, `just gui check`, `just gui build --bundles app`. Needs Node >= 24 and npm.
+# Run a gui/justfile recipe (inside gui/: TOWER Playground).
+gui *args:
+    {{just}} -f gui/justfile {{args}}
 
 
 # === Fuzzing ======================================================================================

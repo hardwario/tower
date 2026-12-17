@@ -81,9 +81,9 @@ for both workspaces, and CI installs exactly that channel. Then:
     flashing via `tower` does not need it.
 - `cargo-audit` (for `just audit` / `just check`): `cargo install --list`; install:
   `cargo install --locked cargo-audit`.
-- **gui** (the desktop app, `gui/`; also needed by `just check`, which runs `gui-check`):
+- **gui** (the desktop app, `gui/`; also needed by `just check`, which runs `gui check`):
   - Node >= 24 with npm (`node --version`, `npm --version`); install from https://nodejs.org or
-    a package manager. `just gui-install` (`npm ci`) then installs the front end's packages; the
+    a package manager. `just gui install` (`npm ci`) then installs the front end's packages; the
     user runs it.
   - Chrome: the UI smoke test (`npm run test:ui`) drives the installed one (`CHROME_PATH`
     overrides it). Optional: Playwright's WebKit for `npm run test:ui:webkit`

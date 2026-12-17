@@ -340,7 +340,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
 }
 
 /// One image of the matched firmware set (the release's `tower-firmware-v<version>` folder, or
-/// a development build's `just gui-firmware`).
+/// a development build's `just gui firmware`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Image {
     /// The file name without `.bin`: `radio_climate`, `radio_gateway`, `blinky`.

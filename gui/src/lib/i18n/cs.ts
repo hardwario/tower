@@ -216,7 +216,7 @@ export const cs: Messages = {
     chooseTitle: "Vyberte firmware",
     showAll: "Zobrazit vše",
     noImages: "Ve složce {dir} nejsou žádné obrazy firmwaru.",
-    noImagesDev: "Vývojové sestavení je bere z repozitáře: spusťte `just gui-firmware`.",
+    noImagesDev: "Vývojové sestavení je bere z repozitáře: spusťte `just gui firmware`.",
     built: "sestaveno {when}",
     next: "Další",
     back: "Zpět",

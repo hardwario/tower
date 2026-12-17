@@ -13,7 +13,7 @@ Where a component offers a choice of licenses, the notices name the one used (MI
 PREFERENCE). License texts are copied verbatim from the packages, so the file is exempt from
 the repository's dash rule.
 
-The npm half needs the front end's packages (`just gui-install`): it builds the bundle with
+The npm half needs the front end's packages (`just gui install`): it builds the bundle with
 source maps into a temporary folder and reads which packages the bundled code came from.
 
 Ported from tower-bridge's scripts/notices.mjs, whose output it reproduces. Python >= 3.10 (the
@@ -462,7 +462,7 @@ def bundled_names() -> list[str]:
     vite = GUI / "node_modules" / "vite" / "bin" / "vite.js"
     node = shutil.which("node")
     if not vite.is_file() or not node:
-        raise SystemExit("the front end's packages are missing: run `just gui-install` (needs Node)")
+        raise SystemExit("the front end's packages are missing: run `just gui install` (needs Node)")
     names: dict[str, None] = {}
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(
@@ -510,7 +510,7 @@ def npm() -> list[Package]:
 
 
 # ---------------------------------------------------------------------------------------------
-# Other components: fonts and icons (with the shell, T41), the AppImage's libraries
+# Other components: fonts and icons, the AppImage's libraries
 
 
 @dataclass(frozen=True)
