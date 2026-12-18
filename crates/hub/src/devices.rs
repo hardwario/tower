@@ -23,7 +23,7 @@ use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
 
-use crate::service::{RpcError, Service};
+use crate::service::{RpcError, ServiceHandle};
 use crate::state::GatewayState;
 
 /// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
@@ -397,7 +397,7 @@ pub fn load_image(dir: &Path, name: &str) -> Result<Vec<u8>, DeviceError> {
     Ok(data)
 }
 
-impl Service {
+impl ServiceHandle {
     /// The port the local gateway holds (starting or running).
     fn gateway_port(&self) -> Option<String> {
         match &self.state().snapshot().gateway {

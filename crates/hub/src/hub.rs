@@ -180,7 +180,10 @@ impl Hub {
                 self.state.write().broker = broker.clone();
                 self.observer.broker(&self.state, &broker);
             }
-            HubMsg::GatewayLog(line) => self.observer.gateway_log(&self.state, &line),
+            HubMsg::GatewayLog(line) => {
+                self.state.push_gateway_log(&line);
+                self.observer.gateway_log(&self.state, &line);
+            }
             HubMsg::BrokerReady(addr) => {
                 let settings = self.state.settings();
                 let target = Target {

@@ -1,7 +1,6 @@
 //! The service's Observer calls as webview events (docs/gui/design.md, *Events*). The payloads
 //! are the hub's own serde types, so the front end's `lib/types.ts` mirrors `tower_hub::state`.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,16 +11,12 @@ use tower_hub::state::{
 };
 use tower_hub::{MqttMessage, Observer, Settings};
 
-/// The gateway log lines kept for the Nodes page's "Gateway log".
-const LOG_LINES: usize = 200;
-
 /// The MQTT explorer's messages go to the window in batches this often: one event per message
 /// would cost a webview round trip each when a gateway reconnects and replays its retained tree.
 const MQTT_BATCH_EVERY: Duration = Duration::from_millis(100);
 
 pub struct AppObserver {
     app: AppHandle,
-    log: Mutex<VecDeque<String>>,
     /// MQTT messages waiting for the next batch.
     mqtt: Arc<Mutex<Vec<MqttMessage>>>,
 }
@@ -49,20 +44,7 @@ impl AppObserver {
                 tracing::warn!("the MQTT explorer gets no live messages: {e}");
             }
         }
-        Self {
-            app,
-            log: Mutex::new(VecDeque::with_capacity(LOG_LINES)),
-            mqtt,
-        }
-    }
-
-    /// The last `limit` lines the dongle logged, oldest first.
-    pub fn gateway_log(&self, limit: usize) -> Vec<String> {
-        let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        log.iter()
-            .skip(log.len().saturating_sub(limit))
-            .cloned()
-            .collect()
+        Self { app, mqtt }
     }
 
     fn emit<T: serde::Serialize + Clone>(&self, event: &str, payload: T) {
@@ -130,13 +112,6 @@ impl Observer for AppObserver {
     }
 
     fn gateway_log(&self, _: &ServiceState, line: &str) {
-        {
-            let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-            if log.len() == LOG_LINES {
-                log.pop_front();
-            }
-            log.push_back(line.to_string());
-        }
         self.emit("gateway-log", line);
     }
 

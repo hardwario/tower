@@ -47,7 +47,7 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// Why an RPC ([`Service::rpc`]) got no answer.
+/// Why an RPC ([`ServiceHandle::rpc`]) got no answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RpcError {
     /// The link to the broker is down: nothing was sent.
@@ -76,7 +76,7 @@ impl std::fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
-/// Why [`Service::publish`] sent nothing.
+/// Why [`ServiceHandle::publish`] sent nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PublishError {
     /// The link to the broker is down.
@@ -112,14 +112,30 @@ pub enum Applied {
     AtNextStart,
 }
 
-/// The running service. Dropping it stops it without waiting; [`shutdown`](Self::shutdown)
-/// waits.
-pub struct Service {
+/// What a front end calls the running service through: its state and its requests. Cheap to
+/// clone and to share between threads; every clone talks to the same hub thread, and its calls
+/// answer [`RpcError::Stopped`] once the service stopped.
+#[derive(Clone)]
+pub struct ServiceHandle {
     state: Arc<ServiceState>,
     tx: Sender<HubMsg>,
+}
+
+/// The running service. Dropping it stops it without waiting; [`shutdown`](Self::shutdown)
+/// waits. Its requests are the [`ServiceHandle`]'s (it dereferences to one).
+pub struct Service {
+    handle: ServiceHandle,
     hub: Mutex<Option<JoinHandle<()>>>,
     /// Held until the service is dropped.
     _lock: InstanceLock,
+}
+
+impl std::ops::Deref for Service {
+    type Target = ServiceHandle;
+
+    fn deref(&self) -> &ServiceHandle {
+        &self.handle
+    }
 }
 
 impl Service {
@@ -156,13 +172,35 @@ impl Service {
         let hub = Hub::spawn(state.clone(), config.observer, tx.clone(), rx, config.simulated)
             .map_err(StartError::Io)?;
         Ok(Self {
-            state,
-            tx,
+            handle: ServiceHandle { state, tx },
             hub: Mutex::new(Some(hub)),
             _lock: lock,
         })
     }
 
+    /// Stop the service and wait up to `timeout` for the hub thread; `false` if it did not end
+    /// in time. Takes `&self`, so a front end that shares the service (the app's commands) can
+    /// stop it; later calls answer [`RpcError::Stopped`]. A local gateway's threads stay until
+    /// the process ends (the module docs of `supervisor`); the lock is released when the
+    /// service is dropped.
+    pub fn shutdown(&self, timeout: Duration) -> bool {
+        let _ = self.tx.send(HubMsg::Shutdown);
+        let Some(hub) = self.hub.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return true;
+        };
+        let deadline = Instant::now() + timeout;
+        while !hub.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = hub.join();
+        true
+    }
+}
+
+impl ServiceHandle {
     /// What the service knows.
     pub fn state(&self) -> &Arc<ServiceState> {
         &self.state
@@ -225,27 +263,6 @@ impl Service {
         answer
             .recv()
             .unwrap_or_else(|_| Err("the service stopped".into()))
-    }
-
-    /// Stop the service and wait up to `timeout` for the hub thread; `false` if it did not end
-    /// in time. Takes `&self`, so a front end that shares the service (the app's commands) can
-    /// stop it; later calls answer [`RpcError::Stopped`]. A local gateway's threads stay until
-    /// the process ends (the module docs of `supervisor`); the lock is released when the
-    /// service is dropped.
-    pub fn shutdown(&self, timeout: Duration) -> bool {
-        let _ = self.tx.send(HubMsg::Shutdown);
-        let Some(hub) = self.hub.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-            return true;
-        };
-        let deadline = Instant::now() + timeout;
-        while !hub.is_finished() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let _ = hub.join();
-        true
     }
 }
 

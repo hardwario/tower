@@ -13,12 +13,9 @@ use tower_hub::devices::{self, Described, Device, DeviceError, FlashStep, Image}
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
 use tower_hub::{Applied, MqttMessage, PublishError, RpcError, Service, Settings, payload};
 
-use crate::observer::AppObserver;
-
-/// What the commands share: the service (or why it did not start) and the observer.
+/// What the commands share: the service (or why it did not start).
 pub struct AppState {
     pub service: Result<Arc<Service>, String>,
-    pub observer: Arc<AppObserver>,
     pub simulated: bool,
 }
 
@@ -201,7 +198,10 @@ pub async fn reboot_gateway(state: State<'_, AppState>) -> CmdResult<Value> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_gateway_log(state: State<'_, AppState>, limit: usize) -> Vec<String> {
-    state.observer.gateway_log(limit)
+    state
+        .service()
+        .map(|service| service.state().gateway_log(limit))
+        .unwrap_or_default()
 }
 
 #[derive(Serialize)]
