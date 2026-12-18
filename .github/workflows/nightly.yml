@@ -1,0 +1,79 @@
+# The nightly build of main: TOWER Playground's installers (build-gui.yml, the release's own
+# build), so every morning there is the latest main to try, unsigned and kept 7 days. It is the
+# place for the slower checks too, the ones too long for every push (ci.yml keeps the fast gates).
+#
+# Runs:
+#   - every night at 03:30 Prague time, only if main moved since the last successful night;
+#   - on demand: Actions, Nightly, Run workflow, or `gh workflow run nightly.yml --ref main`
+#     (`--ref <branch>` builds a branch; a dispatched run always builds).
+#
+# One cron entry in Prague time (`timezone:`), GitHub moves it with summer time. Two UTC entries
+# with an hour check would not do: the off-hour run finishes as a successful scheduled run on the
+# same commit, so in winter, when it comes first, the real run finds "nothing new" and skips.
+#
+# Supply chain as in ci.yml: a read-only token (the gate alone reads the workflow's runs), and
+# build-gui.yml's pinned actions, `--locked` build and no secrets.
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+      timezone: "Europe/Prague"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A dispatched run waits for the night's build instead of cancelling it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job checks every workflow).
+  # Nothing here builds Rust yet: build-gui.yml has its own.
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  # A scheduled run goes on only when main moved since the last successful scheduled run. A night
+  # that failed is retried the next night, on the same commit if nothing landed. A run this gate
+  # stopped counts as successful too, but on the commit it saw, so it never hides a newer one.
+  gate:
+    name: Anything new on main?
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # this workflow's earlier runs
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Compare with the last successful night
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow nightly.yml --event schedule \
+                    --status success --limit 1 --json headSha --jq '.[0].headSha // ""')"
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            echo "main ($GITHUB_SHA) already had a successful night: nothing new."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New since ${last:-the first night}: building $GITHUB_SHA."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # TOWER Playground: the artifacts `linux` (the AppImage), `unsigned-macos` (the dmg, and the
+  # zipped app release.yml signs) and `unsigned-windows` (the portable exe). Unsigned: macOS asks
+  # before it opens the app (System Settings, Privacy & Security, Open Anyway), Windows
+  # SmartScreen shows "More info", then "Run anyway".
+  app:
+    name: App
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/build-gui.yml

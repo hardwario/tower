@@ -35,8 +35,8 @@ and writes new interesting inputs only to the first one, `fuzz/corpus/<target>/`
 grows across runs and makes later runs start deeper). Any libFuzzer flag can go after `--`, e.g.
 `-jobs=8 -workers=8` for parallel runs or `-max_len=8192` for longer inputs.
 
-`.github/workflows/fuzz.yml` runs every target for 60 s weekly (and on demand, with a chosen
-duration) and uploads `fuzz/artifacts/<target>/` when one fails.
+`.github/workflows/fuzz.yml` runs every target for 10 minutes weekly (and on demand, with a
+chosen duration) and uploads `fuzz/artifacts/<target>/` when one fails.
 
 Other cargo-fuzz commands, from the repo root:
 

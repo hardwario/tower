@@ -272,13 +272,18 @@ jobs:
           if ($crt) { Write-Error "tower.exe depends on the C runtime: $crt"; exit 1 }
 
       # Archive name = tag + target, e.g. tower-cli-v1.3.0-aarch64-unknown-linux-gnu.tar.gz (a dry
-      # run names it after the branch).
+      # run: the workspace's version and the commit, tower-cli-1.2.0-c4eb3a7-..., as build-gui.yml).
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          name="tower-cli-${GITHUB_REF_NAME//\//-}-${TARGET}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-${GITHUB_SHA::7}"
+          fi
+          name="tower-cli-$v-${TARGET}"
           mkdir -p "out/$name"
           cp docs/cli/cli.md "out/$name/README.md"
           cp LICENSE THIRD-PARTY-NOTICES.md "out/$name/"
@@ -304,97 +309,16 @@ jobs:
           retention-days: 7
 
   # TOWER Playground: the macOS app (universal; signed, notarized and put in a dmg by sign-macos),
-  # the Linux AppImage (final here; ubuntu-22.04 sets its glibc floor) and the Windows portable
-  # exe (signed by sign). Built by `tauri build`, which runs `npm run build` first.
+  # the Linux AppImage (final here) and the Windows portable exe (signed by sign). The build is
+  # build-gui.yml, which nightly.yml runs every night too.
   build-gui:
-    name: App (${{ matrix.name }})
+    name: App
     needs: [verify, checks]
     if: >-
       ${{ !cancelled() && needs.checks.result == 'success' &&
           (needs.verify.result == 'success' ||
            (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macos
-            os: macos-latest
-            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
-            args: --target universal-apple-darwin --bundles app
-          - name: linux
-            os: ubuntu-22.04
-            rust-targets: ""
-            args: --bundles appimage
-          - name: windows
-            os: windows-latest
-            rust-targets: ""
-            args: --no-bundle
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - name: Install Rust (rust-toolchain.toml pin + targets)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.rust-targets && format('{0}, thumbv6m-none-eabi', matrix.rust-targets) || 'thumbv6m-none-eabi' }}
-          components: rustfmt, clippy, llvm-tools
-      - name: Install the WebView's libraries and the AppImage tools (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf libfuse2
-      # No signing secrets here: the build runs every dependency's build script. The macOS app
-      # comes out ad-hoc signed, the Windows exe unsigned; the sign jobs sign them.
-      - name: Build
-        working-directory: gui
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: 1
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: |
-          npm ci
-          npx tauri build ${{ matrix.args }}
-      # The portable exe must start on a Windows without the Visual C++ runtime. tauri-build
-      # links the VC runtime statically and the Universal CRT dynamically (static_vcruntime);
-      # the UCRT is part of every Windows 10 and 11, so only the VC runtime DLLs fail the check.
-      - name: No Visual C++ runtime DLLs (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
-          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
-          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
-          $deps = & $dumpbin.FullName /nologo /dependents target\release\tower-gui.exe
-          $deps
-          $crt = $deps -match 'vcruntime|msvcp'
-          if ($crt) { Write-Error "tower-gui.exe depends on the Visual C++ runtime: $crt"; exit 1 }
-      - name: Collect
-        env:
-          NAME: ${{ matrix.name }}
-        run: |
-          set -euo pipefail
-          v="${GITHUB_REF_NAME//\//-}"
-          mkdir -p out
-          case "$NAME" in
-            macos)   ditto -c -k --keepParent "target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app" out/tower-gui-app.zip ;;
-            linux)   cp target/release/bundle/appimage/*.AppImage "out/tower-gui-$v-linux-x86_64.AppImage"
-                     (cd out && sha256sum "tower-gui-$v-linux-x86_64.AppImage" > "tower-gui-$v-linux-x86_64.AppImage.sha256") ;;
-            windows) cp target/release/tower-gui.exe "out/tower-gui-$v-windows-x64-portable.exe" ;;
-          esac
-          ls -la out
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name == 'linux' && 'linux' || format('unsigned-{0}', matrix.name) }}
-          path: out/*
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/build-gui.yml
 
   # The product firmware from the same commit, as raw images for `tower flash`: the matched set
   # for this release's `tower` and TOWER Playground (same schema tags), so a kit user needs no
@@ -446,14 +370,20 @@ jobs:
           for a in "${z_apps[@]}"; do budget+=("$a@release-z"); done
           python3 tools/check_ram_budget.py "${budget[@]}"
           objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
-          staging="tower-firmware-${GITHUB_REF_NAME//\//-}"
+          # The tag in a release; a dry run: the workspace's version and the commit, as build-gui.yml.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ../Cargo.toml)-${GITHUB_SHA::7}"
+          fi
+          staging="tower-firmware-$v"
           mkdir "../$staging"
           for a in "${apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/$a" "../$staging/$a.bin"; done
           for a in "${z_apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release-z/$a" "../$staging/$a.bin"; done
           for e in "${examples[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/examples/$e" "../$staging/$e.bin"; done
           cp ../LICENSE "../$staging/"
           cat > "../$staging/README.md" <<EOF
-          # TOWER firmware ${GITHUB_REF_NAME}
+          # TOWER firmware $v
 
           Raw images for \`tower flash <image>.bin\` (the \`tower\` binary of the same release; TOWER
           Playground of the same release reads this archive and flashes them too):
