@@ -272,13 +272,18 @@ jobs:
           if ($crt) { Write-Error "tower.exe depends on the C runtime: $crt"; exit 1 }
 
       # Archive name = tag + target, e.g. tower-cli-v1.3.0-aarch64-unknown-linux-gnu.tar.gz (a dry
-      # run names it after the branch).
+      # run: the workspace's version and the commit, tower-cli-1.2.0-c4eb3a7-..., as build-gui.yml).
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          name="tower-cli-${GITHUB_REF_NAME//\//-}-${TARGET}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-${GITHUB_SHA::7}"
+          fi
+          name="tower-cli-$v-${TARGET}"
           mkdir -p "out/$name"
           cp docs/cli/cli.md "out/$name/README.md"
           cp LICENSE THIRD-PARTY-NOTICES.md "out/$name/"
@@ -305,7 +310,7 @@ jobs:
 
   # TOWER Playground: the macOS app (universal; signed, notarized and put in a dmg by sign-macos),
   # the Linux AppImage (final here) and the Windows portable exe (signed by sign). The build is
-  # build-gui.yml, which ci.yml runs on every change too.
+  # build-gui.yml, which nightly.yml runs every night too.
   build-gui:
     name: App
     needs: [verify, checks]
@@ -365,14 +370,20 @@ jobs:
           for a in "${z_apps[@]}"; do budget+=("$a@release-z"); done
           python3 tools/check_ram_budget.py "${budget[@]}"
           objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
-          staging="tower-firmware-${GITHUB_REF_NAME//\//-}"
+          # The tag in a release; a dry run: the workspace's version and the commit, as build-gui.yml.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ../Cargo.toml)-${GITHUB_SHA::7}"
+          fi
+          staging="tower-firmware-$v"
           mkdir "../$staging"
           for a in "${apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/$a" "../$staging/$a.bin"; done
           for a in "${z_apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release-z/$a" "../$staging/$a.bin"; done
           for e in "${examples[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/examples/$e" "../$staging/$e.bin"; done
           cp ../LICENSE "../$staging/"
           cat > "../$staging/README.md" <<EOF
-          # TOWER firmware ${GITHUB_REF_NAME}
+          # TOWER firmware $v
 
           Raw images for \`tower flash <image>.bin\` (the \`tower\` binary of the same release; TOWER
           Playground of the same release reads this archive and flashes them too):

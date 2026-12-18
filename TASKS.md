@@ -19,17 +19,24 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
-### T50. Installers from every CI run
+### T50. The app's installers every night, and in PRs that change their build
 
-Status: in progress (2026-12-16). Every pull request and every push to `main` leaves TOWER
-Playground to try: the AppImage, the portable exe and an unsigned dmg, kept 7 days. The build is
-the release's own: `release.yml`'s `build-gui` job moves into `.github/workflows/build-gui.yml`,
-which `release.yml` and `ci.yml` (job `gui-installers`) both call, so a change that breaks the
-release's build fails in CI and not on a tag (tags are immutable). Signing and the release stay
-out of scope, and so does starting the installers by hand on Ubuntu, macOS and Windows: this
-task ends when they can be downloaded. The installers hold no firmware images yet (T43's open
-item: the matched images bundled at build time), so their Devices page shows the "no images"
-hint.
+Status: in progress (2026-12-16). TOWER Playground to try, unsigned and kept 7 days: the
+AppImage, the portable exe and an unsigned dmg. The build is the release's own: `release.yml`'s
+`build-gui` job moves into `.github/workflows/build-gui.yml`, so a change that breaks the
+release's build fails before a tag (tags are immutable). In review (PR #37, 2026-12-17) the
+installers moved out of `ci.yml`, which keeps only the fast gates: `nightly.yml` builds them at
+03:30 Prague time when `main` moved since the last successful night, and `build-gui.yml` itself
+runs on a pull request that changes the build's files. One cron entry with `timezone:
+Europe/Prague`: two UTC entries with an hour check would skip every winter night (the
+off-hour run succeeds on the same commit and the gate then sees nothing new). Signing and the
+release stay out of scope, and so does starting the installers by hand on Ubuntu, macOS and
+Windows: this task ends when they can be downloaded. The installers hold no firmware images
+yet (T43's open item: the matched images bundled at build time), so their Devices page shows
+the "no images" hint. Also agreed in review (2026-12-18): no fuzzing in the nightly, the weekly
+`fuzz.yml` runs 10 minutes per target instead of 60 s; and outside a tag the files carry the
+workspace's version and the commit (`tower-gui-1.2.0-c4eb3a7-...`, the dry run's CLI and
+firmware files too), a tag keeps `v1.3.0`.
 
 - [x] `build-gui.yml`: the job's matrix and steps as they were, its own `RUST_TOOLCHAIN`, the
       unsigned dmg next to the zipped app `sign-macos` takes; artifact names unchanged
@@ -45,7 +52,33 @@ hint.
       green in 16 minutes; `App / macos`, `App / linux` and `App / windows` built through
       `build-gui.yml` with `--locked`, the sign and publish jobs skipped; the artifacts hold the
       AppImage with its checksum, the portable exe, the zipped app and the unsigned dmg
-- [ ] The PR's `gui-installers` green on the three runners with the three artifacts
+- [x] The PR's `gui-installers` green on the three runners with the three artifacts (run
+      49799548305)
+- [x] `nightly.yml`: the cron at 03:30 Europe/Prague, `workflow_dispatch`, a `gate` job (`actions:
+      read` for it alone) that skips a scheduled run when `main` has not moved since the last
+      successful one, then `build-gui.yml`
+- [x] `ci.yml` without `gui-installers` (as on `main` again); `build-gui.yml` on `pull_request`
+      with a `paths:` filter (the workflow, the Tauri config, build script and icons, the
+      crate's manifest, `gui/package*.json`, the root `Cargo.toml` and `Cargo.lock`,
+      `rust-toolchain.toml`)
+- [x] `release.yml`'s comment, `AGENTS.md` (the CI jobs, where the installers come from)
+- [x] Verified locally (2026-12-17): `actionlint` 1.7.12 clean on the five workflows (it knows
+      `timezone:`), every workflow pins `RUST_TOOLCHAIN`, `just check`
+- [x] `fuzz.yml`: 10 minutes per target (the default of the weekly run and of a dispatched one),
+      `docs/fuzzing.md`
+- [x] File names outside a tag: `<version>-<commit>` in `build-gui.yml` (a pull request: its
+      head commit) and in `release.yml`'s CLI archives and firmware zip; the tag-only jobs (sign,
+      sign-macos, publish) keep the tag
+- [x] Verified locally (2026-12-18): `actionlint` 1.7.12 clean on the five workflows, the
+      naming step tried for a tag, a branch and a pull request, `just check`
+- [x] Before the merge, on GitHub: the release dry run on the branch, and the PR's own
+      `build-gui.yml` run (this PR changes the workflow), both green with the new file names
+      (2026-12-18: dry run 50251748928 in 20 minutes, the sign and publish jobs skipped; the
+      PR's build 50251749867 in 7 minutes, started by its `paths` filter; the PR's CI
+      50251749665 without `gui-installers`; `tower-gui-1.2.0-e3bf194-...`,
+      `tower-cli-1.2.0-e3bf194-...`, `tower-firmware-1.2.0-e3bf194.zip`)
+- [ ] After the merge: `gh workflow run nightly.yml --ref main` at once (the build and the gate);
+      the next morning, the first scheduled run started at 03:30 Prague time (`timezone` works)
 
 ### T43. Phase 3: firmware (GT4)
 

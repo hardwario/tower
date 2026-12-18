@@ -193,14 +193,6 @@ jobs:
       - name: test (tower-gui)
         run: cargo test -p tower-gui --locked
 
-  # 1d. The app itself, from every run: the release's own build (build-gui.yml, which release.yml
-  #     calls too), so a change that breaks it fails here and not on a tag. Its artifacts are
-  #     unsigned: macOS asks before it opens the app (System Settings, Privacy & Security, Open
-  #     Anyway), Windows SmartScreen shows "More info", then "Run anyway".
-  gui-installers:
-    name: desktop app installers
-    uses: ./.github/workflows/build-gui.yml
-
   # 2. The firmware workspace (thumbv6m). Runs inside firmware/ so its .cargo/config.toml (target
   #    + flip-link) applies; `just fw ci` is the same set locally.
   firmware:

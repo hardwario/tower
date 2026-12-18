@@ -186,10 +186,11 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
   programs; the app downloads it by that name), with checksums and signed build-provenance
   attestations. The macOS and Windows files are signed in the `signing` environment (release
   tags only; its secrets are listed in `release.yml`'s header). The app's build is
-  `.github/workflows/build-gui.yml`, which `ci.yml` calls on every change too (job
-  `gui-installers`), so every CI run leaves the app to try, unsigned and kept 7 days: macOS asks
-  before it opens it (System Settings, Privacy & Security, Open Anyway), Windows SmartScreen shows
-  "More info", then "Run anyway".
+  `.github/workflows/build-gui.yml`, which `nightly.yml` runs every night at 03:30 Prague time
+  when `main` moved (and on demand: `gh workflow run nightly.yml --ref main`), and which runs
+  itself on a pull request that changes the build's files (its `paths`). Those runs leave the app
+  to try, unsigned and kept 7 days: macOS asks before it opens it (System Settings, Privacy &
+  Security, Open Anyway), Windows SmartScreen shows "More info", then "Run anyway".
 - Tags are immutable (a ruleset), so a release whose build fails burns its version. Before
   tagging, after any change to the build or its dependencies, dry-run the release: run the
   workflow by hand on `main` (`gh workflow run release.yml --ref main`, or `--ref <branch>` to
@@ -251,11 +252,14 @@ user asks).
   all, Node runs the scripts as they are): no plain JavaScript files. Don't add a third
   language.
 - **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`,
-  `gui-installers`, `firmware`, `audit`), `release.yml` and `build-gui.yml` (the app's build, which
-  both call). Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
+  `firmware`, `audit`; the fast gates of every push and pull request), `nightly.yml` (the slower
+  builds, when `main` moved), `release.yml`, `build-gui.yml` (the app's installers, which the
+  release and the nightly call) and the weekly `fuzz.yml` and `mutants.yml`. Every GitHub Action
+  is pinned to a full commit SHA with a `# vX.Y.Z`
   comment (bumped with a 7-day cooldown; by hand until D28 names Dependabot's successor); workflow
   tokens are read-only by default (`permissions: contents: read`; write only in the release
-  `publish` job, and the release `sign` job's OIDC token for Azure); checkouts use
+  `publish` job, and the release `sign` job's OIDC token for Azure; `actions: read` for the jobs
+  that read workflow runs, release's `verify` and the nightly's `gate`); checkouts use
   `persist-credentials: false`; every cargo call is `--locked`; `cargo-audit` checks all three
   lockfiles (host, firmware, fuzz; vulnerabilities fail, unmaintained warnings don't) and `npm
   audit` the app's (`npm ci` installs exactly `gui/package-lock.json`). Security reports go

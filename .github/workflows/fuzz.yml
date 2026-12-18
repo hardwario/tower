@@ -1,7 +1,8 @@
 # Coverage-guided fuzzing of the shared crates (fuzz/: cargo-fuzz + libFuzzer, see docs/fuzzing.md).
 #
 # Weekly and on demand, every target runs for a fixed time, starting from the committed seed corpus
-# (fuzz/seeds/<target>). A crash, a hang (-timeout) or an out-of-memory fails that target's job and
+# (fuzz/seeds/<target>). The weekly run is the long one, 10 minutes per target (a job then takes
+# some 12 of its 30 minutes); nightly.yml does no fuzzing. A crash, a hang (-timeout) or an out-of-memory fails that target's job and
 # uploads fuzz/artifacts/<target>/ (the reproducer: `cargo +nightly fuzz run <target> <file>`, then
 # `tmin`, then a regression unit test in the owning crate). It is not part of the push / PR CI:
 # cargo-fuzz needs a nightly toolchain (the rest of the repo is pinned to stable) and a fuzz run is
@@ -22,7 +23,7 @@ on:
       seconds:
         description: Seconds per target
         type: number
-        default: 60
+        default: 600
 
 permissions:
   contents: read
@@ -71,7 +72,7 @@ jobs:
       - name: Fuzz ${{ matrix.target }}
         env:
           TARGET: ${{ matrix.target }}
-          SECONDS_PER_TARGET: ${{ inputs.seconds || 60 }}
+          SECONDS_PER_TARGET: ${{ inputs.seconds || 600 }}
         run: >-
           cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" --
           -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -create_missing_dirs=1

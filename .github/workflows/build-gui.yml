@@ -1,13 +1,15 @@
-# TOWER Playground's build, the one both workflows call: ci.yml on every pull request and every
-# push to main, so each run leaves the app to try, and release.yml for a release and its dry run.
-# One file, so what CI builds on every change is exactly what a release builds: tags are
-# immutable, and a build that first fails on a tag burns the version.
+# TOWER Playground's build, one file for every build of the installers: release.yml for a release
+# and its dry run, nightly.yml every night, and a pull request that changes the build itself (the
+# `paths` below). What the night and the pull request build is exactly what a release builds:
+# tags are immutable, and a build that first fails on a tag burns the version. A pull request
+# that touches only the app's code is built by ci.yml's `gui` job (the bundle, clippy, tests),
+# not here: the three installers are CI's slowest build.
 #
 # The artifacts: `unsigned-macos` (the universal app zipped for release.yml's sign-macos, and an
 # unsigned dmg to try), `linux` (the AppImage with its checksum, final: ubuntu-22.04 sets its
 # glibc floor) and `unsigned-windows` (the portable exe, which release.yml's sign job signs).
-# The files carry the ref's name: the tag in a release (`v1.3.0`), `<number>-merge` in a pull
-# request, the branch otherwise.
+# The files carry the tag in a release (`v1.3.0`), the version and the commit otherwise
+# (`1.2.0-c4eb3a7`), so a file found in Downloads says which build it is.
 #
 # Supply chain as in ci.yml: actions pinned to full commit SHAs, a read-only token, no persisted
 # checkout credentials, `--locked` builds. No build cache and no secrets: a release must not
@@ -17,6 +19,22 @@ name: Build the app
 
 on:
   workflow_call: {}
+  # The files that change the installers but not what ci.yml's `gui` job checks: this workflow,
+  # Tauri's bundle configuration, build script and icons, the crate's manifest, the dependency
+  # pins (Tauri's crates, the Tauri CLI that bundles), the release profile and the toolchain (the
+  # universal macOS targets).
+  pull_request:
+    paths:
+      - .github/workflows/build-gui.yml
+      - gui/src-tauri/tauri.conf.json
+      - gui/src-tauri/build.rs
+      - gui/src-tauri/icons/**
+      - gui/src-tauri/Cargo.toml
+      - gui/package.json
+      - gui/package-lock.json
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
 
 permissions:
   contents: read
@@ -95,12 +113,21 @@ jobs:
           $deps
           $crt = $deps -match 'vcruntime|msvcp'
           if ($crt) { Write-Error "tower-gui.exe depends on the Visual C++ runtime: $crt"; exit 1 }
+      # The files' names: the tag in a release (`tower-gui-v1.3.0-...`), elsewhere the workspace's
+      # version and the commit (`tower-gui-1.2.0-c4eb3a7-...`), release.yml's dry run names its
+      # CLI and firmware files the same way. A pull request names its head commit, the one its
+      # author knows (the build itself is of the merge with main).
       - name: Collect
         env:
           NAME: ${{ matrix.name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          v="${GITHUB_REF_NAME//\//-}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-${COMMIT::7}"
+          fi
           mkdir -p out
           case "$NAME" in
             macos)   app="target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app"
