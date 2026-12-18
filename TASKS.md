@@ -21,7 +21,8 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ### T51. MCP server in the hub
 
-Status: in progress (2026-12-17), branch `dave/mcp-server`, one PR, due 2026-12-21. The app
+Status: in progress (2026-12-17), two PRs: the hub's groundwork (the service handle, the
+gateway log, the gateway's requests), then the MCP server on it; due 2026-12-21. The app
 can be driven over MCP, read and control, as a thin layer over `tower-hub` with the UI's checks.
 **Done when** pair a node, read its temperature, switch a relay, rename, remove all go through
 MCP, in the simulation and on hardware. The app's CI tests build on it and need the tool list
@@ -35,35 +36,32 @@ broker's login and TLS); no simulation tools and no `SimHandle` seam; no battery
 axum 0.7 on tokio (already in `Cargo.lock` through rumqttd), tool calls in `spawn_blocking`;
 turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
 
-- [x] The service handle: `ServiceHandle` (cloneable: the state and the hub's channel; `Service`
-  derefs to it), the device operations on it; the gateway log ring in `ServiceState`, which the
-  app's command reads
+- [x] A cloneable handle to the running service, which every front end calls through (the device
+  operations too); the gateway's log kept in the hub, the same for every front end
 - [x] D32 cleaned (MCP now; the older plan's "after phase 7" is gone); T46 and T47 no longer
   defer `/mcp`
-- [ ] `ServiceHandle::shell` -> `ShellAnswer` (`ShellResult`); `ServiceConfig.firmware_dir`, the
-  app passes its firmware set
-- [ ] `crates/hub/src/mcp/`: JSON-RPC (`2026-07-28` and the `initialize` versions), 10 read and
-  12 control tools (`ToolName`, `Effect`, `Params`), `INSTRUCTIONS` from `props::KINDS`;
-  `set_property` checks the property table, publishes the `set` and waits for a report of the
-  value that arrives after it (by the MQTT feed's order: the reports' times are whole seconds);
-  the pairing tools say what comes later (the name, a listening node's values after the hop
-  schedule); the `Mcp-Name` header through the `base64` crate (0.23, which axum's hyper-util
-  builds already)
-- [ ] `crates/hub/src/api/`: the server and the access policy (lifted from tower-bridge); the
-  hub starts, restarts and stops it on a settings change (`Listen`); `ApiState` in the snapshot
-- [ ] `get_settings` (secrets hidden) and `update_settings` (an allowlist, `CHANGEABLE`; a
-  request naming anything else is refused whole; saved through `save_settings`)
-- [ ] `crates/hub/tests/mcp.rs` over HTTP against the simulation: the scenario with a shell line,
-  the control switch, the settings tools, the access policy
-- [ ] `docs/mcp.md` and its `docs/README.md` row, `docs/security-model.md` (4.4.1, residual risk
-  13), the MCP rule in `crates/hub/AGENTS.md`
-- [ ] `just check` in full (`check-host` and `notices --check` pass; firmware, audit, `gui check`
-  not run)
-- [ ] By hand, simulated (`TOWER_SIMULATE=1`, `api.enabled` and `allow_control` in
-  `simulated/settings.json`): MCP Inspector `tools/list`, `claude mcp add`, the scenario
-- [ ] On hardware: Radio Dongle with `radio_gateway`, a Core Module with `radio_control` (a Power
-  Module to hear the relay), the scenario through Claude Code (2026-12-18: radio pairing tried,
-  the joined node's name came)
+- [x] The gateway's requests as one typed call in the hub, for the app's commands and the MCP
+  tools alike: each request knows its parameters and its answer time, the pairing window keeps
+  the bridge's bounds (one source), cable pairing waits as long as every request; every request
+  tested, against the simulation too
+- [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
+  typed answer, the firmware set
+- [ ] The MCP protocol and its tools, read and control: a property set checks the property table
+  and waits for the report that confirms it; the pairing tools say what comes later (the name, a
+  listening node's values)
+- [ ] The server and its access policy in the hub, started, restarted and stopped as the settings
+  change; its state in the snapshot
+- [ ] The settings tools: secrets hidden on reading, an allowlist on writing (a request naming
+  anything else is refused whole)
+- [ ] Tests over HTTP against the simulation: the scenario with a shell line, the control switch,
+  the settings tools, the access policy
+- [ ] The documentation: the MCP guide and its row in the index, the security model, the hub's
+  rule for agents
+- [ ] `just check` in full
+- [ ] By hand in the simulation: an MCP inspector's tool list, Claude Code as the client, the
+  scenario
+- [ ] On hardware: a Radio Dongle and a node with a relay, the scenario through Claude Code
+  (2026-12-18: radio pairing tried, the joined node's name came)
 
 Open: identify (the maintainer asks; options: a common settable property `identify`, a wire
 change, or a shell command; firmware either way, flash headroom T32). To agree on, what the

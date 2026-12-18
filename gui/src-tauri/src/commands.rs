@@ -4,14 +4,15 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tower_hub::devices::{self, Described, Device, DeviceError, FlashStep, Image};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
-use tower_hub::{Applied, MqttMessage, PublishError, RpcError, Service, Settings, payload};
+use tower_hub::{
+    Applied, GatewayOp, MqttMessage, PairingWindow, PublishError, RpcError, Service, Settings, payload,
+};
 
 /// What the commands share: the service (or why it did not start).
 pub struct AppState {
@@ -144,56 +145,36 @@ pub fn get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdRes
     })
 }
 
-/// One RPC off the UI thread.
-async fn rpc(
-    state: State<'_, AppState>,
-    op: &'static str,
-    params: Value,
-    timeout: Duration,
-) -> CmdResult<Value> {
+/// One request to the gateway, off the UI thread.
+async fn gateway(state: State<'_, AppState>, op: GatewayOp) -> CmdResult<Value> {
     let service = state.service()?;
-    let answer = tauri::async_runtime::spawn_blocking(move || service.rpc(op, params, timeout)).await?;
+    let answer = tauri::async_runtime::spawn_blocking(move || service.gateway(op)).await?;
     Ok(answer?)
 }
 
-/// The usual answer time of an RPC; a dongle that takes longer is stuck.
-const RPC_TIMEOUT: Duration = Duration::from_secs(10);
-/// How much longer than its window a pairing may take to answer (the bridge's own margin is 15 s).
-const PAIRING_MARGIN: Duration = Duration::from_secs(20);
-
-/// Open the over-the-air pairing window for `window_s` seconds; answers when it resolves:
-/// `{joined, sas}`, or `{joined: null}` when it expired or was cancelled.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn start_pairing(state: State<'_, AppState>, window_s: u64) -> CmdResult<Value> {
-    let window_s = window_s.clamp(1, 600);
-    let timeout = Duration::from_secs(window_s) + PAIRING_MARGIN;
-    rpc(state, "node_add_ota", json!({ "window": window_s }), timeout).await
+    gateway(state, GatewayOp::OpenPairing(PairingWindow::from_secs(window_s))).await
 }
 
 #[tauri::command]
 pub async fn cancel_pairing(state: State<'_, AppState>) -> CmdResult<Value> {
-    rpc(state, "pairing_cancel", json!({}), RPC_TIMEOUT).await
+    gateway(state, GatewayOp::CancelPairing).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn rename_node(state: State<'_, AppState>, addr: String, name: String) -> CmdResult<Value> {
-    rpc(
-        state,
-        "node_rename",
-        json!({ "addr": addr, "name": name }),
-        RPC_TIMEOUT,
-    )
-    .await
+    gateway(state, GatewayOp::Rename { addr, name }).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn remove_node(state: State<'_, AppState>, addr: String) -> CmdResult<Value> {
-    rpc(state, "node_remove", json!({ "addr": addr }), RPC_TIMEOUT).await
+    gateway(state, GatewayOp::Remove { addr }).await
 }
 
 #[tauri::command]
 pub async fn reboot_gateway(state: State<'_, AppState>) -> CmdResult<Value> {
-    rpc(state, "reboot", json!({}), RPC_TIMEOUT).await
+    gateway(state, GatewayOp::Reboot).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

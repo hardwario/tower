@@ -27,7 +27,10 @@ mod supervisor;
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};
-pub use service::{Applied, PublishError, RpcError, Service, ServiceConfig, ServiceHandle, StartError};
+pub use service::{
+    Applied, GatewayOp, PairingWindow, PublishError, RpcError, Service, ServiceConfig, ServiceHandle,
+    StartError,
+};
 pub use settings::Settings;
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
