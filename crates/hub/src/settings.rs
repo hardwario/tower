@@ -227,15 +227,36 @@ impl Default for Settings {
     }
 }
 
+/// What [`Settings::load`] found at the path: one of these, never a mix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// No file yet: the first run (the GUI shows its first-run card), the defaults with a token
+    /// generated.
+    FirstRun,
+    /// The file validates as it is.
+    AsIs,
+    /// Validation changed what the file holds (an API token generated, a value normalized or
+    /// clamped). It must be saved, or a generated token would differ at every start and lock the
+    /// API's clients out (issue #34).
+    Normalized,
+    /// Something was wrong with the file (why, for a notice): it was not JSON, or some values
+    /// did not fit and are defaults now. The values that fit are kept; a copy of the file was
+    /// kept beside it.
+    Problem(String),
+}
+
 /// What [`Settings::load`] found.
 #[derive(Debug)]
 pub struct Loaded {
     pub settings: Settings,
-    /// No file yet: the first run (the GUI shows its first-run card).
-    pub first_run: bool,
-    /// What was wrong with the file (it was not JSON, or some values did not fit and are
-    /// defaults now), for a notice; a copy of it was kept beside it.
-    pub problem: Option<String>,
+    pub found: Found,
+}
+
+impl Loaded {
+    /// The file does not hold what the service runs with: write it.
+    pub fn needs_save(&self) -> bool {
+        !matches!(self.found, Found::AsIs)
+    }
 }
 
 impl Settings {
@@ -295,36 +316,36 @@ impl Settings {
     /// not JSON is moved aside (the defaults); values that do not fit, or a file of another
     /// version, keep every value that fits and copy the file aside. The result is validated.
     pub fn load(path: &Path) -> Loaded {
-        let loaded = |settings: Settings, first_run, problem| Loaded {
-            settings,
-            first_run,
-            problem,
+        let defaults = |found| Loaded {
+            settings: Self::default().validated(),
+            found,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return loaded(Self::default().validated(), true, None);
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(Found::FirstRun),
             Err(e) => {
-                let problem = format!("the settings cannot be read ({e}); using the defaults");
-                warn!("{problem}");
+                let why = format!("the settings cannot be read ({e}); using the defaults");
+                warn!("{why}");
                 backup(path, false);
-                return loaded(Self::default().validated(), false, Some(problem));
+                return defaults(Found::Problem(why));
             }
         };
         match parse(&text) {
-            Parsed::Complete(s) => loaded(s, false, None),
-            Parsed::Partial(s, why) => {
-                let problem = format!("some settings did not fit ({why}); the others are kept");
-                warn!("{problem}");
+            Parsed::Complete(settings, found) => Loaded { settings, found },
+            Parsed::Partial(settings, why) => {
+                let why = format!("some settings did not fit ({why}); the others are kept");
+                warn!("{why}");
                 backup(path, true);
-                loaded(s, false, Some(problem))
+                Loaded {
+                    settings,
+                    found: Found::Problem(why),
+                }
             }
             Parsed::NotJson(why) => {
-                let problem = format!("the settings file is not JSON ({why}); using the defaults");
-                warn!("{problem}");
+                let why = format!("the settings file is not JSON ({why}); using the defaults");
+                warn!("{why}");
                 backup(path, false);
-                loaded(Self::default().validated(), false, Some(problem))
+                defaults(Found::Problem(why))
             }
         }
     }
@@ -398,7 +419,9 @@ pub fn generate_token() -> String {
 
 /// What a settings file held.
 enum Parsed {
-    Complete(Settings),
+    /// Every value fits: the settings as they are ([`Found::AsIs`]) or as validation changed
+    /// them ([`Found::Normalized`]).
+    Complete(Settings, Found),
     /// Some values did not fit and are defaults now, or it is of another version (why).
     Partial(Settings, String),
     NotJson(String),
@@ -426,7 +449,15 @@ fn parse(text: &str) -> Parsed {
         return Parsed::Partial(lenient(&v).validated(), why);
     }
     match serde_json::from_value::<Settings>(v.clone()) {
-        Ok(s) => Parsed::Complete(s.validated()),
+        Ok(s) => {
+            let validated = s.clone().validated();
+            let found = if validated == s {
+                Found::AsIs
+            } else {
+                Found::Normalized
+            };
+            Parsed::Complete(validated, found)
+        }
         Err(e) => Parsed::Partial(lenient(&v).validated(), e.to_string()),
     }
 }
@@ -532,8 +563,8 @@ mod tests {
     fn the_first_run_has_defaults_and_a_token() {
         let dir = tempfile::tempdir().unwrap();
         let loaded = Settings::load(&dir.path().join("settings.json"));
-        assert!(loaded.first_run);
-        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.found, Found::FirstRun);
+        assert!(loaded.needs_save(), "the defaults are written");
         let s = loaded.settings;
         assert_eq!(s.gateway.mode, GatewayMode::Local);
         assert_eq!(s.gateway.port_choice(), None, "auto");
@@ -547,6 +578,22 @@ mod tests {
     }
 
     #[test]
+    fn a_change_made_by_validation_is_reported_for_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        // No token (issue #34): one is generated, and it must be saved or it changes at every start.
+        let path = write(&dir, r#"{"version":1,"api":{"token":""}}"#);
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.found, Found::Normalized);
+        assert!(loaded.needs_save());
+        assert_eq!(loaded.settings.api.token.len(), 48);
+        loaded.settings.save(&path).unwrap();
+        let again = Settings::load(&path);
+        assert_eq!(again.found, Found::AsIs, "a saved file validates as it is");
+        assert!(!again.needs_save());
+        assert_eq!(again.settings.api.token, loaded.settings.api.token);
+    }
+
+    #[test]
     fn a_save_is_atomic_private_and_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub/settings.json");
@@ -555,8 +602,7 @@ mod tests {
         s.gateway.port = "/dev/ttyUSB0".into();
         s.save(&path).unwrap();
         let back = Settings::load(&path);
-        assert!(!back.first_run);
-        assert!(back.problem.is_none());
+        assert_eq!(back.found, Found::AsIs);
         assert_eq!(back.settings, s);
         assert_eq!(back.settings.gateway.port_choice(), Some("/dev/ttyUSB0"));
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
@@ -580,7 +626,11 @@ mod tests {
             r#"{"version":1,"future":{"x":1},"broker":{"bind":"127.0.0.1:1883","later":true}}"#,
         );
         let loaded = Settings::load(&path);
-        assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+        assert_eq!(
+            loaded.found,
+            Found::Normalized,
+            "every value fits; a token is generated"
+        );
         let mut s = loaded.settings;
         s.theme = Theme::Dark;
         s.save(&path).unwrap();
@@ -599,7 +649,7 @@ mod tests {
              \"gateway\":{\"mode\":\"remote\",\"port\":7},\"remote\":{\"host\":\"pi\"}}",
         );
         let loaded = Settings::load(&path);
-        assert!(loaded.problem.is_some());
+        assert!(matches!(loaded.found, Found::Problem(_)), "{:?}", loaded.found);
         let s = loaded.settings;
         assert_eq!(s.theme, Theme::System, "the bad value is the default");
         assert_eq!(s.language, Language::Cs, "the others stay");
@@ -622,7 +672,9 @@ mod tests {
             r#"{"version":7,"language":"cs","gateway":{"mode":"sideways","port":"COM3"}}"#,
         );
         let loaded = Settings::load(&path);
-        let problem = loaded.problem.unwrap();
+        let Found::Problem(problem) = &loaded.found else {
+            panic!("{:?}", loaded.found);
+        };
         assert!(problem.contains("version 7"), "{problem}");
         assert_eq!(loaded.settings.version, VERSION);
         assert_eq!(loaded.settings.language, Language::Cs);
@@ -635,8 +687,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write(&dir, "{ not json");
         let loaded = Settings::load(&path);
-        assert!(loaded.problem.unwrap().contains("not JSON"));
-        assert!(!loaded.first_run);
+        let Found::Problem(problem) = &loaded.found else {
+            panic!("{:?}", loaded.found);
+        };
+        assert!(problem.contains("not JSON"), "{problem}");
         assert_eq!(loaded.settings.prefix, "tower/");
         assert!(!path.exists());
         assert_eq!(backups(&dir), 1);

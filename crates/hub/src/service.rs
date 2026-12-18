@@ -11,7 +11,7 @@ use crate::Paths;
 use crate::hub::{Hub, HubMsg};
 use crate::lock::{Holder, InstanceLock};
 use crate::observer::Observer;
-use crate::settings::Settings;
+use crate::settings::{Found, Settings};
 use crate::simulate::Pace;
 use crate::state::ServiceState;
 
@@ -123,9 +123,10 @@ pub struct Service {
 }
 
 impl Service {
-    /// Take the lock, load the settings (writing them on the first run, and after a file that
-    /// needed repair), start the hub thread. The gateway, the broker and the link come up in the
-    /// background: the observer hears about each.
+    /// Take the lock, load the settings (writing them on the first run, after a file that needed
+    /// repair, and when validation changed them, such as a generated API token), start the hub
+    /// thread. The gateway, the broker and the link come up in the background: the observer hears
+    /// about each.
     pub fn start(config: ServiceConfig) -> Result<Self, StartError> {
         let lock =
             match InstanceLock::acquire(&config.paths.lock(), &config.program).map_err(StartError::Io)? {
@@ -134,21 +135,22 @@ impl Service {
             };
         let path = config.paths.settings();
         let loaded = Settings::load(&path);
-        if let Some(problem) = &loaded.problem {
-            tracing::warn!("{}: {problem}", path.display());
+        if let Found::Problem(why) = &loaded.found {
+            tracing::warn!("{}: {why}", path.display());
         }
-        if (loaded.first_run || loaded.problem.is_some())
+        if loaded.needs_save()
             && let Err(e) = loaded.settings.save(&path)
         {
             tracing::warn!("saving {}: {e}", path.display());
         }
+        let first_run = loaded.found == Found::FirstRun;
         let state = Arc::new(ServiceState::new(
             config.paths,
             config.simulated.is_some(),
             config.program,
             config.version,
             loaded.settings,
-            loaded.first_run,
+            first_run,
         ));
         let (tx, rx) = mpsc::channel();
         let hub = Hub::spawn(state.clone(), config.observer, tx.clone(), rx, config.simulated)

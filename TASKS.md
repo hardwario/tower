@@ -1191,6 +1191,16 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 (Highest number first; one line each.)
 
+- **T52. A generated API token is saved** (issue #34, from the review of PR #31): validation
+  generates a token when the file has none (or a short one), but the service saved the file only
+  on the first run or after a broken file, so a file with `"token": ""` got a new token at every
+  start and would lock the API's clients out. `Settings::load` now says what it found
+  (`Found::FirstRun`, `AsIs`, `Normalized`, `Problem`), `Normalized` when validation changed what
+  the file holds, and the service saves whenever the file does not hold what it runs with
+  (`Loaded::needs_save`). Tests: a unit test (validated, saved, then loaded as it is) and a
+  service started twice on a file without a token keeps the same one. 2026-12-18 (the commit
+  with this entry).
+
 - **T49. `just gui <recipe>`: the app's recipes in `gui/justfile`**: the app got the layout of
   the firmware and the HIL harness; its recipes moved from the root (`gui-install`, `gui-check`,
   `gui-dev`, `gui-firmware`, `gui-build`) into `gui/justfile`, reached through a `gui *args`
