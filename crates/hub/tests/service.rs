@@ -246,6 +246,34 @@ fn a_second_service_on_the_folder_is_refused() {
 }
 
 #[test]
+fn a_generated_api_token_survives_a_restart() {
+    // `folder` writes the defaults, which have no token (issue #34).
+    let port = free_port();
+    let (_dir, paths) = folder(|s| {
+        s.gateway.mode = GatewayMode::Remote;
+        s.remote.host = "127.0.0.1".into();
+        s.remote.port = port;
+    });
+    let first = start(&paths, false, Arc::new(Silent)).unwrap();
+    let token = first.state().settings().api.token.clone();
+    assert_eq!(token.len(), 48);
+    assert!(first.shutdown(Duration::from_secs(5)));
+    drop(first);
+    assert_eq!(
+        Settings::load(&paths.settings()).settings.api.token,
+        token,
+        "saved"
+    );
+    let again = start(&paths, false, Arc::new(Silent)).unwrap();
+    assert_eq!(
+        again.state().settings().api.token,
+        token,
+        "the same after a restart"
+    );
+    assert!(again.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
 fn remote_mode_without_a_broker_says_so() {
     let port = free_port();
     let (_dir, paths) = folder(|s| {
