@@ -516,7 +516,7 @@ in `api.ts`).
   `open_data_folder`; `reveal_file {path}`; `open_link {target}` (an allowlist: docs, forum,
   store, mqtt_api, openapi, node_red, notification_settings); `pick_file {kind: firmware | pem |
   p12}`; `regenerate_token -> string`.
-- Nodes: `start_pairing {window_ms}`; `cancel_pairing`; `rename_node {addr, name}`;
+- Nodes: `start_pairing {window_s}`; `cancel_pairing`; `rename_node {addr, name}`;
   `remove_node {addr}`; `set_property {addr, prop, value} -> {queued}`; `send_shell {addr,
   line, ttl_ms} -> {id}`; `drop_queued {addr, ref?}`; `list_queue {addr?}`; `reveal_key
   {addr}`; `pair_by_cable {port, name?} -> {addr}`; `reboot_gateway`; `get_gateway_log

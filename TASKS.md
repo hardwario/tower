@@ -19,6 +19,58 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T51. MCP server in the hub
+
+Status: in progress (2026-12-17), two PRs: the hub's groundwork (the service handle, the
+gateway log, the gateway's requests), then the MCP server on it; due 2026-12-21. The app
+can be driven over MCP, read and control, as a thin layer over `tower-hub` with the UI's checks.
+**Done when** pair a node, read its temperature, switch a relay, rename, remove all go through
+MCP, in the simulation and on hardware. The app's CI tests build on it and need the tool list
+early.
+
+Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 only (token required with
+`allow_lan`), no stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
+and control (listed and callable only with `api.allow_control`; a hidden tool answers like an
+unknown one); the app's settings over MCP, every one but access (`api`, the broker, the remote
+broker's login and TLS); no simulation tools and no `SimHandle` seam; no battery firmware yet;
+axum 0.7 on tokio (already in `Cargo.lock` through rumqttd), tool calls in `spawn_blocking`;
+turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
+
+- [x] A cloneable handle to the running service, which every front end calls through (the device
+  operations too); the gateway's log kept in the hub, the same for every front end
+- [x] D32 cleaned (MCP now; the older plan's "after phase 7" is gone); T46 and T47 no longer
+  defer `/mcp`
+- [x] The gateway's requests as one typed call in the hub, for the app's commands and the MCP
+  tools alike: each request knows its parameters and its answer time, the pairing window keeps
+  the bridge's bounds (one source), cable pairing waits as long as every request; every request
+  tested, against the simulation too
+- [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
+  typed answer, the firmware set
+- [ ] The MCP protocol and its tools, read and control: a property set checks the property table
+  and waits for the report that confirms it; the pairing tools say what comes later (the name, a
+  listening node's values)
+- [ ] The server and its access policy in the hub, started, restarted and stopped as the settings
+  change; its state in the snapshot
+- [ ] The settings tools: secrets hidden on reading, an allowlist on writing (a request naming
+  anything else is refused whole)
+- [ ] Tests over HTTP against the simulation: the scenario with a shell line, the control switch,
+  the settings tools, the access policy
+- [ ] The documentation: the MCP guide and its row in the index, the security model, the hub's
+  rule for agents
+- [ ] `just check` in full
+- [ ] By hand in the simulation: an MCP inspector's tool list, Claude Code as the client, the
+  scenario
+- [ ] On hardware: a Radio Dongle and a node with a relay, the scenario through Claude Code
+  (2026-12-18: radio pairing tried, the joined node's name came)
+
+Open: identify (the maintainer asks; options: a common settable property `identify`, a wire
+change, or a shell command; firmware either way, flash headroom T32). To agree on, what the
+task asks and the hub cannot do yet: battery (T4, no firmware now), a node's firmware version (the
+registry has its kind only), switching the simulation at run time (a restart; #36). Who builds
+the simulation tools with #36, and whether `get_app_status` then turns `simulated` into a
+`simulation` object. The CI tests' "node offline" scenario needs a fault from #36. Turning MCP
+on without the window (a `tower` settings command, or the headless hub, D26).
+
 ### T50. The app's installers every night, and in PRs that change their build
 
 Status: in progress (2026-12-16). TOWER Playground to try, unsigned and kept 7 days: the
@@ -260,15 +312,15 @@ Status: open (after T46; D34)
 
 **Done when.** A signed `.dmg`, an AppImage and a portable `.exe` come out of one dry run; the
 manual opens in every shipped language. Deferred: a phone dashboard, Rust-written rules in the
-app, `/mcp`.
+app.
 
 ### T46. Phase 6: connect (GT7)
 
 Status: open (after T45)
 
-- [ ] The REST API (`crates/hub/src/api/`: the server and policy lifted from tower-bridge, the
-      `ROUTES` table, OpenAPI, `/metrics`; the server tests and the contract test over
-      `docs/rest-api.md`)
+- [ ] The REST API (`crates/hub/src/api/`, beside the MCP endpoint on the server and access
+      policy T51 brought: the `ROUTES` table, OpenAPI, `/metrics`; the server tests and the
+      contract test over `docs/rest-api.md`)
 - [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
       `docs/security-model.md`
 - [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, the
@@ -278,7 +330,7 @@ Status: open (after T45)
 
 **Done when.** `curl` with the token reads a node's history over the LAN; a Node-RED on the same
 machine imports an example flow and shows events; `tower nodes list` works against the app's
-broker. Deferred: MQTT discovery, `/mcp` (D32).
+broker. Deferred: MQTT discovery.
 
 ### T45. Phase 5: rules (GT6)
 
@@ -1114,9 +1166,8 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   nodes in one chart) added by the user in phase 7; (b) per property only (the user composes
   every card). (a) (the maintainer): the stored model has both card kinds from the start.
   2026-12-10.
-- **D32. `/mcp` (GD4).** Options: (a) after phase 7, once the REST surface has settled
-  (tower-bridge's `mcp.rs` and `stdio.rs` lift in a day); (b) with phase 6; (c) never. (a) (the
-  maintainer). 2026-12-10.
+- **D32. `/mcp` (GD4).** Now, in the hub ahead of the GUI's phases (T51). The maintainer,
+  2026-12-17.
 - **D31. Where rules and the dashboard layout live (GD3).** Options: (a) JSON files next to
   `settings.json` (`rules.json`, `dashboard.json`; atomic saves, 0600; hackable with an editor
   and git; readable by a headless runner; the REST API writes the same file); (b) a `documents`

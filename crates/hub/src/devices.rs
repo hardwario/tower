@@ -23,7 +23,7 @@ use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
 
-use crate::service::{RpcError, Service};
+use crate::service::{ANSWER_WITHIN, GatewayOp, RpcError, ServiceHandle};
 use crate::state::GatewayState;
 
 /// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
@@ -31,8 +31,6 @@ use crate::state::GatewayState;
 const DESCRIBE_WITHIN: Duration = Duration::from_secs(2);
 /// The node's acknowledgement of `Provision` (it writes its EEPROM, then reboots).
 const PROVISION_WITHIN: Duration = Duration::from_secs(4);
-/// The gateway's RPCs of a cable pairing.
-const RPC_WITHIN: Duration = Duration::from_secs(5);
 
 /// A TOWER board on USB.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -397,7 +395,7 @@ pub fn load_image(dir: &Path, name: &str) -> Result<Vec<u8>, DeviceError> {
     Ok(data)
 }
 
-impl Service {
+impl ServiceHandle {
     /// The port the local gateway holds (starting or running).
     fn gateway_port(&self) -> Option<String> {
         match &self.state().snapshot().gateway {
@@ -492,15 +490,18 @@ impl Service {
             )));
         }
         let addr = topics::node_hex(info.addr);
-        // 2. The gateway's network.
+        // 2. The gateway's network. `describe` and `node_add` are raw RPCs, not `GatewayOp`s:
+        // steps of this pairing rather than a front end's request, and `node_add` carries the
+        // key, which an op's `Debug` would print.
         let gw = self
-            .rpc("describe", serde_json::Value::Null, RPC_WITHIN)
+            .rpc("describe", serde_json::Value::Null, ANSWER_WITHIN)
             .map_err(gateway_error)?;
         let (gw_addr, band, channel) = gateway_params(&gw)?;
         // 3. The key, minted on this computer.
         let key = tower_mqtt::client::mint_key().map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
         // 4. The gateway first: a node provisioned toward a gateway that does not know it would
-        // send into rejection.
+        // send into rejection. It waits as long as any request: a shorter wait could give up on a
+        // `node_add` that still succeeds, leaving a node the gateway knows and the board does not.
         self.rpc(
             "node_add",
             serde_json::json!({
@@ -509,7 +510,7 @@ impl Service {
                 "name": name.trim(),
                 "sleeping": true,
             }),
-            RPC_WITHIN,
+            ANSWER_WITHIN,
         )
         .map_err(gateway_error)?;
         // 5. The node; it reboots into its new identity on success.
@@ -533,7 +534,7 @@ impl Service {
             MgmtOutcome::Failed(e) => DeviceError::Unplugged(e.to_string()),
         };
         // No phantom node on the gateway.
-        let _ = self.rpc("node_remove", serde_json::json!({ "addr": addr }), RPC_WITHIN);
+        let _ = self.gateway(GatewayOp::Remove { addr });
         Err(failure)
     }
 }

@@ -23,7 +23,8 @@ pub trait Observer: Send + Sync + 'static {
     fn pairing(&self, _state: &ServiceState, _pairing: &payload::Pairing) {}
     /// A remote-shell response chunk (or its terminal error) of node `node`.
     fn shell(&self, _state: &ServiceState, _node: u32, _rsp: &payload::ShellRsp) {}
-    /// A line the dongle logged (local mode only).
+    /// A line the dongle logged (local mode only); the last ones are also in
+    /// [`ServiceState::gateway_log`].
     fn gateway_log(&self, _state: &ServiceState, _line: &str) {}
     fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {}
     /// A message for the MQTT explorer, as stored in the feed (secret values blanked).

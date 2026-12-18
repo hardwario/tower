@@ -3,7 +3,7 @@
 //! registry with each node's latest values. The hub thread is its only writer; anyone may read a
 //! [`Snapshot`]. Every type here is plain data with serde, as the app's IPC carries it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
@@ -13,6 +13,9 @@ use crate::Paths;
 use crate::devices::Ports;
 use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::settings::Settings;
+
+/// The gateway log lines kept (the Nodes page's "Gateway log").
+pub const GATEWAY_LOG_LINES: usize = 200;
 
 /// The local gateway.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -149,6 +152,8 @@ pub struct ServiceState {
     pub(crate) inner: RwLock<Snapshot>,
     /// The MQTT explorer's feed, apart from the snapshot (it is large and read by sequence).
     pub(crate) mqtt: Mutex<MqttLog>,
+    /// The last lines the dongle logged (local mode), oldest first.
+    gateway_log: Mutex<VecDeque<String>>,
     /// The ports the app is flashing or pairing on, kept from the supervisor (`devices`).
     pub(crate) ports: Arc<Ports>,
 }
@@ -169,6 +174,7 @@ impl ServiceState {
             program,
             version,
             mqtt,
+            gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             ports: Arc::default(),
             inner: RwLock::new(Snapshot {
                 settings: Arc::new(settings),
@@ -211,6 +217,23 @@ impl ServiceState {
     /// first.
     pub fn mqtt_log(&self, after: Option<u64>) -> Vec<MqttMessage> {
         self.mqtt_ring().since(after)
+    }
+
+    /// The last `limit` lines the dongle logged, oldest first.
+    pub fn gateway_log(&self, limit: usize) -> Vec<String> {
+        let log = self.gateway_log.lock().unwrap_or_else(|e| e.into_inner());
+        log.iter()
+            .skip(log.len().saturating_sub(limit))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn push_gateway_log(&self, line: &str) {
+        let mut log = self.gateway_log.lock().unwrap_or_else(|e| e.into_inner());
+        if log.len() == GATEWAY_LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(line.to_string());
     }
 
     pub(crate) fn mqtt_ring(&self) -> std::sync::MutexGuard<'_, MqttLog> {
