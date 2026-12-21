@@ -3,11 +3,14 @@
 
 use std::net::SocketAddr;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
-use crate::error::{PublishError, RpcError};
+use crate::error::Error;
+use crate::gateway_op::GatewayOp;
 use crate::settings::{Applied, Settings};
 use crate::state::{BrokerState, GatewayState};
+
+/// Where a request's answer goes back: answered once, or dropped with the hub thread.
+pub(crate) type Reply<T> = Sender<Result<T, Error>>;
 
 pub(crate) enum HubMsg {
     Gateway(GatewayState),
@@ -19,15 +22,14 @@ pub(crate) enum HubMsg {
         generation: u64,
         event: LinkEvent,
     },
-    Rpc {
-        op: String,
-        params: serde_json::Value,
-        timeout: Duration,
-        reply: Sender<Result<serde_json::Value, RpcError>>,
+    /// One request to the gateway; the answer is its `data`.
+    AskGateway {
+        op: GatewayOp,
+        reply: Reply<serde_json::Value>,
     },
-    Settings {
+    SaveSettings {
         settings: Box<Settings>,
-        reply: Sender<Result<Applied, String>>,
+        reply: Reply<Applied>,
     },
     /// A message from the MQTT explorer's publish form.
     Publish {
@@ -35,9 +37,12 @@ pub(crate) enum HubMsg {
         payload: Vec<u8>,
         qos: u8,
         retain: bool,
-        reply: Sender<Result<(), PublishError>>,
+        reply: Reply<()>,
     },
-    ClearMqttLog,
+    /// Empty the MQTT explorer's feed; answered when it is empty.
+    ClearMqttLog {
+        reply: Reply<()>,
+    },
     Shutdown,
 }
 

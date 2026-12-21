@@ -44,7 +44,7 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
   tools alike: each request knows its parameters and its answer time, the pairing window keeps
   the bridge's bounds (one source), cable pairing waits as long as every request; every request
   tested, against the simulation too
-- [ ] The groundwork after its review (2026-12-21), still in the first PR. The review found the
+- [x] The groundwork after its review (2026-12-21), still in the first PR. The review found the
   hub's surface not uniform yet: two ways to ask the gateway (`rpc` and `gateway`), four error
   shapes and four answers of a stopped service, the handle's methods in two files, `Service`
   and its handle overlapping, and module cycles (`state` and `devices`; `hub` with `service`,
@@ -72,47 +72,76 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
     `Applied` into `settings`; `devices` keeps the boards only (the two serial halves of cable
     pairing become its functions: probe the node, install the credentials), the handle's device
     methods move to `service`
-  - [ ] 2. One error: `Error` (`Stopped`, `LinkDown`, `LinkLost`, `Timeout`, `Refused(text)` for
+  - [x] 2. One error: `Error` (`Stopped`, `LinkDown`, `LinkLost`, `Timeout`, `Refused(text)` for
     the gateway's own error, `RetainForbidden`, `Invalid(text)`, `Io(text)`, `Device(DeviceError)`)
     with `code()`, the codes the window knows unchanged (`failed` for `Refused`, the device's own
     for `Device`); `RpcError` and `PublishError` go, `save_settings` no longer answers a string;
     the app maps it in one place
-  - [ ] 3. One path: the private `ask` (the reply channel, the send, the answer or `Stopped`)
+  - [x] 3. One path: the private `ask` (the reply channel, the send, the answer or `Stopped`)
     under every call that needs the hub thread, `clear_mqtt_log` too (it answers when the feed is
     empty); `HubMsg` carries the `GatewayOp`, the raw `rpc` goes; `GatewayOp` gets `Describe` and
     `AddNode` (its key never in `Debug`), so cable pairing asks three times the same way;
     `params()` is the one place a request takes its wire form (the trimmed names), the caller
     trims nothing; the call is `ask_gateway` (`gateway` already names the state and the
     observer's notice); the tests ask with ops only (a refused op stands for the unknown one)
-  - [ ] 4. The owners as above: `Deref` gone, `state()` gives `&ServiceState`, the lock into the
+  - [x] 4. The owners as above: `Deref` gone, `state()` gives `&ServiceState`, the lock into the
     hub thread, the one stop flag with its guard, device actions (`claim`, the list) refused once
     stopped, a failed start leaves no supervisor running, the observer's rule in its docs and a
     debug assertion in `ask`. Tests: a handle that outlives its service (every kind of call
     answers `Stopped` after `shutdown` and after the drop, the state still reads), the folder free
     after `shutdown` while a handle of the first service is still held, the pending answers of a
     stop
-  - [ ] 5. The device calls alike: `list_devices`, `describe_device`, `reset_device`,
+  - [x] 5. The device calls alike: `list_devices`, `describe_device`, `reset_device`,
     `flash_device`, `pair_by_cable`; `devices::list` no longer public next to the handle's; a
     flash's log lines written by the hub, not by the app; the gateway's port read from
     `state.gateway()`, not from a whole snapshot
-  - [ ] 6. The app: `AppState` holds the `Service` (no `Arc`), a command takes a handle; one
+  - [x] 6. The app: `AppState` holds the `Service` (no `Arc`), a command takes a handle; one
     helper runs a blocking call off the UI thread for every command that needs it;
     `get_gateway_log` answers `not_started` as `get_mqtt_log` does
-  - [ ] 7. The crate's docs (the diagram, the owners), the hub's rules for agents (the two
+  - [x] 7. The crate's docs (the diagram, the owners), the hub's rules for agents (the two
     rules), `docs/gui/design.md` where it names what changed; the host gates and the app's clippy
-    and tests
-  - [ ] 8. On the bench (a Radio Dongle and two Core Modules), through the `ServiceHandle` from a
+    and tests (2026-12-21: `just check-host`, the hub's rustdoc, clippy and tests of `tower-hub`
+    and `tower-gui`; `docs/test-strategy.md` names the new tests)
+  - [x] 8. On the bench (a Radio Dongle and two Core Modules), through the `ServiceHandle` from a
     program kept out of the repository: the gateway comes up and logs, the boards are listed
     and described, the dongle's port is refused (`held_by_gateway`), `describe` reaches the
     gateway, a node paired by cable shows up in the registry and takes a rename, a node is
-    flashed with its own app, and the stop answers `stopped` and frees the folder
+    flashed with its own app, and the stop answers `stopped` and frees the folder. 2026-12-21:
+    all of it passed. The dongle ran a test image (plain text lines, no frames): refused as
+    silent, flashed with `radio_gateway` through the hub (92 s), and the supervisor started the
+    gateway about 2 s after the flash ended (`0x83cf4df4`, an empty registry). The
+    `radio_climate` board paired by cable in 1.0 s (the name sent trimmed), stayed in the
+    dongle's registry across restarts, took a rename (`kuchyň`), and 3.5 s after a
+    `reset_device` reported its kind and `temperature/system` over the radio. Flashed with its
+    own app (106 s), it stayed paired. The `radio_button` board was only described (still
+    paired to another gateway).
+
+  As built, where the plan left a detail open (2026-12-21): the hub thread itself starts the
+  supervisor or the remote link as its first act, so a hub thread that cannot be spawned started
+  nothing, every Observer call is on the hub thread, and a supervisor thread that cannot be
+  spawned shows as a `Lost` gateway instead of failing the start; a link stops when it is
+  dropped (replaced, or the hub thread ended), with no separate stop call; a reply channel
+  dropped unanswered is the stop, so the hub thread's end (a panic too) answers what was queued
+  or waiting without sending anything; `shutdown` keeps the join handle until it saw the thread
+  end, so a call after one that timed out still waits; the handle knows the hub thread's id
+  for the debug assertion; `Error::Io` has the new code `io` (a settings file that cannot be
+  written), which the window shows by its message; in a cable pairing a stopped service stays
+  `Stopped`, every other failure of the gateway's side stays the board's `gateway` error; a
+  key travels as `NodeKey`, whose `Debug` hides it; `flash_device` takes a `LoadedImage`
+  (`devices::load_image`), which carries the image's name for the hub's log lines; `RpcError`
+  and `PublishError` waited one step in `error` (step 1 only moves).
 
   Left out on purpose: typed answers (with the next item, the shell's), sequence numbers for
   the gateway log (with the tool that polls it), a flash's progress through the observer, the
   CLI's own cable pairing and pairing wait (`crates/mqtt/src/pair.rs`,
   `cli/src/client/pair_cable.rs`), and a `node_add` that times out without a rollback (to decide:
   whether `node_add` replaces a node the gateway already knows, as a rollback would then remove
-  it).
+  it). Found while reviewing and left as it was: a request waiting for the gateway when the link
+  is replaced (new remote settings) is not answered `link_lost`; it gets the answer if the
+  gateway's reaches the new link, its timeout otherwise. Found on the bench, in the bridge: it
+  publishes `gateway/status` and answers requests about 0.1 s before it has read its registry
+  from the dongle, so a rename asked at once after the start is refused `unknown node`
+  (a front end, an MCP tool too, should wait for the registry, or the bridge for the dongle).
 - [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
   typed answer, the firmware set
 - [ ] The MCP protocol and its tools, read and control: a property set checks the property table

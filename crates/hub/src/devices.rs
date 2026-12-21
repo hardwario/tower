@@ -219,8 +219,9 @@ fn is_busy(error: &str) -> bool {
     error.contains("busy") || error.contains("in use") || error.contains("access is denied")
 }
 
-/// The TOWER boards among the serial ports, `gateway_port` marked.
-pub fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceError> {
+/// The TOWER boards among the serial ports, `gateway_port` marked (nothing is opened to list
+/// them). A front end lists them through the service's handle, which knows the gateway's port.
+pub(crate) fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceError> {
     let ports = enumerate("listing serial ports").map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
     Ok(ports
         .into_iter()
@@ -324,8 +325,28 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// The bytes of image `name` in `dir`, checked as a raw image.
-pub fn load_image(dir: &Path, name: &str) -> Result<Vec<u8>, DeviceError> {
+/// An image read from the matched set and checked as a raw image: what a flash takes
+/// ([`load_image`] gives one). It keeps its name for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedImage {
+    name: String,
+    data: Vec<u8>,
+}
+
+impl LoadedImage {
+    /// The image's name in its set: `radio_climate`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Its bytes, as they go into the flash.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Image `name` of the set in `dir`, read and checked as a raw image.
+pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
     if !valid_name(name) {
         return Err(DeviceError::BadImage(format!("no image named {name:?}")));
     }
@@ -333,7 +354,10 @@ pub fn load_image(dir: &Path, name: &str) -> Result<Vec<u8>, DeviceError> {
     let data = std::fs::read(&path)
         .map_err(|e| DeviceError::BadImage(format!("reading {}: {e}", path.display())))?;
     tower_flasher::firmware::validate(&data).map_err(|e| DeviceError::BadImage(e.to_string()))?;
-    Ok(data)
+    Ok(LoadedImage {
+        name: name.to_string(),
+        data,
+    })
 }
 
 /// What a free port runs (its answer to `Describe`; nothing is reset or written).
@@ -514,7 +538,8 @@ mod tests {
             ]
         );
         assert_eq!(found[0].size, 64);
-        assert_eq!(load_image(dir.path(), "radio_climate").unwrap().len(), 64);
+        let loaded = load_image(dir.path(), "radio_climate").unwrap();
+        assert_eq!((loaded.name(), loaded.data().len()), ("radio_climate", 64));
         assert_eq!(load_image(dir.path(), "../etc").unwrap_err().code(), "bad_image");
         assert_eq!(load_image(dir.path(), "missing").unwrap_err().code(), "bad_image");
         assert!(images(&dir.path().join("none")).is_empty());

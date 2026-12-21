@@ -1,13 +1,18 @@
 //! The hub thread: the service's one writer. Every other thread (the supervisor, the link, the
-//! service's methods) sends it a [`HubMsg`]; it updates the [`ServiceState`], tells the
-//! [`Observer`], and answers RPCs. One std channel instead of a select over several: the
-//! messages are few and small, and a 250 ms receive timeout is the clock of the RPC deadlines
+//! service's handles) sends it a [`HubMsg`]; it updates the [`ServiceState`], tells the
+//! [`Observer`], and answers the requests. One std channel instead of a select over several: the
+//! messages are few and small, and a 250 ms receive timeout is the clock of the answer deadlines
 //! and the periodic refresh.
+//!
+//! What lives exactly as long as this thread: the data folder's lock, the link, the supervisor
+//! (through the stop flag) and every answer still owed. The thread starts them and ends them, on
+//! a clean stop and on a panic alike ([`Hub::run`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rumqttc::QoS;
@@ -16,14 +21,16 @@ use tower_mqtt::payload::{self, RpcRequest, RpcResponse};
 use tower_mqtt::tls::{self, ClientTlsFlags, Target};
 use tower_mqtt::topics::{self, Published};
 
-use crate::error::{PublishError, RpcError};
+use crate::error::Error;
+use crate::gateway_op::GatewayOp;
 use crate::link::{self, Link};
+use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
-use crate::msg::{HubMsg, LinkEvent};
+use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
 use crate::settings::{Applied, GatewayMode, Settings, login};
 use crate::simulate::Pace;
-use crate::state::{EventSample, LinkState, NodeState, ServiceState, StateSample};
+use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
 use crate::supervisor;
 
 /// The observer's periodic refresh.
@@ -34,22 +41,79 @@ const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// it as ours.
 const ECHO_WITHIN: Duration = Duration::from_secs(5);
 
+/// The requests waiting for the gateway's answer, by request id. Each is answered once: by the
+/// answer, by its timeout or by the lost link. One still here when the hub thread ends is
+/// dropped with it, which its caller reads as the stop (`ServiceHandle::ask`), so no caller
+/// waits forever.
+#[derive(Default)]
+struct PendingRpcs(HashMap<String, PendingRpc>);
+
 struct PendingRpc {
     deadline: Instant,
-    reply: Sender<Result<serde_json::Value, RpcError>>,
+    reply: Reply<serde_json::Value>,
+}
+
+impl PendingRpcs {
+    fn insert(&mut self, id: String, deadline: Instant, reply: Reply<serde_json::Value>) {
+        self.0.insert(id, PendingRpc { deadline, reply });
+    }
+
+    /// Whether request `id` is one of ours and still waits.
+    fn waits(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
+    /// The end of request `id`: `result` goes to its caller.
+    fn answer(&mut self, id: &str, result: Result<serde_json::Value, Error>) {
+        if let Some(rpc) = self.0.remove(id) {
+            let _ = rpc.reply.send(result);
+        }
+    }
+
+    /// Every request whose answer time ran out by `now` answers [`Error::Timeout`].
+    fn expire(&mut self, now: Instant) {
+        let expired: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, rpc)| rpc.deadline <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.answer(&id, Err(Error::Timeout));
+        }
+    }
+
+    /// Every request answers `error` (the link dropped: their answers are lost with it).
+    fn fail_all(&mut self, error: &Error) {
+        for (_, rpc) in self.0.drain() {
+            let _ = rpc.reply.send(Err(error.clone()));
+        }
+    }
+}
+
+/// Sets the service's stop flag when dropped: a local of [`Hub::run`], so the flag is set
+/// however the hub thread ends, a panic included.
+struct StopGuard(Arc<AtomicBool>);
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(crate) struct Hub {
     state: Arc<ServiceState>,
     observer: Arc<dyn Observer>,
+    /// For the supervisor and the links this thread starts.
     tx: Sender<HubMsg>,
+    /// The simulated gateway's pace, for the supervisor (local mode).
+    simulated: Option<Pace>,
     /// The normalized prefix the link reads.
     prefix: String,
+    /// Stopped when replaced and when the thread ends (its `Drop`).
     link: Option<Link>,
     generation: u64,
     connected: bool,
-    /// The supervisor's stop flag (local mode).
-    stop: Arc<AtomicBool>,
     /// The retained node data, as the broker has it; a node's `NodeState` is built from these
     /// once its registry row is there (the retained topics come in any order).
     registry: BTreeMap<u32, payload::Node>,
@@ -57,7 +121,7 @@ pub(crate) struct Hub {
     pending: BTreeMap<u32, Vec<payload::PendingEntry>>,
     /// The newest `ts` of each node's states and events.
     heard: BTreeMap<u32, u64>,
-    rpcs: HashMap<String, PendingRpc>,
+    rpcs: PendingRpcs,
     /// This run's RPC id prefix and counter.
     rpc_session: String,
     next_rpc: u64,
@@ -65,57 +129,72 @@ pub(crate) struct Hub {
     warned: HashSet<String>,
     /// What we published lately, to know the broker's echo (topic, payload, when).
     sent: VecDeque<(String, Vec<u8>, Instant)>,
+    /// The data folder's lock, held exactly as long as this thread may write into the folder
+    /// (the settings): released when the thread ends, last of all it owns.
+    _lock: InstanceLock,
 }
 
+/// What the hub thread runs.
+type Run = Box<dyn FnOnce() + Send>;
+
 impl Hub {
-    /// Start the hub thread (and, in local mode, the supervisor).
+    /// Start the hub thread, which owns `lock` from here on. Nothing else is started here: the
+    /// thread itself starts the supervisor or the remote link ([`Hub::start`]), so a thread that
+    /// cannot be spawned leaves nothing running and the folder free.
     pub(crate) fn spawn(
         state: Arc<ServiceState>,
         observer: Arc<dyn Observer>,
+        lock: InstanceLock,
         tx: Sender<HubMsg>,
         rx: Receiver<HubMsg>,
         simulated: Option<Pace>,
-    ) -> std::io::Result<std::thread::JoinHandle<()>> {
-        let settings = state.settings();
+    ) -> std::io::Result<JoinHandle<()>> {
+        Self::spawn_with(state, observer, lock, tx, rx, simulated, |run| {
+            std::thread::Builder::new().name("hub".into()).spawn(run)
+        })
+    }
+
+    /// [`spawn`](Self::spawn) with the thread's start as a parameter (a test's fails).
+    fn spawn_with(
+        state: Arc<ServiceState>,
+        observer: Arc<dyn Observer>,
+        lock: InstanceLock,
+        tx: Sender<HubMsg>,
+        rx: Receiver<HubMsg>,
+        simulated: Option<Pace>,
+        spawn: impl FnOnce(Run) -> std::io::Result<JoinHandle<()>>,
+    ) -> std::io::Result<JoinHandle<()>> {
         let mut session = [0u8; 3];
         let _ = getrandom::fill(&mut session);
-        let mut hub = Hub {
+        let hub = Hub {
+            prefix: topics::normalize_prefix(&state.settings().prefix),
             state,
             observer,
             tx,
-            prefix: topics::normalize_prefix(&settings.prefix),
+            simulated,
             link: None,
             generation: 0,
             connected: false,
-            stop: Arc::new(AtomicBool::new(false)),
             registry: BTreeMap::new(),
             states: BTreeMap::new(),
             pending: BTreeMap::new(),
             heard: BTreeMap::new(),
-            rpcs: HashMap::new(),
+            rpcs: PendingRpcs::default(),
             rpc_session: session.iter().map(|b| format!("{b:02x}")).collect(),
             next_rpc: 0,
             warned: HashSet::new(),
             sent: VecDeque::new(),
+            _lock: lock,
         };
-        match settings.gateway.mode {
-            GatewayMode::Local => {
-                supervisor::spawn(
-                    settings.clone(),
-                    simulated,
-                    hub.tx.clone(),
-                    hub.stop.clone(),
-                    hub.state.ports.clone(),
-                )?;
-            }
-            GatewayMode::Remote => hub.connect_remote(&settings),
-        }
-        std::thread::Builder::new()
-            .name("hub".into())
-            .spawn(move || hub.run(rx))
+        spawn(Box::new(move || hub.run(rx)))
     }
 
     fn run(mut self, rx: Receiver<HubMsg>) {
+        // However this thread ends, the service counts as stopped: the supervisor ends and a
+        // device action refuses. A panic (an observer's callback) unwinds through here too, and
+        // drops what the clean end below drops.
+        let stopped = StopGuard(self.state.stopped.clone());
+        self.start();
         let mut refreshed = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
@@ -123,27 +202,48 @@ impl Hub {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            self.expire_rpcs();
+            self.rpcs.expire(Instant::now());
             if refreshed.elapsed() >= REFRESH_EVERY {
                 refreshed = Instant::now();
                 self.observer.refresh(&self.state);
             }
         }
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(link) = self.link.take() {
-            link.stop();
-        }
-        for (_, rpc) in self.rpcs.drain() {
-            let _ = rpc.reply.send(Err(RpcError::Stopped));
+        // The end, in this order. The stop is known. Then the requests still queued are dropped
+        // with the channel, and no new one can be sent. Then the hub itself: its link stops, the
+        // answers still owed are dropped, and the data folder is released last, when nothing can
+        // write into it any more. Every reply dropped here reads as `Error::Stopped` to its
+        // caller.
+        drop(stopped);
+        drop(rx);
+        drop(self);
+    }
+
+    /// What the service runs with, started by the thread that ends it: the supervisor (local
+    /// mode) or the link to the remote broker.
+    fn start(&mut self) {
+        let settings = self.state.settings();
+        match settings.gateway.mode {
+            GatewayMode::Local => {
+                let spawned = supervisor::spawn(
+                    settings.clone(),
+                    self.simulated,
+                    self.tx.clone(),
+                    self.state.stopped.clone(),
+                    self.state.ports.clone(),
+                );
+                if let Err(e) = spawned {
+                    self.set_gateway(GatewayState::Lost {
+                        error: format!("starting the gateway's supervisor: {e}"),
+                    });
+                }
+            }
+            GatewayMode::Remote => self.connect_remote(&settings),
         }
     }
 
     fn handle(&mut self, msg: HubMsg) {
         match msg {
-            HubMsg::Gateway(gateway) => {
-                self.state.write().gateway = gateway.clone();
-                self.observer.gateway(&self.state, &gateway);
-            }
+            HubMsg::Gateway(gateway) => self.set_gateway(gateway),
             HubMsg::Broker(broker) => {
                 self.state.write().broker = broker.clone();
                 self.observer.broker(&self.state, &broker);
@@ -170,13 +270,8 @@ impl Hub {
             }
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
             HubMsg::Link { .. } => {}
-            HubMsg::Rpc {
-                op,
-                params,
-                timeout,
-                reply,
-            } => self.rpc(op, params, timeout, reply),
-            HubMsg::Settings { settings, reply } => {
+            HubMsg::AskGateway { op, reply } => self.ask_gateway(&op, reply),
+            HubMsg::SaveSettings { settings, reply } => {
                 let _ = reply.send(self.save_settings(*settings));
             }
             HubMsg::Publish {
@@ -188,9 +283,17 @@ impl Hub {
             } => {
                 let _ = reply.send(self.publish(&topic, payload, qos, retain));
             }
-            HubMsg::ClearMqttLog => self.state.mqtt_ring().clear(),
+            HubMsg::ClearMqttLog { reply } => {
+                self.state.mqtt_ring().clear();
+                let _ = reply.send(Ok(()));
+            }
             HubMsg::Shutdown => {}
         }
+    }
+
+    fn set_gateway(&mut self, gateway: GatewayState) {
+        self.state.write().gateway = gateway.clone();
+        self.observer.gateway(&self.state, &gateway);
     }
 
     fn set_link(&mut self, link: LinkState) {
@@ -200,9 +303,8 @@ impl Hub {
 
     /// Replace the link with one to `target`, reading `filter`.
     fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
-        if let Some(old) = self.link.take() {
-            old.stop();
-        }
+        // The old link first (dropped, it stops).
+        self.link = None;
         self.connected = false;
         self.generation += 1;
         self.sent.clear();
@@ -244,9 +346,7 @@ impl Hub {
                 self.connect(&target, creds.as_ref(), filter)
             }
             (Err(error), _) | (_, Err(error)) => {
-                if let Some(old) = self.link.take() {
-                    old.stop();
-                }
+                self.link = None;
                 self.set_link(LinkState::Failed { target: spec, error })
             }
         }
@@ -285,9 +385,7 @@ impl Hub {
                     error: Some(error),
                 });
                 // A clean session: the answers to what is in flight are lost with the link.
-                for (_, rpc) in self.rpcs.drain() {
-                    let _ = rpc.reply.send(Err(RpcError::LinkLost));
-                }
+                self.rpcs.fail_all(&Error::LinkLost);
             }
             LinkEvent::Message {
                 topic,
@@ -347,19 +445,18 @@ impl Hub {
                 }
             }
             Published::Rsp(id) => {
-                if !self.rpcs.contains_key(&id) {
+                if !self.rpcs.waits(&id) {
                     return; // another client's answer
                 }
                 let Some(rsp) = self.parse::<RpcResponse>(topic, payload) else {
                     return;
                 };
-                if let Some(rpc) = self.rpcs.remove(&id) {
-                    let _ = rpc.reply.send(if rsp.ok {
-                        Ok(rsp.data)
-                    } else {
-                        Err(RpcError::Failed(rsp.error.unwrap_or_default()))
-                    });
-                }
+                let result = if rsp.ok {
+                    Ok(rsp.data)
+                } else {
+                    Err(Error::Refused(rsp.error.unwrap_or_default()))
+                };
+                self.rpcs.answer(&id, result);
             }
             Published::Node(addr) => {
                 if cleared {
@@ -491,17 +588,12 @@ impl Hub {
         }
     }
 
-    fn rpc(
-        &mut self,
-        op: String,
-        params: serde_json::Value,
-        timeout: Duration,
-        reply: Sender<Result<serde_json::Value, RpcError>>,
-    ) {
+    /// Send `op` on `gateway/cmd` and keep `reply` for its answer, within the op's answer time.
+    fn ask_gateway(&mut self, op: &GatewayOp, reply: Reply<serde_json::Value>) {
         let link = match &self.link {
             Some(link) if self.connected => link,
             _ => {
-                let _ = reply.send(Err(RpcError::LinkDown));
+                let _ = reply.send(Err(Error::LinkDown));
                 return;
             }
         };
@@ -510,13 +602,13 @@ impl Hub {
         debug_assert!(payload::valid_request_id(&id));
         let request = RpcRequest {
             id: id.clone(),
-            op,
-            params,
+            op: op.name().to_string(),
+            params: op.params(),
         };
         let body = match serde_json::to_vec(&request) {
             Ok(body) => body,
             Err(e) => {
-                let _ = reply.send(Err(RpcError::Failed(e.to_string())));
+                let _ = reply.send(Err(Error::Invalid(e.to_string())));
                 return;
             }
         };
@@ -526,29 +618,23 @@ impl Hub {
             .try_publish(topic.as_str(), QoS::AtLeastOnce, false, body.clone())
             .is_err()
         {
-            let _ = reply.send(Err(RpcError::LinkDown));
+            let _ = reply.send(Err(Error::LinkDown));
             return;
         }
         self.sent_ours(&topic, &body, false, 1);
-        self.rpcs.insert(
-            id,
-            PendingRpc {
-                deadline: Instant::now() + timeout,
-                reply,
-            },
-        );
+        self.rpcs.insert(id, Instant::now() + op.timeout(), reply);
     }
 
     /// Publish a message of the explorer's form. The bridge refuses a retained request (the
     /// MQTT API, *Retained*), so that is refused here before it reaches the broker.
-    fn publish(&mut self, topic: &str, payload: Vec<u8>, qos: u8, retain: bool) -> Result<(), PublishError> {
+    fn publish(&mut self, topic: &str, payload: Vec<u8>, qos: u8, retain: bool) -> Result<(), Error> {
         if topic.is_empty() || topic.contains(['+', '#', '\0']) {
-            return Err(PublishError::Invalid(
+            return Err(Error::Invalid(
                 "a topic to publish to is not empty and has no wildcard (+, #)".into(),
             ));
         }
         if payload.len() > tower_mqtt::mqtt::MAX_PAYLOAD {
-            return Err(PublishError::Invalid(format!(
+            return Err(Error::Invalid(format!(
                 "the payload is over {} KiB",
                 tower_mqtt::mqtt::MAX_PAYLOAD / 1024
             )));
@@ -556,19 +642,19 @@ impl Hub {
         let qos_level = match qos {
             0 => QoS::AtMostOnce,
             1 => QoS::AtLeastOnce,
-            _ => return Err(PublishError::Invalid("QoS is 0 or 1".into())),
+            _ => return Err(Error::Invalid("QoS is 0 or 1".into())),
         };
         let class = topics::classify_published(&self.prefix, topic);
         if retain && Direction::of(&class) == Direction::ToGateway {
-            return Err(PublishError::RetainForbidden);
+            return Err(Error::RetainForbidden);
         }
         let link = match &self.link {
             Some(link) if self.connected => link,
-            _ => return Err(PublishError::LinkDown),
+            _ => return Err(Error::LinkDown),
         };
         link.client
             .try_publish(topic, qos_level, retain, payload.clone())
-            .map_err(|_| PublishError::LinkDown)?;
+            .map_err(|_| Error::LinkDown)?;
         self.sent_ours(topic, &payload, retain, qos);
         Ok(())
     }
@@ -613,30 +699,15 @@ impl Hub {
         self.observer.mqtt_message(&self.state, &message);
     }
 
-    fn expire_rpcs(&mut self) {
-        let now = Instant::now();
-        let expired: Vec<String> = self
-            .rpcs
-            .iter()
-            .filter(|(_, rpc)| rpc.deadline <= now)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            if let Some(rpc) = self.rpcs.remove(&id) {
-                let _ = rpc.reply.send(Err(RpcError::Timeout));
-            }
-        }
-    }
-
     /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
     /// the broker, the prefix in local mode) takes effect at the next start: a started gateway
     /// cannot be stopped. In remote mode a new broker or prefix reconnects the link at once.
-    fn save_settings(&mut self, new: Settings) -> Result<Applied, String> {
+    fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.
-        new.check()?;
+        new.check().map_err(Error::Invalid)?;
         let new = new.validated();
         new.save(&self.state.paths.settings())
-            .map_err(|e| format!("saving {}: {e}", self.state.paths.settings().display()))?;
+            .map_err(|e| Error::Io(format!("saving {}: {e}", self.state.paths.settings().display())))?;
         let old = {
             let mut s = self.state.write();
             s.first_run = false;
@@ -668,5 +739,104 @@ fn log_pairing(before: Option<&payload::Pairing>, now: &payload::Pairing) {
     let was_open = before.is_some_and(|p| p.state == "open");
     if was_open && now.state == "idle" && now.joined.is_none() {
         tracing::info!("pairing window closed, no node joined");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::Paths;
+    use crate::observer::Silent;
+
+    #[test]
+    fn a_pending_request_is_answered_once_however_it_ends() {
+        let now = Instant::now();
+        let soon = now + Duration::from_secs(10);
+        let mut rpcs = PendingRpcs::default();
+        let ask = |rpcs: &mut PendingRpcs, id: &str, deadline| {
+            let (reply, answer) = mpsc::channel();
+            rpcs.insert(id.to_string(), deadline, reply);
+            answer
+        };
+
+        // The answer, the gateway's refusal too; a second answer to the id finds nobody.
+        let answered = ask(&mut rpcs, "a", soon);
+        let refused = ask(&mut rpcs, "b", soon);
+        assert!(rpcs.waits("a") && !rpcs.waits("other-client"));
+        rpcs.answer("a", Ok(serde_json::json!(1)));
+        rpcs.answer("a", Ok(serde_json::json!(2)));
+        rpcs.answer("b", Err(Error::Refused("not found".into())));
+        assert_eq!(
+            answered.try_iter().collect::<Vec<_>>(),
+            [Ok(serde_json::json!(1))]
+        );
+        assert_eq!(
+            refused.try_iter().collect::<Vec<_>>(),
+            [Err(Error::Refused("not found".into()))]
+        );
+        assert!(!rpcs.waits("a"));
+
+        // The timeout: only what is due.
+        let due = ask(&mut rpcs, "c", now);
+        let later = ask(&mut rpcs, "d", soon);
+        rpcs.expire(now);
+        assert_eq!(due.try_iter().collect::<Vec<_>>(), [Err(Error::Timeout)]);
+        assert!(later.try_recv().is_err() && rpcs.waits("d"));
+
+        // The lost link: everything in flight.
+        let lost = ask(&mut rpcs, "e", soon);
+        rpcs.fail_all(&Error::LinkLost);
+        assert_eq!(later.try_iter().collect::<Vec<_>>(), [Err(Error::LinkLost)]);
+        assert_eq!(lost.try_iter().collect::<Vec<_>>(), [Err(Error::LinkLost)]);
+        rpcs.expire(soon);
+        assert!(later.try_recv().is_err(), "answered once");
+
+        // The stop: dropped with the hub, so the caller's wait ends (it reads `Stopped`).
+        let stopped = ask(&mut rpcs, "f", soon);
+        drop(rpcs);
+        assert_eq!(stopped.recv(), Err(mpsc::RecvError));
+    }
+
+    #[test]
+    fn a_hub_thread_that_cannot_start_leaves_nothing_running() {
+        // Local mode, simulated: a start that got as far as the supervisor would bring the
+        // gateway and its broker up.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let lock = InstanceLock::acquire(&paths.lock(), "test").unwrap().unwrap();
+        let state = Arc::new(ServiceState::new(
+            paths.clone(),
+            true,
+            "test".into(),
+            "0".into(),
+            Settings::default(),
+            false,
+        ));
+        let (tx, rx) = mpsc::channel();
+        let failed = Hub::spawn_with(
+            state.clone(),
+            Arc::new(Silent),
+            lock,
+            tx.clone(),
+            rx,
+            Some(Pace::FAST),
+            |_run| Err(std::io::Error::other("no thread to have")),
+        );
+        assert_eq!(failed.unwrap_err().to_string(), "no thread to have");
+
+        // The hub went with the thread it never got: nothing reads the channel, and the folder is
+        // free for the next start.
+        assert!(tx.send(HubMsg::Shutdown).is_err());
+        assert!(InstanceLock::acquire(&paths.lock(), "test").unwrap().is_ok());
+        // No supervisor either: one would hold the stop flag and the claimed ports with the state.
+        assert_eq!(Arc::strong_count(&state.stopped), 1);
+        assert_eq!(Arc::strong_count(&state.ports), 1);
+        assert_eq!(
+            Arc::strong_count(&state),
+            1,
+            "the hub's own hold of the state is gone"
+        );
     }
 }

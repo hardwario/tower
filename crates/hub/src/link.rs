@@ -5,8 +5,10 @@
 //! client.
 //!
 //! A link is replaced, never reconfigured: each one carries a generation, and the hub ignores
-//! what an old one still sends. Stopping sets its flag and asks rumqttc to disconnect; the thread
-//! ends at its next event (within the connect timeout when the broker is unreachable).
+//! what an old one still sends. Dropping the [`Link`] stops it: that sets its flag and asks
+//! rumqttc to disconnect; the thread ends at its next event (within the connect timeout when the
+//! broker is unreachable). The link's thread holds a sender to the hub thread and its own stop
+//! flag, never the service's state.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +29,10 @@ pub(crate) struct Link {
     stop: Arc<AtomicBool>,
 }
 
-impl Link {
-    pub fn stop(&self) {
+/// A link lives as long as the hub thread holds it: dropped (replaced, or the thread ended), it
+/// stops.
+impl Drop for Link {
+    fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.client.try_disconnect();
     }

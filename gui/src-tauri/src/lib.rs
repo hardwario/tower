@@ -93,7 +93,6 @@ fn setup(app: &mut App, simulated: bool) {
             version: handle.package_info().version.to_string(),
             observer,
         })
-        .map(Arc::new)
         .map_err(|e| e.to_string()),
     };
     if let Err(e) = &service {
@@ -122,7 +121,8 @@ fn focus(app: &AppHandle) {
     }
 }
 
-/// Stop the service (the link, the supervisor) and flush the log.
+/// Stop the service (the link, the supervisor), waiting a moment for it so the data folder is
+/// free when the process ends, and flush the log.
 fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>()
         && let Ok(service) = &state.service

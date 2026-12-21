@@ -4,10 +4,64 @@
 //! through the MQTT API as a client, keeps the settings and holds the data folder's lock.
 //!
 //! ```text
-//!  supervisor ─┐ (local mode: the start, a refusal,    ┌── ServiceState (an RwLock snapshot)
-//!  link ───────┼─▶ HubMsg ─▶ hub thread (the writer) ──┼── Observer (the app's window events)
-//!  Service ────┘   the device's log; the MQTT tree)    └── RPC answers
+//!  a front end: the app's commands, an MCP server       Service: the owner of the run
+//!        │ ServiceHandle (Clone): state() reads,        (start, handle, shutdown, drop)
+//!        │ every other call is Result<_, Error>                 │
+//!        ▼                                                      ▼
+//!  ask: a HubMsg with its reply channel               HubMsg::Shutdown
+//!        │                                                      │
+//!        ▼                                                      ▼
+//!  ┌───────────────────────── the hub thread ─────────────────────────┐
+//!  │ the state's only writer; owns the data folder's lock, the link    ├─▶ ServiceState
+//!  │ and every answer still owed; starts and ends the two below        ├─▶ Observer
+//!  └────────▲───────────────────────────────▲──────────────────────────┘
+//!           │ HubMsg                        │ HubMsg
+//!  supervisor (local mode: the start,   link (the MQTT tree, read
+//!  a refusal, the device's log)         as any client reads it)
 //! ```
+//!
+//! # Two rules
+//!
+//! - **One path.** A front end reaches the running service only through a [`ServiceHandle`].
+//!   Every call that needs the hub thread goes through the handle's one private `ask`, and the
+//!   gateway is asked only with a [`GatewayOp`], which alone knows a request's wire form and its
+//!   answer time.
+//! - **One error.** Every call of the handle answers `Result<_, Error>` ([`Error`]), each
+//!   failure with its `code()`. A stopped service answers [`Error::Stopped`] from every call.
+//!
+//! # Modules
+//!
+//! - `service`: [`Service`], and [`ServiceHandle`] with every one of its methods, the device
+//!   actions too.
+//! - `hub`: the hub thread; `msg`: what the other threads send it; `supervisor` and `link`: the
+//!   two threads it starts.
+//! - `state` and `observer`: what the service knows, and how a front end hears about it.
+//! - `gateway_op`: the requests to the gateway; `error`: why a call failed.
+//! - `devices`: the boards on USB and the firmware images (nothing of the service);
+//!   `ports`: the ports an action holds.
+//! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
+//!   MQTT explorer's feed, the simulated gateway.
+//!
+//! # Who owns what, and for how long
+//!
+//! - [`Service`] owns the run: the hub thread's join handle. [`Service::shutdown`] stops the
+//!   service and waits for the thread; dropping the `Service` stops it without waiting.
+//! - [`ServiceHandle`] holds the state and a sender to the hub thread. It keeps nothing running
+//!   and holds no lock, so it may outlive its service: its reads give the last state, its
+//!   requests answer [`Error::Stopped`].
+//! - **The hub thread** is the state's only writer. It owns the data folder's lock, so the
+//!   folder is held exactly as long as something may write into it and is free once the thread
+//!   ended. It owns the link (dropped, a link stops) and the answers still owed: each request is
+//!   answered once, by its answer, its timeout or the lost link; one that is still queued or
+//!   waiting when the thread ends is dropped with it, which its caller reads as `Stopped`. So
+//!   no caller waits forever, after a panic of the hub thread either.
+//! - **The supervisor and the link** hold a sender to the hub thread and a stop flag, never the
+//!   state. The hub thread starts them, so a service that failed to start left none running.
+//! - **One stop flag**, in the state ([`ServiceState::stopped`]), set by a guard when the hub
+//!   thread ends, however it ends. It ends the supervisor and makes a device action refuse; an
+//!   action already running finishes.
+//! - **The [`Observer`]** is called on the hub thread: a callback returns soon and never calls a
+//!   request of the handle, which would wait for the thread it runs on.
 //!
 //! The work: TASKS.md (T40 onwards). A library: it never prints, its notices are `tracing`
 //! events.
@@ -28,8 +82,8 @@ pub mod simulate;
 pub mod state;
 mod supervisor;
 
-pub use error::{PublishError, RpcError};
-pub use gateway_op::{GatewayOp, PairingWindow};
+pub use error::Error;
+pub use gateway_op::{GatewayOp, NodeKey, PairingWindow};
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};

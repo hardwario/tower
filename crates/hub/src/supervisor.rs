@@ -16,6 +16,10 @@
 //!
 //! A started gateway cannot be stopped (its threads end with the process, rumqttd has no
 //! shutdown), so the supervisor starts one at most: a crashed engine stays `Lost`.
+//!
+//! The hub thread starts the supervisor and its end ends it: the supervisor holds a sender to
+//! the hub thread, the service's stop flag (set when the hub thread ends) and the ports the app
+//! claims, never the service's state.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

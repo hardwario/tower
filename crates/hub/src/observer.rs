@@ -1,8 +1,13 @@
 //! What the service tells its front end (the app turns each call into a window event; later the
-//! CLI, log lines). Every method has an empty default body. They run on the hub thread after the
-//! state was updated: return quickly, never call back into the service and wait for it
-//! (tower-bridge's contract). The phases add the rest (radio samples, rules, notifications, the
-//! API) with what reads them.
+//! CLI, log lines). Every method has an empty default body. The phases add the rest (radio
+//! samples, rules, notifications, the API) with what reads them.
+//!
+//! **Every method is called on the hub thread**, after the state was updated, and the hub
+//! thread does nothing else until it returns. So a callback returns soon, and it never calls a
+//! request of the `ServiceHandle` (`ask_gateway`, `publish`, `save_settings`, `clear_mqtt_log`):
+//! the request would wait for the very thread it runs on. A debug build panics on such a call;
+//! a release build would hang. Reading the state it is given is fine; work that takes time, or
+//! that asks the service, goes to a thread of the front end's own.
 
 use tower_mqtt::payload;
 

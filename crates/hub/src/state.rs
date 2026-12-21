@@ -4,6 +4,7 @@
 //! [`Snapshot`]. Every type here is plain data with serde, as the app's IPC carries it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
@@ -141,8 +142,9 @@ pub struct Snapshot {
     pub nodes: BTreeMap<u32, NodeState>,
 }
 
-/// The service's state, shared by the hub thread (the writer), the service's methods and the
-/// observer.
+/// The service's state, shared by the hub thread (its only writer), the service's handles and
+/// the observer. It lives as long as anyone holds it: a handle reads it after the service
+/// stopped too.
 pub struct ServiceState {
     pub paths: Paths,
     pub simulated: bool,
@@ -156,6 +158,9 @@ pub struct ServiceState {
     gateway_log: Mutex<VecDeque<String>>,
     /// The ports the app is flashing or pairing on, kept from the supervisor (`ports`).
     pub(crate) ports: Arc<Ports>,
+    /// The one stop flag: set when the hub thread ends, however it ends (its guard). It ends the
+    /// supervisor, which holds a clone, and makes the handle's device actions refuse.
+    pub(crate) stopped: Arc<AtomicBool>,
 }
 
 impl ServiceState {
@@ -176,6 +181,7 @@ impl ServiceState {
             mqtt,
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             ports: Arc::default(),
+            stopped: Arc::default(),
             inner: RwLock::new(Snapshot {
                 settings: Arc::new(settings),
                 first_run,
@@ -188,6 +194,12 @@ impl ServiceState {
                 nodes: BTreeMap::new(),
             }),
         }
+    }
+
+    /// Whether the service stopped: its hub thread ended, so the state no longer changes (it
+    /// still reads, as the service left it) and every request answers `Error::Stopped`.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
     }
 
     /// Everything, now.
