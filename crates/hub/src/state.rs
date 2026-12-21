@@ -16,7 +16,7 @@ use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::ports::Ports;
 use crate::settings::Settings;
 
-/// The gateway log lines kept (the Nodes page's "Gateway log").
+/// The gateway log lines kept (the Nodes page's "Gateway log", MCP's `get_gateway_log`).
 pub const GATEWAY_LOG_LINES: usize = 200;
 
 /// The local gateway.
@@ -92,6 +92,21 @@ pub enum BrokerState {
     Error { message: String },
 }
 
+/// The local HTTP server of the MCP endpoint (`settings.api`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ApiState {
+    Off,
+    Listening {
+        addr: String,
+    },
+    /// It could not listen (the port is taken); tried again when its port, its reach
+    /// (`allow_lan`) or its switch change.
+    Error {
+        message: String,
+    },
+}
+
 /// One node: its registry row, its pending remote-shell queue, its properties' latest values.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NodeState {
@@ -136,6 +151,7 @@ pub struct Snapshot {
     pub gateway: GatewayState,
     pub link: LinkState,
     pub broker: BrokerState,
+    pub api: ApiState,
     /// The topic prefix the service reads and publishes under, normalized (`""` or ending in
     /// `/`). A new one in the settings applies at once in remote mode, at the next start in
     /// local mode (the gateway publishes under it).
@@ -198,6 +214,7 @@ impl ServiceState {
                 gateway: GatewayState::Off,
                 link: LinkState::Disconnected,
                 broker: BrokerState::Off,
+                api: ApiState::Off,
                 status: None,
                 stats: None,
                 pairing: None,

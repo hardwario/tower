@@ -1,0 +1,427 @@
+//! What the tools answer: the service's state as JSON for the model. Pure functions of the
+//! state they are given (and of the time, for the ages), so each is tested on its own. Values
+//! carry the units of the property tables; times are the computer's local time.
+
+use serde_json::{Map, Value, json};
+use tower_protocol::props::{self, Access, Class, Prop, Type};
+
+use crate::devices::Device;
+use crate::settings::GatewayMode;
+use crate::state::{NodeState, ServiceState, Snapshot};
+use crate::{MqttMessage, SetOutcome, ShellAnswer, ShellResult, payload, settable};
+
+/// The program, where its gateway is, and the state of its parts.
+pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
+    json!({
+        "program": state.program,
+        "version": state.version,
+        "data_folder": state.paths.root().display().to_string(),
+        "simulated": state.simulated,
+        "gateway_mode": s.settings.gateway.mode,
+        "gateway": s.gateway,
+        "link": s.link,
+        "broker": s.broker,
+        "api": {
+            "server": s.api,
+            "allow_lan": s.settings.api.allow_lan,
+            "allow_control": s.settings.api.allow_control,
+        },
+        "nodes": s.nodes.len(),
+        "first_run": s.first_run,
+    })
+}
+
+/// The gateway, with its dongle's USB serial number when the dongle is among `devices`.
+pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
+    let mut out = json!({
+        "mode": s.settings.gateway.mode,
+        "gateway": s.gateway,
+        "link": s.link,
+        "status": s.status,
+        "stats": s.stats,
+        "pairing": s.pairing,
+    });
+    if s.settings.gateway.mode == GatewayMode::Local
+        && let Some(dongle) = devices.iter().find(|d| d.gateway)
+    {
+        out["usb_serial"] = json!(dongle.usb_serial);
+    }
+    out
+}
+
+/// Whether a node sleeps between uplinks or listens: its kind's class, else what the registry
+/// says.
+fn class(n: &NodeState) -> &'static str {
+    match props::kind(&n.node.kind).map(|k| k.class) {
+        Some(Class::Listening) => "listening",
+        Some(Class::Sleeping) => "sleeping",
+        None if n.node.sleeping => "sleeping",
+        None => "listening",
+    }
+}
+
+/// A node as `list_nodes` shows it: its registry row and its latest values, `now` the Unix time.
+pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
+    let kind = props::kind(&n.node.kind);
+    let values: Map<String, Value> = n
+        .states
+        .iter()
+        .map(|(name, state)| {
+            let mut v = json!({
+                "value": state.value,
+                "time": local_time(state.ts),
+                "age_s": now.saturating_sub(state.ts),
+            });
+            if let Some(unit) = kind.and_then(|k| k.prop_named(name)).and_then(unit) {
+                v["unit"] = json!(unit);
+            }
+            (name.clone(), v)
+        })
+        .collect();
+    json!({
+        "addr": n.node.addr,
+        "name": n.node.name,
+        "kind": if n.node.kind.is_empty() { Value::Null } else { json!(n.node.kind) },
+        "class": class(n),
+        "last_heard": n.heard_ts.and_then(local_time),
+        "last_heard_age_s": n.heard_ts.map(|ts| now.saturating_sub(ts)),
+        "rssi_dbm": n.node.rssi,
+        "uplinks": n.node.uplinks,
+        "queued": n.node.queued,
+        "values": values,
+    })
+}
+
+/// A node as `get_node` shows it: its summary, the shell lines waiting for it, and its kind's
+/// property table (or a note while its kind is not known).
+pub(super) fn node_detail(n: &NodeState, now: u64) -> Value {
+    let mut out = node_summary(n, now);
+    out["pending_shell"] = json!(n.pending);
+    match props::kind(&n.node.kind) {
+        Some(kind) => out["properties"] = kind.all().map(prop).collect(),
+        None => {
+            out["properties"] = Value::Null;
+            out["note"] = json!(
+                "The node's kind is not known yet (it has not introduced itself since the gateway \
+                 started): its properties appear with its next NodeInfo, at the latest after its \
+                 heartbeat."
+            );
+        }
+    }
+    out
+}
+
+/// A property's unit, when it has one.
+pub(super) fn unit(p: &Prop) -> Option<&'static str> {
+    match p.ty {
+        Type::Number { unit, .. } if !unit.is_empty() => Some(unit),
+        _ => None,
+    }
+}
+
+fn access(a: Access) -> &'static str {
+    match a {
+        Access::State => "state",
+        Access::Control => "control",
+        Access::Event => "event",
+        Access::Param => "setting",
+        Access::LocalParam => "local setting",
+    }
+}
+
+/// One row of a kind's property table: its type, range, unit, default, and whether it can be
+/// set over the radio (the service's one rule).
+pub(super) fn prop(p: &Prop) -> Value {
+    let mut v = json!({
+        "name": p.name,
+        "access": access(p.access),
+        "settable": settable(p).is_ok(),
+    });
+    match p.ty {
+        Type::Bool => v["type"] = json!("bool"),
+        Type::Number {
+            min, max, decimals, ..
+        } => {
+            v["type"] = json!("number");
+            v["min"] = payload::prop_value(&p.ty, min);
+            v["max"] = payload::prop_value(&p.ty, max);
+            v["decimals"] = json!(decimals);
+            if let Some(unit) = unit(p) {
+                v["unit"] = json!(unit);
+            }
+        }
+        Type::Enum(names) => {
+            v["type"] = json!("enum");
+            v["values"] = json!(names);
+        }
+    }
+    if !p.default.is_empty() {
+        v["default"] = json!(p.default);
+    }
+    v
+}
+
+/// A pairing window's answer: the node that joined with its SAS code, or a window that closed
+/// without one.
+pub(super) fn pairing_outcome(data: &Value) -> Value {
+    match data.get("joined").and_then(Value::as_str) {
+        Some(joined) => json!({ "state": "joined", "joined": joined, "sas": data.get("sas") }),
+        None => json!({ "state": "closed", "joined": null }),
+    }
+}
+
+/// A pairing window that is still open when `start_pairing` answers, and what to do next.
+pub(super) fn pairing_open(window_s: u64) -> Value {
+    json!({
+        "state": "open",
+        "window_s": window_s,
+        "next": "Ask the user to start pairing on the node now. Then call get_gateway: \
+            pairing.joined is the node's address and pairing.sas the code to compare. get_node \
+            with the address gives its name a few seconds after the join, and its values after \
+            its first report (a listening node: 24 to 48 s).",
+    })
+}
+
+/// A set of node `n`'s property, and what became of it.
+pub(super) fn set(n: &NodeState, property: &str, outcome: &SetOutcome) -> Value {
+    let mut out = json!({
+        "node": n.node.addr,
+        "property": property,
+        "value": outcome.value,
+        "confirmed": outcome.confirmed,
+    });
+    if !outcome.confirmed {
+        out["note"] = json!(if n.node.sleeping {
+            "Queued: the node sleeps and takes the set after its next uplink (at the latest after \
+             its heartbeat); its next report of the property confirms it (get_node)."
+        } else {
+            "Sent; no confirming report yet. get_node shows the property's value and time."
+        });
+    }
+    out
+}
+
+/// A shell line's answer.
+pub(super) fn shell(n: &NodeState, line: &str, answer: &ShellAnswer) -> Value {
+    json!({
+        "node": n.node.addr,
+        "line": line,
+        "output": answer.text,
+        "result": answer.result,
+        "ok": answer.result == ShellResult::Ok,
+        "truncated": answer.truncated,
+    })
+}
+
+/// A shell line still queued after `wait_s`: where its answer will appear.
+pub(super) fn shell_pending(n: &NodeState, line: &str, wait_s: u64) -> Value {
+    let sleeps = if n.node.sleeping {
+        " (the node sleeps until its next uplink)"
+    } else {
+        ""
+    };
+    json!({
+        "node": n.node.addr,
+        "line": line,
+        "pending": true,
+        "note": format!(
+            "No answer within {wait_s} s{sleeps}. The line stays queued on the gateway; its answer \
+             will appear in get_mqtt_log (topic {}/shell/rsp).",
+            n.node.addr
+        ),
+    })
+}
+
+/// One message of the MQTT feed.
+pub(super) fn mqtt_message(m: &MqttMessage) -> Value {
+    json!({
+        "seq": m.seq,
+        "time": local_time_ms(m.ts_ms),
+        "topic": m.topic,
+        "payload": m.payload,
+        "retained": m.retained,
+        "qos": m.qos,
+        "direction": m.direction,
+        "ours": m.ours,
+    })
+}
+
+/// Unix seconds as the computer's local time (RFC 3339).
+fn local_time(ts: u64) -> Option<String> {
+    chrono::DateTime::from_timestamp(i64::try_from(ts).ok()?, 0).map(|t| {
+        t.with_timezone(&chrono::Local)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    })
+}
+
+/// Unix milliseconds as the computer's local time (RFC 3339).
+fn local_time_ms(ts_ms: u64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(ts_ms).ok()?).map(|t| {
+        t.with_timezone(&chrono::Local)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use tower_mqtt::topics;
+
+    use super::*;
+    use crate::devices::BoardKind;
+
+    fn node(kind: &str, sleeping: bool) -> NodeState {
+        NodeState {
+            node: payload::Node {
+                addr: topics::node_hex(7),
+                name: "hall".into(),
+                kind: kind.into(),
+                sleeping,
+                unnamed: false,
+                last_seen: Some(3),
+                rssi: Some(-70),
+                uplinks: 12,
+                queued: 1,
+            },
+            addr_num: 7,
+            pending: Vec::new(),
+            states: BTreeMap::from([(
+                "temperature/system".to_string(),
+                payload::State {
+                    value: json!(21.5),
+                    ts: 1_000,
+                },
+            )]),
+            heard_ts: Some(1_000),
+        }
+    }
+
+    #[test]
+    fn a_node_with_its_values_and_their_units() {
+        let summary = node_summary(&node("button", true), 1_030);
+        assert_eq!(summary["addr"], "0x00000007");
+        assert_eq!(summary["class"], "sleeping");
+        assert_eq!(summary["last_heard_age_s"], 30);
+        let value = &summary["values"]["temperature/system"];
+        assert_eq!(
+            (&value["value"], &value["unit"], &value["age_s"]),
+            (&json!(21.5), &json!("°C"), &json!(30))
+        );
+        assert!(value["time"].is_string());
+
+        // Not introduced yet: no kind, the class from the registry, no property table.
+        let unknown = node_detail(&node("", false), 1_030);
+        assert_eq!(
+            (&unknown["kind"], &unknown["class"]),
+            (&Value::Null, &json!("listening"))
+        );
+        assert_eq!(unknown["properties"], Value::Null);
+        assert!(unknown["note"].is_string());
+        let known = node_detail(&node("control", false), 1_030);
+        assert!(known.get("note").is_none());
+        let props = known["properties"].as_array().unwrap();
+        assert!(
+            props
+                .iter()
+                .any(|p| p["name"] == "power-relay" && p["settable"] == true)
+        );
+    }
+
+    #[test]
+    fn a_property_row_says_what_can_be_set() {
+        let p = |kind: &str, name: &str| prop(props::kind(kind).unwrap().prop_named(name).unwrap());
+        let setpoint = p("thermostat", "setpoint");
+        assert_eq!(
+            (
+                &setpoint["type"],
+                &setpoint["min"],
+                &setpoint["max"],
+                &setpoint["unit"]
+            ),
+            (&json!("number"), &json!(5.0), &json!(30.0), &json!("°C"))
+        );
+        assert_eq!(setpoint["settable"], true);
+        assert_eq!(p("button", "temperature/system")["settable"], false);
+        assert_eq!(p("button", "heartbeat")["access"], "setting");
+        assert_eq!(p("button", "accel")["type"], "enum");
+        assert!(
+            p("button", "accel")["values"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+    }
+
+    #[test]
+    fn what_the_control_tools_answer() {
+        assert_eq!(
+            pairing_outcome(&json!({ "joined": "0x00000009", "sas": "123456" })),
+            json!({ "state": "joined", "joined": "0x00000009", "sas": "123456" })
+        );
+        assert_eq!(
+            pairing_outcome(&json!({ "joined": null })),
+            json!({ "state": "closed", "joined": null })
+        );
+        assert_eq!(pairing_open(30)["window_s"], 30);
+
+        let unconfirmed = SetOutcome {
+            value: json!(600),
+            confirmed: false,
+        };
+        let queued = set(&node("button", true), "heartbeat", &unconfirmed);
+        assert!(queued["note"].as_str().unwrap().starts_with("Queued"), "{queued}");
+        let sent = set(&node("control", false), "power-relay", &unconfirmed);
+        assert!(sent["note"].as_str().unwrap().starts_with("Sent"), "{sent}");
+        let confirmed = SetOutcome {
+            value: json!(true),
+            confirmed: true,
+        };
+        assert!(
+            set(&node("control", false), "power-relay", &confirmed)
+                .get("note")
+                .is_none()
+        );
+
+        let answer = ShellAnswer {
+            text: "denied".into(),
+            result: ShellResult::Denied,
+            truncated: false,
+        };
+        let shown = shell(&node("control", false), "system eeprom wipe", &answer);
+        assert_eq!(
+            (&shown["result"], &shown["ok"]),
+            (&json!("denied"), &json!(false))
+        );
+        let pending = shell_pending(&node("button", true), "node status", 30);
+        assert!(pending["note"].as_str().unwrap().contains("sleeps"), "{pending}");
+        assert!(
+            pending["note"].as_str().unwrap().contains("0x00000007/shell/rsp"),
+            "{pending}"
+        );
+    }
+
+    #[test]
+    fn the_gateway_names_its_dongle() {
+        let state = ServiceState::new(
+            crate::Paths::at(std::path::Path::new("/nowhere")),
+            false,
+            "test".into(),
+            "0".into(),
+            None,
+            crate::Settings::default(),
+            false,
+        );
+        let dongle = Device {
+            port: "/dev/ttyUSB0".into(),
+            board: BoardKind::RadioDongle,
+            usb_serial: Some("bc-usb-dongle-1".into()),
+            gateway: true,
+        };
+        let s = state.snapshot();
+        assert_eq!(gateway(&s, &[dongle])["usb_serial"], "bc-usb-dongle-1");
+        assert!(gateway(&s, &[]).get("usb_serial").is_none());
+        let status = app_status(&state, &s);
+        assert_eq!(status["api"]["server"]["state"], "off");
+        assert_eq!(status["nodes"], 0);
+    }
+}

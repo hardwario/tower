@@ -159,7 +159,7 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
     in the service's config (`list_firmware` needs the service); a save of the settings over a
     base that changed meanwhile refused (`settings_changed`); a request to the gateway answered
     `link_lost` when the link is replaced
-  - [ ] 2. The MCP server: `api/` (the server, the access policy, `api::Host` following the
+  - [x] 2. The MCP server: `api/` (the server, the access policy, `api::Host` following the
     settings, owned by the hub thread), `mcp/` (both protocol eras), `mcp/tools/` (10 read
     tools, 12 control tools listed only with `allow_control`); `update_settings` without
     `remote.host` and `remote.port` (with them a client could send the stored remote login to a

@@ -6534,6 +6534,8 @@ dependencies = [
 name = "tower-hub"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "base64 0.23.1",
  "chrono",
  "getrandom 0.4.3",
  "heapless",
@@ -6542,6 +6544,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "tower-flasher",
  "tower-host",
  "tower-mqtt",

@@ -43,6 +43,9 @@
 //!   set, how a value is read, what confirms a set.
 //! - `devices`: the boards on USB and the firmware images (nothing of the service);
 //!   `ports`: the ports an action holds.
+//! - `api`: the local HTTP server (`POST /mcp`, its access policy), which the hub thread owns;
+//!   `mcp`: the protocol without I/O, and its tools, which reach the service only through a
+//!   [`ServiceHandle`].
 //! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
 //!   MQTT explorer's feed, the simulated gateway.
 //!
@@ -70,12 +73,14 @@
 //! The work: TASKS.md (T40 onwards). A library: it never prints, its notices are `tracing`
 //! events.
 
+mod api;
 pub mod devices;
 mod error;
 mod gateway_op;
 mod hub;
 mod link;
 pub mod lock;
+mod mcp;
 pub mod mqtt_log;
 mod msg;
 pub mod observer;

@@ -152,11 +152,7 @@ impl Service {
             config.simulated,
         )
         .map_err(StartError::Io)?;
-        let handle = ServiceHandle {
-            state,
-            tx,
-            hub_thread: hub.thread().id(),
-        };
+        let handle = ServiceHandle::new(state, tx, hub.thread().id());
         Ok(Self {
             handle,
             hub: Mutex::new(Some(hub)),
@@ -204,6 +200,16 @@ impl Drop for Service {
 }
 
 impl ServiceHandle {
+    /// The one way a handle is made: by [`Service::start`], and by the hub thread for the API
+    /// server it owns (`hub_thread` is then its own id).
+    pub(crate) fn new(state: Arc<ServiceState>, tx: Sender<HubMsg>, hub_thread: ThreadId) -> Self {
+        Self {
+            state,
+            tx,
+            hub_thread,
+        }
+    }
+
     /// What the service knows. It reads for as long as the handle lives, after the service
     /// stopped too (the last state then; [`ServiceState::stopped`] says so).
     pub fn state(&self) -> &ServiceState {

@@ -21,6 +21,7 @@ use tower_mqtt::payload::{self, RpcRequest, RpcResponse};
 use tower_mqtt::tls::{self, ClientTlsFlags, Target};
 use tower_mqtt::topics::{self, Published};
 
+use crate::api;
 use crate::error::Error;
 use crate::gateway_op::GatewayOp;
 use crate::link::{self, Link};
@@ -28,6 +29,7 @@ use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
+use crate::service::ServiceHandle;
 use crate::settings::{Applied, GatewayMode, Settings, login};
 use crate::simulate::Pace;
 use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
@@ -129,6 +131,9 @@ pub(crate) struct Hub {
     warned: HashSet<String>,
     /// What we published lately, to know the broker's echo (topic, payload, when).
     sent: VecDeque<(String, Vec<u8>, Instant)>,
+    /// The API server (MCP), dropped after the answers still owed (`rpcs`), so a tool call
+    /// waiting for one gets its `Stopped` out before the server stops.
+    api: api::Host,
     /// The data folder's lock, held exactly as long as this thread may write into the folder
     /// (the settings): released when the thread ends, last of all it owns.
     _lock: InstanceLock,
@@ -184,6 +189,7 @@ impl Hub {
             next_rpc: 0,
             warned: HashSet::new(),
             sent: VecDeque::new(),
+            api: api::Host::default(),
             _lock: lock,
         };
         spawn(Box::new(move || hub.run(rx)))
@@ -208,19 +214,21 @@ impl Hub {
                 self.observer.refresh(&self.state);
             }
         }
-        // The end, in this order. The stop is known. Then the requests still queued are dropped
-        // with the channel, and no new one can be sent. Then the hub itself: its link stops, the
-        // answers still owed are dropped, and the data folder is released last, when nothing can
-        // write into it any more. Every reply dropped here reads as `Error::Stopped` to its
-        // caller.
+        // The end, in this order. The stop is known (a call that waits for a node sees it and
+        // answers `Stopped`). Then the requests still queued are dropped with the channel, and
+        // no new one can be sent. Then the hub itself, its fields in their order: its link stops,
+        // the answers still owed are dropped, the API server stops (it gives the answers in flight
+        // a moment to leave), and the data folder is released last, when nothing can write into
+        // it any more. Every reply dropped here reads as `Error::Stopped` to its caller.
         drop(stopped);
         drop(rx);
         drop(self);
     }
 
     /// What the service runs with, started by the thread that ends it: the supervisor (local
-    /// mode) or the link to the remote broker.
+    /// mode) or the link to the remote broker, and the API server when the settings turn it on.
     fn start(&mut self) {
+        self.sync_api();
         let settings = self.state.settings();
         match settings.gateway.mode {
             GatewayMode::Local => {
@@ -729,6 +737,7 @@ impl Hub {
             self.state.mqtt_ring().set_capacity(new.mqtt_log_size as usize);
         }
         self.observer.settings_changed(&self.state, &old, &new);
+        self.sync_api();
         let remote = old.gateway.mode == GatewayMode::Remote && new.gateway.mode == GatewayMode::Remote;
         if remote && (old.remote != new.remote || old.prefix != new.prefix) {
             self.prefix = topics::normalize_prefix(&new.prefix);
@@ -742,6 +751,17 @@ impl Hub {
         } else {
             Applied::Now
         })
+    }
+
+    /// Start, restart or stop the API server as the settings say. Its handle is made here, on
+    /// the hub thread, the way `Service::start` makes one.
+    fn sync_api(&mut self) {
+        let (state, tx) = (self.state.clone(), self.tx.clone());
+        let handle = move || ServiceHandle::new(state, tx, std::thread::current().id());
+        if let Some(api) = self.api.sync(&self.state.settings().api, handle) {
+            self.state.write().api = api;
+            self.observer.refresh(&self.state);
+        }
     }
 }
 

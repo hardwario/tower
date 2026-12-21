@@ -32,6 +32,12 @@ rumqttc.workspace = true
 serde = { workspace = true, features = ["std", "rc"] }
 serde_json.workspace = true
 tracing.workspace = true
+# The local HTTP server of the MCP endpoint (`api`): one route on a runtime of its own; the tools
+# themselves are blocking calls, run off the runtime.
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
+tokio = { workspace = true, features = ["rt", "net", "macros", "sync", "time"] }
+# The `Mcp-Name` header's Base64 form (`mcp`).
+base64.workspace = true
 
 [dev-dependencies]
 # Each test gets a data folder of its own.
