@@ -174,6 +174,94 @@ fn a_scenario_file_sets_the_network() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+#[test]
+fn simulation_commands_change_the_app_state() {
+    let (dir, paths) = folder(|_| {});
+    let file = dir.path().join("two.json");
+    let nodes = json!({"pace": "fast", "nodes": [
+        {"kind": "thermostat", "name": "Living room", "addr": "0x51570201"},
+        {"kind": "control", "name": "Hall", "addr": "0x51570301"},
+    ]});
+    std::fs::write(&file, nodes.to_string()).unwrap();
+    let service = start(&paths, Some(Scenario::load(&file).unwrap()), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let sim = |cmd: Value| hub.simulate(serde_json::from_value(cmd).unwrap());
+    let state_of = |s: &ServiceState, addr: &str, prop: &str| {
+        let nodes = s.nodes();
+        let node = nodes.iter().find(|n| n.node.addr == addr)?;
+        node.states.get(prop).and_then(|st| st.value.as_f64())
+    };
+    wait_for(&hub, 15, "both nodes with their states", |s| {
+        state_of(s, "0x51570201", "setpoint").is_some() && state_of(s, "0x51570301", "brightness").is_some()
+    });
+
+    sim(json!({"do": "set", "node": "0x51570301", "prop": "brightness", "value": 40})).unwrap();
+    wait_for(&hub, 5, "the new brightness", |s| {
+        state_of(s, "0x51570301", "brightness") == Some(40.0)
+    });
+
+    sim(json!({"do": "disconnect"})).unwrap();
+    wait_for(&hub, 5, "the serial link down", |s| {
+        matches!(s.gateway(), GatewayState::Running { serial_up: false, .. })
+    });
+    sim(json!({"do": "reconnect"})).unwrap();
+    wait_for(&hub, 5, "the serial link up", |s| {
+        matches!(s.gateway(), GatewayState::Running { serial_up: true, .. })
+    });
+
+    // The gateway's queue for an offline node fills; the host holds the newest set until it is back.
+    sim(json!({"do": "offline", "node": "0x51570201"})).unwrap();
+    let full = |s: &ServiceState| {
+        s.gateway_log(200)
+            .iter()
+            .any(|l| l.contains("queue on the gateway is full"))
+    };
+    let mut setpoint = 15;
+    while !full(hub.state()) {
+        assert!(
+            setpoint < 25,
+            "the gateway's queue never filled: {:#?}",
+            hub.state().gateway_log(200)
+        );
+        setpoint += 1;
+        hub.publish(
+            "tower/nodes/0x51570201/set/setpoint",
+            setpoint.to_string().into_bytes(),
+            1,
+            false,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    sim(json!({"do": "online", "node": "0x51570201"})).unwrap();
+    wait_for(&hub, 15, "the held setpoint", |s| {
+        state_of(s, "0x51570201", "setpoint") == Some(f64::from(setpoint))
+    });
+
+    let added = sim(json!({"do": "add_node", "kind": "climate", "count": 2})).unwrap();
+    assert_eq!(added, json!({"nodes": ["0x51570101", "0x51570102"]}));
+    sim(json!({"do": "remove_node", "node": "0x51570301"})).unwrap();
+    wait_for(&hub, 10, "the registry after the change", |s| {
+        let addrs: BTreeSet<String> = s.nodes().into_iter().map(|n| n.node.addr).collect();
+        addrs == BTreeSet::from(["0x51570101", "0x51570102", "0x51570201"].map(String::from))
+    });
+    assert!(matches!(
+        sim(json!({"do": "rssi", "node": "0x51570301", "rssi": -90})),
+        Err(Error::Invalid(_))
+    ));
+    assert!(service.shutdown(Duration::from_secs(5)));
+
+    let (_dir, paths) = offline_folder();
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    assert!(matches!(
+        service
+            .handle()
+            .simulate(serde_json::from_value(json!({"do": "reconnect"})).unwrap()),
+        Err(Error::Invalid(_))
+    ));
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
 /// The tests' pace, but a pairing window never joins: it ends by its time or a cancel.
 const NO_JOIN: Pace = Pace {
     join_after: Duration::from_secs(3600),

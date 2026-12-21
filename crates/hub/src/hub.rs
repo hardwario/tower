@@ -30,6 +30,7 @@ use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
 use crate::scenario::Scenario;
 use crate::settings::{Applied, GatewayMode, Settings, login};
+use crate::simulate::SimRequest;
 use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
 use crate::supervisor;
 
@@ -108,6 +109,7 @@ pub(crate) struct Hub {
     tx: Sender<HubMsg>,
     /// The simulated gateway's scenario, for the supervisor (local mode).
     simulated: Option<Scenario>,
+    sim: Option<Sender<SimRequest>>,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -172,6 +174,7 @@ impl Hub {
             observer,
             tx,
             simulated,
+            sim: None,
             link: None,
             generation: 0,
             connected: false,
@@ -282,6 +285,19 @@ impl Hub {
                 reply,
             } => {
                 let _ = reply.send(self.publish(&topic, payload, qos, retain));
+            }
+            HubMsg::SimReady(sim) => self.sim = Some(sim),
+            HubMsg::Simulate { cmd, reply } => {
+                let not = |why: &str| Err(Error::Invalid(why.into()));
+                match &self.sim {
+                    _ if self.simulated.is_none() => drop(reply.send(not("the service does not simulate"))),
+                    None => drop(reply.send(not("the simulated gateway is not running yet"))),
+                    Some(sim) => {
+                        if let Err(std::sync::mpsc::SendError((_, reply))) = sim.send((cmd, reply)) {
+                            let _ = reply.send(not("the simulated gateway is not running"));
+                        }
+                    }
+                }
             }
             HubMsg::ClearMqttLog { reply } => {
                 self.state.mqtt_ring().clear();

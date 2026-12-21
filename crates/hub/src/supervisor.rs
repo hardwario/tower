@@ -115,7 +115,9 @@ impl Supervisor {
                 Some(scenario) => {
                     let port = simulate::PORT.to_string();
                     self.gateway(GatewayState::Starting { port: port.clone() });
-                    let device = Box::new(FakeDongle::new(scenario));
+                    let (sim, commands) = std::sync::mpsc::channel();
+                    let _ = self.hub.send(HubMsg::SimReady(sim));
+                    let device = Box::new(FakeDongle::new(scenario, commands));
                     let info = simulate::device_info(scenario);
                     let started = Gateway::start_on(config.clone(), port.clone(), device, info);
                     (port, started)

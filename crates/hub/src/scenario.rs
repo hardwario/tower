@@ -1,6 +1,6 @@
 //! A simulation's scenario (`--simulate=<file>`, docs/gui/simulate.md): the simulated dongle's
-//! nodes and its pace. A file whose name ends in `.json` is read as JSON, any other as YAML. A
-//! [`Scenario`] is checked as it is read, so one that exists is valid.
+//! nodes, its pace and its schedule of [`SimCmd`]s. A file whose name ends in `.json` is read as
+//! JSON, any other as YAML. A [`Scenario`] is checked as it is read, so one that exists is valid.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,16 +9,17 @@ use std::time::Duration;
 use serde::Deserialize;
 use tower_gateway::registry::{CAPACITY, MAX_NAME};
 use tower_mqtt::topics;
-use tower_protocol::props::{self, Access, Kind};
+use tower_protocol::props::{self, Access, Kind, Prop};
 
 use crate::simulate::{FIRST_NODE, GATEWAY_ADDR, Pace};
 
-/// The simulated network: its pace and its nodes.
+/// The simulated network: its pace, its nodes and its schedule.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "File")]
 pub struct Scenario {
     pub pace: Pace,
     pub(crate) nodes: Vec<NodeSetup>,
+    pub(crate) schedule: Vec<Timed>,
 }
 
 #[derive(Deserialize)]
@@ -27,26 +28,90 @@ struct File {
     #[serde(default)]
     pace: PaceSpec,
     nodes: Vec<NodeSpec>,
+    #[serde(default)]
+    schedule: Vec<Timed>,
+}
+
+/// One command to the simulated dongle while it runs: an entry of a scenario's `schedule`, the
+/// argument of [`ServiceHandle::simulate`](crate::ServiceHandle::simulate).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SimCmd {
+    /// Replace the nodes, the pace and the schedule; the dongle reboots.
+    Load {
+        scenario: Box<Scenario>,
+    },
+    AddNode(NodeSpec),
+    RemoveNode {
+        node: Addr,
+    },
+    /// A new value and its report, or an event (`button`, `motion`).
+    Set {
+        node: Addr,
+        prop: String,
+        value: serde_json::Value,
+    },
+    Rssi {
+        node: Addr,
+        rssi: i8,
+    },
+    /// No uplinks and no downlinks until `online`.
+    Offline {
+        node: Addr,
+    },
+    Online {
+        node: Addr,
+    },
+    /// The serial link drops, until `reconnect` or `for_s` seconds.
+    Disconnect {
+        for_s: Option<u64>,
+    },
+    Reconnect,
+    Pace {
+        pace: PaceSpec,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Timed {
+    pub at_s: u64,
+    #[serde(flatten)]
+    pub cmd: SimCmd,
+}
+
+/// A node's address as the MQTT API writes it (`0x51570101`).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Addr(pub(crate) u32);
+
+impl TryFrom<String> for Addr {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        topics::parse_node_hex(&text)
+            .map(Self)
+            .ok_or_else(|| format!("{text:?} is not an address like 0x51570101"))
+    }
 }
 
 /// `demo`, `fast`, or the durations that differ from `demo`'s.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-enum PaceSpec {
+pub enum PaceSpec {
     Named(PaceName),
     Custom(CustomPace),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum PaceName {
+pub enum PaceName {
     Demo,
     Fast,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CustomPace {
+pub struct CustomPace {
     sleeping_period_ms: Option<u64>,
     listening_period_ms: Option<u64>,
     join_after_ms: Option<u64>,
@@ -62,7 +127,7 @@ impl Default for PaceSpec {
 }
 
 impl PaceSpec {
-    fn pace(&self) -> Result<Pace, String> {
+    pub(crate) fn pace(&self) -> Result<Pace, String> {
         let c = match self {
             Self::Named(PaceName::Demo) => return Ok(Pace::DEMO),
             Self::Named(PaceName::Fast) => return Ok(Pace::FAST),
@@ -88,13 +153,13 @@ impl PaceSpec {
 /// One entry of a scenario's `nodes`: `count` nodes of one kind.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NodeSpec {
+pub struct NodeSpec {
     kind: String,
     #[serde(default = "one")]
     count: u8,
     #[serde(default)]
     name: String,
-    addr: Option<String>,
+    addr: Option<Addr>,
     rssi: Option<i8>,
     period_s: Option<u32>,
     #[serde(default)]
@@ -119,7 +184,7 @@ pub(crate) struct NodeSetup {
 }
 
 impl NodeSpec {
-    fn resolve(&self, taken: &mut Vec<u32>) -> Result<Vec<NodeSetup>, String> {
+    pub(crate) fn resolve(&self, taken: &mut Vec<u32>) -> Result<Vec<NodeSetup>, String> {
         let kind = props::kind(&self.kind).ok_or_else(|| format!("kind: no kind {:?}", self.kind))?;
         if self.count == 0 {
             return Err("count: 0".into());
@@ -133,23 +198,12 @@ impl NodeSpec {
                 .prop_named(name)
                 .filter(|p| !matches!(p.access, Access::Event | Access::LocalParam))
                 .ok_or_else(|| format!("values.{name}: no such property of a {} node", kind.name))?;
-            let text = match value {
-                serde_json::Value::String(s) => s.clone(),
-                v => v.to_string(),
-            };
-            let value = prop
-                .ty
-                .parse(&text)
-                .ok_or_else(|| format!("values.{name}: {text} is not a valid value"))?;
-            values.push((prop.id, value));
+            values.push((
+                prop.id,
+                parse_value(prop, value).map_err(|e| format!("values.{name}: {e}"))?,
+            ));
         }
-        let first = match &self.addr {
-            Some(text) => Some(
-                topics::parse_node_hex(text)
-                    .ok_or_else(|| format!("addr: {text:?} is not an address like 0x51570101"))?,
-            ),
-            None => None,
-        };
+        let first = self.addr.map(|a| a.0);
         let mut nodes = Vec::new();
         for i in 0..u32::from(self.count) {
             let addr = match first {
@@ -195,6 +249,16 @@ pub(crate) fn free_addr(taken: &[u32]) -> u32 {
     (FIRST_NODE..).find(|a| !taken.contains(a)).unwrap_or(FIRST_NODE)
 }
 
+pub(crate) fn parse_value(prop: &Prop, value: &serde_json::Value) -> Result<i32, String> {
+    let text = match value {
+        serde_json::Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    prop.ty
+        .parse(&text)
+        .ok_or_else(|| format!("{text} is not a valid value"))
+}
+
 impl TryFrom<File> for Scenario {
     type Error = String;
 
@@ -205,7 +269,18 @@ impl TryFrom<File> for Scenario {
         for (i, spec) in file.nodes.iter().enumerate() {
             nodes.extend(spec.resolve(&mut taken).map_err(|e| format!("nodes[{i}]: {e}"))?);
         }
-        Ok(Self { pace, nodes })
+        if let Some(i) = file
+            .schedule
+            .iter()
+            .position(|t| matches!(t.cmd, SimCmd::Load { .. }))
+        {
+            return Err(format!("schedule[{i}]: a scenario cannot load another"));
+        }
+        Ok(Self {
+            pace,
+            nodes,
+            schedule: file.schedule,
+        })
     }
 }
 
@@ -227,6 +302,7 @@ impl Default for Scenario {
                     offline: false,
                 })
                 .collect(),
+            schedule: Vec::new(),
         }
     }
 }
