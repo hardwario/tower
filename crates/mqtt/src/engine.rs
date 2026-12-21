@@ -43,6 +43,13 @@ const PAIRING_PICKUP_TICKS: u64 = 2;
 /// console response, and this side's 1 s tick granularity. 15 s covers that with margin; a
 /// `Paired` that still arrives later is reported as a late join, never dropped.
 pub const PAIRING_SLACK_S: u64 = 15;
+/// The shortest pairing window `node_add_ota` opens, in seconds; a shorter one is clamped up
+/// (docs/cli/mqtt-api.md, `node_add_ota`'s `window` row).
+pub const PAIRING_WINDOW_MIN_S: u64 = 1;
+/// The longest pairing window, in seconds; a longer one is clamped down (the same row).
+pub const PAIRING_WINDOW_MAX_S: u64 = 600;
+/// The pairing window of a `node_add_ota` without a valid `window`, in seconds (the same row).
+pub const PAIRING_WINDOW_DEFAULT_S: u64 = 60;
 /// Idle ticks before a delivered-but-unanswered remote shell command is failed (the
 /// node executed it on its wake cycle; a healthy reply arrives within its RX window).
 const SHELL_REPLY_TIMEOUT_TICKS: u64 = 30;
@@ -2136,8 +2143,8 @@ impl Engine {
                 let window = params
                     .get("window")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(60)
-                    .clamp(1, 600) as u16;
+                    .unwrap_or(PAIRING_WINDOW_DEFAULT_S)
+                    .clamp(PAIRING_WINDOW_MIN_S, PAIRING_WINDOW_MAX_S) as u16;
                 // No key to mint: OTA pairing derives the link key on both ends (X25519).
                 // The window shows as open once its request is queued (the dongle answers only
                 // when it ends, or at once with a refusal, which closes it again).

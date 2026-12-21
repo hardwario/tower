@@ -7,7 +7,25 @@ The headless service of the host side: what TOWER Playground runs behind its win
   outcome the caller acts on is a return value (a start error, a refusal), never a log line the
   caller would have to parse.
 - **No Tauri, no UI.** Nothing here depends on the app; what the window needs reaches it through
-  the `Observer` and the service's methods. A type the IPC carries is plain data with serde.
+  the `Observer` and the service's handle. A type the IPC carries is plain data with serde.
+- **One path.** A front end reaches the running service only through `ServiceHandle`: add a
+  call there, never a second way in (no public function beside it that needs the service, no
+  `Deref` on `Service`). Every call that needs the hub thread goes through the handle's one
+  private `ask`: don't build a reply channel anywhere else. The gateway is asked only with a
+  `GatewayOp`: a new request is a new variant with its name, its params and its answer time
+  (`params()` is the one place a request takes its wire form), never an op name as a string.
+- **One error.** Every call of the handle answers `Result<_, tower_hub::Error>`; a new failure
+  is a variant with its `code()`, never a `String` or an error type of its own. The codes are
+  the window's (`errors.<code>`): don't rename one. A stopped service answers `Error::Stopped`
+  from every call.
+- **The owners.** `Service` owns the run and nothing else does: it is not `Clone`. A
+  `ServiceHandle` keeps nothing running and holds no lock. The hub thread is the state's only
+  writer and owns the data folder's lock, the link and every answer still owed: a reply channel
+  is answered or dropped on every path, never parked where the hub thread's end would not drop
+  it. The supervisor and the link get a sender and a stop flag, never the state. There is one
+  stop flag (`ServiceState::stopped`), set by the hub thread's guard.
+- **The Observer runs on the hub thread.** A callback returns soon and never calls a request of
+  the handle (a debug build panics on it, a release build would hang).
 - **The MQTT API is the data path.** What the service shows and acts on comes from the broker as
   a client (the topics of [docs/cli/mqtt-api.md](../../docs/cli/mqtt-api.md), parsed with
   `tower_mqtt::topics` and `tower_mqtt::payload`), never from the gateway engine's private event
@@ -15,7 +33,8 @@ The headless service of the host side: what TOWER Playground runs behind its win
   broker cannot carry (the start, a refusal, the device's log lines).
 - **The data folder is shared with the CLI** (`tower_host::paths`): `settings.json` is saved
   atomically with mode 0600 and keeps keys it does not know; one instance per folder holds
-  `tower.lock`.
+  `tower.lock`, from `Service::start` until its hub thread ended (`shutdown` waits for that, a
+  drop does not).
 - No backward compatibility while TOWER has no users: `settings.json` has no upgrade ladder (a
   file of another version loads field by field).
 

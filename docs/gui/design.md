@@ -516,7 +516,7 @@ in `api.ts`).
   `open_data_folder`; `reveal_file {path}`; `open_link {target}` (an allowlist: docs, forum,
   store, mqtt_api, openapi, node_red, notification_settings); `pick_file {kind: firmware | pem |
   p12}`; `regenerate_token -> string`.
-- Nodes: `start_pairing {window_ms}`; `cancel_pairing`; `rename_node {addr, name}`;
+- Nodes: `start_pairing {window_s}`; `cancel_pairing`; `rename_node {addr, name}`;
   `remove_node {addr}`; `set_property {addr, prop, value} -> {queued}`; `send_shell {addr,
   line, ttl_ms} -> {id}`; `drop_queued {addr, ref?}`; `list_queue {addr?}`; `reveal_key
   {addr}`; `pair_by_cable {port, name?} -> {addr}`; `reboot_gateway`; `get_gateway_log
@@ -537,6 +537,21 @@ in `api.ts`).
   `console_send {line} -> {id}`; `console_complete {partial} -> {completions}`.
 - Connect: `probe_node_red -> {url} | null`; `save_example_flow {name} -> {path} | null`.
 
+The Rust side (`gui/src-tauri/src/commands.rs`): the app owns the service
+(`tower_hub::Service`, stopped at the exit) and every command calls it through a handle
+(`tower_hub::ServiceHandle`), the one way in that any other front end uses too. A request to
+the gateway is a `tower_hub::GatewayOp`. A call that waits (a request the service answers, an
+action on a board) runs off the UI thread through one helper; a command that only reads the
+state answers at once.
+
+A command fails with `{code?, message}`. The code is the service's own
+(`tower_hub::Error::code()`): `link_down`, `link_lost`, `timeout`, `failed` (the gateway's
+refusal, in its words), `retain_forbidden`, `invalid`, `io`, `stopped`, and a board's (`busy`,
+`held_by_gateway`, `unplugged`, `no_bootloader`, `gateway`, ...); or the app's `not_started`
+when the service did not start (another instance holds the data folder), which every command
+that needs the service answers, `get_gateway_log` included. The window translates the codes it
+has a text for (`errors.<code>`) and shows the message otherwise.
+
 ### Events (name: payload)
 
 `gateway-state: GatewayState`; `broker-state`; `api-state`; `pairing` (every change and every
@@ -551,7 +566,10 @@ addr?, error?}`; `console-line {kind: log | event | shell, ts, text, id?}`; `con
 `export-progress {done, total}`.
 
 The Rust side (`gui/src-tauri/src/observer.rs`, the `AppObserver`) turns the hub's Observer
-calls (`tower_hub::Observer`) into these events and drives the OS notifications.
+calls (`tower_hub::Observer`) into these events and drives the OS notifications. The hub calls
+its Observer on its own thread, so a callback only emits (or queues: the MQTT messages go out
+in batches) and never calls a request of the service's handle, which would wait for the thread
+it runs on.
 
 ### `Live` (`lib/live.svelte.ts`)
 

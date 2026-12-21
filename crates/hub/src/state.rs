@@ -3,16 +3,20 @@
 //! registry with each node's latest values. The hub thread is its only writer; anyone may read a
 //! [`Snapshot`]. Every type here is plain data with serde, as the app's IPC carries it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use tower_mqtt::payload;
 
 use crate::Paths;
-use crate::devices::Ports;
 use crate::mqtt_log::{MqttLog, MqttMessage};
+use crate::ports::Ports;
 use crate::settings::Settings;
+
+/// The gateway log lines kept (the Nodes page's "Gateway log").
+pub const GATEWAY_LOG_LINES: usize = 200;
 
 /// The local gateway.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -138,8 +142,9 @@ pub struct Snapshot {
     pub nodes: BTreeMap<u32, NodeState>,
 }
 
-/// The service's state, shared by the hub thread (the writer), the service's methods and the
-/// observer.
+/// The service's state, shared by the hub thread (its only writer), the service's handles and
+/// the observer. It lives as long as anyone holds it: a handle reads it after the service
+/// stopped too.
 pub struct ServiceState {
     pub paths: Paths,
     pub simulated: bool,
@@ -149,8 +154,13 @@ pub struct ServiceState {
     pub(crate) inner: RwLock<Snapshot>,
     /// The MQTT explorer's feed, apart from the snapshot (it is large and read by sequence).
     pub(crate) mqtt: Mutex<MqttLog>,
-    /// The ports the app is flashing or pairing on, kept from the supervisor (`devices`).
+    /// The last lines the dongle logged (local mode), oldest first.
+    gateway_log: Mutex<VecDeque<String>>,
+    /// The ports the app is flashing or pairing on, kept from the supervisor (`ports`).
     pub(crate) ports: Arc<Ports>,
+    /// The one stop flag: set when the hub thread ends, however it ends (its guard). It ends the
+    /// supervisor, which holds a clone, and makes the handle's device actions refuse.
+    pub(crate) stopped: Arc<AtomicBool>,
 }
 
 impl ServiceState {
@@ -169,7 +179,9 @@ impl ServiceState {
             program,
             version,
             mqtt,
+            gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             ports: Arc::default(),
+            stopped: Arc::default(),
             inner: RwLock::new(Snapshot {
                 settings: Arc::new(settings),
                 first_run,
@@ -182,6 +194,12 @@ impl ServiceState {
                 nodes: BTreeMap::new(),
             }),
         }
+    }
+
+    /// Whether the service stopped: its hub thread ended, so the state no longer changes (it
+    /// still reads, as the service left it) and every request answers `Error::Stopped`.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
     }
 
     /// Everything, now.
@@ -211,6 +229,23 @@ impl ServiceState {
     /// first.
     pub fn mqtt_log(&self, after: Option<u64>) -> Vec<MqttMessage> {
         self.mqtt_ring().since(after)
+    }
+
+    /// The last `limit` lines the dongle logged, oldest first.
+    pub fn gateway_log(&self, limit: usize) -> Vec<String> {
+        let log = self.gateway_log.lock().unwrap_or_else(|e| e.into_inner());
+        log.iter()
+            .skip(log.len().saturating_sub(limit))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn push_gateway_log(&self, line: &str) {
+        let mut log = self.gateway_log.lock().unwrap_or_else(|e| e.into_inner());
+        if log.len() == GATEWAY_LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(line.to_string());
     }
 
     pub(crate) fn mqtt_ring(&self) -> std::sync::MutexGuard<'_, MqttLog> {

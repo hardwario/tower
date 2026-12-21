@@ -19,6 +19,156 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T51. MCP server in the hub
+
+Status: in progress (2026-12-17), two PRs: the hub's groundwork (the service handle, the
+gateway log, the gateway's requests), then the MCP server on it; due 2026-12-21. The app
+can be driven over MCP, read and control, as a thin layer over `tower-hub` with the UI's checks.
+**Done when** pair a node, read its temperature, switch a relay, rename, remove all go through
+MCP, in the simulation and on hardware. The app's CI tests build on it and need the tool list
+early.
+
+Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 only (token required with
+`allow_lan`), no stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
+and control (listed and callable only with `api.allow_control`; a hidden tool answers like an
+unknown one); the app's settings over MCP, every one but access (`api`, the broker, the remote
+broker's login and TLS); no simulation tools and no `SimHandle` seam; no battery firmware yet;
+axum 0.7 on tokio (already in `Cargo.lock` through rumqttd), tool calls in `spawn_blocking`;
+turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
+
+- [x] A cloneable handle to the running service, which every front end calls through (the device
+  operations too); the gateway's log kept in the hub, the same for every front end
+- [x] D32 cleaned (MCP now; the older plan's "after phase 7" is gone); T46 and T47 no longer
+  defer `/mcp`
+- [x] The gateway's requests as one typed call in the hub, for the app's commands and the MCP
+  tools alike: each request knows its parameters and its answer time, the pairing window keeps
+  the bridge's bounds (one source), cable pairing waits as long as every request; every request
+  tested, against the simulation too
+- [x] The groundwork after its review (2026-12-21), still in the first PR. The review found the
+  hub's surface not uniform yet: two ways to ask the gateway (`rpc` and `gateway`), four error
+  shapes and four answers of a stopped service, the handle's methods in two files, `Service`
+  and its handle overlapping, and module cycles (`state` and `devices`; `hub` with `service`,
+  `link` and `supervisor`). It ends with two rules, which go into the hub's rules for agents:
+  **one path** (a front end reaches the running service only through `ServiceHandle`; every call
+  that needs the hub thread goes through one private `ask`; the gateway is asked only with a
+  `GatewayOp`), **one error** (`tower_hub::Error` with `code()`, the result of every call of the
+  handle). The modules were tidied: the new `ports`, `msg`, `gateway_op` and `error`, `devices`
+  with the boards only, `service` with `Service` and every method of `ServiceHandle`.
+
+  The owners: `Service` is the one owner of the run (the hub thread's join handle; `start`,
+  `handle`, `shutdown`, drop), not `Clone` and without `Deref`. `ServiceHandle` is `Clone` and
+  holds the state and the sender to the hub thread, so it keeps nothing running and holds no
+  lock: its reads give the last state for as long as it lives, its requests answer
+  `Error::Stopped` once the hub thread ended. The hub thread is the state's only writer and owns
+  the data folder's lock (the folder is held exactly as long as something may write into it),
+  the link and the pending answers (each answered once: the answer, the timeout, the lost link,
+  the stop). The supervisor and the link hold a sender and a stop flag, never the state. One stop
+  flag, in the state, set when the hub thread ends (by a guard, so after a panic too): it ends
+  the supervisor and makes a device action refuse; an action already running finishes. The
+  observer is called on the hub thread, so a callback must return soon and must not call a
+  request of the handle (it would wait for the thread it runs on).
+
+  - [x] 1. The modules tidied, as moves only (no behaviour changes): `ports`, `msg`, `gateway_op`,
+    `Applied` into `settings`; `devices` keeps the boards only (the two serial halves of cable
+    pairing become its functions: probe the node, install the credentials), the handle's device
+    methods move to `service`
+  - [x] 2. One error: `Error` (`Stopped`, `LinkDown`, `LinkLost`, `Timeout`, `Refused(text)` for
+    the gateway's own error, `RetainForbidden`, `Invalid(text)`, `Io(text)`, `Device(DeviceError)`)
+    with `code()`, the codes the window knows unchanged (`failed` for `Refused`, the device's own
+    for `Device`); `RpcError` and `PublishError` go, `save_settings` no longer answers a string;
+    the app maps it in one place
+  - [x] 3. One path: the private `ask` (the reply channel, the send, the answer or `Stopped`)
+    under every call that needs the hub thread, `clear_mqtt_log` too (it answers when the feed is
+    empty); `HubMsg` carries the `GatewayOp`, the raw `rpc` goes; `GatewayOp` gets `Describe` and
+    `AddNode` (its key never in `Debug`), so cable pairing asks three times the same way;
+    `params()` is the one place a request takes its wire form (the trimmed names), the caller
+    trims nothing; the call is `ask_gateway` (`gateway` already names the state and the
+    observer's notice); the tests ask with ops only (a refused op stands for the unknown one)
+  - [x] 4. The owners as above: `Deref` gone, `state()` gives `&ServiceState`, the lock into the
+    hub thread, the one stop flag with its guard, device actions (`claim`, the list) refused once
+    stopped, a failed start leaves no supervisor running, the observer's rule in its docs and a
+    debug assertion in `ask`. Tests: a handle that outlives its service (every kind of call
+    answers `Stopped` after `shutdown` and after the drop, the state still reads), the folder free
+    after `shutdown` while a handle of the first service is still held, the pending answers of a
+    stop
+  - [x] 5. The device calls alike: `list_devices`, `describe_device`, `reset_device`,
+    `flash_device`, `pair_by_cable`; `devices::list` no longer public next to the handle's; a
+    flash's log lines written by the hub, not by the app; the gateway's port read from
+    `state.gateway()`, not from a whole snapshot
+  - [x] 6. The app: `AppState` holds the `Service` (no `Arc`), a command takes a handle; one
+    helper runs a blocking call off the UI thread for every command that needs it;
+    `get_gateway_log` answers `not_started` as `get_mqtt_log` does
+  - [x] 7. The crate's docs (the diagram, the owners), the hub's rules for agents (the two
+    rules), `docs/gui/design.md` where it names what changed; the host gates and the app's clippy
+    and tests (2026-12-21: `just check-host`, the hub's rustdoc, clippy and tests of `tower-hub`
+    and `tower-gui`; `docs/test-strategy.md` names the new tests)
+  - [x] 8. On the bench (a Radio Dongle and two Core Modules), through the `ServiceHandle` from a
+    program kept out of the repository: the gateway comes up and logs, the boards are listed
+    and described, the dongle's port is refused (`held_by_gateway`), `describe` reaches the
+    gateway, a node paired by cable shows up in the registry and takes a rename, a node is
+    flashed with its own app, and the stop answers `stopped` and frees the folder. 2026-12-21:
+    all of it passed. The dongle ran a test image (plain text lines, no frames): refused as
+    silent, flashed with `radio_gateway` through the hub (92 s), and the supervisor started the
+    gateway about 2 s after the flash ended (`0x83cf4df4`, an empty registry). The
+    `radio_climate` board paired by cable in 1.0 s (the name sent trimmed), stayed in the
+    dongle's registry across restarts, took a rename (`kuchyň`), and 3.5 s after a
+    `reset_device` reported its kind and `temperature/system` over the radio. Flashed with its
+    own app (106 s), it stayed paired. The `radio_button` board was only described (still
+    paired to another gateway).
+
+  As built, where the plan left a detail open (2026-12-21): the hub thread itself starts the
+  supervisor or the remote link as its first act, so a hub thread that cannot be spawned started
+  nothing, every Observer call is on the hub thread, and a supervisor thread that cannot be
+  spawned shows as a `Lost` gateway instead of failing the start; a link stops when it is
+  dropped (replaced, or the hub thread ended), with no separate stop call; a reply channel
+  dropped unanswered is the stop, so the hub thread's end (a panic too) answers what was queued
+  or waiting without sending anything; `shutdown` keeps the join handle until it saw the thread
+  end, so a call after one that timed out still waits; the handle knows the hub thread's id
+  for the debug assertion; `Error::Io` has the new code `io` (a settings file that cannot be
+  written), which the window shows by its message; in a cable pairing a stopped service stays
+  `Stopped`, every other failure of the gateway's side stays the board's `gateway` error; a
+  key travels as `NodeKey`, whose `Debug` hides it; `flash_device` takes a `LoadedImage`
+  (`devices::load_image`), which carries the image's name for the hub's log lines; `RpcError`
+  and `PublishError` waited one step in `error` (step 1 only moves).
+
+  Left out on purpose: typed answers (with the next item, the shell's), sequence numbers for
+  the gateway log (with the tool that polls it), a flash's progress through the observer, the
+  CLI's own cable pairing and pairing wait (`crates/mqtt/src/pair.rs`,
+  `cli/src/client/pair_cable.rs`), and a `node_add` that times out without a rollback (to decide:
+  whether `node_add` replaces a node the gateway already knows, as a rollback would then remove
+  it). Found while reviewing and left as it was: a request waiting for the gateway when the link
+  is replaced (new remote settings) is not answered `link_lost`; it gets the answer if the
+  gateway's reaches the new link, its timeout otherwise. Found on the bench, in the bridge: it
+  publishes `gateway/status` and answers requests about 0.1 s before it has read its registry
+  from the dongle, so a rename asked at once after the start is refused `unknown node`
+  (a front end, an MCP tool too, should wait for the registry, or the bridge for the dongle).
+- [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
+  typed answer, the firmware set
+- [ ] The MCP protocol and its tools, read and control: a property set checks the property table
+  and waits for the report that confirms it; the pairing tools say what comes later (the name, a
+  listening node's values)
+- [ ] The server and its access policy in the hub, started, restarted and stopped as the settings
+  change; its state in the snapshot
+- [ ] The settings tools: secrets hidden on reading, an allowlist on writing (a request naming
+  anything else is refused whole)
+- [ ] Tests over HTTP against the simulation: the scenario with a shell line, the control switch,
+  the settings tools, the access policy
+- [ ] The documentation: the MCP guide and its row in the index, the security model, the hub's
+  rule for agents
+- [ ] `just check` in full
+- [ ] By hand in the simulation: an MCP inspector's tool list, Claude Code as the client, the
+  scenario
+- [ ] On hardware: a Radio Dongle and a node with a relay, the scenario through Claude Code
+  (2026-12-18: radio pairing tried, the joined node's name came)
+
+Open: identify (the maintainer asks; options: a common settable property `identify`, a wire
+change, or a shell command; firmware either way, flash headroom T32). To agree on, what the
+task asks and the hub cannot do yet: battery (T4, no firmware now), a node's firmware version (the
+registry has its kind only), switching the simulation at run time (a restart; #36). Who builds
+the simulation tools with #36, and whether `get_app_status` then turns `simulated` into a
+`simulation` object. The CI tests' "node offline" scenario needs a fault from #36. Turning MCP
+on without the window (a `tower` settings command, or the headless hub, D26).
+
 ### T50. The app's installers every night, and in PRs that change their build
 
 Status: in progress (2026-12-16). TOWER Playground to try, unsigned and kept 7 days: the
@@ -260,15 +410,15 @@ Status: open (after T46; D34)
 
 **Done when.** A signed `.dmg`, an AppImage and a portable `.exe` come out of one dry run; the
 manual opens in every shipped language. Deferred: a phone dashboard, Rust-written rules in the
-app, `/mcp`.
+app.
 
 ### T46. Phase 6: connect (GT7)
 
 Status: open (after T45)
 
-- [ ] The REST API (`crates/hub/src/api/`: the server and policy lifted from tower-bridge, the
-      `ROUTES` table, OpenAPI, `/metrics`; the server tests and the contract test over
-      `docs/rest-api.md`)
+- [ ] The REST API (`crates/hub/src/api/`, beside the MCP endpoint on the server and access
+      policy T51 brought: the `ROUTES` table, OpenAPI, `/metrics`; the server tests and the
+      contract test over `docs/rest-api.md`)
 - [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
       `docs/security-model.md`
 - [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, the
@@ -278,7 +428,7 @@ Status: open (after T45)
 
 **Done when.** `curl` with the token reads a node's history over the LAN; a Node-RED on the same
 machine imports an example flow and shows events; `tower nodes list` works against the app's
-broker. Deferred: MQTT discovery, `/mcp` (D32).
+broker. Deferred: MQTT discovery.
 
 ### T45. Phase 5: rules (GT6)
 
@@ -1114,9 +1264,8 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   nodes in one chart) added by the user in phase 7; (b) per property only (the user composes
   every card). (a) (the maintainer): the stored model has both card kinds from the start.
   2026-12-10.
-- **D32. `/mcp` (GD4).** Options: (a) after phase 7, once the REST surface has settled
-  (tower-bridge's `mcp.rs` and `stdio.rs` lift in a day); (b) with phase 6; (c) never. (a) (the
-  maintainer). 2026-12-10.
+- **D32. `/mcp` (GD4).** Now, in the hub ahead of the GUI's phases (T51). The maintainer,
+  2026-12-17.
 - **D31. Where rules and the dashboard layout live (GD3).** Options: (a) JSON files next to
   `settings.json` (`rules.json`, `dashboard.json`; atomic saves, 0600; hackable with an editor
   and git; readable by a headless runner; the REST API writes the same file); (b) a `documents`

@@ -1,8 +1,13 @@
 //! What the service tells its front end (the app turns each call into a window event; later the
-//! CLI, log lines). Every method has an empty default body. They run on the hub thread after the
-//! state was updated: return quickly, never call back into the service and wait for it
-//! (tower-bridge's contract). The phases add the rest (radio samples, rules, notifications, the
-//! API) with what reads them.
+//! CLI, log lines). Every method has an empty default body. The phases add the rest (radio
+//! samples, rules, notifications, the API) with what reads them.
+//!
+//! **Every method is called on the hub thread**, after the state was updated, and the hub
+//! thread does nothing else until it returns. So a callback returns soon, and it never calls a
+//! request of the `ServiceHandle` (`ask_gateway`, `publish`, `save_settings`, `clear_mqtt_log`):
+//! the request would wait for the very thread it runs on. A debug build panics on such a call;
+//! a release build would hang. Reading the state it is given is fine; work that takes time, or
+//! that asks the service, goes to a thread of the front end's own.
 
 use tower_mqtt::payload;
 
@@ -23,7 +28,8 @@ pub trait Observer: Send + Sync + 'static {
     fn pairing(&self, _state: &ServiceState, _pairing: &payload::Pairing) {}
     /// A remote-shell response chunk (or its terminal error) of node `node`.
     fn shell(&self, _state: &ServiceState, _node: u32, _rsp: &payload::ShellRsp) {}
-    /// A line the dongle logged (local mode only).
+    /// A line the dongle logged (local mode only); the last ones are also in
+    /// [`ServiceState::gateway_log`].
     fn gateway_log(&self, _state: &ServiceState, _line: &str) {}
     fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {}
     /// A message for the MQTT explorer, as stored in the feed (secret values blanked).

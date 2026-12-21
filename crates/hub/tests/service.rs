@@ -1,18 +1,19 @@
 //! The service end to end, without hardware: the simulated dongle under the real bridge and the
-//! embedded broker, the service's link reading the MQTT tree, RPCs through `gateway/cmd`. Each
+//! embedded broker, the service's link reading the MQTT tree, requests through `gateway/cmd`. Each
 //! test has a data folder of its own and a broker port of its own.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
+use tower_hub::devices::{self, LoadedImage};
 use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
 use tower_hub::{
-    Direction, MqttMessage, Observer, Paths, PublishError, RpcError, Service, ServiceConfig, ServiceState,
-    Settings, Silent, StartError,
+    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, Observer, PairingWindow, Paths, Service,
+    ServiceConfig, ServiceHandle, ServiceState, Settings, Silent, StartError,
 };
 use tower_protocol::props;
 
@@ -35,10 +36,11 @@ fn folder(edit: impl FnOnce(&mut Settings)) -> (tempfile::TempDir, Paths) {
     (dir, paths)
 }
 
-fn start(paths: &Paths, simulated: bool, observer: Arc<dyn Observer>) -> Result<Service, StartError> {
+/// A service on `paths`, simulated at `pace` or looking for its gateway as the settings say.
+fn start(paths: &Paths, pace: Option<Pace>, observer: Arc<dyn Observer>) -> Result<Service, StartError> {
     Service::start(ServiceConfig {
         paths: paths.clone(),
-        simulated: simulated.then_some(Pace::FAST),
+        simulated: pace,
         program: "tower-hub-test".into(),
         version: "0".into(),
         observer,
@@ -46,13 +48,13 @@ fn start(paths: &Paths, simulated: bool, observer: Arc<dyn Observer>) -> Result<
 }
 
 /// Wait up to `secs` for `done` to hold of the service's state.
-fn wait_for(service: &Service, secs: u64, what: &str, done: impl Fn(&ServiceState) -> bool) {
+fn wait_for(hub: &ServiceHandle, secs: u64, what: &str, done: impl Fn(&ServiceState) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(service.state()) {
+    while !done(hub.state()) {
         assert!(
             Instant::now() < deadline,
             "timed out waiting for {what}; the state: {:#?}",
-            service.state().snapshot()
+            hub.state().snapshot()
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -72,54 +74,132 @@ impl Observer for Events {
 fn a_simulated_network_shows_up_and_answers() {
     let (_dir, paths) = folder(|_| {});
     let events = Arc::new(Events::default());
-    let service = start(&paths, true, events.clone()).unwrap();
+    let service = start(&paths, Some(Pace::FAST), events.clone()).unwrap();
+    let hub = service.handle();
 
-    wait_for(&service, 10, "the gateway to run", |s| {
+    wait_for(&hub, 10, "the gateway to run", |s| {
         matches!(s.gateway(), GatewayState::Running { .. })
     });
-    wait_for(&service, 10, "the link", |s| {
+    wait_for(&hub, 10, "the link", |s| {
         matches!(s.link(), LinkState::Connected { .. })
     });
     // The retained topics follow the connect.
-    wait_for(&service, 10, "the gateway online", |s| {
+    wait_for(&hub, 10, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")
     });
-    let status = service.state().snapshot().status.unwrap();
+    let status = hub.state().snapshot().status.unwrap();
     assert_eq!(status.serial_port, tower_hub::simulate::PORT);
 
     // Every node introduces itself: the bridge learns its kind, names it and publishes its states.
     let all_kinds: BTreeSet<&str> = props::KINDS.iter().map(|k| k.name).collect();
-    wait_for(&service, 15, "a named node of every kind with its states", |s| {
+    wait_for(&hub, 15, "a named node of every kind with its states", |s| {
         let nodes = s.nodes();
         let kinds: BTreeSet<&str> = nodes.iter().map(|n| n.node.kind.as_str()).collect();
         kinds == all_kinds && nodes.iter().all(|n| !n.node.unnamed && !n.states.is_empty())
     });
 
     // A button or motion node reports an event now and then.
-    wait_for(&service, 20, "an event", |_| !events.0.lock().unwrap().is_empty());
+    wait_for(&hub, 20, "an event", |_| !events.0.lock().unwrap().is_empty());
 
-    // RPCs through gateway/cmd.
-    let listed = service
-        .rpc("node_list", json!({}), Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(
-        listed.as_array().map(Vec::len),
-        Some(props::KINDS.len()),
-        "{listed}"
+    // The gateway's requests go through gateway/cmd: an answer with data, and a refusal in the
+    // gateway's own words.
+    let network = hub.ask_gateway(GatewayOp::Describe).unwrap();
+    let GatewayState::Running { addr, .. } = hub.state().gateway() else {
+        panic!("the gateway runs");
+    };
+    assert_eq!(network["gateway"], json!(addr), "{network}");
+    assert!(
+        network["band"].is_u64() && network["channel"].is_u64(),
+        "{network}"
     );
-    match service.rpc("frobnicate", json!({}), Duration::from_secs(5)) {
-        Err(RpcError::Failed(error)) => assert_eq!(error, "unknown op \"frobnicate\""),
-        other => panic!("an unknown op is the gateway's error: {other:?}"),
-    }
+    let nobody = GatewayOp::Remove {
+        addr: "nobody".into(),
+    };
+    assert_eq!(
+        hub.ask_gateway(nobody),
+        Err(Error::Refused("unknown node".into()))
+    );
 
     // Pairing over the air: the window's answer is delayed until a node joins.
-    let joined = service
-        .rpc("node_add_ota", json!({"window": 10}), Duration::from_secs(15))
+    let joined = hub
+        .ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(10)))
         .unwrap();
     assert!(joined["joined"].is_string(), "{joined}");
     assert_eq!(joined["sas"].as_str().map(str::len), Some(6), "{joined}");
-    wait_for(&service, 10, "the joined node in the registry", |s| {
+    wait_for(&hub, 10, "the joined node in the registry", |s| {
         s.nodes().len() == props::KINDS.len() + 1
+    });
+
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+/// The tests' pace, but a pairing window never joins: it ends by its time or a cancel.
+const NO_JOIN: Pace = Pace {
+    join_after: Duration::from_secs(3600),
+    ..Pace::FAST
+};
+
+#[test]
+fn the_gateway_ops_act_on_the_simulated_network() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 15, "a named node of every kind", |s| {
+        let nodes = s.nodes();
+        nodes.len() == props::KINDS.len() && nodes.iter().all(|n| !n.node.unnamed)
+    });
+    let nodes = hub.state().nodes();
+    let (renamed, removed) = (nodes[0].node.addr.clone(), nodes[1].node.addr.clone());
+
+    // A rename, sent trimmed.
+    let rename = GatewayOp::Rename {
+        addr: renamed.clone(),
+        name: "  kitchen ".into(),
+    };
+    assert_eq!(hub.ask_gateway(rename), Ok(Value::Null));
+    wait_for(&hub, 10, "the new name", |s| {
+        s.nodes()
+            .iter()
+            .any(|n| n.node.addr == renamed && n.node.name == "kitchen")
+    });
+
+    // A node registered with a key, as cable pairing does it: its name trimmed too.
+    let add = GatewayOp::AddNode {
+        addr: "0x0badc0de".into(),
+        key: NodeKey::new([7; 16]),
+        name: " cabled ".into(),
+    };
+    assert_eq!(hub.ask_gateway(add), Ok(Value::Null));
+    wait_for(&hub, 10, "the added node", |s| {
+        s.nodes()
+            .iter()
+            .any(|n| n.node.addr == "0x0badc0de" && n.node.name == "cabled")
+    });
+
+    let remove = GatewayOp::Remove {
+        addr: removed.clone(),
+    };
+    assert_eq!(hub.ask_gateway(remove), Ok(Value::Null));
+    wait_for(&hub, 10, "the removed node gone", |s| {
+        s.nodes().iter().all(|n| n.node.addr != removed)
+    });
+
+    // A cancel: the window's own request, waiting on a thread with a handle of its own, answers
+    // that no node joined.
+    let theirs = hub.clone();
+    let pairing =
+        std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
+    wait_for(&hub, 10, "the window open", |s| {
+        s.snapshot().pairing.is_some_and(|p| p.state == "open")
+    });
+    assert_eq!(hub.ask_gateway(GatewayOp::CancelPairing), Ok(Value::Null));
+    assert_eq!(pairing.join().unwrap(), Ok(json!({ "joined": null })));
+
+    // A reboot answers at once; the gateway comes back in a new session.
+    let session = hub.state().snapshot().status.unwrap().session_id;
+    assert_eq!(hub.ask_gateway(GatewayOp::Reboot), Ok(Value::Null));
+    wait_for(&hub, 10, "the gateway's new session", |s| {
+        s.snapshot().status.is_some_and(|st| st.session_id != session)
     });
 
     assert!(service.shutdown(Duration::from_secs(5)));
@@ -139,13 +219,13 @@ impl Observer for Feed {
 fn the_mqtt_feed_holds_both_directions_once() {
     let (_dir, paths) = folder(|_| {});
     let feed = Arc::new(Feed::default());
-    let service = start(&paths, true, feed.clone()).unwrap();
-    wait_for(&service, 15, "the gateway online", |s| {
+    let service = start(&paths, Some(Pace::FAST), feed.clone()).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 15, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")
     });
     let log = |topic: &str| -> Vec<MqttMessage> {
-        service
-            .state()
+        hub.state()
             .mqtt_log(None)
             .into_iter()
             .filter(|m| m.topic == topic)
@@ -154,17 +234,15 @@ fn the_mqtt_feed_holds_both_directions_once() {
 
     // The gateway's status (live here: the link subscribes before the bridge publishes it, so
     // the broker does not flag it as a retained replay).
-    wait_for(&service, 5, "the status in the feed", |s| {
+    wait_for(&hub, 5, "the status in the feed", |s| {
         s.mqtt_log(None).iter().any(|m| m.topic == "tower/gateway/status")
     });
     let status = &log("tower/gateway/status")[0];
     assert!(!status.ours, "{status:?}");
     assert_eq!(status.direction, Direction::FromGateway);
 
-    // An RPC: our request once (the broker's echo is not a second entry), the gateway's answer.
-    service
-        .rpc("node_list", json!({}), Duration::from_secs(5))
-        .unwrap();
+    // A request: ours once (the broker's echo is not a second entry), the gateway's answer.
+    hub.ask_gateway(GatewayOp::Describe).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let cmds = log("tower/gateway/cmd");
     assert_eq!(cmds.len(), 1, "{cmds:?}");
@@ -172,7 +250,7 @@ fn the_mqtt_feed_holds_both_directions_once() {
         cmds[0].ours && cmds[0].direction == Direction::ToGateway,
         "{cmds:?}"
     );
-    let answers = service
+    let answers = hub
         .state()
         .mqtt_log(None)
         .into_iter()
@@ -181,8 +259,7 @@ fn the_mqtt_feed_holds_both_directions_once() {
     assert_eq!(answers, 1);
 
     // The publish form: anything on the embedded broker (it reads `#`), once.
-    service
-        .publish("elsewhere/test", b"hello".to_vec(), 0, false)
+    hub.publish("elsewhere/test", b"hello".to_vec(), 0, false)
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let mine = log("elsewhere/test");
@@ -192,27 +269,24 @@ fn the_mqtt_feed_holds_both_directions_once() {
 
     // What the bridge would refuse, and what MQTT cannot publish.
     assert_eq!(
-        service.publish("tower/gateway/cmd", b"{}".to_vec(), 1, true),
-        Err(PublishError::RetainForbidden)
+        hub.publish("tower/gateway/cmd", b"{}".to_vec(), 1, true),
+        Err(Error::RetainForbidden)
     );
     assert!(matches!(
-        service.publish("tower/nodes/+/x", Vec::new(), 0, false),
-        Err(PublishError::Invalid(_))
+        hub.publish("tower/nodes/+/x", Vec::new(), 0, false),
+        Err(Error::Invalid(_))
     ));
     assert!(*feed.0.lock().unwrap() > 0, "the observer hears the feed");
 
     // Cleared, it keeps counting.
-    let last = service.state().mqtt_log(None).last().map(|m| m.seq).unwrap();
-    service.clear_mqtt_log();
-    wait_for(&service, 5, "the feed cleared", |s| {
-        s.mqtt_log(None).iter().all(|m| m.seq > last)
-    });
-    service
-        .publish("elsewhere/test", b"again".to_vec(), 0, false)
+    let last = hub.state().mqtt_log(None).last().map(|m| m.seq).unwrap();
+    // It answers when the feed is empty: what is there now came after.
+    hub.clear_mqtt_log().unwrap();
+    assert!(hub.state().mqtt_log(None).iter().all(|m| m.seq > last));
+    hub.publish("elsewhere/test", b"again".to_vec(), 0, false)
         .unwrap();
     assert!(
-        service
-            .state()
+        hub.state()
             .mqtt_log(Some(last))
             .iter()
             .any(|m| m.payload.as_deref() == Some("again"))
@@ -221,28 +295,239 @@ fn the_mqtt_feed_holds_both_directions_once() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
-#[test]
-fn a_second_service_on_the_folder_is_refused() {
-    // Remote mode at a closed port: no gateway, no broker; the lock is what is tested.
+/// A data folder for a service in remote mode at a closed port: no gateway, no broker, no link.
+/// For the tests of the service's own life.
+fn offline_folder() -> (tempfile::TempDir, Paths) {
     let port = free_port();
-    let (_dir, paths) = folder(|s| {
+    folder(|s| {
         s.gateway.mode = GatewayMode::Remote;
         s.remote.host = "127.0.0.1".into();
         s.remote.port = port;
-    });
-    let first = start(&paths, false, Arc::new(Silent)).unwrap();
-    match start(&paths, false, Arc::new(Silent)) {
+    })
+}
+
+/// A raw image (an initial stack pointer in RAM, a Thumb reset vector in flash), loaded as the
+/// app loads one of its set.
+fn image() -> LoadedImage {
+    let dir = tempfile::tempdir().unwrap();
+    let mut image = vec![0u8; 64];
+    image[..4].copy_from_slice(&0x2000_5000u32.to_le_bytes());
+    image[4..8].copy_from_slice(&0x0800_0021u32.to_le_bytes());
+    std::fs::write(dir.path().join("blinky.bin"), &image).unwrap();
+    devices::load_image(dir.path(), "blinky").unwrap()
+}
+
+/// Every kind of call of a handle whose service stopped answers `Stopped`, at once: the requests
+/// to the hub thread and the device actions (which would otherwise open a port).
+fn assert_stopped(hub: &ServiceHandle) {
+    let asked = Instant::now();
+    assert!(hub.state().stopped());
+    assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::Stopped));
+    assert_eq!(
+        hub.publish("elsewhere/test", b"late".to_vec(), 0, false),
+        Err(Error::Stopped)
+    );
+    assert_eq!(hub.save_settings(Settings::default()), Err(Error::Stopped));
+    assert_eq!(hub.clear_mqtt_log(), Err(Error::Stopped));
+    assert_eq!(hub.list_devices(), Err(Error::Stopped));
+    assert_eq!(hub.describe_device("/dev/tower-none"), Err(Error::Stopped));
+    assert_eq!(hub.reset_device("/dev/tower-none"), Err(Error::Stopped));
+    assert_eq!(
+        hub.flash_device("/dev/tower-none", &image(), &mut |_| {}),
+        Err(Error::Stopped)
+    );
+    assert_eq!(hub.pair_by_cable("/dev/tower-none", "late"), Err(Error::Stopped));
+    assert!(asked.elapsed() < Duration::from_secs(1), "nothing waits");
+}
+
+#[test]
+fn a_second_service_on_the_folder_is_refused_until_the_first_has_stopped() {
+    let (_dir, paths) = offline_folder();
+    let first = start(&paths, None, Arc::new(Silent)).unwrap();
+    let kept = first.handle();
+    match start(&paths, None, Arc::new(Silent)) {
         Err(StartError::AlreadyRunning(holder)) => {
             assert_eq!(holder.program.as_deref(), Some("tower-hub-test"));
             assert_eq!(holder.pid, Some(std::process::id()));
         }
         other => panic!("the folder is in use: {:?}", other.err()),
     }
+    // The hub thread holds the folder: once the shutdown saw it end, the folder is free, while
+    // the first service is not dropped yet and a handle of it is still held.
     assert!(first.shutdown(Duration::from_secs(5)));
-    // Released with the first one.
-    drop(first);
-    let again = start(&paths, false, Arc::new(Silent)).unwrap();
+    let again = start(&paths, None, Arc::new(Silent)).unwrap();
+    assert_eq!(kept.clear_mqtt_log(), Err(Error::Stopped));
+    assert_eq!(again.handle().clear_mqtt_log(), Ok(()));
     assert!(again.shutdown(Duration::from_secs(5)));
+    // A second shutdown has nothing left to wait for.
+    assert!(first.shutdown(Duration::ZERO));
+    drop(first);
+}
+
+#[test]
+fn a_handle_outlives_its_service() {
+    let (_dir, paths) = offline_folder();
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    assert!(!hub.state().stopped());
+    assert_eq!(hub.clear_mqtt_log(), Ok(()));
+
+    // A clone on a thread of its own (a server's), held past the shutdown and past the drop:
+    // each time it is told to, it tries every kind of call.
+    let (go, told) = mpsc::channel::<()>();
+    let (tried, done) = mpsc::channel::<()>();
+    let theirs = hub.clone();
+    let server = std::thread::spawn(move || {
+        for () in told {
+            assert_stopped(&theirs);
+            // The state still reads: what the service knew last.
+            assert_eq!(theirs.state().settings().prefix, "tower/");
+            assert_eq!(theirs.state().gateway(), GatewayState::Off);
+            assert!(theirs.state().snapshot().nodes.is_empty());
+            assert!(theirs.state().mqtt_log(None).is_empty());
+            tried.send(()).unwrap();
+        }
+    });
+    let try_all = || {
+        go.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(10))
+            .expect("the calls of a stopped service's handle return")
+    };
+
+    assert!(service.shutdown(Duration::from_secs(5)));
+    try_all();
+    assert_stopped(&hub);
+    drop(service);
+    try_all();
+    assert_stopped(&hub);
+
+    drop(go);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_stop_answers_the_request_that_waits_for_the_gateway() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 15, "the gateway online", |s| {
+        s.snapshot().status.is_some_and(|st| st.state == "online")
+    });
+    // A pairing window nothing joins: its request waits for a minute.
+    let theirs = hub.clone();
+    let pairing =
+        std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
+    wait_for(&hub, 10, "the window open", |s| {
+        s.snapshot().pairing.is_some_and(|p| p.state == "open")
+    });
+    assert!(service.shutdown(Duration::from_secs(5)));
+    assert_eq!(pairing.join().unwrap(), Err(Error::Stopped));
+}
+
+/// Holds the hub thread in `settings_changed` until it is released.
+struct Hold {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Observer for Hold {
+    fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv().unwrap();
+    }
+}
+
+#[test]
+fn a_request_still_queued_when_the_hub_thread_ends_is_answered() {
+    let (_dir, paths) = offline_folder();
+    let (entered, inside) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let hold = Arc::new(Hold {
+        entered,
+        release: Mutex::new(held),
+    });
+    let service = start(&paths, None, hold).unwrap();
+    let hub = service.handle();
+
+    // The hub thread is busy with one request (held in the observer's callback)...
+    let settings = (*hub.state().settings()).clone();
+    let saving = {
+        let hub = hub.clone();
+        std::thread::spawn(move || hub.save_settings(settings))
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the hub thread in the callback");
+    // ...the stop is queued behind it (a drop does not wait), and one more request behind the
+    // stop, which the hub thread will never take.
+    drop(service);
+    let late = {
+        let hub = hub.clone();
+        std::thread::spawn(move || hub.clear_mqtt_log())
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // The drop did not wait: the hub thread lives, so the folder is still held.
+    assert!(matches!(
+        start(&paths, None, Arc::new(Silent)),
+        Err(StartError::AlreadyRunning(_))
+    ));
+    release.send(()).unwrap();
+
+    // The request it was busy with is finished, the queued one answered by the stop.
+    assert_eq!(saving.join().unwrap(), Ok(Applied::Now));
+    assert_eq!(late.join().unwrap(), Err(Error::Stopped));
+}
+
+/// Panics on the hub thread when the settings change.
+struct Panics;
+
+impl Observer for Panics {
+    fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {
+        panic!("an observer that panics (this test's)");
+    }
+}
+
+#[test]
+fn a_hub_thread_that_panicked_counts_as_stopped() {
+    let (_dir, paths) = offline_folder();
+    let service = start(&paths, None, Arc::new(Panics)).unwrap();
+    let hub = service.handle();
+    let settings = (*hub.state().settings()).clone();
+    // The request the thread died on does not wait forever.
+    assert_eq!(hub.save_settings(settings), Err(Error::Stopped));
+    // The thread ended: the stop flag is set, every call says so, the folder is free.
+    assert!(service.shutdown(Duration::from_secs(5)));
+    assert_stopped(&hub);
+    let again = start(&paths, None, Arc::new(Silent)).unwrap();
+    assert!(again.shutdown(Duration::from_secs(5)));
+}
+
+/// Calls a request of the handle from a callback, which the observer's contract forbids.
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct CallsBack(std::sync::OnceLock<ServiceHandle>);
+
+#[cfg(debug_assertions)]
+impl Observer for CallsBack {
+    fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {
+        let _ = self.0.get().expect("the handle").clear_mqtt_log();
+    }
+}
+
+/// A debug build refuses the call that would wait for its own thread (a release build hangs,
+/// so the test is a debug build's).
+#[cfg(debug_assertions)]
+#[test]
+fn a_request_from_an_observers_callback_is_refused_in_a_debug_build() {
+    let (_dir, paths) = offline_folder();
+    let observer = Arc::new(CallsBack::default());
+    let service = start(&paths, None, observer.clone()).unwrap();
+    let hub = service.handle();
+    assert!(observer.0.set(hub.clone()).is_ok());
+    let settings = (*hub.state().settings()).clone();
+    // The assertion fails on the hub thread, which ends: a stop, not a hang.
+    assert_eq!(hub.save_settings(settings), Err(Error::Stopped));
+    assert!(service.shutdown(Duration::from_secs(5)));
 }
 
 #[test]
@@ -254,19 +539,18 @@ fn a_generated_api_token_survives_a_restart() {
         s.remote.host = "127.0.0.1".into();
         s.remote.port = port;
     });
-    let first = start(&paths, false, Arc::new(Silent)).unwrap();
-    let token = first.state().settings().api.token.clone();
+    let first = start(&paths, None, Arc::new(Silent)).unwrap();
+    let token = first.handle().state().settings().api.token.clone();
     assert_eq!(token.len(), 48);
     assert!(first.shutdown(Duration::from_secs(5)));
-    drop(first);
     assert_eq!(
         Settings::load(&paths.settings()).settings.api.token,
         token,
         "saved"
     );
-    let again = start(&paths, false, Arc::new(Silent)).unwrap();
+    let again = start(&paths, None, Arc::new(Silent)).unwrap();
     assert_eq!(
-        again.state().settings().api.token,
+        again.handle().state().settings().api.token,
         token,
         "the same after a restart"
     );
@@ -281,17 +565,15 @@ fn remote_mode_without_a_broker_says_so() {
         s.remote.host = "127.0.0.1".into();
         s.remote.port = port;
     });
-    let service = start(&paths, false, Arc::new(Silent)).unwrap();
-    wait_for(&service, 10, "the link's connect error", |s| {
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 10, "the link's connect error", |s| {
         matches!(s.link(), LinkState::Connecting { error: Some(_), .. })
     });
-    assert_eq!(service.state().gateway(), GatewayState::Off);
+    assert_eq!(hub.state().gateway(), GatewayState::Off);
     // Nothing is sent while the link is down: the answer is at once.
     let asked = Instant::now();
-    assert_eq!(
-        service.rpc("node_list", json!({}), Duration::from_secs(5)),
-        Err(RpcError::LinkDown)
-    );
+    assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::LinkDown));
     assert!(asked.elapsed() < Duration::from_secs(1));
     assert!(service.shutdown(Duration::from_secs(5)));
 }
@@ -304,26 +586,21 @@ fn settings_are_saved_and_say_when_they_apply() {
         s.remote.host = "127.0.0.1".into();
         s.remote.port = port;
     });
-    let service = start(&paths, false, Arc::new(Silent)).unwrap();
-    let mut settings = (*service.state().settings()).clone();
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let mut settings = (*hub.state().settings()).clone();
 
     settings.retention_days = 30;
-    assert_eq!(
-        service.save_settings(settings.clone()),
-        Ok(tower_hub::Applied::Now)
-    );
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
     assert_eq!(Settings::load(&paths.settings()).settings.retention_days, 30);
 
     settings.gateway.mode = GatewayMode::Local;
-    assert_eq!(
-        service.save_settings(settings.clone()),
-        Ok(tower_hub::Applied::AtNextStart)
-    );
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
 
     settings.prefix = "bad#prefix/".into();
-    assert!(service.save_settings(settings).is_err());
+    assert!(matches!(hub.save_settings(settings), Err(Error::Invalid(_))));
     assert_eq!(
-        service.state().settings().prefix,
+        hub.state().settings().prefix,
         "tower/",
         "a refused change is not taken on"
     );

@@ -91,19 +91,14 @@ fn setup(app: &mut App, simulated: bool) {
             simulated: simulated.then_some(Pace::DEMO),
             program: PROGRAM.into(),
             version: handle.package_info().version.to_string(),
-            observer: observer.clone(),
+            observer,
         })
-        .map(Arc::new)
         .map_err(|e| e.to_string()),
     };
     if let Err(e) = &service {
         tracing::error!("the service did not start: {e}");
     }
-    app.manage(AppState {
-        service,
-        observer,
-        simulated,
-    });
+    app.manage(AppState { service, simulated });
 }
 
 /// The window is created at run time (`app.windows` in `tauri.conf.json` is empty), so its
@@ -126,7 +121,8 @@ fn focus(app: &AppHandle) {
     }
 }
 
-/// Stop the service (the link, the supervisor) and flush the log.
+/// Stop the service (the link, the supervisor), waiting a moment for it so the data folder is
+/// free when the process ends, and flush the log.
 fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>()
         && let Ok(service) = &state.service
