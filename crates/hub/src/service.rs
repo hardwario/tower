@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tower_mqtt::{payload, topics};
 
 use crate::Paths;
-use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
+use crate::devices::{self, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
 use crate::gateway_op::{GatewayOp, NodeKey};
 use crate::hub::Hub;
@@ -464,12 +464,9 @@ impl ServiceHandle {
         progress: &mut dyn FnMut(FlashStep),
     ) -> Result<(), Error> {
         self.running()?;
-        if devices::list(None)?
-            .iter()
-            .any(|d| d.port == port && d.board == BoardKind::CoreModuleR1)
-        {
-            return Err(DeviceError::Unsupported.into());
-        }
+        let boards = devices::list(None)?;
+        let on_port = boards.iter().find(|d| d.port == port).map(|d| &d.board);
+        devices::check_board(image, port, on_port)?;
         let _claim = self.claim(port)?;
         let target = devices::open_for_flash(port)?;
         let result = target.flash(image.data(), progress);
@@ -486,7 +483,9 @@ impl ServiceHandle {
     /// Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
         let _claim = self.claim(port)?;
-        // 1. The node.
+        // 1. The node, on a board that can be one.
+        let boards = devices::list(None)?;
+        devices::check_node_board(port, boards.iter().find(|d| d.port == port).map(|d| &d.board))?;
         let node = devices::probe_node(port)?;
         let addr = node.addr.clone();
         // 2. The gateway's network.

@@ -165,6 +165,7 @@ export const en = {
     readout_protected: "The chip is readout protected: unprotect it with `tower unprotect` first (that erases it).",
     unknown_chip: "This chip is not one the app can flash.",
     bad_image: "The firmware image is not usable.",
+    wrong_board: "This board is the wrong kind for that: the gateway's firmware runs on a Radio Dongle, a node's on a Core Module.",
     not_a_node: "The board does not run node firmware: flash a node's firmware first.",
     no_answer: "The board does not answer: it runs no TOWER firmware. Flash a node's firmware first.",
     mismatch: "The board runs TOWER firmware from another version: flash it again from here.",

@@ -353,8 +353,8 @@ impl Tool {
                 "pair_by_cable",
                 "Pair a node by its cable",
                 CONTROL,
-                "Pair the node on a USB port with the gateway (no radio pairing gesture needed): its \
-                 key is made on this computer and installed over the cable. Answers the node's \
+                "Pair the node on a USB port with the gateway (no radio pairing gesture needed); a \
+                 node is a Core Module, never a Radio Dongle. Its key is made on this computer and installed over the cable. Answers the node's \
                  address as soon as the node has its key, before the node is heard over the radio. \
                  The node then reboots and introduces itself to the gateway: a sleeping node within \
                  a few seconds, a listening node only once it has found the gateway's hop schedule, \
@@ -432,7 +432,9 @@ impl Tool {
                 "Flash firmware",
                 DESTRUCTIVE,
                 "Write a firmware image of the app's set (list_firmware) onto the board on a USB \
-                 port, a Core Module or a Radio Dongle, replacing what it runs. Answers when the \
+                 port, a Core Module or a Radio Dongle, replacing what it runs. Only an image made \
+                 for that board: radio_gateway onto a Radio Dongle, every other onto a Core Module \
+                 (list_firmware gives each image's board); another is refused. Answers when the \
                  board runs the new firmware (tens of seconds). Not the gateway's port while the \
                  gateway runs on it.",
                 vec![

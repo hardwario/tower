@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use tower_host::port::{Board, pick_port_for, usb_ports};
+use tower_host::port::{Board, enumerate, pick_port_for, usb_ports};
+use tower_host::term::sanitize_line;
 use tower_mqtt::engine::Event;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
 use tower_mqtt::topics;
@@ -162,9 +163,13 @@ impl Supervisor {
                         | Refusal::DeviceTimeout { port }
                         | Refusal::LinkFailed { port, .. } => port.clone(),
                     };
+                    let board = enumerate("listing serial ports")
+                        .ok()
+                        .and_then(|ports| ports.into_iter().find(|p| p.name == port))
+                        .and_then(|p| p.board());
                     self.gateway(GatewayState::Refused {
                         port: Some(port),
-                        reason: refusal.to_string(),
+                        reason: refused_because(&refusal, board),
                     });
                     Next::PortsChange
                 }
@@ -259,6 +264,30 @@ impl Supervisor {
     }
 }
 
+/// A refusal in the app's words. Other firmware is told apart by the board: on a Core Module
+/// the remedy is another port, never the gateway's firmware on it (an agent following the
+/// CLI's "flash radio_gateway" would overwrite a node); only a Radio Dongle is flashed.
+fn refused_because(refusal: &Refusal, board: Option<Board>) -> String {
+    let Refusal::WrongFirmware { port, firmware, .. } = refusal else {
+        return refusal.to_string();
+    };
+    let firmware = sanitize_line(firmware);
+    match board {
+        Some(Board::RadioDongle) => format!(
+            "{port} is a Radio Dongle running \"{firmware}\", not the gateway firmware: flash \
+             radio_gateway onto it"
+        ),
+        Some(Board::CoreModule) => format!(
+            "{port} is a Core Module running \"{firmware}\", a node; the gateway runs on a Radio \
+             Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
+        ),
+        None => format!(
+            "{port} runs \"{firmware}\", not the gateway firmware; the gateway is radio_gateway on a \
+             Radio Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
+        ),
+    }
+}
+
 /// Whether an open error means another program holds the port (`tower gateway`, `tower
 /// console`, a terminal): EBUSY on Linux and macOS, "Access is denied" on Windows.
 fn is_busy(error: &str) -> bool {
@@ -289,6 +318,40 @@ mod tests {
         assert_eq!(config.port.as_deref(), Some("/dev/ttyUSB3"));
         assert_eq!(config.user.as_deref(), Some("tower"));
         assert_eq!(config.password.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn a_refusal_never_advises_the_gateway_firmware_on_a_core_module() {
+        let node = |port: &str| Refusal::WrongFirmware {
+            port: port.into(),
+            firmware: "radio_button".into(),
+            role: tower_protocol::mgmt::DeviceRole::Node,
+        };
+        let on_core = refused_because(&node("/dev/cu.usbserial-14130"), Some(Board::CoreModule));
+        assert_eq!(
+            on_core,
+            "/dev/cu.usbserial-14130 is a Core Module running \"radio_button\", a node; the gateway \
+             runs on a Radio Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
+        );
+        let on_dongle = refused_because(&node("/dev/cu.usbserial-14120"), Some(Board::RadioDongle));
+        assert_eq!(
+            on_dongle,
+            "/dev/cu.usbserial-14120 is a Radio Dongle running \"radio_button\", not the gateway \
+             firmware: flash radio_gateway onto it"
+        );
+        let unknown = refused_because(&node("/dev/ttyACM0"), None);
+        assert!(!unknown.contains("flash"), "{unknown}");
+        for reason in [on_core, on_dongle, unknown] {
+            assert!(
+                !reason.contains("apps/"),
+                "no repository path in the app: {reason}"
+            );
+        }
+        // The other refusals keep the bridge's words.
+        let mute = Refusal::DeviceTimeout {
+            port: "/dev/ttyACM0".into(),
+        };
+        assert_eq!(refused_because(&mute, None), mute.to_string());
     }
 
     #[test]

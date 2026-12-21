@@ -171,6 +171,7 @@ export const cs: Messages = {
     readout_protected: "Čip je chráněný proti čtení: nejprve ochranu zrušte příkazem `tower unprotect` (čip se tím smaže).",
     unknown_chip: "Tento čip aplikace naprogramovat neumí.",
     bad_image: "Soubor s firmwarem nelze použít.",
+    wrong_board: "Tato deska pro to není určená: firmware brány patří na Radio Dongle, firmware uzlu na Core Module.",
     not_a_node: "Na desce neběží firmware uzlu: nejprve nahrajte firmware uzlu.",
     no_answer: "Deska neodpovídá: neběží na ní firmware TOWER. Nejprve nahrajte firmware uzlu.",
     mismatch: "Na desce běží firmware TOWER z jiné verze: nahrajte ho znovu odsud.",
