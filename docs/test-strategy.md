@@ -19,6 +19,7 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | Unit and host tests of every crate, the CLI and the gateway engine | `just test` | CI, every push |
 | The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `crates/mqtt/src/engine/tests/contract.rs`, in `just test` | CI, every push |
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
+| The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at three terminal sizes: the screen, its colours and attributes, the cursor (layer 8) | `cli/src/snapshots/`, `cli/src/gateway/snapshots/`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
@@ -272,7 +273,13 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   service's end (T51): a handle held on another thread past the shutdown and the drop answers
   `stopped` from every kind of call while its state still reads, the data folder is free once
   the shutdown returned, a request waiting for the gateway or still queued is answered by the
-  stop, and a hub thread that panicked counts as stopped. A few seconds, no hardware. **Still to do:** a refused or busy dongle (the
+  stop, and a hub thread that panicked counts as stopped. Since 2026-12-21 also the MCP server
+  (T51): `crates/hub/tests/mcp.rs` drives the service over HTTP as an AI assistant does (pair a
+  node over the radio, read its temperature, switch a relay confirmed by its report, run a shell
+  line, rename and remove the node), with the control tools hidden until allowed, the settings a
+  client may not change refused whole, and a call waiting for a sleeping node answered by the
+  stop; the server's own stop, which never waits for a tool call, is held by its unit tests. A
+  few seconds, no hardware. **Still to do:** a refused or busy dongle (the
   supervisor's retry policy is held only by its unit tests), and the window's side once the app
   has one (T41).
 - **USB plug cycling:** a power-switching hub cycling a node's and the dongle's USB while the

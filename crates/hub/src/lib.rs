@@ -12,12 +12,13 @@
 //!        │                                                      │
 //!        ▼                                                      ▼
 //!  ┌───────────────────────── the hub thread ─────────────────────────┐
-//!  │ the state's only writer; owns the data folder's lock, the link    ├─▶ ServiceState
-//!  │ and every answer still owed; starts and ends the two below        ├─▶ Observer
-//!  └────────▲───────────────────────────────▲──────────────────────────┘
-//!           │ HubMsg                        │ HubMsg
-//!  supervisor (local mode: the start,   link (the MQTT tree, read
-//!  a refusal, the device's log)         as any client reads it)
+//!  │ the state's only writer; owns the data folder's lock, the link,   ├─▶ ServiceState
+//!  │ the API server and every answer still owed; starts and ends the   ├─▶ Observer
+//!  │ three below                                                       │
+//!  └────────▲───────────────────────────────▲─────────────────┬────────┘
+//!           │ HubMsg                        │ HubMsg          │ a ServiceHandle
+//!  supervisor (local mode: the start,   link (the MQTT tree,  api: POST /mcp, the MCP
+//!  a refusal, the device's log)         read as any client)   tools as a front end
 //! ```
 //!
 //! # Two rules
@@ -58,10 +59,15 @@
 //!   requests answer [`Error::Stopped`].
 //! - **The hub thread** is the state's only writer. It owns the data folder's lock, so the
 //!   folder is held exactly as long as something may write into it and is free once the thread
-//!   ended. It owns the link (dropped, a link stops) and the answers still owed: each request is
-//!   answered once, by its answer, its timeout or the lost link; one that is still queued or
-//!   waiting when the thread ends is dropped with it, which its caller reads as `Stopped`. So
-//!   no caller waits forever, after a panic of the hub thread either.
+//!   ended. It owns the link (dropped, a link stops), the answers still owed and the API server
+//!   (started, restarted and stopped as the settings say; its stop never waits for a tool call).
+//!   Each request is answered once, by its answer, its timeout or the lost link; one that is
+//!   still queued or waiting when the thread ends is dropped with it, which its caller reads as
+//!   `Stopped`, and the server is dropped after them, so a tool call's `Stopped` still reaches
+//!   its client. So no caller waits forever, after a panic of the hub thread either.
+//! - **A call that waits for a node** (a shell line, a set's confirmation) owes the hub thread
+//!   nothing: it publishes through it and reads the answer from the MQTT feed on the caller's
+//!   thread, until the answer, its bounded wait or the stop flag.
 //! - **The supervisor and the link** hold a sender to the hub thread and a stop flag, never the
 //!   state. The hub thread starts them, so a service that failed to start left none running.
 //! - **One stop flag**, in the state ([`ServiceState::stopped`]), set by a guard when the hub

@@ -27,6 +27,7 @@ decisions.
 |---|---|
 | [CLI](cli/cli.md) | The `tower` binary: install, usage, the gateway and MQTT bridge, flashing, exit codes |
 | [MQTT API](cli/mqtt-api.md) | The topics and payloads of `tower gateway` |
+| [MCP server](mcp.md) | TOWER Playground's MCP endpoint for AI assistants and tests: turning it on, access, the tools |
 
 ## GUI (`gui/`: a skeleton, the pages to come)
 

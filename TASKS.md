@@ -164,10 +164,10 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
     tools, 12 control tools listed only with `allow_control`); `update_settings` without
     `remote.host` and `remote.port` (with them a client could send the stored remote login to a
     host of its choosing), over a fresh base; `tests/mcp.rs`
-  - [ ] 3. The docs: `docs/mcp.md` and its row in the index, `docs/security-model.md` (4.4.1,
+  - [x] 3. The docs: `docs/mcp.md` and its row in the index, `docs/security-model.md` (4.4.1,
     residual risk 13), the hub's rules for agents, the crate's docs, `docs/test-strategy.md`, the
     hub's row in the layout
-- [ ] `just check` in full
+- [x] `just check` in full (2026-12-21, on commit 3)
 - [ ] By hand in the simulation (`TOWER_SIMULATE=1`, `api.enabled` and `allow_control` in
   `simulated/settings.json`): an MCP inspector's tool list, Claude Code as the client, the
   scenario

@@ -218,6 +218,43 @@ registered address by design (an authenticated host action: the re-provision pat
   duplicate requests (QoS 1 redelivery) are dropped; node names are printable and unique; keys
   are redacted in the TUI's MQTT mirror.
 
+### 4.4.1 The app's local API: MCP (`crates/hub/src/api`, `crates/hub/src/mcp`)
+
+TOWER Playground can serve MCP (docs/mcp.md) on `POST /mcp`. Its tools can do what the app's
+pages do, writes included: pair, set properties, remove nodes, reboot the dongle, flash boards,
+run node shell lines, publish on the broker.
+
+- **Off by default** (`settings.api.enabled`), and the tools that change anything are not listed
+  or callable until `settings.api.allow_control` is on as well. A hidden tool answers like an
+  unknown name. `update_settings` changes only an allowlist of the app's settings (theme,
+  language, the gateway's mode and port, the prefix, retention, the MQTT log, notifications,
+  updates, autostart): never the API's (`api.*`), the embedded broker's (its address, login and
+  TLS) or the remote broker's (its host and port too: the app logs in to whatever host they
+  name, so a client that could change them could send itself the stored login), so a client
+  cannot widen its own access. `get_settings` hides the token and the passwords, all outside the
+  allowlist. It saves over the settings it read and is refused when they changed meanwhile, so
+  it cannot put back a change of the user's (the API's switches included).
+- **Loopback by default:** it binds 127.0.0.1. A request without a token is accepted only when
+  its `Host` is a loopback name and its `Origin`, if any, is an http(s) page on a loopback name;
+  this keeps a web page of another site out, including through DNS rebinding (a name that
+  resolves to 127.0.0.1). Any local process of any user can still reach a loopback port: on a
+  shared computer, a local user can use the tools while the server is on.
+- **`allow_lan`** binds every interface, and then every request needs `Authorization: Bearer`
+  with the token (48 hex characters from the OS random source, compared in constant time). The
+  server speaks plain HTTP: the token crosses the LAN in clear text (residual risk 13).
+- The token lives in `settings.json` (mode 0600, like the broker's passwords); it is generated at
+  the first start and saved, and is read at every request, so a new one in the file takes effect
+  at the next start.
+- The tools reach the service only through its handle, the calls the app's pages make, so they
+  pass the same checks: a set against the property table, a board's port claimed by one action
+  at a time, the gateway's own refusals.
+- Bodies are limited to 256 KiB and batches to 32 calls. A tool call runs off the server's
+  runtime (`spawn_blocking`), so a long one (a flash, a pairing window) holds no connection's
+  task, and the server stops with the app within 500 ms however long a call runs. There is no
+  per-client connection limit yet (tower-bridge has one), nor a bound on the calls running at
+  once or on a request's time (a batch runs its calls in turn, each up to its own wait, a shell
+  line's 300 s): this matters only with `allow_lan`, and only to a client with the token.
+
 ### 4.5 Storage (`crates/kv`, `firmware/src/storage.rs`)
 
 - Append-only key-value log in two EEPROM halves with a compaction flip; every record is
@@ -360,6 +397,10 @@ registered address by design (an authenticated host action: the re-provision pat
     that carries one listens for uplinks 125 ms instead of 250 ms (uplinks start right after the
     beacon). A publisher can still choose when its commands go out, and so which hop channel
     carries them (`docs/firmware/radio.md`, *A listening node on the schedule*).
+13. **The app's API is plain HTTP.** With `allow_lan` its token crosses the network in clear
+    text, and whoever reads it there can use every tool `allow_control` allows (4.4.1). Keep it on
+    loopback, or on a network you trust; HTTPS (as tower-bridge has) is for the REST API's phase
+    (T46).
 
 ## 6. Questions for the reviewer
 
@@ -389,5 +430,6 @@ registered address by design (an authenticated host action: the re-provision pat
 | Console framing and schema tags | `crates/protocol` | `docs/protocol.md` |
 | Storage | `crates/kv`, `firmware/src/storage.rs` | `docs/firmware/storage.md` |
 | Readout protection | `crates/flasher/src/rdp.rs`, `cli/` | `docs/flasher.md`, `docs/cli/cli.md` |
+| The app's local API (MCP) | `crates/hub/src/api`, `crates/hub/src/mcp` | `docs/mcp.md` |
 | MQTT gateway | `crates/mqtt` (the bridge, the broker, TLS, the RPC client), `cli/src/gateway`, `cli/src/client` (their flags and front ends) | `docs/cli/cli.md` |
 | Fuzzing | `fuzz/` | `docs/fuzzing.md` |

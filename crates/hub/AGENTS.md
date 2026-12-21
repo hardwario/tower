@@ -20,17 +20,32 @@ The headless service of the host side: what TOWER Playground runs behind its win
   from every call.
 - **The owners.** `Service` owns the run and nothing else does: it is not `Clone`. A
   `ServiceHandle` keeps nothing running and holds no lock. The hub thread is the state's only
-  writer and owns the data folder's lock, the link and every answer still owed: a reply channel
-  is answered or dropped on every path, never parked where the hub thread's end would not drop
-  it. The supervisor and the link get a sender and a stop flag, never the state. There is one
-  stop flag (`ServiceState::stopped`), set by the hub thread's guard.
+  writer and owns the data folder's lock, the link, the gateway's answers still owed and the API
+  server: a reply channel is answered or dropped on every path, never parked where the hub
+  thread's end would not drop it (the server's field drops after the owed answers, so an answer
+  of `Stopped` still reaches its client). The supervisor and the link get a sender and a stop
+  flag, never the state. There is one stop flag (`ServiceState::stopped`), set by the hub
+  thread's guard.
 - **The Observer runs on the hub thread.** A callback returns soon and never calls a request of
   the handle (a debug build panics on it, a release build would hang).
 - **The MQTT API is the data path.** What the service shows and acts on comes from the broker as
   a client (the topics of [docs/cli/mqtt-api.md](../../docs/cli/mqtt-api.md), parsed with
   `tower_mqtt::topics` and `tower_mqtt::payload`), never from the gateway engine's private event
   feed: anything the app can do, an outside tool can do too. The supervisor reads only what the
-  broker cannot carry (the start, a refusal, the device's log lines).
+  broker cannot carry (the start, a refusal, the device's log lines). So a call that waits for a
+  node (a shell line, a set's confirmation) waits on the caller's thread: it publishes through
+  the handle and reads the answer from the MQTT feed, with a bounded wait that ends at the stop
+  flag. Don't give the hub thread a new kind of owed answer for what the feed already carries.
+- **MCP is one more front end, in three layers.** `api` (HTTP: the server, the access policy)
+  uses `mcp` (JSON-RPC without I/O, which sees the tools only through its `Tools` trait), which
+  the tools in `mcp/tools` implement; `api::Server::start` is the one place that puts them
+  together, and otherwise a layer uses only the one below it. The hub thread holds the server as
+  an `api::Host`, which follows the settings. A tool calls the `ServiceHandle`
+  and the crate's public types only, as the app does, never the hub's internals, so it checks
+  what the app checks. A new tool is a variant of `Tool` (its definition, its typed arguments
+  and its run are exhaustive matches) with its `Effect`: one that changes anything is control,
+  listed only with `settings.api.allow_control`. It goes into `docs/mcp.md` and, when it can,
+  into the scenario of `tests/mcp.rs`. The server never waits for a tool call when it stops.
 - **The data folder is shared with the CLI** (`tower_host::paths`): `settings.json` is saved
   atomically with mode 0600 and keeps keys it does not know; one instance per folder holds
   `tower.lock`, from `Service::start` until its hub thread ended (`shutdown` waits for that, a
