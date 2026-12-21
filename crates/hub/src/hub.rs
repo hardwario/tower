@@ -271,8 +271,18 @@ impl Hub {
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
             HubMsg::Link { .. } => {}
             HubMsg::AskGateway { op, reply } => self.ask_gateway(&op, reply),
-            HubMsg::SaveSettings { settings, reply } => {
-                let _ = reply.send(self.save_settings(*settings));
+            HubMsg::SaveSettings {
+                settings,
+                base,
+                reply,
+            } => {
+                // A save made over settings that changed meanwhile would put back what changed.
+                let stale = base.is_some_and(|base| !Arc::ptr_eq(&base, &self.state.settings()));
+                let _ = reply.send(if stale {
+                    Err(Error::SettingsChanged)
+                } else {
+                    self.save_settings(*settings)
+                });
             }
             HubMsg::Publish {
                 topic,
@@ -303,11 +313,13 @@ impl Hub {
 
     /// Replace the link with one to `target`, reading `filter`.
     fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
-        // The old link first (dropped, it stops).
+        // The old link first (dropped, it stops), and what was asked through it: its answers
+        // would come through the old link, whose events are no longer read.
         self.link = None;
         self.connected = false;
         self.generation += 1;
         self.sent.clear();
+        self.rpcs.fail_all(&Error::LinkLost);
         match link::start(self.generation, target, creds, filter, self.tx.clone()) {
             Ok(link) => {
                 let target = link.target.clone();
@@ -720,6 +732,7 @@ impl Hub {
         let remote = old.gateway.mode == GatewayMode::Remote && new.gateway.mode == GatewayMode::Remote;
         if remote && (old.remote != new.remote || old.prefix != new.prefix) {
             self.prefix = topics::normalize_prefix(&new.prefix);
+            self.state.write().prefix = self.prefix.clone();
             self.connect_remote(&new);
             return Ok(Applied::Now);
         }
@@ -811,6 +824,7 @@ mod tests {
             true,
             "test".into(),
             "0".into(),
+            None,
             Settings::default(),
             false,
         ));

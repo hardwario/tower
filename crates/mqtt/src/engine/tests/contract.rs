@@ -1846,9 +1846,9 @@ fn a_set_takes_the_documented_payload_forms() {
             .and_then(|rest| rest.split_whitespace().next())
             .expect("a set example");
         assert!(
-            props::KINDS.iter().any(|k| k
-                .prop_named(prop)
-                .is_some_and(|p| matches!(p.access, props::Access::Control | props::Access::Param))),
+            props::KINDS
+                .iter()
+                .any(|k| k.prop_named(prop).is_some_and(|p| p.access.settable_over_radio())),
             "{prop} is not a settable property of any kind"
         );
     }

@@ -121,6 +121,12 @@ impl MqttLog {
         self.trim();
     }
 
+    /// The sequence number of the newest message so far (0 before the first): a call that waits
+    /// for an answer reads the feed after it.
+    pub fn last_seq(&self) -> u64 {
+        self.next_seq - 1
+    }
+
     pub fn clear(&mut self) {
         self.messages.clear();
     }

@@ -4,6 +4,7 @@
 //! [`Snapshot`]. Every type here is plain data with serde, as the app's IPC carries it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -135,6 +136,10 @@ pub struct Snapshot {
     pub gateway: GatewayState,
     pub link: LinkState,
     pub broker: BrokerState,
+    /// The topic prefix the service reads and publishes under, normalized (`""` or ending in
+    /// `/`). A new one in the settings applies at once in remote mode, at the next start in
+    /// local mode (the gateway publishes under it).
+    pub prefix: String,
     /// The retained `gateway/status`, `gateway/stats`, `gateway/pairing`.
     pub status: Option<payload::Status>,
     pub stats: Option<payload::Stats>,
@@ -151,6 +156,8 @@ pub struct ServiceState {
     /// The program that runs the service (`tower-gui`), and its version.
     pub program: String,
     pub version: String,
+    /// The matched firmware set ([`ServiceConfig::firmware_dir`](crate::ServiceConfig)).
+    pub firmware_dir: Option<PathBuf>,
     pub(crate) inner: RwLock<Snapshot>,
     /// The MQTT explorer's feed, apart from the snapshot (it is large and read by sequence).
     pub(crate) mqtt: Mutex<MqttLog>,
@@ -169,6 +176,7 @@ impl ServiceState {
         simulated: bool,
         program: String,
         version: String,
+        firmware_dir: Option<PathBuf>,
         settings: Settings,
         first_run: bool,
     ) -> Self {
@@ -178,11 +186,13 @@ impl ServiceState {
             simulated,
             program,
             version,
+            firmware_dir,
             mqtt,
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             ports: Arc::default(),
             stopped: Arc::default(),
             inner: RwLock::new(Snapshot {
+                prefix: tower_mqtt::topics::normalize_prefix(&settings.prefix),
                 settings: Arc::new(settings),
                 first_run,
                 gateway: GatewayState::Off,
@@ -252,7 +262,7 @@ impl ServiceState {
         self.mqtt.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
+    pub(crate) fn read(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
         // A writer that panicked left the data as it was: still the best there is.
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }

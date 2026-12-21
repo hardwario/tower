@@ -3,10 +3,14 @@
 //! starts the supervisor or the remote link. [`ServiceHandle`] is what every front end calls the
 //! running service through, the device actions too.
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
+
+use tower_mqtt::{payload, topics};
 
 use crate::Paths;
 use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
@@ -14,12 +18,34 @@ use crate::error::Error;
 use crate::gateway_op::{GatewayOp, NodeKey};
 use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
+use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
 use crate::ports::Claim;
+use crate::property::{self, SetOutcome};
 use crate::settings::{Applied, Found, Settings};
+use crate::shell::{ShellAnswer, ShellDialog};
 use crate::simulate::Pace;
 use crate::state::{GatewayState, ServiceState};
+
+/// The longest a call waits for a node's answer: a longer wait is this one (an unbounded
+/// deadline would overflow).
+pub const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// How often a call that waits for a node's answer reads the MQTT feed.
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+
+/// A request id of the handle's own (`shell-<session>-<n>`): unique for the program's life, and
+/// apart from the hub thread's (`hub-<session>-<n>`), as the bridge drops a repeated id.
+fn request_id() -> String {
+    static SESSION: OnceLock<String> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let session = SESSION.get_or_init(|| {
+        let mut bytes = [0u8; 3];
+        let _ = getrandom::fill(&mut bytes);
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    });
+    format!("shell-{session}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 /// How a service is started.
 pub struct ServiceConfig {
@@ -30,6 +56,9 @@ pub struct ServiceConfig {
     /// The program that runs it (named in the lock file to the next one), and its version.
     pub program: String,
     pub version: String,
+    /// The folder of the matched firmware set the program offers for flashing
+    /// (`devices::images`), kept in the state for every front end; `None` when it has none.
+    pub firmware_dir: Option<PathBuf>,
     pub observer: Arc<dyn Observer>,
 }
 
@@ -109,6 +138,7 @@ impl Service {
             config.simulated.is_some(),
             config.program,
             config.version,
+            config.firmware_dir,
             loaded.settings,
             first_run,
         ));
@@ -207,6 +237,108 @@ impl ServiceHandle {
         self.ask(|reply| HubMsg::AskGateway { op, reply })
     }
 
+    /// Run one line in node `addr`'s remote shell (docs/cli/mqtt-api.md, section 5) and wait up
+    /// to `timeout` for its output. A listening node runs it at once, a sleeping one at its next
+    /// uplink: a `timeout` shorter than that ends in [`Error::Timeout`] while the line stays
+    /// queued on the gateway (its answer then reaches only the MQTT feed). A failure the bridge
+    /// reports instead of the node's answer (an unknown node, a line over 56 bytes, a full
+    /// queue, a line that expired) is [`Error::Refused`]. Blocks; call it off the UI thread.
+    ///
+    /// The line is published through the handle and its answer read from the MQTT feed on the
+    /// caller's thread, as any client of the MQTT API would: the hub thread owes nothing for it.
+    pub fn node_shell(&self, addr: u32, line: &str, timeout: Duration) -> Result<ShellAnswer, Error> {
+        self.running()?;
+        let prefix = self.state.read().prefix.clone();
+        let id = request_id();
+        let request = payload::ShellReq {
+            id: id.clone(),
+            line: line.to_string(),
+            ttl: 0,
+        };
+        let body = serde_json::to_vec(&request).map_err(|e| Error::Invalid(e.to_string()))?;
+        let seen = self.state.mqtt_ring().last_seq();
+        self.publish(&topics::node_shell_req(&prefix, addr), body, 1, false)?;
+        let answers = topics::node_shell_rsp(&prefix, addr);
+        let mut dialog = ShellDialog::new(id);
+        let answer = self.watch(seen, timeout, |m| {
+            let rsp = (m.topic == answers).then(|| serde_json::from_str(m.payload.as_deref()?).ok())??;
+            dialog.take(&rsp)
+        })?;
+        answer.unwrap_or(Err(Error::Timeout))
+    }
+
+    /// Set `property` of node `addr` to `value` (`true`, `21.5`, `"22 °C"`, `"auto"`, `"0x00ff00"`),
+    /// checked against the node kind's property table first, as the bridge checks it, and wait
+    /// for the node's report of the value. `wait` is how long; `None` is the node's class: 5 s
+    /// for a listening node, which takes a set at once, nothing for a sleeping one, which takes it
+    /// after its next uplink. When the wait runs out the set was still sent: the outcome says it
+    /// is not confirmed. A set the table refuses, or one the bridge would refuse (its serial link
+    /// to the dongle down), is an [`Error`] and was not sent. Blocks; call it off the UI thread.
+    ///
+    /// Like [`node_shell`](Self::node_shell) it publishes through the handle and reads the
+    /// node's report from the MQTT feed on the caller's thread. The first live report of the
+    /// value after the set confirms it; the protocol has no id that ties a report to its set, so
+    /// a periodic report of the same value confirms it too.
+    pub fn set_property(
+        &self,
+        addr: u32,
+        property: &str,
+        value: serde_json::Value,
+        wait: Option<Duration>,
+    ) -> Result<SetOutcome, Error> {
+        self.running()?;
+        let (set, prefix) = {
+            let s = self.state.read();
+            let node = s.nodes.get(&addr).map(|n| &n.node);
+            (
+                property::check(node, s.status.as_ref(), addr, property, &value)?,
+                s.prefix.clone(),
+            )
+        };
+        let wait = wait.unwrap_or(set.wait);
+        let body = set.value().to_string().into_bytes();
+        let seen = self.state.mqtt_ring().last_seq();
+        self.publish(&topics::node_set(&prefix, addr, set.prop.name), body, 1, false)?;
+        if wait.is_zero() {
+            return Ok(set.outcome(false));
+        }
+        let reports = topics::node_state(&prefix, addr, set.prop.name);
+        let confirmed = self.watch(seen, wait, |m| {
+            (m.topic == reports && !m.retained && set.confirmed_by(m.payload.as_deref()?)).then_some(())
+        })?;
+        Ok(set.outcome(confirmed.is_some()))
+    }
+
+    /// Read the MQTT feed after sequence number `seen` on the caller's thread until `step` finds
+    /// the answer in a message, `wait` runs out (`Ok(None)`) or the service stops
+    /// ([`Error::Stopped`]). A wait beyond [`MAX_WAIT`] is that one. A clear of the feed while
+    /// it waits loses what was cleared.
+    fn watch<T>(
+        &self,
+        seen: u64,
+        wait: Duration,
+        mut step: impl FnMut(&MqttMessage) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let deadline = Instant::now() + wait.min(MAX_WAIT);
+        let mut seen = seen;
+        loop {
+            for message in self.state.mqtt_log(Some(seen)) {
+                seen = message.seq;
+                if let Some(answer) = step(&message) {
+                    return Ok(Some(answer));
+                }
+            }
+            if self.state.stopped() {
+                return Err(Error::Stopped);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            std::thread::sleep(left.min(WATCH_EVERY));
+        }
+    }
+
     /// Publish one message (the MQTT explorer's form); it enters the explorer's feed as ours.
     /// Returns once the message is queued on the link, not when the broker has it.
     pub fn publish(&self, topic: &str, payload: Vec<u8>, qos: u8, retain: bool) -> Result<(), Error> {
@@ -231,6 +363,18 @@ impl ServiceHandle {
     pub fn save_settings(&self, settings: Settings) -> Result<Applied, Error> {
         self.ask(|reply| HubMsg::SaveSettings {
             settings: Box::new(settings),
+            base: None,
+            reply,
+        })
+    }
+
+    /// [`save_settings`](Self::save_settings) for settings made from `base` (read with
+    /// [`ServiceState::settings`]): refused with [`Error::SettingsChanged`] when the settings
+    /// changed since, so a change made meanwhile is not put back. Read them again and retry.
+    pub fn save_settings_over(&self, base: &Arc<Settings>, settings: Settings) -> Result<Applied, Error> {
+        self.ask(|reply| HubMsg::SaveSettings {
+            settings: Box::new(settings),
+            base: Some(Arc::clone(base)),
             reply,
         })
     }
@@ -248,8 +392,8 @@ impl ServiceHandle {
         }
     }
 
-    /// A device action begins only while the service runs: [`Error::Stopped`] once its hub
-    /// thread ended. An action already running then finishes.
+    /// A device action, or a call that waits for a node, begins only while the service runs:
+    /// [`Error::Stopped`] once its hub thread ended. An action already running then finishes.
     fn running(&self) -> Result<(), Error> {
         if self.state.stopped() {
             return Err(Error::Stopped);

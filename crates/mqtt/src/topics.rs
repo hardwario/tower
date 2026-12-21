@@ -98,6 +98,10 @@ pub fn node_state(prefix: &str, addr: u32, prop: &str) -> String {
 pub fn node_event(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/event/{prop}", node_hex(addr))
 }
+/// A client's set of the property `prop` of `addr` (`nodes/{addr}/set/{prop}`).
+pub fn node_set(prefix: &str, addr: u32, prop: &str) -> String {
+    format!("{prefix}nodes/{}/set/{prop}", node_hex(addr))
+}
 /// The gateway's property-command subscription (`nodes/+/set/+`).
 pub fn set_filter(prefix: &str) -> String {
     format!("{prefix}nodes/+/set/+")
@@ -372,6 +376,7 @@ mod tests {
         assert_eq!(gateway_status(p), "tower/gateway/status");
         assert_eq!(node(p, 1), "tower/nodes/0x00000001");
         assert_eq!(node_shell_req(p, 0xAB), "tower/nodes/0x000000ab/shell/req");
+        assert_eq!(node_set(p, 0xAB, "led"), "tower/nodes/0x000000ab/set/led");
         assert_eq!(gateway_rsp(p, "xyz"), "tower/gateway/rsp/xyz");
         // No prefix works too (empty prefix = broker root).
         assert_eq!(gateway_cmd(""), "gateway/cmd");

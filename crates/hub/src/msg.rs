@@ -2,6 +2,7 @@
 //! requests of the service's handle, each with the channel its answer goes back on.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use crate::error::Error;
@@ -27,8 +28,10 @@ pub(crate) enum HubMsg {
         op: GatewayOp,
         reply: Reply<serde_json::Value>,
     },
+    /// New settings; with a `base`, only while the settings are still that one.
     SaveSettings {
         settings: Box<Settings>,
+        base: Option<Arc<Settings>>,
         reply: Reply<Applied>,
     },
     /// A message from the MQTT explorer's publish form.

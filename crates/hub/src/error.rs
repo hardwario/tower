@@ -1,6 +1,9 @@
 //! Why a call of the running service failed: the one error of every call of its handle.
 
+use tower_mqtt::topics;
+
 use crate::devices::DeviceError;
+use crate::property::NotSettable;
 
 /// Why a call of the [`ServiceHandle`](crate::ServiceHandle) failed. Each has a code the window
 /// explains ([`code`](Self::code)); the text is for people.
@@ -22,6 +25,24 @@ pub enum Error {
     /// What was given cannot be taken: a topic, a payload or a QoS that cannot be published,
     /// settings that do not check (why, for people). Nothing was sent or saved.
     Invalid(String),
+    /// No node of that address in the gateway's registry.
+    UnknownNode(u32),
+    /// The node's kind is not known yet (it has not introduced itself since the gateway started),
+    /// so a set cannot be checked against its property table.
+    KindUnknown(u32),
+    /// The node's kind has no property of that name.
+    NoSuchProperty { kind: &'static str, property: String },
+    /// The property cannot be set over the radio.
+    NotSettable {
+        property: &'static str,
+        why: NotSettable,
+    },
+    /// A value the property does not take (why, for people). Nothing was sent.
+    BadValue(String),
+    /// The gateway's serial link to its dongle is down: the bridge refuses a set until it is back.
+    SerialDown,
+    /// Settings made from a base that changed meanwhile; nothing was saved.
+    SettingsChanged,
     /// The data folder could not be written (the settings file; what failed, for people).
     Io(String),
     /// An action on a board failed.
@@ -40,6 +61,13 @@ impl Error {
             Self::Refused(_) => "failed",
             Self::RetainForbidden => "retain_forbidden",
             Self::Invalid(_) => "invalid",
+            Self::UnknownNode(_) => "unknown_node",
+            Self::KindUnknown(_) => "kind_unknown",
+            Self::NoSuchProperty { .. } => "no_such_property",
+            Self::NotSettable { .. } => "not_settable",
+            Self::BadValue(_) => "bad_value",
+            Self::SerialDown => "serial_down",
+            Self::SettingsChanged => "settings_changed",
             Self::Io(_) => "io",
             Self::Device(e) => e.code(),
         }
@@ -54,7 +82,22 @@ impl std::fmt::Display for Error {
             Self::LinkLost => f.write_str("the broker link dropped before the answer"),
             Self::Timeout => f.write_str("no answer from the gateway"),
             Self::RetainForbidden => f.write_str("the gateway refuses a retained request"),
-            Self::Refused(text) | Self::Invalid(text) | Self::Io(text) => f.write_str(text),
+            Self::UnknownNode(addr) => write!(f, "the gateway has no node {}", topics::node_hex(*addr)),
+            Self::KindUnknown(addr) => write!(
+                f,
+                "the kind of node {} is not known yet (it has not introduced itself since the gateway \
+                 started), so the set cannot be checked; try again once its values appear",
+                topics::node_hex(*addr)
+            ),
+            Self::NoSuchProperty { kind, property } => {
+                write!(f, "a {kind} node has no property '{property}'")
+            }
+            Self::NotSettable { property, why } => write!(f, "'{property}' is {why}"),
+            Self::SerialDown => f.write_str("the gateway's serial link to its dongle is down"),
+            Self::SettingsChanged => f.write_str("the settings changed meanwhile; read them again"),
+            Self::Refused(text) | Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => {
+                f.write_str(text)
+            }
             Self::Device(e) => e.fmt(f),
         }
     }
@@ -83,6 +126,25 @@ mod tests {
             (Error::Refused(text()), "failed"),
             (Error::RetainForbidden, "retain_forbidden"),
             (Error::Invalid(text()), "invalid"),
+            (Error::UnknownNode(7), "unknown_node"),
+            (Error::KindUnknown(7), "kind_unknown"),
+            (
+                Error::NoSuchProperty {
+                    kind: "button",
+                    property: text(),
+                },
+                "no_such_property",
+            ),
+            (
+                Error::NotSettable {
+                    property: "heartbeat",
+                    why: NotSettable::Measured,
+                },
+                "not_settable",
+            ),
+            (Error::BadValue(text()), "bad_value"),
+            (Error::SerialDown, "serial_down"),
+            (Error::SettingsChanged, "settings_changed"),
             (Error::Io(text()), "io"),
             // A board's failure keeps its own code and its own words.
             (DeviceError::HeldByGateway.into(), "held_by_gateway"),

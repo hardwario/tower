@@ -1284,7 +1284,7 @@ impl Engine {
         let Some(prop) = kind.prop_named(name) else {
             return refuse(out, &format!("a `{}` has no property `{name}`", kind.name));
         };
-        if !matches!(prop.access, props::Access::Control | props::Access::Param) {
+        if !prop.access.settable_over_radio() {
             return refuse(out, "not settable over the radio");
         }
         let value = match payload::parse_set(&prop.ty, data) {

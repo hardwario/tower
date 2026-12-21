@@ -17,7 +17,8 @@ tower-host.workspace = true
 tower-mqtt = { workspace = true, features = ["embedded-broker"] }
 # The Devices page: flashing over the STM32 ROM bootloader.
 tower-flasher.workspace = true
-# The simulated dongle speaks the console's management records and the radio's envelopes.
+# The property tables a set is checked against; the simulated dongle speaks the console's
+# management records and the radio's envelopes.
 tower-protocol.workspace = true
 postcard = { workspace = true, features = ["use-std"] }
 heapless.workspace = true

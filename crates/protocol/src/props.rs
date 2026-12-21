@@ -61,6 +61,15 @@ pub enum Access {
     LocalParam,
 }
 
+impl Access {
+    /// Whether a host may set the property over the radio (`nodes/{addr}/set/{prop}`): a control
+    /// or a setting can; a console-only setting, a measurement and an event cannot. The one rule,
+    /// for the bridge that takes a set and for the host that offers one.
+    pub fn settable_over_radio(self) -> bool {
+        matches!(self, Access::Control | Access::Param)
+    }
+}
+
 /// One property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prop {

@@ -12,8 +12,9 @@ use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
 use tower_hub::{
-    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, Observer, PairingWindow, Paths, Service,
-    ServiceConfig, ServiceHandle, ServiceState, Settings, Silent, StartError,
+    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, NotSettable, Observer, PairingWindow, Paths,
+    Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer, ShellResult,
+    Silent, StartError,
 };
 use tower_protocol::props;
 
@@ -43,8 +44,14 @@ fn start(paths: &Paths, pace: Option<Pace>, observer: Arc<dyn Observer>) -> Resu
         simulated: pace,
         program: "tower-hub-test".into(),
         version: "0".into(),
+        firmware_dir: None,
         observer,
     })
+}
+
+/// The simulation at `pace`, for [`start`].
+fn paced(pace: Pace) -> Option<Pace> {
+    Some(pace)
 }
 
 /// Wait up to `secs` for `done` to hold of the service's state.
@@ -74,7 +81,7 @@ impl Observer for Events {
 fn a_simulated_network_shows_up_and_answers() {
     let (_dir, paths) = folder(|_| {});
     let events = Arc::new(Events::default());
-    let service = start(&paths, Some(Pace::FAST), events.clone()).unwrap();
+    let service = start(&paths, paced(Pace::FAST), events.clone()).unwrap();
     let hub = service.handle();
 
     wait_for(&hub, 10, "the gateway to run", |s| {
@@ -120,6 +127,27 @@ fn a_simulated_network_shows_up_and_answers() {
         Err(Error::Refused("unknown node".into()))
     );
 
+    // A shell line on a listening node: its output, joined from its chunks. A line for a node the
+    // gateway does not know is refused in the bridge's words.
+    let listening = hub
+        .state()
+        .nodes()
+        .into_iter()
+        .find(|n| !n.node.sleeping)
+        .unwrap();
+    assert_eq!(
+        hub.node_shell(listening.addr_num, "node status", Duration::from_secs(10)),
+        Ok(ShellAnswer {
+            text: "node status: ok (simulated)".into(),
+            result: ShellResult::Ok,
+            truncated: false,
+        })
+    );
+    assert_eq!(
+        hub.node_shell(0x0badc0de, "node status", Duration::from_secs(10)),
+        Err(Error::Refused("unknown node".into()))
+    );
+
     // Pairing over the air: the window's answer is delayed until a node joins.
     let joined = hub
         .ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(10)))
@@ -142,7 +170,7 @@ const NO_JOIN: Pace = Pace {
 #[test]
 fn the_gateway_ops_act_on_the_simulated_network() {
     let (_dir, paths) = folder(|_| {});
-    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let service = start(&paths, paced(NO_JOIN), Arc::new(Silent)).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "a named node of every kind", |s| {
         let nodes = s.nodes();
@@ -219,7 +247,7 @@ impl Observer for Feed {
 fn the_mqtt_feed_holds_both_directions_once() {
     let (_dir, paths) = folder(|_| {});
     let feed = Arc::new(Feed::default());
-    let service = start(&paths, Some(Pace::FAST), feed.clone()).unwrap();
+    let service = start(&paths, paced(Pace::FAST), feed.clone()).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")
@@ -295,6 +323,120 @@ fn the_mqtt_feed_holds_both_directions_once() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+#[test]
+fn a_property_set_is_confirmed_by_the_nodes_report() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 15, "the relay of the control node and a button", |s| {
+        let nodes = s.nodes();
+        nodes
+            .iter()
+            .any(|n| n.node.kind == "control" && n.states.contains_key("power-relay"))
+            && nodes.iter().any(|n| n.node.kind == "button")
+    });
+    let of_kind = |kind: &str| {
+        hub.state()
+            .nodes()
+            .into_iter()
+            .find(|n| n.node.kind == kind)
+            .unwrap()
+            .addr_num
+    };
+    let control = of_kind("control");
+    let relay = |value: Value| hub.set_property(control, "power-relay", value, Some(Duration::from_secs(10)));
+    let reported = || {
+        hub.state().snapshot().nodes[&control].states["power-relay"]
+            .value
+            .clone()
+    };
+
+    // A wait of any length: the handle bounds it (an unbounded deadline would overflow).
+    assert_eq!(
+        hub.set_property(control, "power-relay", json!(true), Some(Duration::MAX)),
+        Ok(SetOutcome {
+            value: json!(true),
+            confirmed: true
+        })
+    );
+    // A whole number also in hex, as the protocol reads it (a colour reads best that way).
+    assert_eq!(
+        hub.set_property(control, "color", json!("0x00ff00"), Some(Duration::from_secs(10))),
+        Ok(SetOutcome {
+            value: json!(0x00ff00),
+            confirmed: true
+        })
+    );
+
+    // A listening node takes the set at once; its report confirms it, and the state has it.
+    for on in [true, false] {
+        let outcome = relay(json!(on));
+        assert_eq!(
+            outcome,
+            Ok(SetOutcome {
+                value: json!(on),
+                confirmed: true
+            })
+        );
+        assert_eq!(reported(), json!(on));
+    }
+    // The value it already has, given as text: confirmed by the report this set brings (the
+    // node reports a set it took even when the value did not change), not by the one before.
+    assert_eq!(
+        relay(json!("off")),
+        Ok(SetOutcome {
+            value: json!(false),
+            confirmed: true
+        })
+    );
+
+    // What the property table refuses never leaves.
+    let sets = || {
+        hub.state()
+            .mqtt_log(None)
+            .iter()
+            .filter(|m| m.topic.contains("/set/"))
+            .count()
+    };
+    let sent = sets();
+    assert!(matches!(relay(json!("maybe")), Err(Error::BadValue(_))));
+    assert_eq!(
+        hub.set_property(control, "temperature/system", json!(20), None),
+        Err(Error::NotSettable {
+            property: "temperature/system",
+            why: NotSettable::Measured
+        })
+    );
+    assert_eq!(
+        hub.set_property(control, "colour", json!(1), None),
+        Err(Error::NoSuchProperty {
+            kind: "control",
+            property: "colour".into()
+        })
+    );
+    assert_eq!(
+        hub.set_property(0x0badc0de, "led", json!(true), None),
+        Err(Error::UnknownNode(0x0badc0de))
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sets(), sent);
+
+    // A sleeping node takes it after its next uplink: sent, and answered at once unconfirmed.
+    let asked = Instant::now();
+    assert_eq!(
+        hub.set_property(of_kind("button"), "heartbeat", json!(600), None),
+        Ok(SetOutcome {
+            value: json!(600),
+            confirmed: false
+        })
+    );
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sets(), sent + 1);
+
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
 /// A data folder for a service in remote mode at a closed port: no gateway, no broker, no link.
 /// For the tests of the service's own life.
 fn offline_folder() -> (tempfile::TempDir, Paths) {
@@ -323,6 +465,11 @@ fn assert_stopped(hub: &ServiceHandle) {
     let asked = Instant::now();
     assert!(hub.state().stopped());
     assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::Stopped));
+    assert_eq!(
+        hub.node_shell(1, "node status", Duration::from_secs(10)),
+        Err(Error::Stopped)
+    );
+    assert_eq!(hub.set_property(1, "led", json!(true), None), Err(Error::Stopped));
     assert_eq!(
         hub.publish("elsewhere/test", b"late".to_vec(), 0, false),
         Err(Error::Stopped)
@@ -408,7 +555,7 @@ fn a_handle_outlives_its_service() {
 #[test]
 fn a_stop_answers_the_request_that_waits_for_the_gateway() {
     let (_dir, paths) = folder(|_| {});
-    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let service = start(&paths, paced(NO_JOIN), Arc::new(Silent)).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")
@@ -593,6 +740,15 @@ fn settings_are_saved_and_say_when_they_apply() {
     settings.retention_days = 30;
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
     assert_eq!(Settings::load(&paths.settings()).settings.retention_days, 30);
+
+    // Settings made from a base that changed meanwhile are refused, so the change is kept.
+    let base = hub.state().settings();
+    let mut theirs = (*base).clone();
+    theirs.retention_days = 40;
+    assert_eq!(hub.save_settings_over(&base, theirs.clone()), Ok(Applied::Now));
+    theirs.retention_days = 50;
+    assert_eq!(hub.save_settings_over(&base, theirs), Err(Error::SettingsChanged));
+    assert_eq!(hub.state().settings().retention_days, 40);
 
     settings.gateway.mode = GatewayMode::Local;
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));

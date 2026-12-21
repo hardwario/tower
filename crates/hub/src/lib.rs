@@ -37,6 +37,10 @@
 //!   two threads it starts.
 //! - `state` and `observer`: what the service knows, and how a front end hears about it.
 //! - `gateway_op`: the requests to the gateway; `error`: why a call failed.
+//! - `shell` and `property`: a line of a node's remote shell and a property set, the calls of the
+//!   handle that wait for a node: they publish through the hub thread and read the answer from
+//!   the MQTT feed on the caller's thread, so the hub thread owes nothing for them; what can be
+//!   set, how a value is read, what confirms a set.
 //! - `devices`: the boards on USB and the firmware images (nothing of the service);
 //!   `ports`: the ports an action holds.
 //! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
@@ -76,8 +80,10 @@ pub mod mqtt_log;
 mod msg;
 pub mod observer;
 mod ports;
+mod property;
 mod service;
 pub mod settings;
+mod shell;
 pub mod simulate;
 pub mod state;
 mod supervisor;
@@ -87,8 +93,10 @@ pub use gateway_op::{GatewayOp, NodeKey, PairingWindow};
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};
+pub use property::{NotSettable, SetOutcome, settable};
 pub use service::{Service, ServiceConfig, ServiceHandle, StartError};
 pub use settings::{Applied, Settings};
+pub use shell::{ShellAnswer, ShellResult};
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
 /// The MQTT API's payloads, which the state and the Observer carry.
