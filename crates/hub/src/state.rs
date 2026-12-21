@@ -10,8 +10,8 @@ use serde::Serialize;
 use tower_mqtt::payload;
 
 use crate::Paths;
-use crate::devices::Ports;
 use crate::mqtt_log::{MqttLog, MqttMessage};
+use crate::ports::Ports;
 use crate::settings::Settings;
 
 /// The gateway log lines kept (the Nodes page's "Gateway log").
@@ -154,7 +154,7 @@ pub struct ServiceState {
     pub(crate) mqtt: Mutex<MqttLog>,
     /// The last lines the dongle logged (local mode), oldest first.
     gateway_log: Mutex<VecDeque<String>>,
-    /// The ports the app is flashing or pairing on, kept from the supervisor (`devices`).
+    /// The ports the app is flashing or pairing on, kept from the supervisor (`ports`).
     pub(crate) ports: Arc<Ports>,
 }
 

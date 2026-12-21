@@ -44,6 +44,75 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
   tools alike: each request knows its parameters and its answer time, the pairing window keeps
   the bridge's bounds (one source), cable pairing waits as long as every request; every request
   tested, against the simulation too
+- [ ] The groundwork after its review (2026-12-21), still in the first PR. The review found the
+  hub's surface not uniform yet: two ways to ask the gateway (`rpc` and `gateway`), four error
+  shapes and four answers of a stopped service, the handle's methods in two files, `Service`
+  and its handle overlapping, and module cycles (`state` and `devices`; `hub` with `service`,
+  `link` and `supervisor`). It ends with two rules, which go into the hub's rules for agents:
+  **one path** (a front end reaches the running service only through `ServiceHandle`; every call
+  that needs the hub thread goes through one private `ask`; the gateway is asked only with a
+  `GatewayOp`), **one error** (`tower_hub::Error` with `code()`, the result of every call of the
+  handle). The modules were tidied: the new `ports`, `msg`, `gateway_op` and `error`, `devices`
+  with the boards only, `service` with `Service` and every method of `ServiceHandle`.
+
+  The owners: `Service` is the one owner of the run (the hub thread's join handle; `start`,
+  `handle`, `shutdown`, drop), not `Clone` and without `Deref`. `ServiceHandle` is `Clone` and
+  holds the state and the sender to the hub thread, so it keeps nothing running and holds no
+  lock: its reads give the last state for as long as it lives, its requests answer
+  `Error::Stopped` once the hub thread ended. The hub thread is the state's only writer and owns
+  the data folder's lock (the folder is held exactly as long as something may write into it),
+  the link and the pending answers (each answered once: the answer, the timeout, the lost link,
+  the stop). The supervisor and the link hold a sender and a stop flag, never the state. One stop
+  flag, in the state, set when the hub thread ends (by a guard, so after a panic too): it ends
+  the supervisor and makes a device action refuse; an action already running finishes. The
+  observer is called on the hub thread, so a callback must return soon and must not call a
+  request of the handle (it would wait for the thread it runs on).
+
+  - [x] 1. The modules tidied, as moves only (no behaviour changes): `ports`, `msg`, `gateway_op`,
+    `Applied` into `settings`; `devices` keeps the boards only (the two serial halves of cable
+    pairing become its functions: probe the node, install the credentials), the handle's device
+    methods move to `service`
+  - [ ] 2. One error: `Error` (`Stopped`, `LinkDown`, `LinkLost`, `Timeout`, `Refused(text)` for
+    the gateway's own error, `RetainForbidden`, `Invalid(text)`, `Io(text)`, `Device(DeviceError)`)
+    with `code()`, the codes the window knows unchanged (`failed` for `Refused`, the device's own
+    for `Device`); `RpcError` and `PublishError` go, `save_settings` no longer answers a string;
+    the app maps it in one place
+  - [ ] 3. One path: the private `ask` (the reply channel, the send, the answer or `Stopped`)
+    under every call that needs the hub thread, `clear_mqtt_log` too (it answers when the feed is
+    empty); `HubMsg` carries the `GatewayOp`, the raw `rpc` goes; `GatewayOp` gets `Describe` and
+    `AddNode` (its key never in `Debug`), so cable pairing asks three times the same way;
+    `params()` is the one place a request takes its wire form (the trimmed names), the caller
+    trims nothing; the call is `ask_gateway` (`gateway` already names the state and the
+    observer's notice); the tests ask with ops only (a refused op stands for the unknown one)
+  - [ ] 4. The owners as above: `Deref` gone, `state()` gives `&ServiceState`, the lock into the
+    hub thread, the one stop flag with its guard, device actions (`claim`, the list) refused once
+    stopped, a failed start leaves no supervisor running, the observer's rule in its docs and a
+    debug assertion in `ask`. Tests: a handle that outlives its service (every kind of call
+    answers `Stopped` after `shutdown` and after the drop, the state still reads), the folder free
+    after `shutdown` while a handle of the first service is still held, the pending answers of a
+    stop
+  - [ ] 5. The device calls alike: `list_devices`, `describe_device`, `reset_device`,
+    `flash_device`, `pair_by_cable`; `devices::list` no longer public next to the handle's; a
+    flash's log lines written by the hub, not by the app; the gateway's port read from
+    `state.gateway()`, not from a whole snapshot
+  - [ ] 6. The app: `AppState` holds the `Service` (no `Arc`), a command takes a handle; one
+    helper runs a blocking call off the UI thread for every command that needs it;
+    `get_gateway_log` answers `not_started` as `get_mqtt_log` does
+  - [ ] 7. The crate's docs (the diagram, the owners), the hub's rules for agents (the two
+    rules), `docs/gui/design.md` where it names what changed; the host gates and the app's clippy
+    and tests
+  - [ ] 8. On the bench (a Radio Dongle and two Core Modules), through the `ServiceHandle` from a
+    program kept out of the repository: the gateway comes up and logs, the boards are listed
+    and described, the dongle's port is refused (`held_by_gateway`), `describe` reaches the
+    gateway, a node paired by cable shows up in the registry and takes a rename, a node is
+    flashed with its own app, and the stop answers `stopped` and frees the folder
+
+  Left out on purpose: typed answers (with the next item, the shell's), sequence numbers for
+  the gateway log (with the tool that polls it), a flash's progress through the observer, the
+  CLI's own cable pairing and pairing wait (`crates/mqtt/src/pair.rs`,
+  `cli/src/client/pair_cable.rs`), and a `node_add` that times out without a rollback (to decide:
+  whether `node_add` replaces a node the gateway already knows, as a rollback would then remove
+  it).
 - [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
   typed answer, the firmware set
 - [ ] The MCP protocol and its tools, read and control: a property set checks the property table

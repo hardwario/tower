@@ -27,8 +27,8 @@ use tower_mqtt::engine::Event;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
 use tower_mqtt::topics;
 
-use crate::devices::Ports;
-use crate::hub::HubMsg;
+use crate::msg::HubMsg;
+use crate::ports::Ports;
 use crate::settings::Settings;
 use crate::simulate::{self, FakeDongle, Pace};
 use crate::state::{BrokerState, GatewayState};

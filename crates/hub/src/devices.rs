@@ -1,30 +1,22 @@
 //! The boards on USB (docs/gui/design.md, *Devices*; T43): the TOWER boards among the serial
 //! ports, what a free one runs (`Describe`), a reset, flashing an image with progress (the UART
-//! bootloader, `tower-flasher`), and cable pairing, the CLI's `tower nodes add --port` with the
-//! gateway's side through the service's RPC.
+//! bootloader, `tower-flasher`), the node's half of a cable pairing (the CLI's `tower nodes add
+//! --port`: probe the node, install its credentials), and the images of the matched firmware set.
 //!
-//! A port the app is working on is **claimed** for the time of the action, so the supervisor
-//! does not probe it meanwhile (a dongle being flashed would read as a mute device); the port
-//! the gateway holds is never touched (its engine cannot let it go yet, T43). After a flash the
-//! supervisor is **nudged**: a dongle it refused (other firmware, another schema) waits for the
-//! USB ports to change, and a re-flashed dongle does not change them.
+//! Only the boards: nothing here knows the service or its state. The service's handle claims the
+//! port an action works on (`ports`) and asks the gateway for its half of a cable pairing.
 
-use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Serialize;
-use tower_flasher::flash::{self, FlashOptions, Progress};
-use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
+use tower_flasher::flash::{FlashOptions, Progress};
+use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, mgmt_roundtrip};
 use tower_host::port::{Board, enumerate, open_console};
+use tower_host::session::Transport;
 use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
-
-use crate::service::{ANSWER_WITHIN, GatewayOp, RpcError, ServiceHandle};
-use crate::state::GatewayState;
 
 /// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
 /// board in the middle of its boot takes up to a second or two).
@@ -227,57 +219,6 @@ fn is_busy(error: &str) -> bool {
     error.contains("busy") || error.contains("in use") || error.contains("access is denied")
 }
 
-/// The ports the app is working on, and the supervisor's nudge.
-#[derive(Default)]
-pub(crate) struct Ports {
-    claimed: Mutex<HashSet<String>>,
-    nudge: AtomicBool,
-}
-
-impl Ports {
-    /// Claim `port` for one action; `None` while another holds it.
-    fn claim(&self, port: &str) -> Option<Claim<'_>> {
-        let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
-        claimed.insert(port.to_string()).then(|| Claim {
-            ports: self,
-            port: port.to_string(),
-        })
-    }
-
-    pub(crate) fn is_claimed(&self, port: &str) -> bool {
-        self.claimed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(port)
-    }
-
-    /// Ask the supervisor to try again now (a dongle it refused was flashed).
-    pub(crate) fn nudge(&self) {
-        self.nudge.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether a nudge came (taken).
-    pub(crate) fn take_nudge(&self) -> bool {
-        self.nudge.swap(false, Ordering::Relaxed)
-    }
-}
-
-/// A port claimed until dropped.
-struct Claim<'a> {
-    ports: &'a Ports,
-    port: String,
-}
-
-impl Drop for Claim<'_> {
-    fn drop(&mut self) {
-        self.ports
-            .claimed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.port);
-    }
-}
-
 /// The TOWER boards among the serial ports, `gateway_port` marked.
 pub fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceError> {
     let ports = enumerate("listing serial ports").map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
@@ -395,125 +336,97 @@ pub fn load_image(dir: &Path, name: &str) -> Result<Vec<u8>, DeviceError> {
     Ok(data)
 }
 
-impl ServiceHandle {
-    /// The port the local gateway holds (starting or running).
-    fn gateway_port(&self) -> Option<String> {
-        match &self.state().snapshot().gateway {
-            GatewayState::Starting { port } | GatewayState::Running { port, .. } => Some(port.clone()),
-            _ => None,
-        }
-    }
+/// What a free port runs (its answer to `Describe`; nothing is reset or written).
+pub(crate) fn describe(port: &str) -> Result<Described, DeviceError> {
+    let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
+    let mut dec = FrameDecoder::new();
+    described(tower_host::mgmt::describe(
+        &mut *sp,
+        &mut dec,
+        0x7200,
+        DESCRIBE_WITHIN,
+    ))
+}
 
-    /// Claim a port for an action: refused while the gateway or another action holds it.
-    fn claim(&self, port: &str) -> Result<Claim<'_>, DeviceError> {
-        if self.gateway_port().as_deref() == Some(port) {
-            return Err(DeviceError::HeldByGateway);
-        }
-        self.state()
-            .ports
-            .claim(port)
-            .ok_or_else(|| DeviceError::Busy("the app is already working on this board".into()))
-    }
+/// Reset a board into its application (the NRST pulse).
+pub(crate) fn reset(port: &str) -> Result<(), DeviceError> {
+    open_console(port, true).map_err(|e| open_error(format!("{e:#}")))?;
+    Ok(())
+}
 
-    /// The TOWER boards on USB.
-    pub fn devices(&self) -> Result<Vec<Device>, DeviceError> {
-        list(self.gateway_port().as_deref())
-    }
+/// A board's port, open for a flash: between [`open_for_flash`] and [`flash`](Self::flash).
+pub(crate) struct FlashTarget(tower_flasher::port::Port);
 
-    /// What a free port runs (its answer to `Describe`; nothing is reset or written).
-    pub fn describe_device(&self, port: &str) -> Result<Described, DeviceError> {
-        let _claim = self.claim(port)?;
-        let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
-        let mut dec = FrameDecoder::new();
-        described(describe(&mut *sp, &mut dec, 0x7200, DESCRIBE_WITHIN))
-    }
+/// Open `port` for a flash over the board's UART bootloader; nothing is written yet.
+pub(crate) fn open_for_flash(port: &str) -> Result<FlashTarget, DeviceError> {
+    Ok(FlashTarget(tower_flasher::port::Port::open(port)?))
+}
 
-    /// Reset a board into its application (the NRST pulse).
-    pub fn reset_device(&self, port: &str) -> Result<(), DeviceError> {
-        let _claim = self.claim(port)?;
-        open_console(port, true).map_err(|e| open_error(format!("{e:#}")))?;
-        Ok(())
-    }
-
-    /// Flash `image` onto the board on `port` over its UART bootloader: erase the image's
-    /// footprint, write, verify, start it. Blocks until done; `progress` sees every step.
-    pub fn flash_device(
-        &self,
-        port: &str,
+impl FlashTarget {
+    /// Flash `image` onto the board: erase the image's footprint, write, verify, start it.
+    /// Blocks until done; `progress` sees every step. The port is closed when it returns.
+    pub(crate) fn flash(
+        mut self,
         image: &[u8],
         progress: &mut dyn FnMut(FlashStep),
     ) -> Result<(), DeviceError> {
-        if list(None)?
-            .iter()
-            .any(|d| d.port == port && d.board == BoardKind::CoreModuleR1)
-        {
-            return Err(DeviceError::Unsupported);
-        }
-        let _claim = self.claim(port)?;
-        let mut target = tower_flasher::port::Port::open(port)?;
-        let result = flash::flash(&mut target, image, &FlashOptions::default(), &mut |p| {
+        let result = tower_flasher::flash::flash(&mut self.0, image, &FlashOptions::default(), &mut |p| {
             if let Some(step) = FlashStep::of(&p) {
                 progress(step);
             }
         });
-        drop(target);
-        // A refused dongle may now run the gateway: the supervisor looks again.
-        self.state().ports.nudge();
         result.map_err(DeviceError::from)
     }
+}
 
-    /// Pair the node on `port` to the gateway by its cable (the CLI's `tower nodes add --port`):
-    /// probe it, learn the gateway's band and channel, mint the key here, register the node on
-    /// the gateway (`node_add`), then install the credentials on the node (`Provision`, a typed
-    /// frame, so the key never shows in a log); a node that does not take them is removed from
-    /// the gateway again. Returns the node's address.
-    pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, DeviceError> {
-        let _claim = self.claim(port)?;
-        // 1. The node.
-        let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
-        let mut dec = FrameDecoder::new();
-        let info = match describe(&mut *sp, &mut dec, 0x7201, DESCRIBE_WITHIN) {
-            DescribeOutcome::Info(info) => info,
-            DescribeOutcome::Mismatch(m) => return Err(DeviceError::Mismatch(m.what())),
-            DescribeOutcome::Timeout => return Err(DeviceError::NoAnswer),
-            DescribeOutcome::Refused(code) => {
-                return Err(DeviceError::Failed(format!(
-                    "the board refused the probe (code {code})"
-                )));
-            }
-            DescribeOutcome::Failed(e) => return Err(DeviceError::Unplugged(e.to_string())),
-        };
-        if info.role != DeviceRole::Node {
-            return Err(DeviceError::NotANode(format!(
-                "the board runs {}, which is not a node",
-                info.firmware_name
+/// A node on its cable, probed, its port still open: between the two serial halves of a cable
+/// pairing, [`probe_node`] and [`install`](Self::install).
+pub(crate) struct CabledNode {
+    /// The node's radio address, `0x%08x`.
+    pub(crate) addr: String,
+    sp: Box<dyn Transport>,
+    dec: FrameDecoder,
+}
+
+/// Cable pairing's first serial half: open `port` and probe the board, which has to be a node.
+pub(crate) fn probe_node(port: &str) -> Result<CabledNode, DeviceError> {
+    let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
+    let mut dec = FrameDecoder::new();
+    let info = match tower_host::mgmt::describe(&mut *sp, &mut dec, 0x7201, DESCRIBE_WITHIN) {
+        DescribeOutcome::Info(info) => info,
+        DescribeOutcome::Mismatch(m) => return Err(DeviceError::Mismatch(m.what())),
+        DescribeOutcome::Timeout => return Err(DeviceError::NoAnswer),
+        DescribeOutcome::Refused(code) => {
+            return Err(DeviceError::Failed(format!(
+                "the board refused the probe (code {code})"
             )));
         }
-        let addr = topics::node_hex(info.addr);
-        // 2. The gateway's network. `describe` and `node_add` are raw RPCs, not `GatewayOp`s:
-        // steps of this pairing rather than a front end's request, and `node_add` carries the
-        // key, which an op's `Debug` would print.
-        let gw = self
-            .rpc("describe", serde_json::Value::Null, ANSWER_WITHIN)
-            .map_err(gateway_error)?;
-        let (gw_addr, band, channel) = gateway_params(&gw)?;
-        // 3. The key, minted on this computer.
-        let key = tower_mqtt::client::mint_key().map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
-        // 4. The gateway first: a node provisioned toward a gateway that does not know it would
-        // send into rejection. It waits as long as any request: a shorter wait could give up on a
-        // `node_add` that still succeeds, leaving a node the gateway knows and the board does not.
-        self.rpc(
-            "node_add",
-            serde_json::json!({
-                "addr": addr,
-                "key": tower_mqtt::client::key_hex(&key),
-                "name": name.trim(),
-                "sleeping": true,
-            }),
-            ANSWER_WITHIN,
-        )
-        .map_err(gateway_error)?;
-        // 5. The node; it reboots into its new identity on success.
+        DescribeOutcome::Failed(e) => return Err(DeviceError::Unplugged(e.to_string())),
+    };
+    if info.role != DeviceRole::Node {
+        return Err(DeviceError::NotANode(format!(
+            "the board runs {}, which is not a node",
+            info.firmware_name
+        )));
+    }
+    Ok(CabledNode {
+        addr: topics::node_hex(info.addr),
+        sp: Box::new(sp),
+        dec,
+    })
+}
+
+impl CabledNode {
+    /// Cable pairing's second serial half: install the credentials on the node (`Provision`, a
+    /// typed frame, so the key never shows in a log); it reboots into its new identity on
+    /// success.
+    pub(crate) fn install(
+        mut self,
+        gw_addr: u32,
+        band: u8,
+        channel: u8,
+        key: [u8; 16],
+    ) -> Result<(), DeviceError> {
         let provision = MgmtOp::Provision(Provision {
             addr: None,
             gw_addr,
@@ -521,32 +434,22 @@ impl ServiceHandle {
             band,
             channel,
         });
-        let failure = match mgmt_roundtrip(&mut *sp, &mut dec, 0x7202, &provision, PROVISION_WITHIN) {
-            MgmtOutcome::Reply(r) if r.result == MGMT_OK => {
-                tracing::info!("node {addr} paired by cable on {port}");
-                return Ok(addr);
-            }
-            MgmtOutcome::Reply(r) => DeviceError::Failed(format!(
+        match mgmt_roundtrip(&mut *self.sp, &mut self.dec, 0x7202, &provision, PROVISION_WITHIN) {
+            MgmtOutcome::Reply(r) if r.result == MGMT_OK => Ok(()),
+            MgmtOutcome::Reply(r) => Err(DeviceError::Failed(format!(
                 "the node refused the credentials ({})",
                 tower_mqtt::payload::mgmt_error_str(r.result).unwrap_or("unknown")
-            )),
-            MgmtOutcome::Timeout { .. } => DeviceError::NoAnswer,
-            MgmtOutcome::Failed(e) => DeviceError::Unplugged(e.to_string()),
-        };
-        // No phantom node on the gateway.
-        let _ = self.gateway(GatewayOp::Remove { addr });
-        Err(failure)
+            ))),
+            MgmtOutcome::Timeout { .. } => Err(DeviceError::NoAnswer),
+            MgmtOutcome::Failed(e) => Err(DeviceError::Unplugged(e.to_string())),
+        }
     }
-}
-
-fn gateway_error(e: RpcError) -> DeviceError {
-    DeviceError::Gateway(e.to_string())
 }
 
 /// The gateway's address, band and channel from its `describe` answer, all required: a node
 /// provisioned onto a guessed band or channel could never reach it (and a guessed EU868 band
 /// would transmit out of band in the US).
-fn gateway_params(gw: &serde_json::Value) -> Result<(u32, u8, u8), DeviceError> {
+pub(crate) fn gateway_params(gw: &serde_json::Value) -> Result<(u32, u8, u8), DeviceError> {
     let bad = |what: &str| DeviceError::Gateway(format!("the gateway's describe has no valid {what}"));
     let addr = gw
         .get("gateway")
@@ -570,21 +473,6 @@ fn gateway_params(gw: &serde_json::Value) -> Result<(u32, u8, u8), DeviceError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_port_is_claimed_once_and_freed() {
-        let ports = Ports::default();
-        let claim = ports.claim("/dev/a").unwrap();
-        assert!(ports.is_claimed("/dev/a"));
-        assert!(ports.claim("/dev/a").is_none());
-        assert!(ports.claim("/dev/b").is_some());
-        drop(claim);
-        assert!(!ports.is_claimed("/dev/a"));
-        assert!(!ports.take_nudge());
-        ports.nudge();
-        assert!(ports.take_nudge());
-        assert!(!ports.take_nudge());
-    }
 
     #[test]
     fn the_gateway_params_are_required() {

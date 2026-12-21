@@ -13,25 +13,28 @@
 //! events.
 
 pub mod devices;
+mod error;
+mod gateway_op;
 mod hub;
 mod link;
 pub mod lock;
 pub mod mqtt_log;
+mod msg;
 pub mod observer;
+mod ports;
 mod service;
 pub mod settings;
 pub mod simulate;
 pub mod state;
 mod supervisor;
 
+pub use error::{PublishError, RpcError};
+pub use gateway_op::{GatewayOp, PairingWindow};
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};
-pub use service::{
-    Applied, GatewayOp, PairingWindow, PublishError, RpcError, Service, ServiceConfig, ServiceHandle,
-    StartError,
-};
-pub use settings::Settings;
+pub use service::{Service, ServiceConfig, ServiceHandle, StartError};
+pub use settings::{Applied, Settings};
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
 /// The MQTT API's payloads, which the state and the Observer carry.

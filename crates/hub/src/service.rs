@@ -8,12 +8,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::Paths;
-use crate::hub::{Hub, HubMsg};
+use crate::devices::{self, Described, Device, DeviceError, FlashStep};
+use crate::error::{PublishError, RpcError};
+use crate::gateway_op::{ANSWER_WITHIN, GatewayOp};
+use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
+use crate::msg::HubMsg;
 use crate::observer::Observer;
-use crate::settings::{Found, Settings};
+use crate::ports::Claim;
+use crate::settings::{Applied, Found, Settings};
 use crate::simulate::Pace;
-use crate::state::ServiceState;
+use crate::state::{GatewayState, ServiceState};
 
 /// How a service is started.
 pub struct ServiceConfig {
@@ -46,147 +51,6 @@ impl std::fmt::Display for StartError {
 }
 
 impl std::error::Error for StartError {}
-
-/// Why an RPC ([`ServiceHandle::rpc`]) got no answer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum RpcError {
-    /// The link to the broker is down: nothing was sent.
-    LinkDown,
-    /// The link dropped before the answer came.
-    LinkLost,
-    /// No answer within the timeout.
-    Timeout,
-    /// The gateway answered with an error (its text, docs/cli/mqtt-api.md's error table).
-    Failed(String),
-    /// The service stopped.
-    Stopped,
-}
-
-impl std::fmt::Display for RpcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::LinkDown => f.write_str("not connected to the broker"),
-            Self::LinkLost => f.write_str("the broker link dropped before the answer"),
-            Self::Timeout => f.write_str("no answer from the gateway"),
-            Self::Failed(error) => f.write_str(error),
-            Self::Stopped => f.write_str("the service stopped"),
-        }
-    }
-}
-
-impl std::error::Error for RpcError {}
-
-/// What the front ends ask of the gateway ([`ServiceHandle::gateway`]; docs/cli/mqtt-api.md,
-/// section 4). An `addr` is a node's address or its current name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GatewayOp {
-    /// Over-the-air pairing; it answers when the window resolves: `{joined, sas}`, or
-    /// `{joined: null}` when it expired or was cancelled.
-    OpenPairing(PairingWindow),
-    /// Close the open pairing window (harmless without one); its pairing answers `{joined: null}`.
-    CancelPairing,
-    /// Rename a node; the name is sent trimmed, as cable pairing sends it.
-    Rename { addr: String, name: String },
-    /// Remove a node from the gateway's registry.
-    Remove { addr: String },
-    /// Reboot the gateway through its reset line; it answers at once, before the reboot.
-    Reboot,
-}
-
-/// How long a pairing window stays open, within the bridge's bounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PairingWindow(u64);
-
-impl PairingWindow {
-    /// The bridge's shortest window, in seconds.
-    pub const MIN_S: u64 = tower_mqtt::engine::PAIRING_WINDOW_MIN_S;
-    /// The bridge's longest window, in seconds.
-    pub const MAX_S: u64 = tower_mqtt::engine::PAIRING_WINDOW_MAX_S;
-
-    /// A window of `secs` seconds, clamped into the bounds.
-    pub fn from_secs(secs: u64) -> Self {
-        Self(secs.clamp(Self::MIN_S, Self::MAX_S))
-    }
-
-    /// Its length in seconds.
-    pub fn as_secs(self) -> u64 {
-        self.0
-    }
-}
-
-/// The answer time of every request to the gateway but a pairing window (cable pairing's too):
-/// the bridge fails one the dongle leaves unanswered after about 8 s, and docs/cli/mqtt-api.md
-/// asks callers to wait at least 10 s, so the bridge's answer comes first.
-pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
-/// How much longer than its window a pairing may take to answer: the bridge's own slack plus 5 s,
-/// so its answer (a timeout included) comes first (docs/cli/mqtt-api.md: the window plus 20 s).
-const PAIRING_MARGIN: Duration = Duration::from_secs(tower_mqtt::engine::PAIRING_SLACK_S + 5);
-
-impl GatewayOp {
-    /// The op on `gateway/cmd`.
-    fn name(&self) -> &'static str {
-        match self {
-            Self::OpenPairing(_) => "node_add_ota",
-            Self::CancelPairing => "pairing_cancel",
-            Self::Rename { .. } => "node_rename",
-            Self::Remove { .. } => "node_remove",
-            Self::Reboot => "reboot",
-        }
-    }
-
-    fn params(&self) -> serde_json::Value {
-        match self {
-            Self::OpenPairing(window) => serde_json::json!({ "window": window.as_secs() }),
-            Self::Rename { addr, name } => serde_json::json!({ "addr": addr, "name": name.trim() }),
-            Self::Remove { addr } => serde_json::json!({ "addr": addr }),
-            Self::CancelPairing | Self::Reboot => serde_json::json!({}),
-        }
-    }
-
-    /// How long its answer may take.
-    fn timeout(&self) -> Duration {
-        match self {
-            Self::OpenPairing(window) => Duration::from_secs(window.as_secs()) + PAIRING_MARGIN,
-            Self::CancelPairing | Self::Rename { .. } | Self::Remove { .. } | Self::Reboot => ANSWER_WITHIN,
-        }
-    }
-}
-
-/// Why [`ServiceHandle::publish`] sent nothing.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PublishError {
-    /// The link to the broker is down.
-    LinkDown,
-    /// A request topic (`gateway/cmd`, `nodes/+/set/+`, `nodes/+/shell/req`) published retained:
-    /// the bridge refuses it (docs/cli/mqtt-api.md).
-    RetainForbidden,
-    /// The topic, the payload or the QoS cannot be published (why, for people).
-    Invalid(String),
-    /// The service stopped.
-    Stopped,
-}
-
-impl std::fmt::Display for PublishError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::LinkDown => f.write_str("not connected to the broker"),
-            Self::RetainForbidden => f.write_str("the gateway refuses a retained request"),
-            Self::Invalid(why) => f.write_str(why),
-            Self::Stopped => f.write_str("the service stopped"),
-        }
-    }
-}
-
-impl std::error::Error for PublishError {}
-
-/// When saved settings take effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Applied {
-    Now,
-    /// They change what the gateway runs with: at the next start of the service.
-    AtNextStart,
-}
 
 /// What a front end calls the running service through: its state and its requests
 /// ([`Service::handle`] gives one). Cheap to clone and to share between threads; every clone
@@ -358,73 +222,119 @@ impl ServiceHandle {
     }
 }
 
-impl Drop for Service {
-    fn drop(&mut self) {
-        let _ = self.tx.send(HubMsg::Shutdown);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn every_gateway_op_has_its_name_params_and_timeout() {
-        let addr = || "0x51570101".to_string();
-        let answer = Duration::from_secs(10);
-        // The ops and the waits of docs/cli/mqtt-api.md, section 4 (the window plus 20 s).
-        let table = [
-            (
-                GatewayOp::OpenPairing(PairingWindow::from_secs(30)),
-                "node_add_ota",
-                json!({ "window": 30 }),
-                Duration::from_secs(30 + 20),
-            ),
-            (GatewayOp::CancelPairing, "pairing_cancel", json!({}), answer),
-            (
-                GatewayOp::Rename {
-                    addr: addr(),
-                    name: "kitchen".into(),
-                },
-                "node_rename",
-                json!({ "addr": addr(), "name": "kitchen" }),
-                answer,
-            ),
-            (
-                GatewayOp::Remove { addr: addr() },
-                "node_remove",
-                json!({ "addr": addr() }),
-                answer,
-            ),
-            (GatewayOp::Reboot, "reboot", json!({}), answer),
-        ];
-        for (op, name, params, timeout) in table {
-            assert_eq!(op.name(), name, "{op:?}");
-            assert_eq!(op.params(), params, "{op:?}");
-            assert_eq!(op.timeout(), timeout, "{op:?}");
+impl ServiceHandle {
+    /// The port the local gateway holds (starting or running).
+    fn gateway_port(&self) -> Option<String> {
+        match &self.state().snapshot().gateway {
+            GatewayState::Starting { port } | GatewayState::Running { port, .. } => Some(port.clone()),
+            _ => None,
         }
     }
 
-    #[test]
-    fn a_pairing_window_is_clamped_into_the_bridges_bounds() {
-        assert_eq!(PairingWindow::from_secs(0).as_secs(), 1);
-        assert_eq!(PairingWindow::from_secs(1).as_secs(), 1);
-        assert_eq!(PairingWindow::from_secs(600).as_secs(), 600);
-        assert_eq!(PairingWindow::from_secs(601).as_secs(), 600);
-        assert_eq!(PairingWindow::from_secs(u64::MAX).as_secs(), 600);
-        assert_eq!(
-            GatewayOp::OpenPairing(PairingWindow::from_secs(9999)).params(),
-            json!({ "window": 600 })
-        );
+    /// Claim a port for an action: refused while the gateway or another action holds it.
+    fn claim(&self, port: &str) -> Result<Claim<'_>, DeviceError> {
+        if self.gateway_port().as_deref() == Some(port) {
+            return Err(DeviceError::HeldByGateway);
+        }
+        self.state()
+            .ports
+            .claim(port)
+            .ok_or_else(|| DeviceError::Busy("the app is already working on this board".into()))
     }
 
-    #[test]
-    fn a_rename_sends_the_name_trimmed() {
-        let op = GatewayOp::Rename {
-            addr: "0x51570101".into(),
-            name: "  kitchen \n".into(),
-        };
-        assert_eq!(op.params()["name"], "kitchen");
+    /// The TOWER boards on USB.
+    pub fn devices(&self) -> Result<Vec<Device>, DeviceError> {
+        devices::list(self.gateway_port().as_deref())
+    }
+
+    /// What a free port runs (its answer to `Describe`; nothing is reset or written).
+    pub fn describe_device(&self, port: &str) -> Result<Described, DeviceError> {
+        let _claim = self.claim(port)?;
+        devices::describe(port)
+    }
+
+    /// Reset a board into its application (the NRST pulse).
+    pub fn reset_device(&self, port: &str) -> Result<(), DeviceError> {
+        let _claim = self.claim(port)?;
+        devices::reset(port)
+    }
+
+    /// Flash `image` onto the board on `port` over its UART bootloader: erase the image's
+    /// footprint, write, verify, start it. Blocks until done; `progress` sees every step.
+    pub fn flash_device(
+        &self,
+        port: &str,
+        image: &[u8],
+        progress: &mut dyn FnMut(FlashStep),
+    ) -> Result<(), DeviceError> {
+        if devices::list(None)?
+            .iter()
+            .any(|d| d.port == port && d.board == devices::BoardKind::CoreModuleR1)
+        {
+            return Err(DeviceError::Unsupported);
+        }
+        let _claim = self.claim(port)?;
+        let target = devices::open_for_flash(port)?;
+        let result = target.flash(image, progress);
+        // A refused dongle may now run the gateway: the supervisor looks again.
+        self.state().ports.nudge();
+        result
+    }
+
+    /// Pair the node on `port` to the gateway by its cable (the CLI's `tower nodes add --port`):
+    /// probe it, learn the gateway's band and channel, mint the key here, register the node on
+    /// the gateway (`node_add`), then install the credentials on the node (`Provision`, a typed
+    /// frame, so the key never shows in a log); a node that does not take them is removed from
+    /// the gateway again. Returns the node's address.
+    pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, DeviceError> {
+        let _claim = self.claim(port)?;
+        // 1. The node.
+        let node = devices::probe_node(port)?;
+        let addr = node.addr.clone();
+        // 2. The gateway's network. `describe` and `node_add` are raw RPCs, not `GatewayOp`s:
+        // steps of this pairing rather than a front end's request, and `node_add` carries the
+        // key, which an op's `Debug` would print.
+        let gw = self
+            .rpc("describe", serde_json::Value::Null, ANSWER_WITHIN)
+            .map_err(gateway_error)?;
+        let (gw_addr, band, channel) = devices::gateway_params(&gw)?;
+        // 3. The key, minted on this computer.
+        let key = tower_mqtt::client::mint_key().map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
+        // 4. The gateway first: a node provisioned toward a gateway that does not know it would
+        // send into rejection. It waits as long as any request: a shorter wait could give up on a
+        // `node_add` that still succeeds, leaving a node the gateway knows and the board does not.
+        self.rpc(
+            "node_add",
+            serde_json::json!({
+                "addr": addr,
+                "key": tower_mqtt::client::key_hex(&key),
+                "name": name.trim(),
+                "sleeping": true,
+            }),
+            ANSWER_WITHIN,
+        )
+        .map_err(gateway_error)?;
+        // 5. The node; it reboots into its new identity on success.
+        match node.install(gw_addr, band, channel, key) {
+            Ok(()) => {
+                tracing::info!("node {addr} paired by cable on {port}");
+                Ok(addr)
+            }
+            Err(failure) => {
+                // No phantom node on the gateway.
+                let _ = self.gateway(GatewayOp::Remove { addr });
+                Err(failure)
+            }
+        }
+    }
+}
+
+fn gateway_error(e: RpcError) -> DeviceError {
+    DeviceError::Gateway(e.to_string())
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.tx.send(HubMsg::Shutdown);
     }
 }

@@ -5,7 +5,6 @@
 //! and the periodic refresh.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -17,13 +16,14 @@ use tower_mqtt::payload::{self, RpcRequest, RpcResponse};
 use tower_mqtt::tls::{self, ClientTlsFlags, Target};
 use tower_mqtt::topics::{self, Published};
 
-use crate::link::{self, Link, LinkEvent};
+use crate::error::{PublishError, RpcError};
+use crate::link::{self, Link};
 use crate::mqtt_log::{self, Direction};
+use crate::msg::{HubMsg, LinkEvent};
 use crate::observer::Observer;
-use crate::service::{Applied, PublishError, RpcError};
-use crate::settings::{GatewayMode, Settings, login};
+use crate::settings::{Applied, GatewayMode, Settings, login};
 use crate::simulate::Pace;
-use crate::state::{BrokerState, EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
+use crate::state::{EventSample, LinkState, NodeState, ServiceState, StateSample};
 use crate::supervisor;
 
 /// The observer's periodic refresh.
@@ -33,38 +33,6 @@ const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// it publishes to (MQTT 3.1.1 has no "no local"), so each comes back once; the feed already holds
 /// it as ours.
 const ECHO_WITHIN: Duration = Duration::from_secs(5);
-
-pub(crate) enum HubMsg {
-    Gateway(GatewayState),
-    Broker(BrokerState),
-    GatewayLog(String),
-    /// The embedded broker listens there: connect the link.
-    BrokerReady(SocketAddr),
-    Link {
-        generation: u64,
-        event: LinkEvent,
-    },
-    Rpc {
-        op: String,
-        params: serde_json::Value,
-        timeout: Duration,
-        reply: Sender<Result<serde_json::Value, RpcError>>,
-    },
-    Settings {
-        settings: Box<Settings>,
-        reply: Sender<Result<Applied, String>>,
-    },
-    /// A message from the MQTT explorer's publish form.
-    Publish {
-        topic: String,
-        payload: Vec<u8>,
-        qos: u8,
-        retain: bool,
-        reply: Sender<Result<(), PublishError>>,
-    },
-    ClearMqttLog,
-    Shutdown,
-}
 
 struct PendingRpc {
     deadline: Instant,

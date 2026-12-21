@@ -259,6 +259,15 @@ impl Loaded {
     }
 }
 
+/// When saved settings take effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Applied {
+    Now,
+    /// They change what the gateway runs with: at the next start of the service.
+    AtNextStart,
+}
+
 impl Settings {
     /// Every value brought into its range: the version, the prefix normalized (an invalid one is
     /// the default), the remote port and the API port when 0, the retention and the MQTT log size

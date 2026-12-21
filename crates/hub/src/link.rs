@@ -17,21 +17,7 @@ use rumqttc::{Client, ConnectionError, Event, Incoming, QoS};
 use tower_mqtt::mqtt::{self, Credentials};
 use tower_mqtt::tls::{self, Target};
 
-use crate::hub::HubMsg;
-
-/// What a link reports to the hub thread.
-pub(crate) enum LinkEvent {
-    /// Connected (again) and subscribed: the retained topics follow.
-    Up,
-    /// The connection failed or dropped (each distinct error once while it stays down).
-    Down(String),
-    Message {
-        topic: String,
-        payload: Vec<u8>,
-        retained: bool,
-        qos: u8,
-    },
-}
+use crate::msg::{HubMsg, LinkEvent};
 
 /// A running link, held by the hub thread.
 pub(crate) struct Link {
