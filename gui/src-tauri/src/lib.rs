@@ -10,11 +10,12 @@ mod commands;
 mod logging;
 mod observer;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
-use tower_hub::simulate::Pace;
+use tower_hub::scenario::Scenario;
 use tower_hub::{Paths, Service, ServiceConfig};
 
 use crate::commands::AppState;
@@ -32,11 +33,10 @@ struct LogGuard(Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>);
 
 /// Runs the app until its window closes.
 pub fn run() {
-    let simulated = std::env::args().any(|a| a == "--simulate")
-        || std::env::var_os("TOWER_SIMULATE").is_some_and(|v| !v.is_empty());
+    let simulated = simulation();
     // A simulated instance or one on another data folder may run next to the installed app:
     // no single-instance check (the service's lock still keeps two off one folder).
-    let isolated = simulated || std::env::var_os(tower_hub::DIR_ENV).is_some();
+    let isolated = simulated.is_some() || std::env::var_os(tower_hub::DIR_ENV).is_some();
     let mut builder = tauri::Builder::default();
     if !isolated {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus(app)));
@@ -75,11 +75,29 @@ pub fn run() {
     });
 }
 
+fn simulation() -> Option<Scenario> {
+    let arg = std::env::args().find_map(|a| match a.as_str() {
+        "--simulate" => Some(String::new()),
+        _ => a.strip_prefix("--simulate=").map(str::to_string),
+    });
+    let source = arg.or_else(|| std::env::var("TOWER_SIMULATE").ok().filter(|v| !v.is_empty()))?;
+    if source.is_empty() || source == "1" {
+        return Some(Scenario::default());
+    }
+    match Scenario::load(Path::new(&source)) {
+        Ok(scenario) => Some(scenario),
+        Err(e) => {
+            eprintln!("TOWER Playground: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// The service and the logs. A service that cannot start (another instance holds the data
 /// folder) leaves the window to say why: every command answers its reason.
-fn setup(app: &mut App, simulated: bool) {
+fn setup(app: &mut App, simulated: Option<Scenario>) {
     let handle = app.handle().clone();
-    let paths = Paths::resolve(None, simulated);
+    let paths = Paths::resolve(None, simulated.is_some());
     if let Some(paths) = &paths {
         app.manage(LogGuard(Mutex::new(logging::init(&paths.logs()))));
     }
@@ -88,7 +106,7 @@ fn setup(app: &mut App, simulated: bool) {
         None => Err("no local data folder (no home folder?)".to_string()),
         Some(paths) => Service::start(ServiceConfig {
             paths,
-            simulated: simulated.then_some(Pace::DEMO),
+            simulated: simulated.clone(),
             program: PROGRAM.into(),
             version: handle.package_info().version.to_string(),
             observer,
@@ -98,7 +116,10 @@ fn setup(app: &mut App, simulated: bool) {
     if let Err(e) = &service {
         tracing::error!("the service did not start: {e}");
     }
-    app.manage(AppState { service, simulated });
+    app.manage(AppState {
+        service,
+        simulated: simulated.is_some(),
+    });
 }
 
 /// The window is created at run time (`app.windows` in `tauri.conf.json` is empty), so its

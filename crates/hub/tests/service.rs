@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tower_hub::devices::{self, LoadedImage};
+use tower_hub::scenario::Scenario;
 use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
@@ -36,15 +37,25 @@ fn folder(edit: impl FnOnce(&mut Settings)) -> (tempfile::TempDir, Paths) {
     (dir, paths)
 }
 
-/// A service on `paths`, simulated at `pace` or looking for its gateway as the settings say.
-fn start(paths: &Paths, pace: Option<Pace>, observer: Arc<dyn Observer>) -> Result<Service, StartError> {
+/// A service on `paths`, simulated on `scenario` or looking for its gateway as the settings say.
+fn start(
+    paths: &Paths,
+    scenario: Option<Scenario>,
+    observer: Arc<dyn Observer>,
+) -> Result<Service, StartError> {
     Service::start(ServiceConfig {
         paths: paths.clone(),
-        simulated: pace,
+        simulated: scenario,
         program: "tower-hub-test".into(),
         version: "0".into(),
         observer,
     })
+}
+
+fn paced(pace: Pace) -> Option<Scenario> {
+    let mut scenario = Scenario::default();
+    scenario.pace = pace;
+    Some(scenario)
 }
 
 /// Wait up to `secs` for `done` to hold of the service's state.
@@ -74,7 +85,7 @@ impl Observer for Events {
 fn a_simulated_network_shows_up_and_answers() {
     let (_dir, paths) = folder(|_| {});
     let events = Arc::new(Events::default());
-    let service = start(&paths, Some(Pace::FAST), events.clone()).unwrap();
+    let service = start(&paths, paced(Pace::FAST), events.clone()).unwrap();
     let hub = service.handle();
 
     wait_for(&hub, 10, "the gateway to run", |s| {
@@ -133,6 +144,36 @@ fn a_simulated_network_shows_up_and_answers() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+#[test]
+fn a_scenario_file_sets_the_network() {
+    let (dir, paths) = folder(|_| {});
+    let file = dir.path().join("two.yaml");
+    std::fs::write(
+        &file,
+        "pace: fast\n\
+         nodes:\n\
+         - {kind: climate, name: Kitchen, addr: \"0x51570201\"}\n\
+         - {kind: control, name: Hall, addr: \"0x51570301\"}\n",
+    )
+    .unwrap();
+    let scenario = Scenario::load(&file).unwrap();
+    let service = start(&paths, Some(scenario), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let expected = [
+        ("0x51570201", "Kitchen", "climate"),
+        ("0x51570301", "Hall", "control"),
+    ];
+    wait_for(&hub, 15, "the scenario's two nodes, named and introduced", |s| {
+        let nodes = s.nodes();
+        let seen: Vec<_> = nodes
+            .iter()
+            .map(|n| (n.node.addr.as_str(), n.node.name.as_str(), n.node.kind.as_str()))
+            .collect();
+        seen == expected
+    });
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
 /// The tests' pace, but a pairing window never joins: it ends by its time or a cancel.
 const NO_JOIN: Pace = Pace {
     join_after: Duration::from_secs(3600),
@@ -142,7 +183,7 @@ const NO_JOIN: Pace = Pace {
 #[test]
 fn the_gateway_ops_act_on_the_simulated_network() {
     let (_dir, paths) = folder(|_| {});
-    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let service = start(&paths, paced(NO_JOIN), Arc::new(Silent)).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "a named node of every kind", |s| {
         let nodes = s.nodes();
@@ -219,7 +260,7 @@ impl Observer for Feed {
 fn the_mqtt_feed_holds_both_directions_once() {
     let (_dir, paths) = folder(|_| {});
     let feed = Arc::new(Feed::default());
-    let service = start(&paths, Some(Pace::FAST), feed.clone()).unwrap();
+    let service = start(&paths, paced(Pace::FAST), feed.clone()).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")
@@ -408,7 +449,7 @@ fn a_handle_outlives_its_service() {
 #[test]
 fn a_stop_answers_the_request_that_waits_for_the_gateway() {
     let (_dir, paths) = folder(|_| {});
-    let service = start(&paths, Some(NO_JOIN), Arc::new(Silent)).unwrap();
+    let service = start(&paths, paced(NO_JOIN), Arc::new(Silent)).unwrap();
     let hub = service.handle();
     wait_for(&hub, 15, "the gateway online", |s| {
         s.snapshot().status.is_some_and(|st| st.state == "online")

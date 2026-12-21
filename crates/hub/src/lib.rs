@@ -40,7 +40,8 @@
 //! - `devices`: the boards on USB and the firmware images (nothing of the service);
 //!   `ports`: the ports an action holds.
 //! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
-//!   MQTT explorer's feed, the simulated gateway.
+//!   MQTT explorer's feed, the simulated gateway; `scenario`: what the simulated gateway plays,
+//!   read from a file.
 //!
 //! # Who owns what, and for how long
 //!
@@ -76,6 +77,7 @@ pub mod mqtt_log;
 mod msg;
 pub mod observer;
 mod ports;
+pub mod scenario;
 mod service;
 pub mod settings;
 pub mod simulate;

@@ -3,13 +3,14 @@
 //! everything above them run on a laptop and in CI without a board.
 //!
 //! It answers the engine's management requests as the gateway firmware does (the registry, the
-//! downlink queue, the pairing window, the keys) and plays one node of each standard kind
-//! (`tower_protocol::props::KINDS`): each sends its `NodeInfo` and a full report first, then a
-//! report of drifting values on its period, and the button and motion nodes an event now and
-//! then. A downlink goes to a listening node within a second and to a sleeping one right after
-//! its next uplink; a `set` comes back as a report of the new value, a shell line as a one-chunk
-//! answer. A pairing window "joins" a new node after a few seconds, with a SAS. A `reboot` (the
-//! reset line) is a new session: a `Hello`, the queue emptied.
+//! downlink queue, the pairing window, the keys, within the real dongle's limits) and plays the
+//! nodes of its [`Scenario`] (by default one of each standard kind, `tower_protocol::props::KINDS`):
+//! each sends its `NodeInfo` and a full report first, then a report of drifting values on its
+//! period, and the button and motion nodes an event now and then. A node offline sends nothing
+//! and takes no downlink. A downlink goes to a listening node within a second and to a sleeping
+//! one right after its next uplink; a `set` comes back as a report of the new value, a shell line
+//! as a one-chunk answer. A pairing window "joins" a new node after a few seconds, with a SAS. A
+//! `reboot` (the reset line) is a new session: a `Hello`, the queue emptied.
 //!
 //! Nothing here is the firmware: it is just enough of it for the app's pages, the rules and the
 //! tests to see a lively network.
@@ -31,12 +32,14 @@ use tower_protocol::props::{self, Access, Class, Kind, Type};
 use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame};
 
+use crate::scenario::{NodeSetup, Scenario, free_addr};
+
 /// The simulated gateway's radio address.
 pub const GATEWAY_ADDR: u32 = 0x5157_0000;
 /// Where the "port" of a simulated gateway shows.
 pub const PORT: &str = "simulated";
 /// The first node's address; the others follow.
-const FIRST_NODE: u32 = 0x5157_0101;
+pub(crate) const FIRST_NODE: u32 = 0x5157_0101;
 /// How fast the simulated network lives.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
@@ -78,14 +81,14 @@ impl Pace {
 /// What the simulated dongle's `Describe` answers: the [`Gateway::start_on`] info.
 ///
 /// [`Gateway::start_on`]: tower_mqtt::gateway::Gateway::start_on
-pub fn device_info() -> DeviceInfoOwned {
+pub fn device_info(scenario: &Scenario) -> DeviceInfoOwned {
     DeviceInfoOwned {
         role: DeviceRole::Gateway,
         addr: GATEWAY_ADDR,
         band: mgmt::BAND_EU868,
         channel: 0,
         node_capacity: CAPACITY as u8,
-        node_count: props::KINDS.len() as u8,
+        node_count: scenario.nodes.len() as u8,
         provisioned: true,
         gw_addr: GATEWAY_ADDR,
         firmware_name: "radio_gateway".into(),
@@ -113,6 +116,8 @@ struct Node {
     introduced: bool,
     heard: Option<Instant>,
     rssi: i8,
+    period: Option<Duration>,
+    offline: bool,
 }
 
 impl Node {
@@ -144,7 +149,6 @@ pub struct FakeDongle {
     nodes: Vec<Node>,
     queue: Vec<Item>,
     next_item: u16,
-    next_addr: u32,
     window: Option<Window>,
     session_id: u32,
     next_ambient: Instant,
@@ -152,16 +156,11 @@ pub struct FakeDongle {
     pace: Pace,
 }
 
-impl Default for FakeDongle {
-    fn default() -> Self {
-        Self::new(Pace::DEMO)
-    }
-}
-
 impl FakeDongle {
-    /// A dongle with one node of each standard kind, their first uplinks staggered by
-    /// `pace.stagger`.
-    pub fn new(pace: Pace) -> Self {
+    /// A dongle with the scenario's nodes, their first uplinks staggered by its pace's
+    /// `stagger`.
+    pub fn new(scenario: &Scenario) -> Self {
+        let pace = scenario.pace;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -170,7 +169,6 @@ impl FakeDongle {
             nodes: Vec::new(),
             queue: Vec::new(),
             next_item: 1,
-            next_addr: FIRST_NODE,
             window: None,
             session_id: 1,
             next_ambient: Instant::now() + pace.ambient_every,
@@ -178,11 +176,26 @@ impl FakeDongle {
             pace,
         };
         let now = Instant::now();
-        for (i, kind) in props::KINDS.iter().enumerate() {
-            let first = now + pace.stagger * (i as u32 + 1);
-            dongle.add_node(Some(kind), first);
+        for (i, setup) in scenario.nodes.iter().enumerate() {
+            dongle.add_setup(setup, now + pace.stagger * (i as u32 + 1));
         }
         dongle
+    }
+
+    fn add_setup(&mut self, setup: &NodeSetup, first: Instant) {
+        let n = self.add_node(setup.addr, Some(setup.kind), first);
+        if !setup.name.is_empty() {
+            n.name = setup.name.clone();
+            n.flags &= !mgmt::NODE_FLAG_UNNAMED;
+        }
+        if let Some(rssi) = setup.rssi {
+            n.rssi = rssi;
+        }
+        n.period = setup.period;
+        n.offline = setup.offline;
+        for &(id, value) in &setup.values {
+            set_value(&mut n.values, id, value);
+        }
     }
 
     /// A pseudo-random number (xorshift: plenty for drifting values).
@@ -193,9 +206,7 @@ impl FakeDongle {
         self.rng
     }
 
-    fn add_node(&mut self, kind: Option<&'static Kind>, first: Instant) -> u32 {
-        let addr = self.next_addr;
-        self.next_addr += 1;
+    fn add_node(&mut self, addr: u32, kind: Option<&'static Kind>, first: Instant) -> &mut Node {
         let sleeping = kind.is_none_or(|k| k.class == Class::Sleeping);
         let mut key = [0u8; 16];
         for b in &mut key {
@@ -219,8 +230,14 @@ impl FakeDongle {
             introduced: false,
             heard: None,
             rssi,
+            period: None,
+            offline: false,
         });
-        addr
+        self.nodes.last_mut().expect("just added")
+    }
+
+    fn addrs(&self) -> Vec<u32> {
+        self.nodes.iter().map(|n| n.addr).collect()
     }
 
     fn node_mut(&mut self, addr: u32) -> Option<&mut Node> {
@@ -281,9 +298,7 @@ impl FakeDongle {
                 } else {
                     // A node installed by key (cable pairing, a moved key) runs nothing here: it
                     // stays in the registry, silent.
-                    self.add_node(None, now);
-                    let n = self.nodes.last_mut().expect("just added");
-                    n.addr = addr;
+                    let n = self.add_node(addr, None, now);
                     n.key = key;
                     n.name = name.to_string();
                     n.flags = flags;
@@ -435,8 +450,8 @@ impl FakeDongle {
                 if self.nodes.len() >= CAPACITY {
                     out.push(mgmt_reply(req_id, mgmt::MGMT_FULL, Vec::new()));
                 } else {
-                    let kind = props::kind("button");
-                    let addr = self.add_node(kind, now + Duration::from_secs(2));
+                    let addr = free_addr(&self.addrs());
+                    self.add_node(addr, props::kind("button"), now + Duration::from_secs(2));
                     let sas = (self.random() % 1_000_000) as u32;
                     out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr, sas })));
                 }
@@ -468,7 +483,7 @@ impl FakeDongle {
             self.deliver(id, out);
         }
         for i in 0..self.nodes.len() {
-            if self.nodes[i].kind.is_some() && self.nodes[i].next <= now {
+            if self.nodes[i].kind.is_some() && !self.nodes[i].offline && self.nodes[i].next <= now {
                 self.uplink(i, now, out);
             }
         }
@@ -500,10 +515,10 @@ impl FakeDongle {
         for data in msgs {
             self.send(i, data, out);
         }
-        let period = if self.nodes[i].sleeping() {
-            self.pace.sleeping_period
-        } else {
-            self.pace.listening_period
+        let period = match self.nodes[i].period {
+            Some(period) => period,
+            None if self.nodes[i].sleeping() => self.pace.sleeping_period,
+            None => self.pace.listening_period,
         };
         // Up to a sixth of the period later, so the nodes drift apart.
         let jitter = Duration::from_millis(self.random() % (period.as_millis() as u64 / 6).max(1));
@@ -538,7 +553,8 @@ impl FakeDongle {
         });
     }
 
-    /// Deliver queue item `id`: the gateway's TX report, then the node's answer.
+    /// Deliver queue item `id`: the gateway's TX report, then the node's answer (none from a
+    /// node offline).
     fn deliver(&mut self, id: u16, out: &mut Vec<SerialMsg>) {
         let Some(at) = self.queue.iter().position(|q| q.id == id) else {
             return;
@@ -547,6 +563,10 @@ impl FakeDongle {
         let Some(i) = self.nodes.iter().position(|n| n.addr == item.node) else {
             return;
         };
+        if self.nodes[i].offline {
+            out.push(tx(item.node, item.id, mgmt::TX_NOT_DELIVERED, None));
+            return;
+        }
         out.push(tx(
             item.node,
             item.id,
@@ -818,7 +838,7 @@ mod tests {
     fn running() -> (mpsc::Sender<Outbound>, mpsc::Receiver<Input>) {
         let (in_tx, in_rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel();
-        std::thread::spawn(move || Box::new(FakeDongle::new(Pace::DEMO)).run(in_tx, out_rx));
+        std::thread::spawn(move || Box::new(FakeDongle::new(&Scenario::default())).run(in_tx, out_rx));
         (out_tx, in_rx)
     }
 

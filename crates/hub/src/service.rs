@@ -17,16 +17,16 @@ use crate::lock::{Holder, InstanceLock};
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
 use crate::ports::Claim;
+use crate::scenario::Scenario;
 use crate::settings::{Applied, Found, Settings};
-use crate::simulate::Pace;
 use crate::state::{GatewayState, ServiceState};
 
 /// How a service is started.
 pub struct ServiceConfig {
     pub paths: Paths,
-    /// Run a simulated gateway (`simulate::FakeDongle`) at this pace instead of looking for a
+    /// Run a simulated gateway (`simulate::FakeDongle`) on this scenario instead of looking for a
     /// Radio Dongle (local mode); use a data folder of its own (`Paths::resolve`'s `simulated`).
-    pub simulated: Option<Pace>,
+    pub simulated: Option<Scenario>,
     /// The program that runs it (named in the lock file to the next one), and its version.
     pub program: String,
     pub version: String,
