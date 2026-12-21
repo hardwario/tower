@@ -17,6 +17,8 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
+use tower_gateway::registry::CAPACITY;
 use tower_host::mgmt::DeviceInfoOwned;
 use tower_mqtt::engine::{Input, SerialMsg};
 use tower_mqtt::gateway::Device;
@@ -35,8 +37,6 @@ pub const GATEWAY_ADDR: u32 = 0x5157_0000;
 pub const PORT: &str = "simulated";
 /// The first node's address; the others follow.
 const FIRST_NODE: u32 = 0x5157_0101;
-/// Registry slots, as the real gateway's.
-const CAPACITY: u8 = 32;
 /// How fast the simulated network lives.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
@@ -84,7 +84,7 @@ pub fn device_info() -> DeviceInfoOwned {
         addr: GATEWAY_ADDR,
         band: mgmt::BAND_EU868,
         channel: 0,
-        node_capacity: CAPACITY,
+        node_capacity: CAPACITY as u8,
         node_count: props::KINDS.len() as u8,
         provisioned: true,
         gw_addr: GATEWAY_ADDR,
@@ -237,7 +237,7 @@ impl FakeDongle {
                 addr: GATEWAY_ADDR,
                 band: mgmt::BAND_EU868,
                 channel: 0,
-                node_capacity: CAPACITY,
+                node_capacity: CAPACITY as u8,
                 node_count: self.nodes.len() as u8,
                 provisioned: true,
                 gw_addr: GATEWAY_ADDR,
@@ -276,7 +276,7 @@ impl FakeDongle {
             } => {
                 if self.nodes.iter().any(|n| n.addr == addr) {
                     (mgmt::MGMT_BUSY, Vec::new())
-                } else if self.nodes.len() >= CAPACITY as usize {
+                } else if self.nodes.len() >= CAPACITY {
                     (mgmt::MGMT_FULL, Vec::new())
                 } else {
                     // A node installed by key (cable pairing, a moved key) runs nothing here: it
@@ -356,6 +356,12 @@ impl FakeDongle {
                     .map(Node::sleeping)
                 {
                     None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                    Some(_)
+                        if self.queue.len() >= QUEUE_CAP
+                            || self.queue.iter().filter(|i| i.node == node_addr).count() >= PER_NODE_CAP =>
+                    {
+                        (mgmt::MGMT_FULL, Vec::new())
+                    }
                     Some(sleeping) => {
                         let id = self.next_item;
                         self.next_item = self.next_item.checked_add(1).unwrap_or(1);
@@ -426,10 +432,14 @@ impl FakeDongle {
                 w.join_at = None;
                 let req_id = w.req_id;
                 self.window = None;
-                let kind = props::kind("button");
-                let addr = self.add_node(kind, now + Duration::from_secs(2));
-                let sas = (self.random() % 1_000_000) as u32;
-                out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr, sas })));
+                if self.nodes.len() >= CAPACITY {
+                    out.push(mgmt_reply(req_id, mgmt::MGMT_FULL, Vec::new()));
+                } else {
+                    let kind = props::kind("button");
+                    let addr = self.add_node(kind, now + Duration::from_secs(2));
+                    let sas = (self.random() % 1_000_000) as u32;
+                    out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr, sas })));
+                }
             } else if w.until <= now {
                 let req_id = w.req_id;
                 self.window = None;
