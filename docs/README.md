@@ -33,6 +33,7 @@ decisions.
 | Guide | What it covers |
 |---|---|
 | [Design](gui/design.md) | TOWER Playground's window and pages, the dashboard generated from the property tables, the IPC contract, i18n, testing, the delivery phases |
+| [Simulation](gui/simulate.md) | The simulated Radio Dongle: starting the app on it, the scenario file, the commands and faults while it runs, its limits |
 | [Node-RED](gui/node-red.md) | What the previous generation's Node-RED flows did, why Playground bundled it, the GUI without it (D21) |
 
 ## Shared crates (`crates/`)

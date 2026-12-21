@@ -30,8 +30,9 @@ check: install
     cargo clippy -p tower-gui --all-targets --locked -- -D warnings
     cargo test -p tower-gui --locked
 
-# Extra args go to `tauri dev`. `TOWER_SIMULATE=1` starts the app on a simulated dongle; the
-# Devices page offers the images `just firmware` builds.
+# Extra args go to `tauri dev`. `TOWER_SIMULATE=1` starts the app on a simulated dongle,
+# `TOWER_SIMULATE=<file>` on a scenario (docs/gui/simulate.md); the Devices page offers the
+# images `just firmware` builds.
 # Run the app in development mode (hot reload of the front end, the Rust side rebuilt on change).
 dev *args:
     npm run tauri -- dev {{args}}

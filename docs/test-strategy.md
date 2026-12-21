@@ -272,7 +272,10 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   service's end (T51): a handle held on another thread past the shutdown and the drop answers
   `stopped` from every kind of call while its state still reads, the data folder is free once
   the shutdown returned, a request waiting for the gateway or still queued is answered by the
-  stop, and a hub thread that panicked counts as stopped. A few seconds, no hardware. **Still to do:** a refused or busy dongle (the
+  stop, and a hub thread that panicked counts as stopped. Also the simulation's scenarios (T53):
+  a scenario file sets the nodes, and its commands change what the app shows (a value, the
+  serial link down and up, a node offline whose sets wait and arrive once it is back, nodes added
+  and removed); every example in `gui/simulate/` loads. A few seconds, no hardware. **Still to do:** a refused or busy dongle (the
   supervisor's retry policy is held only by its unit tests), and the window's side once the app
   has one (T41).
 - **USB plug cycling:** a power-switching hub cycling a node's and the dongle's USB while the
