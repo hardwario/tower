@@ -19,6 +19,8 @@
 //! shutdown), so the supervisor starts one at most: a crashed engine stays `Lost`. Until it has
 //! started one, newer settings reach it through its [`Retune`] and apply at its next try, at
 //! once when it waits (a new `gateway.port` ends a search or a refusal; remote mode ends it).
+//! Settings handed over during a try are kept for the next: a try on a board that is not a
+//! gateway (a Core Module named as `gateway.port`) must not swallow the port that corrects it.
 //!
 //! The hub thread starts the supervisor and its end ends it: the supervisor holds a sender to
 //! the hub thread, the service's stop flag (set when the hub thread ends) and the ports the app
@@ -70,9 +72,9 @@ pub(crate) fn spawn(
 }
 
 /// Newer settings for a supervisor whose gateway has not started: it takes them on at its next
-/// try, at once if it is waiting. A started gateway cannot be stopped, so from its start on (and
-/// during a try, which may start it) the settings it runs with stay until the service's next
-/// start.
+/// try, at once if it is waiting, right after the one under way otherwise. A started gateway
+/// cannot be stopped, so from its start on the settings it runs with stay until the service's
+/// next start; a try under way that starts the gateway keeps its own too (it says so in the log).
 #[derive(Default)]
 pub(crate) struct Retune(Mutex<Slot>);
 
@@ -84,10 +86,11 @@ struct Slot {
 }
 
 impl Retune {
-    /// Hand `settings` over: whether they take effect now (no gateway started, no try under way).
+    /// Hand `settings` over: whether they are taken (no gateway started). Remote mode is refused
+    /// during a try, which may start a local gateway the hub could no longer stop.
     pub(crate) fn offer(&self, settings: Arc<Settings>) -> bool {
         let mut slot = self.slot();
-        if slot.started || slot.trying {
+        if slot.started || (slot.trying && settings.gateway.mode != GatewayMode::Local) {
             return false;
         }
         slot.next = Some(settings);
@@ -110,9 +113,12 @@ impl Retune {
         self.slot().trying = false;
     }
 
-    /// The gateway started: it keeps its settings.
-    fn started(&self) {
-        self.slot().started = true;
+    /// The gateway started: it keeps its settings. Whether newer ones came during the try that
+    /// started it (dropped: they apply at the service's next start).
+    fn started(&self) -> bool {
+        let mut slot = self.slot();
+        slot.started = true;
+        slot.next.take().is_some()
     }
 
     fn pending(&self) -> bool {
@@ -256,7 +262,7 @@ impl Supervisor {
 
     /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
     /// to wait for before the next.
-    fn attempt(&self, settings: &Settings, simulated: Option<&Scenario>) -> Option<Next> {
+    fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
         let config = gateway_config(settings);
         let (port, started) = match simulated {
             Some(scenario) => {
@@ -284,10 +290,11 @@ impl Supervisor {
                         return Some(Next::After(SEARCH_EVERY));
                     }
                 };
-                if self.ports.is_claimed(&port) {
+                // What holds it: a flash, or only the Devices page asking what the board runs.
+                if let Some(held) = self.ports.held(&port) {
                     self.gateway(GatewayState::Busy {
                         port: Some(port),
-                        error: "the app is flashing the Radio Dongle".into(),
+                        error: format!("the app is using the Radio Dongle: {held}"),
                     });
                     return Some(Next::After(BUSY_EVERY));
                 }
@@ -304,14 +311,22 @@ impl Supervisor {
         };
         Some(match started {
             Ok(gateway) => {
-                self.retune.started();
+                if self.retune.started() {
+                    tracing::warn!(
+                        "the gateway settings changed while the gateway was starting on {port}: it \
+                         runs with the earlier ones until the app's next start"
+                    );
+                }
                 let _ = self.hub.send(HubMsg::Broker(BrokerState::Listening {
                     addr: settings.broker.bind.clone(),
                     tls: !settings.broker.tls_identity.is_empty(),
                     login: !settings.broker.username.trim().is_empty(),
                 }));
                 if let Some(addr) = gateway.broker_addr() {
-                    let _ = self.hub.send(HubMsg::BrokerReady(addr));
+                    let _ = self.hub.send(HubMsg::BrokerReady {
+                        addr,
+                        started: settings.clone(),
+                    });
                 }
                 self.pump(gateway);
                 return None;
@@ -389,14 +404,14 @@ impl Supervisor {
 
     /// Relay the running gateway's log lines and serial link until the stop or its end.
     fn pump(&self, gateway: Gateway) {
-        let port = gateway.port.clone();
+        let mut port = gateway.port.clone();
         let addr = topics::node_hex(gateway.gw_params.addr);
-        let running = |serial_up| GatewayState::Running {
-            port: port.clone(),
+        let running = |port: &str, serial_up| GatewayState::Running {
+            port: port.to_string(),
             addr: addr.clone(),
             serial_up,
         };
-        self.gateway(running(true));
+        self.gateway(running(&port, true));
         let mut serial_up = true;
         while !self.stopped() {
             match gateway.events.recv_timeout(Duration::from_millis(200)) {
@@ -408,7 +423,13 @@ impl Supervisor {
                 }
                 Ok(Event::Link { serial_up: up, .. }) if up != serial_up => {
                     serial_up = up;
-                    self.gateway(running(up));
+                    self.gateway(running(&port, up));
+                }
+                // The dongle came back in another USB socket: the app's state names its port, so
+                // the Devices page marks it and an action there is refused as the gateway's.
+                Ok(Event::SerialPort(moved)) => {
+                    port = moved;
+                    self.gateway(running(&port, serial_up));
                 }
                 // Node state, radio samples, the MQTT mirror: the service reads the broker.
                 Ok(_) => {}
@@ -592,14 +613,24 @@ mod tests {
         assert!(retune.offer(settings.clone()));
         assert!(retune.pending());
         assert!(retune.begin().is_some());
-        // During a try, which may start the gateway: refused.
-        assert!(!retune.offer(settings.clone()));
-        retune.end();
+        // During a try (a Core Module named as the port, refused): kept for the next one.
         assert!(retune.offer(settings.clone()));
-        assert!(retune.begin().is_some());
-        retune.started();
         retune.end();
-        assert!(!retune.offer(settings), "a started gateway keeps its settings");
+        assert!(retune.pending(), "the try that failed did not swallow them");
+        assert!(retune.begin().is_some());
+        // Remote mode during a try, which may start a local gateway: refused.
+        let mut remote = Settings::default();
+        remote.gateway.mode = GatewayMode::Remote;
+        assert!(!retune.offer(Arc::new(remote)));
+        // A try that starts the gateway keeps its own settings and says newer ones came.
+        assert!(retune.offer(settings.clone()));
+        assert!(retune.started(), "newer settings came during the try");
+        retune.end();
+        assert!(
+            !retune.offer(settings.clone()),
+            "a started gateway keeps its settings"
+        );
+        assert!(!Retune::default().started(), "none came");
     }
 
     #[test]

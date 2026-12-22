@@ -32,11 +32,13 @@ impl Ports {
         Ok(Claim { ports: self, key })
     }
 
-    pub(crate) fn is_claimed(&self, port: &str) -> bool {
+    /// What the action holding `port` does and since when, if one holds it.
+    pub(crate) fn held(&self, port: &str) -> Option<String> {
         self.claimed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&port_key(port))
+            .get(&port_key(port))
+            .cloned()
     }
 
     /// Ask the supervisor to try again now (a dongle it refused was flashed).
@@ -93,12 +95,17 @@ mod tests {
     fn a_port_is_claimed_once_and_freed() {
         let ports = Ports::default();
         let claim = ports.claim("/dev/a", "flashing blinky").unwrap();
-        assert!(ports.is_claimed("/dev/a"));
+        assert!(
+            ports
+                .held("/dev/a")
+                .unwrap()
+                .starts_with("flashing blinky since ")
+        );
         let held = ports.claim("/dev/a", "resetting").err().unwrap();
         assert!(held.starts_with("flashing blinky since "), "{held}");
         assert!(ports.claim("/dev/b", "resetting").is_ok());
         drop(claim);
-        assert!(!ports.is_claimed("/dev/a"));
+        assert_eq!(ports.held("/dev/a"), None);
         assert!(!ports.take_nudge());
         ports.nudge();
         assert!(ports.take_nudge());
@@ -113,7 +120,7 @@ mod tests {
         assert_eq!(port_key("COM3"), "COM3");
         let ports = Ports::default();
         let _claim = ports.claim("/dev/cu.usbserial-1", "flashing blinky").unwrap();
-        assert!(ports.is_claimed("/dev/tty.usbserial-1"));
+        assert!(ports.held("/dev/tty.usbserial-1").is_some());
         assert!(ports.claim("/dev/tty.usbserial-1", "resetting").is_err());
     }
 }

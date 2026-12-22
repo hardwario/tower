@@ -111,6 +111,38 @@ export function pairingBroken(p: Pairing): boolean {
   return p.kind === "orphan" || p.kind === "lost_key";
 }
 
+/** How long the page waits before it asks again a board whose last answer was not settled. */
+export const RECHECK_EVERY_MS = 10_000;
+
+/** What the page last learned from a board, as far as [`describeDue`] needs it. */
+export interface LastAnswer {
+  /** The USB serial number it was asked under. */
+  usb: string | null;
+  described: Described | null;
+  error: unknown;
+  checking: boolean;
+  /** The port was busy: ask at the next poll. */
+  retry: boolean;
+  /** When the last answer came (ms, the caller's clock), 0 before the first. */
+  at: number;
+}
+
+/**
+ * Whether the page asks a board what it runs (`Describe`) at this poll: a board it has not asked
+ * yet, another board under the same port name, a busy port; and, every `RECHECK_EVERY_MS`, a board
+ * whose last answer was not TOWER firmware or was an error. A board stays silent while it is held
+ * in its bootloader or boots, and a board from another checkout is reflashed, so such an answer
+ * says nothing about the next minute; only a TOWER answer holds until the board changes.
+ */
+export function describeDue(known: LastAnswer | undefined, usb: string | null, now: number): boolean {
+  if (!known) return true;
+  if (known.usb !== usb) return true;
+  if (known.checking) return false;
+  if (known.retry) return true;
+  const settled = !known.error && known.described?.state === "tower";
+  return !settled && now - known.at >= RECHECK_EVERY_MS;
+}
+
 /** What a board offers: flash (not the gateway's port, not an r1), pair (a node), reset. */
 export function actions(device: Device, described: Described | null) {
   const free = !device.gateway;

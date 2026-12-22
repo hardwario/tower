@@ -155,7 +155,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | `firmware_version` | string | Its version string, e.g. `v0.1.0` |
 | `session_id` | number | The dongle's console session id from the last boot announcement this bridge saw; `0` until one is seen (the one at attach is consumed by the startup probe). A change means the dongle rebooted and its RAM downlink queue was lost |
 | `wire` | string | The bridge's serial and radio schema tags, `console 0xXXXX radio 0xXXXX` (diagnostic; firmware and `tower` from the same checkout show the same tags) |
-| `serial_port` | string | Serial port the bridge uses |
+| `serial_port` | string | Serial port the bridge uses; after a reconnect, the port the dongle came back on (the bridge follows it by its USB serial number, never another device under the old name) |
 | `serial_up` | bool | The serial link to the dongle is up |
 
 ```json

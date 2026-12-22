@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
-use tower_host::port::{Board, open_console_responsive, pick_port_for};
+use tower_host::port::{Board, enumerate, open_console_responsive, pick_port_for};
 use tower_host::session::Mismatch;
 use tower_host::term::sanitize_line;
 use tower_protocol::FrameDecoder;
@@ -172,15 +172,17 @@ pub trait Device: Send + 'static {
     fn run(self: Box<Self>, input: mpsc::Sender<Input>, frames: mpsc::Receiver<serial::Outbound>);
 }
 
-/// The real dongle: its open, verified port, run by [`serial::run`].
+/// The real dongle: its open, verified port, run by [`serial::run`], and its USB serial number,
+/// by which a reconnect finds it again.
 struct SerialDevice {
     sp: Box<dyn serialport::SerialPort>,
     port: String,
+    usb_serial: Option<String>,
 }
 
 impl Device for SerialDevice {
     fn run(self: Box<Self>, input: mpsc::Sender<Input>, frames: mpsc::Receiver<serial::Outbound>) {
-        serial::run(self.sp, self.port, input, frames)
+        serial::run(self.sp, self.port, self.usb_serial, input, frames)
     }
 }
 
@@ -353,9 +355,14 @@ impl Gateway {
             info.node_count,
             info.node_capacity
         );
+        let usb_serial = enumerate("listing serial ports")
+            .ok()
+            .and_then(|ports| ports.into_iter().find(|p| p.name == port))
+            .and_then(|p| p.usb_serial);
         let device = Box::new(SerialDevice {
             sp,
             port: port.clone(),
+            usb_serial,
         });
         Self::launch(&config, checked, port, device, info)
     }

@@ -33,6 +33,8 @@ pub(crate) fn run(events: Receiver<Event>) {
                 if serial_up { "up" } else { "DOWN" },
                 if mqtt_up { "up" } else { "DOWN" }
             )),
+            // The engine's log line says where the dongle came back.
+            Event::SerialPort(_) => {}
             Event::Registry(nodes) => line(&format!(
                 "registry: {} node(s){}",
                 nodes.len(),

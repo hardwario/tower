@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tower_hub::scenario::Scenario;
 use tower_hub::simulate::Pace;
-use tower_hub::state::ApiState;
+use tower_hub::state::{ApiState, GatewayState};
 use tower_hub::{Paths, Service, ServiceConfig, Settings, Silent};
 use tower_protocol::props;
 
@@ -709,7 +709,10 @@ fn settings_change_but_not_access() {
         "nothing of it applied"
     );
 
-    // The gateway's settings wait for the next start.
+    // Once the gateway runs, its settings wait for the next start.
+    wait_for(10, "the gateway", || {
+        matches!(hub.state().snapshot().gateway, GatewayState::Running { .. })
+    });
     let later = call(
         port,
         "update_settings",

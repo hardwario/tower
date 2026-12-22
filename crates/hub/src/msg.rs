@@ -19,8 +19,12 @@ pub(crate) enum HubMsg {
     Gateway(GatewayState),
     Broker(BrokerState),
     GatewayLog(String),
-    /// The embedded broker listens there: connect the link.
-    BrokerReady(SocketAddr),
+    /// The embedded broker listens at `addr`: connect the link, with the broker login and the
+    /// prefix the gateway `started` with (newer settings may have come during its start).
+    BrokerReady {
+        addr: SocketAddr,
+        started: Arc<Settings>,
+    },
     Link {
         generation: u64,
         event: LinkEvent,

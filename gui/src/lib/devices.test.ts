@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { actions, flashFraction, imagesFor, isNodeImage, kib, pairing, pairingBroken } from "./devices";
+import {
+  actions,
+  describeDue,
+  flashFraction,
+  imagesFor,
+  isNodeImage,
+  kib,
+  type LastAnswer,
+  pairing,
+  pairingBroken,
+  RECHECK_EVERY_MS,
+} from "./devices";
 import type { Described, Device, FirmwareImage } from "./types";
 
 function image(name: string): FirmwareImage {
@@ -86,5 +97,55 @@ describe("pairing", () => {
     expect(pairingBroken({ kind: "lost_key", name: "x" })).toBe(true);
     expect(pairingBroken({ kind: "here", name: "x" })).toBe(false);
     expect(pairingBroken({ kind: "none" })).toBe(false);
+  });
+});
+
+describe("describeDue", () => {
+  const TOWER: Described = {
+    state: "tower",
+    role: "node",
+    firmware: "radio_climate",
+    version: "1.2.0",
+    addr: "0x3ff68d56",
+    provisioned: true,
+    paired_to: null,
+  };
+  const at = 1_000_000;
+  const answer = (part: Partial<LastAnswer>): LastAnswer => ({
+    usb: "A",
+    described: TOWER,
+    error: null,
+    checking: false,
+    retry: false,
+    at,
+    ...part,
+  });
+
+  it("asks a board it has not asked, and another board on the same port", () => {
+    expect(describeDue(undefined, "A", at)).toBe(true);
+    expect(describeDue(answer({}), "B", at)).toBe(true);
+    expect(describeDue(answer({ checking: true }), "B", at)).toBe(true);
+  });
+
+  it("keeps a TOWER answer until the board changes", () => {
+    expect(describeDue(answer({}), "A", at + 10 * RECHECK_EVERY_MS)).toBe(false);
+  });
+
+  it("asks again a board that was not TOWER firmware, once the wait is over", () => {
+    for (const described of [{ state: "silent" }, { state: "refused", code: 1 }, { state: "mismatch", what: "x" }] as Described[]) {
+      expect(describeDue(answer({ described }), "A", at + RECHECK_EVERY_MS - 1)).toBe(false);
+      expect(describeDue(answer({ described }), "A", at + RECHECK_EVERY_MS)).toBe(true);
+    }
+  });
+
+  it("asks again after an error, at once when the port was busy", () => {
+    const failed = answer({ described: null, error: new Error("gone") });
+    expect(describeDue(failed, "A", at + 1)).toBe(false);
+    expect(describeDue(failed, "A", at + RECHECK_EVERY_MS)).toBe(true);
+    expect(describeDue({ ...failed, retry: true }, "A", at + 1)).toBe(true);
+  });
+
+  it("does not ask a board that is being asked", () => {
+    expect(describeDue(answer({ described: { state: "silent" }, checking: true }), "A", at + RECHECK_EVERY_MS)).toBe(false);
   });
 });

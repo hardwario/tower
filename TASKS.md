@@ -216,9 +216,11 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
   - [ ] `flash_firmware` outlives Claude Code's request timeout (the call failed with "The
     operation timed out", the flash went on and succeeded); options: progress notifications, or
     an answer at once and the board's state read with `describe_device`
-  - [ ] A dongle re-enumerated on another port is not followed with `gateway.port` "auto" (the
+  - [x] A dongle re-enumerated on another port is not followed with `gateway.port` "auto" (the
     serial thread reopens the old name only); `get_app_status` says gateway `running` while its
-    status says `degraded`, `serial_up` false
+    status says `degraded`, `serial_up` false (2026-12-22: the serial thread follows the dongle by
+    its USB serial number and never takes another device under the old name; the app's state
+    names the new port; not tried on the bench yet)
 
 Open: identify (the maintainer asks; options: a common settable property `identify`, a wire
 change, or a shell command; firmware either way, flash headroom T32). To agree on, what the

@@ -272,8 +272,12 @@ impl Hub {
                 self.state.push_gateway_log(&line);
                 self.observer.gateway_log(&self.state, &line);
             }
-            HubMsg::BrokerReady(addr) => {
-                let settings = self.state.settings();
+            HubMsg::BrokerReady { addr, started } => {
+                // The gateway publishes under the prefix it started with, and its broker takes
+                // the login it started with: newer settings saved during its start wait for the
+                // app's next start.
+                self.set_prefix(&started.prefix);
+                let settings = started;
                 let target = Target {
                     host: addr.ip().to_string(),
                     port: addr.port(),
@@ -336,12 +340,11 @@ impl Hub {
 
     fn set_gateway(&mut self, gateway: GatewayState) {
         let before = std::mem::replace(&mut self.state.write().gateway, gateway.clone());
-        // The log says why the app has no gateway once per reason, not at every search (3 s).
-        match (&before, &gateway) {
-            (GatewayState::Searching { reason: was, .. }, GatewayState::Searching { reason, .. })
-                if was == reason => {}
-            (_, GatewayState::Searching { reason, .. }) => tracing::warn!("no gateway: {reason}"),
-            _ => {}
+        // The log says why the app has no gateway once per reason, not at every try (3 s, 10 s).
+        if let Some(why) = no_gateway(&gateway)
+            && no_gateway(&before) != Some(why.clone())
+        {
+            tracing::warn!("no gateway: {why}");
         }
         self.observer.gateway(&self.state, &gateway);
     }
@@ -859,6 +862,20 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Why the app has no gateway, in the log's words; `None` while one starts or runs.
+fn no_gateway(gateway: &GatewayState) -> Option<String> {
+    match gateway {
+        GatewayState::Off | GatewayState::Starting { .. } | GatewayState::Running { .. } => None,
+        GatewayState::Searching { reason, .. } => Some(reason.clone()),
+        GatewayState::Refused { reason, .. } => Some(reason.clone()),
+        GatewayState::Busy { port, error } => Some(match port {
+            Some(port) => format!("{port} is busy: {error}"),
+            None => error.clone(),
+        }),
+        GatewayState::Lost { error } => Some(error.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -866,6 +883,34 @@ mod tests {
     use super::*;
     use crate::Paths;
     use crate::observer::Silent;
+
+    #[test]
+    fn the_log_says_why_there_is_no_gateway() {
+        let port = Some("/dev/ttyUSB0".to_string());
+        let refused = GatewayState::Refused {
+            port: port.clone(),
+            reason: "a Core Module".into(),
+        };
+        assert_eq!(no_gateway(&refused).as_deref(), Some("a Core Module"));
+        let busy = GatewayState::Busy {
+            port,
+            error: "the app is using the Radio Dongle: describing it since 15:54:54".into(),
+        };
+        assert_eq!(
+            no_gateway(&busy).as_deref(),
+            Some("/dev/ttyUSB0 is busy: the app is using the Radio Dongle: describing it since 15:54:54")
+        );
+        let lost = GatewayState::Lost {
+            error: "opening /dev/x: No such file or directory".into(),
+        };
+        assert!(no_gateway(&lost).unwrap().contains("No such file"));
+        let running = GatewayState::Running {
+            port: "/dev/ttyUSB0".into(),
+            addr: "0x00000001".into(),
+            serial_up: false,
+        };
+        assert_eq!(no_gateway(&running), None);
+    }
 
     #[test]
     fn a_pending_request_is_answered_once_however_it_ends() {

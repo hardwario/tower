@@ -1,14 +1,8 @@
 <script lang="ts" module>
+  import type { LastAnswer } from "../../lib/devices";
+
   /** What the page knows of a board: its answer to `Describe`, or why there is none. */
-  export interface BoardInfo {
-    /** The USB serial number it was described under (a different board on the same port). */
-    usb: string | null;
-    described: Described | null;
-    checking: boolean;
-    error: unknown;
-    /** Ask again at the next poll (the port was busy). */
-    retry: boolean;
-  }
+  export type BoardInfo = LastAnswer;
 </script>
 
 <script lang="ts">

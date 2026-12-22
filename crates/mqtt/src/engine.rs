@@ -118,6 +118,11 @@ pub enum SerialMsg {
 /// Everything that can happen to the engine.
 #[derive(Debug)]
 pub enum Input {
+    /// The dongle came back under another port name: the serial thread found it by its USB
+    /// serial number (a port name follows the USB socket). Sent before its `SerialUp`.
+    SerialMoved {
+        port: String,
+    },
     SerialUp,
     SerialDown {
         error: String,
@@ -172,6 +177,9 @@ pub enum Event {
     Log(String),
     /// Link state changed.
     Link { serial_up: bool, mqtt_up: bool },
+    /// The dongle's port, after it came back under another name (`gateway/status` names it
+    /// from then on).
+    SerialPort(String),
     /// The registry mirror changed (full snapshot: ≤16 nodes, cheap).
     Registry(Vec<NodeView>),
     /// A remote-shell response chunk (or terminal error) for a node's dialog.
@@ -697,6 +705,14 @@ impl Engine {
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
         match input {
+            Input::SerialMoved { port } => {
+                out.push(Output::Event(Event::Log(format!(
+                    "the dongle came back on {port} (it was on {})",
+                    self.port_name
+                ))));
+                self.port_name = port.clone();
+                out.push(Output::Event(Event::SerialPort(port)));
+            }
             Input::SerialUp => {
                 self.serial_up = true;
                 self.publish_status(&mut out);
@@ -3163,6 +3179,29 @@ mod tests {
         }
         let req: tower_protocol::msg::MgmtRequest = postcard::from_bytes(payload).ok()?;
         Some((req.req_id, format!("{:?}", req.op)))
+    }
+
+    #[test]
+    fn a_dongle_back_on_another_port_is_named_there() {
+        let mut e = engine();
+        let _ = e.handle(Input::SerialDown { error: "gone".into() });
+        let out = e.handle(Input::SerialMoved {
+            port: "/dev/ttyTEST2".into(),
+        });
+        assert!(
+            out.contains(&Output::Event(Event::SerialPort("/dev/ttyTEST2".into()))),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().any(|o| matches!(o, Output::Event(Event::Log(l))
+                if l.contains("/dev/ttyTEST2") && l.contains("/dev/ttyTEST"))),
+            "{out:?}"
+        );
+        let out = e.handle(Input::SerialUp);
+        let status: serde_json::Value =
+            serde_json::from_slice(publishes(&out, "tower/gateway/status")[0]).unwrap();
+        assert_eq!(status["serial_port"], "/dev/ttyTEST2");
+        assert_eq!(status["serial_up"], true);
     }
 
     fn publishes<'a>(out: &'a [Output], topic: &str) -> Vec<&'a [u8]> {

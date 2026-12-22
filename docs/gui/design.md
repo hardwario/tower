@@ -268,8 +268,9 @@ contract below.
   console`.
 - **Page head**: Refresh (the list is also polled), "Boards on USB".
 - **Cards, one per board**: the product (Core Module, Radio Dongle, Core Module r1, STM32 DFU),
-  the port (mono, copy), the serial, what it runs (`Describe` when the port is free; "in use by
-  the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
+  the port (mono, copy), the serial, what it runs (`Describe` when the port is free, asked again
+  every 10 s while the answer is not TOWER firmware or an error, so a board out of its bootloader
+  shows without Refresh; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
   "built from another version" on a schema tag mismatch.
 - **`FlashWizard`**: (1) firmware from the bundled matched set (the images CI builds from the
   same commit: radio_button, radio_climate, radio_motion, radio_control, radio_thermostat,
