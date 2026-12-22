@@ -22,6 +22,8 @@ tower-flasher.workspace = true
 tower-protocol.workspace = true
 postcard = { workspace = true, features = ["use-std"] }
 heapless.workspace = true
+# The gateway's queue limits, which a full queue's answer names.
+tower-gateway.workspace = true
 # The settings' local backup stamp.
 chrono.workspace = true
 # The REST API token, the link's client id.

@@ -13,8 +13,8 @@ use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
 use tower_hub::{
     Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, NotSettable, Observer, PairingWindow, Paths,
-    Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer, ShellResult,
-    Silent, StartError,
+    Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer, ShellLine,
+    ShellResult, Silent, StartError,
 };
 use tower_protocol::props;
 
@@ -137,11 +137,19 @@ fn a_simulated_network_shows_up_and_answers() {
         .unwrap();
     assert_eq!(
         hub.node_shell(listening.addr_num, "node status", Duration::from_secs(10)),
-        Ok(ShellAnswer {
+        Ok(ShellLine::Answered(ShellAnswer {
             text: "node status: ok (simulated)".into(),
             result: ShellResult::Ok,
             truncated: false,
-        })
+        }))
+    );
+    // The feed keeps it, joined, for a caller that stopped waiting.
+    let recent = hub.recent_shell(listening.addr_num, 5);
+    let last = recent.last().expect("the line just answered");
+    assert_eq!(last.line.as_deref(), Some("node status"));
+    assert_eq!(
+        last.answer.as_ref().map(|a| a.text.as_str()),
+        Some("node status: ok (simulated)")
     );
     assert_eq!(
         hub.node_shell(0x0badc0de, "node status", Duration::from_secs(10)),

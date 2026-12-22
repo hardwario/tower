@@ -107,7 +107,7 @@ pub use observer::{Observer, Silent};
 pub use property::{NotSettable, SetOutcome, settable};
 pub use service::{Service, ServiceConfig, ServiceHandle, StartError};
 pub use settings::{Applied, Settings};
-pub use shell::{ShellAnswer, ShellResult};
+pub use shell::{ShellAnswer, ShellLine, ShellRecord, ShellResult};
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
 /// The MQTT API's payloads, which the state and the Observer carry.

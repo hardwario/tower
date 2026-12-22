@@ -531,6 +531,14 @@ fn pair_read_switch_rename_remove() {
     );
     assert!(shell["output"].is_string(), "{shell}");
     assert_eq!(shell["ok"], true, "{shell}");
+    let recent = call(port, "get_node", json!({ "node": control }))["recent_shell"].clone();
+    let last = recent
+        .as_array()
+        .and_then(|r| r.last())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(last["line"], "node status", "{recent}");
+    assert_eq!(last["answer"]["text"], shell["output"], "{recent}");
     assert!(call_fails(port, "node_shell", json!({ "node": control, "line": "  " })).contains("empty"));
 
     // 4. Rename the joined node; it is found by its new name.

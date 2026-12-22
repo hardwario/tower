@@ -24,7 +24,7 @@ use crate::observer::Observer;
 use crate::ports::Claim;
 use crate::property::{self, SetOutcome};
 use crate::settings::{Applied, Found, Settings};
-use crate::shell::{ShellAnswer, ShellDialog};
+use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
 use crate::simulate::Pace;
 use crate::state::{GatewayState, ServiceState};
 
@@ -245,14 +245,15 @@ impl ServiceHandle {
 
     /// Run one line in node `addr`'s remote shell (docs/cli/mqtt-api.md, section 5) and wait up
     /// to `timeout` for its output. A listening node runs it at once, a sleeping one at its next
-    /// uplink: a `timeout` shorter than that ends in [`Error::Timeout`] while the line stays
-    /// queued on the gateway (its answer then reaches only the MQTT feed). A failure the bridge
+    /// uplink: a `timeout` shorter than that ends [`ShellLine::Pending`] with the line's request
+    /// id, while the line stays queued on the gateway (its answer then reaches only the MQTT
+    /// feed, [`recent_shell`](Self::recent_shell)). A failure the bridge
     /// reports instead of the node's answer (an unknown node, a line over 56 bytes, a full
     /// queue, a line that expired) is [`Error::Refused`]. Blocks; call it off the UI thread.
     ///
     /// The line is published through the handle and its answer read from the MQTT feed on the
     /// caller's thread, as any client of the MQTT API would: the hub thread owes nothing for it.
-    pub fn node_shell(&self, addr: u32, line: &str, timeout: Duration) -> Result<ShellAnswer, Error> {
+    pub fn node_shell(&self, addr: u32, line: &str, timeout: Duration) -> Result<ShellLine, Error> {
         self.running()?;
         let prefix = self.state.read().prefix.clone();
         let id = request_id();
@@ -265,12 +266,29 @@ impl ServiceHandle {
         let seen = self.state.mqtt_ring().last_seq();
         self.publish(&topics::node_shell_req(&prefix, addr), body, 1, false)?;
         let answers = topics::node_shell_rsp(&prefix, addr);
-        let mut dialog = ShellDialog::new(id);
+        let mut dialog = ShellDialog::new(id.clone());
         let answer = self.watch(seen, timeout, |m| {
             let rsp = (m.topic == answers).then(|| serde_json::from_str(m.payload.as_deref()?).ok())??;
             dialog.take(&rsp)
         })?;
-        answer.unwrap_or(Err(Error::Timeout))
+        match answer {
+            Some(answer) => answer.map(ShellLine::Answered),
+            None => Ok(ShellLine::Pending { id }),
+        }
+    }
+
+    /// The last `limit` lines of node `addr`'s remote shell that ended, oldest first, their
+    /// answers joined, as far back as the MQTT feed reaches (a line left pending by
+    /// [`node_shell`](Self::node_shell) shows up here once the node answered). Reads the feed
+    /// on the caller's thread.
+    pub fn recent_shell(&self, addr: u32, limit: usize) -> Vec<ShellRecord> {
+        let prefix = self.state.read().prefix.clone();
+        shell::recent(
+            &self.state.mqtt_log(None),
+            &topics::node_shell_req(&prefix, addr),
+            &topics::node_shell_rsp(&prefix, addr),
+            limit,
+        )
     }
 
     /// Set `property` of node `addr` to `value` (`true`, `21.5`, `"22 °C"`, `"auto"`, `"0x00ff00"`),

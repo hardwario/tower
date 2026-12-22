@@ -32,7 +32,10 @@ use super::{Called, ServerInfo, Tools};
 use crate::devices;
 use crate::settings::GatewayMode;
 use crate::state::GatewayState;
-use crate::{Applied, Error, GatewayOp, PairingWindow, ServiceHandle};
+use crate::{Applied, Error, GatewayOp, PairingWindow, ServiceHandle, ShellLine};
+
+/// How many of a node's ended shell lines `get_node` shows.
+const RECENT_SHELL: usize = 5;
 
 /// How long `start_pairing` waits at most for the gateway to open the window, or to refuse it
 /// (a gateway that is down), before it answers that the window is open.
@@ -290,8 +293,9 @@ impl Tool {
                 "One node",
                 READ,
                 "One node in full: its latest values and settings with their times, the remote \
-                 shell lines waiting for it, and its kind's property table (each property's type, \
-                 range, unit, default, and whether it can be set).",
+                 shell lines waiting for it and the last ones that ended (recent_shell, their output \
+                 joined), and its kind's property table (each property's type, range, unit, \
+                 default, and whether it can be set).",
                 vec![node_param()],
             ),
             Self::GetMqttLog => def(
@@ -494,8 +498,9 @@ impl Tool {
                 "Run one line in a node's shell over the radio (the commands of its USB console, \
                  e.g. 'node status', 'system settings list'), at most 56 bytes, and answer its \
                  output. A sleeping node runs it at its next uplink: when that is later than \
-                 wait_s, the line stays queued and its answer appears in get_mqtt_log on the node's \
-                 shell/rsp topic.",
+                 wait_s, the answer is pending with the line's id, the line stays queued, and its \
+                 output shows up in get_node's recent_shell once the node answered (do not send it \
+                 again). The gateway holds 2 commands per node: a full queue is refused.",
                 vec![
                     node_param(),
                     Param::required(
@@ -612,7 +617,10 @@ impl Call {
             }
             Self::GetNode(args) => {
                 let s = state.snapshot();
-                Ok(views::node_detail(find_node(&s.nodes, &args.node)?, now_s()))
+                let node = find_node(&s.nodes, &args.node)?;
+                let mut out = views::node_detail(node, now_s());
+                out["recent_shell"] = json!(handle.recent_shell(node.addr_num, RECENT_SHELL));
+                Ok(out)
             }
             Self::GetMqttLog(args) => {
                 let all = state.mqtt_log(MQTT_LOG_AFTER.get(args.after)?);
@@ -707,10 +715,9 @@ impl Call {
                 let s = state.snapshot();
                 let node = find_node(&s.nodes, &args.node)?;
                 let wait_s = SHELL_WAIT.get(args.wait_s)?;
-                match handle.node_shell(node.addr_num, line, Duration::from_secs(wait_s)) {
-                    Ok(answer) => Ok(views::shell(node, line, &answer)),
-                    Err(Error::Timeout) => Ok(views::shell_pending(node, line, wait_s)),
-                    Err(e) => Err(e.into()),
+                match handle.node_shell(node.addr_num, line, Duration::from_secs(wait_s))? {
+                    ShellLine::Answered(answer) => Ok(views::shell(node, line, &answer)),
+                    ShellLine::Pending { id } => Ok(views::shell_pending(node, line, &id, wait_s)),
                 }
             }
             Self::MqttPublish(args) => {

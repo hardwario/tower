@@ -232,7 +232,7 @@ queued for it, and on every broker (re)connect. The same object is an element of
 | `last_seen` | number or `null` | Seconds since the node's last uplink as the dongle reported it at the last registry refresh, or `0` after an uplink the bridge has seen since; not aged between refreshes, so for liveness use the `ts` of the node's events or a fresh `node_list`. `null` = not heard since the dongle booted |
 | `rssi` | number or `null` | RSSI of the last uplink, dBm; `null` = none yet |
 | `uplinks` | number | Uplinks since the dongle booted |
-| `queued` | number | Downlink items queued on the gateway for this node (at least the remote commands this bridge has pending) |
+| `queued` | number | Commands for this node not yet delivered: the items queued on the gateway (at least the commands this bridge queued there and the node has not taken; kept current by the bridge as it queues them and the node takes them, so the object is published again then) and the sets waiting in the bridge for room |
 
 ```json
 {"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1}
@@ -388,10 +388,11 @@ settable is grouped); the payload is the value as JSON (`true`,
 number may be written in hex, `0xff8000`). The bridge checks it against the node's kind (the
 property exists, is settable, the value is in range) and queues it on the gateway; a refused set
 is logged by the bridge and goes no further. The gateway holds two commands per node (four in
-all), which a sleeping node takes after its next uplink: further sets wait in the bridge (one per
-property, the newest value; logged as waiting, and counted in the node's `queued`) and follow in
-the order they were sent as the node takes the queued ones. A bridge restart loses the ones still
-waiting there. There is no response topic: the node's report on
+all), which a sleeping node takes after its next uplink. A set of a property already queued
+there replaces it (the older one is dropped from the gateway's queue, also when the newer one
+has to wait). Further sets wait in the bridge (one per property, the newest value; logged as
+waiting, and counted in the node's `queued`) and follow in the order they were sent as the node
+takes the queued ones. A bridge restart loses the ones still waiting there. There is no response topic: the node's report on
 `state/{prop}` confirms it (also when the value did not change), when the node takes it (see
 *Classes*). Until the bridge knows the node's kind, it cannot check a set and refuses it. A bridge
 restart does not lose it (the kind is kept in the gateway's registry); a node the bridge has never

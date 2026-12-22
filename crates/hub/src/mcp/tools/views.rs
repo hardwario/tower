@@ -3,6 +3,7 @@
 //! carry the units of the property tables; times are the computer's local time.
 
 use serde_json::{Map, Value, json};
+use tower_gateway::queue::PER_NODE_CAP;
 use tower_protocol::props::{self, Access, Class, Prop, Type};
 
 use crate::devices::Device;
@@ -240,14 +241,24 @@ pub(super) fn set(n: &NodeState, property: &str, outcome: &SetOutcome) -> Value 
         "confirmed": outcome.confirmed,
     });
     if !outcome.confirmed {
-        out["note"] = json!(if n.node.sleeping {
-            "Queued: the node sleeps and takes the set after its next uplink (at the latest after \
-             its heartbeat); its next report of the property confirms it (get_node)."
-        } else {
-            "Sent; no confirming report yet. get_node shows the property's value and time."
-        });
+        out["note"] = json!(set_note(n));
     }
     out
+}
+
+/// Where an unconfirmed set stands, by the node's class. It says how sets travel, not where this
+/// one is: the queue changes under it (a set of the same property replaced, the node took one),
+/// so `get_node`'s `queued` is the count to read.
+fn set_note(n: &NodeState) -> String {
+    if !n.node.sleeping {
+        return "Sent; no confirming report yet. get_node shows the property's value and time.".into();
+    }
+    format!(
+        "Queued: the node sleeps and takes it after its next uplink (at the latest after its \
+         heartbeat). The gateway holds {PER_NODE_CAP} commands per node; more wait in the app and \
+         follow one per uplink, and a newer set of the same property replaces this one. get_node \
+         shows the node's queued count, and its next report of the property confirms the set."
+    )
 }
 
 /// A shell line's answer.
@@ -263,7 +274,7 @@ pub(super) fn shell(n: &NodeState, line: &str, answer: &ShellAnswer) -> Value {
 }
 
 /// A shell line still queued after `wait_s`: where its answer will appear.
-pub(super) fn shell_pending(n: &NodeState, line: &str, wait_s: u64) -> Value {
+pub(super) fn shell_pending(n: &NodeState, line: &str, id: &str, wait_s: u64) -> Value {
     let sleeps = if n.node.sleeping {
         " (the node sleeps until its next uplink)"
     } else {
@@ -272,11 +283,12 @@ pub(super) fn shell_pending(n: &NodeState, line: &str, wait_s: u64) -> Value {
     json!({
         "node": n.node.addr,
         "line": line,
+        "id": id,
         "pending": true,
         "note": format!(
-            "No answer within {wait_s} s{sleeps}. The line stays queued on the gateway; its answer \
-             will appear in get_mqtt_log (topic {}/shell/rsp).",
-            n.node.addr
+            "No answer within {wait_s} s{sleeps}. The line stays queued on the gateway; once the \
+             node answers, get_node shows its output joined under recent_shell (id {id}). Do not \
+             send it again."
         ),
     })
 }
@@ -418,7 +430,9 @@ mod tests {
             confirmed: false,
         };
         let queued = set(&node("button", true), "heartbeat", &unconfirmed);
-        assert!(queued["note"].as_str().unwrap().starts_with("Queued"), "{queued}");
+        let note = queued["note"].as_str().unwrap();
+        assert!(note.starts_with("Queued: the node sleeps"), "{queued}");
+        assert!(note.contains("2 commands per node"), "{queued}");
         let sent = set(&node("control", false), "power-relay", &unconfirmed);
         assert!(sent["note"].as_str().unwrap().starts_with("Sent"), "{sent}");
         let confirmed = SetOutcome {
@@ -441,10 +455,12 @@ mod tests {
             (&shown["result"], &shown["ok"]),
             (&json!("denied"), &json!(false))
         );
-        let pending = shell_pending(&node("button", true), "node status", 30);
-        assert!(pending["note"].as_str().unwrap().contains("sleeps"), "{pending}");
+        let pending = shell_pending(&node("button", true), "node status", "shell-42c6e8-2", 30);
+        assert_eq!(pending["id"], "shell-42c6e8-2");
+        let note = pending["note"].as_str().unwrap();
+        assert!(note.contains("sleeps"), "{pending}");
         assert!(
-            pending["note"].as_str().unwrap().contains("0x00000007/shell/rsp"),
+            note.contains("get_node shows its output joined under recent_shell (id shell-42c6e8-2)"),
             "{pending}"
         );
     }

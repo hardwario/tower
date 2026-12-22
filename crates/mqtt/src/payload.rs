@@ -105,7 +105,7 @@ pub struct Node {
     pub last_seen: Option<u32>,
     pub rssi: Option<i8>,
     pub uplinks: u32,
-    /// Downlink items currently queued on the gateway.
+    /// Commands for the node not yet delivered: on the gateway, and sets waiting in the bridge.
     pub queued: u8,
 }
 
