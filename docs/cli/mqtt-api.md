@@ -707,11 +707,13 @@ open window.
 | `addr` | string | The node (address or current name) |
 | `name` | string | The new name |
 
-Name rules (also for `node_add`): 1 to 16 bytes of UTF-8 (`name must be 1..=16 bytes`),
-printable, without control or bidirectional override characters
+Name rules (also for `node_add`): stored in Unicode NFC; 1 to 16 bytes of UTF-8 (`name is
+empty`, `name is <n> bytes, at most 16 (a letter such as č or ů takes 2)`), printable, without
+control or bidirectional override characters
 (`name must be printable text (no control characters)`), not shaped like an address
 (`name must not look like a node address (0xHHHHHHHH)`), and unique
-(`name "<name>" is already used by <addr>`). Other errors: `unknown node` (also for a node the
+(`name "<name>" is already used by <addr>`), also when only case or Unicode form would differ
+(`name "<name>" is too close to "<other>" of <addr> (only case or Unicode form differs)`). Other errors: `unknown node` (also for a node the
 bridge has not listed yet, e.g. before its startup listing landed), `missing name`, and the
 dongle's `not found`. Renaming clears `unnamed`.
 

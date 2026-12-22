@@ -40,6 +40,8 @@ axum = { workspace = true, features = ["http1", "json", "tokio"] }
 tokio = { workspace = true, features = ["rt", "net", "macros", "sync", "time"] }
 # The `Mcp-Name` header's Base64 form (`mcp`).
 base64.workspace = true
+# A node named in a tool's argument found in either Unicode form (NFC, as the bridge stores it).
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 # Each test gets a data folder of its own.

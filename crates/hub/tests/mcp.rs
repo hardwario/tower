@@ -284,7 +284,9 @@ fn the_read_tools() {
     // The gateway, its status from gateway/status.
     let gateway = call(port, "get_gateway", json!({}));
     assert_eq!(gateway["gateway"]["state"], "running", "{gateway}");
-    assert_eq!(gateway["status"]["state"], "online", "{gateway}");
+    assert_eq!(gateway["dongle"]["serial_up"], true, "{gateway}");
+    assert_eq!(gateway["dongle"]["matches_this_app"], true, "{gateway}");
+    assert!(gateway["bridge"]["uptime_s"].is_number(), "{gateway}");
 
     // A node by its address and by its name, its values with their units.
     let nodes = call(port, "list_nodes", json!({}));

@@ -58,6 +58,8 @@ uuid.workspace = true
 # CSPRNG for minting per-node AES keys (the device PRNGs are explicitly
 # non-cryptographic, so the host is the only place keys may be generated).
 getrandom.workspace = true
+# A node's name stored in NFC, and refused when it differs from another's only in case or form.
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 # Tests build wire frames with the protocol's own message types, some of which carry

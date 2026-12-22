@@ -319,7 +319,14 @@ impl Hub {
     }
 
     fn set_gateway(&mut self, gateway: GatewayState) {
-        self.state.write().gateway = gateway.clone();
+        let before = std::mem::replace(&mut self.state.write().gateway, gateway.clone());
+        // The log says why the app has no gateway once per reason, not at every search (3 s).
+        match (&before, &gateway) {
+            (GatewayState::Searching { reason: was, .. }, GatewayState::Searching { reason, .. })
+                if was == reason => {}
+            (_, GatewayState::Searching { reason, .. }) => tracing::warn!("no gateway: {reason}"),
+            _ => {}
+        }
         self.observer.gateway(&self.state, &gateway);
     }
 

@@ -124,14 +124,26 @@ impl CheckedSet {
 
 /// A set's value as the protocol's parser takes it ([`Type::parse`]), with what a person types
 /// made to fit first: a boolean also from `0` and `1`, a number also with its unit (`"22 °C"`)
-/// and rounded to the property's decimals, an enum's name in any case. The wire value, or why
-/// not (for people).
+/// and rounded to the property's decimals, an enum's name in any case, a text in quotes without
+/// them (`"\"turbo\""`, as a client may send it). The wire value, or why not (for people, a text
+/// shown as it was typed).
 pub(crate) fn parse_value(p: &Prop, raw: &Value) -> Result<i32, String> {
     let given = match raw {
         Value::Bool(b) => (if *b { "on" } else { "off" }).to_string(),
         Value::Number(n) => n.to_string(),
-        Value::String(s) => s.trim().to_string(),
+        Value::String(s) => {
+            let s = s.trim();
+            s.strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(s)
+                .trim()
+                .to_string()
+        }
         _ => String::new(),
+    };
+    let raw = match raw {
+        Value::String(s) => format!("'{s}'"),
+        other => other.to_string(),
     };
     let text = match p.ty {
         // Rounded to the decimals the property has (`21.53` is `21.5`), so the range is checked
@@ -253,7 +265,12 @@ mod tests {
         );
         assert_eq!(
             parse_value(setpoint, &json!("warm")).unwrap_err(),
-            "'setpoint' is a number, not \"warm\""
+            "'setpoint' is a number, not 'warm'"
+        );
+        // A value a client sent in quotes of its own.
+        assert_eq!(
+            parse_value(setpoint, &json!("\"21\"")),
+            parse_value(setpoint, &json!(21))
         );
     }
 

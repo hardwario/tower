@@ -277,9 +277,12 @@ impl Tool {
                 "get_gateway",
                 "Gateway",
                 READ,
-                "The gateway: its state, the dongle's serial port, USB serial number, firmware and \
-                 version, the bridge's statistics (seconds since it started, uplinks heard, remote \
-                 shell lines pending, ambient RSSI; a node's queued commands are get_node's) and the \
+                "The gateway: the app's gateway state (with its port), the dongle (address, \
+                 firmware and version, USB serial number, whether its serial link is up, its \
+                 session, which changes at every restart, and whether its firmware matches this \
+                 app), the bridge's counters (from the bridge's start, not the dongle's: uptime, \
+                 uplinks, remote shell lines pending; a node's queued commands are get_node's), \
+                 the radio's ambient RSSI and channel, and the \
                  pairing window (open with the seconds left, or idle; after a join the node's \
                  address and the 6-digit SAS code).",
                 vec![],
@@ -289,8 +292,9 @@ impl Tool {
                 "Nodes",
                 READ,
                 "Every node paired with the gateway: address, name, kind, whether it sleeps \
-                 between uplinks or listens, when it was last heard, RSSI, uplinks, queued commands \
-                 and its latest values with units.",
+                 between uplinks or listens, when it was last heard, RSSI, uplinks, queued commands, \
+                 its latest values with units and its settings apart (heard: 'not since the dongle \
+                 started' marks a row the dongle keeps for a node it has not heard).",
                 vec![],
             ),
             Self::GetNode => def(
@@ -311,7 +315,9 @@ impl Tool {
                  the newest, or with 'after' (the last_seq of the previous answer) the next ones, \
                  'more' saying whether others follow. The feed holds the newest messages only (the \
                  app's MQTT log size), and the gateway's ambient RSSI (radio/rssi) is about two of \
-                 them a second: exclude 'radio/rssi' to reach further back.",
+                 them a second: exclude 'radio/rssi' to reach further back. A message's \
+                 direction is to_gateway (a request to the gateway), from_gateway (what the \
+                 gateway publishes) or other (any other topic); ours says this app sent it.",
                 vec![
                     MQTT_LOG_AFTER.param(),
                     Param::optional(
@@ -329,7 +335,9 @@ impl Tool {
                 "get_gateway_log",
                 "Gateway log",
                 READ,
-                "The last lines the dongle logged (local gateway only), oldest first.",
+                "The local gateway's last log lines, oldest first: the bridge's (the gateway's start, \
+                 pairings, refusals, queued and waiting commands) and the dongle's own, which begin \
+                 with its uptime in brackets.",
                 vec![GATEWAY_LOG_LIMIT.param()],
             ),
             Self::ListDevices => def(
@@ -445,7 +453,7 @@ impl Tool {
                     ),
                     Param::required(
                         "value",
-                        json!({ "description": "The value: true/false, a number in the property's unit, or one of its names." }),
+                        json!({ "type": ["boolean", "number", "string"], "description": "The value: true/false, a number in the property's unit, or one of its names (plain, not in extra quotes)." }),
                     ),
                     SET_WAIT.param(),
                 ],
@@ -493,8 +501,10 @@ impl Tool {
                  port, a Core Module or a Radio Dongle, replacing what it runs. Only an image made \
                  for that board: radio_gateway onto a Radio Dongle, every other onto a Core Module \
                  (list_firmware gives each image's board); another is refused. Answers when the \
-                 board runs the new firmware (tens of seconds). Not the gateway's port while the \
-                 gateway runs on it.",
+                 board runs the new firmware, after one to two minutes. When your client gives up \
+                 first, the flash goes on: do not flash again, call describe_device after two \
+                 minutes (until then it answers that the app is flashing, since when). Not the \
+                 gateway's port while the gateway runs on it.",
                 vec![
                     port_param(),
                     Param::required(
@@ -661,10 +671,11 @@ impl Call {
                 })),
                 Err(e) => Err(e.into()),
             },
-            Self::DescribeDevice(args) => Ok(json!(handle.describe_device(&args.port)?)),
+            Self::DescribeDevice(args) => Ok(views::described(&handle.describe_device(&args.port)?)),
             Self::ListFirmware => {
                 let dir = state.firmware_dir.as_deref().ok_or(ToolError::NoFirmware)?;
-                Ok(json!({ "folder": dir.display().to_string(), "images": devices::images(dir) }))
+                let images: Vec<Value> = devices::images(dir).iter().map(views::firmware_image).collect();
+                Ok(json!({ "folder": dir.display().to_string(), "images": images }))
             }
             Self::GetSettings => Ok(json!({
                 "settings": settings::masked(&state.settings()),
@@ -729,7 +740,10 @@ impl Call {
             }
             Self::RebootGateway => {
                 handle.ask_gateway(GatewayOp::Reboot)?;
-                Ok(json!({ "rebooting": true }))
+                Ok(json!({
+                    "rebooting": true,
+                    "note": "get_gateway shows the dongle back within about 5 s, with a new session.",
+                }))
             }
             Self::ResetDevice(args) => {
                 handle.reset_device(&args.port)?;

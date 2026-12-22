@@ -63,6 +63,9 @@ serde_json = "1"
 tokio = { version = "1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+# Node names compared and stored in one Unicode form (NFC): macOS types `ň` as `n` and a
+# combining caron, which renders the same and would otherwise be another name.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 # Every host release binary (the `tower` CLI, the desktop app) is built small (D25): fat LTO, one

@@ -13,6 +13,8 @@ pub(super) enum ToolError {
     Argument(String),
     /// No node of that address or name; the nodes there are, `name (address)`.
     NoSuchNode { key: String, known: Vec<String> },
+    /// A node name that matches several nodes when case is ignored, and none exactly.
+    AmbiguousNode { key: String, matches: Vec<String> },
     /// The program running the service offers no firmware images.
     NoFirmware,
     /// A settings change that cannot be made (why, naming the setting); nothing was changed.
@@ -45,6 +47,12 @@ impl std::fmt::Display for ToolError {
                 write!(f, "no node '{key}': the gateway has no nodes")
             }
             Self::NoSuchNode { key, known } => write!(f, "no node '{key}'; the nodes: {}", known.join(", ")),
+            Self::AmbiguousNode { key, matches } => write!(
+                f,
+                "'{key}' matches {} nodes when case is ignored ({}): name one exactly or by its address",
+                matches.len(),
+                matches.join(", ")
+            ),
             Self::NoFirmware => f.write_str("this app has no firmware images"),
             Self::Setting(why) => f.write_str(why),
             Self::PairingOpen { remaining_s } => write!(

@@ -538,6 +538,18 @@ fn printable_name(name: &str) -> bool {
         .all(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
 }
 
+/// A node name as the bridge stores it: in NFC, so one typed with a combining mark (`n` and a
+/// caron, as macOS often sends `ň`) is the same name as the one typed precomposed.
+fn nfc(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().collect()
+}
+
+/// A name as two names are compared for looking the same: NFC, lower case.
+fn fold(name: &str) -> String {
+    nfc(name).to_lowercase()
+}
+
 /// Parse a 32-hex-digit AES key.
 fn parse_key_hex(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1975,9 +1987,19 @@ impl Engine {
     /// arguments resolve hex first, so such a name could never be addressed), and unique:
     /// name lookup takes the first match, so a duplicate would silently shadow (and
     /// misroute commands meant for) one of the two.
+    ///
+    /// The name is checked as stored, in NFC ([`nfc`]); one that differs from another node's
+    /// only in case or Unicode form is refused too, as it would look the same in a list.
     fn check_name(&self, name: &str, addr: u32) -> Result<(), String> {
-        if name.is_empty() || name.len() > mgmt::MAX_NODE_NAME {
-            return Err(format!("name must be 1..={} bytes", mgmt::MAX_NODE_NAME));
+        if name.is_empty() {
+            return Err("name is empty".into());
+        }
+        if name.len() > mgmt::MAX_NODE_NAME {
+            return Err(format!(
+                "name is {} bytes, at most {} (a letter such as č or ů takes 2)",
+                name.len(),
+                mgmt::MAX_NODE_NAME
+            ));
         }
         if !printable_name(name) {
             return Err("name must be printable text (no control characters)".into());
@@ -1992,6 +2014,18 @@ impl Engine {
         {
             return Err(format!(
                 "name \"{name}\" is already used by {}",
+                topics::node_hex(other.entry.addr)
+            ));
+        }
+        let folded = fold(name);
+        if let Some(other) = self
+            .nodes
+            .iter()
+            .find(|n| n.entry.addr != addr && fold(&n.entry.name) == folded)
+        {
+            return Err(format!(
+                "name \"{name}\" is too close to \"{}\" of {} (only case or Unicode form differs)",
+                other.entry.name,
                 topics::node_hex(other.entry.addr)
             ));
         }
@@ -2118,11 +2152,7 @@ impl Engine {
                         "node_add: tx_floor / rx_floor must be u32 numbers",
                     );
                 };
-                let name = params
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let name = nfc(params.get("name").and_then(|v| v.as_str()).unwrap_or(""));
                 let sleeping = params.get("sleeping").and_then(|v| v.as_bool()).unwrap_or(true);
                 let (Some(id), Some(key)) = (id, key) else {
                     return self.rpc_err_direct(out, &me, "node_add needs addr + key (hex)");
@@ -2179,9 +2209,10 @@ impl Engine {
                 }) else {
                     return self.rpc_err_direct(out, &me, "unknown node");
                 };
-                let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
+                let Some(name) = params.get("name").and_then(|v| v.as_str()).map(nfc) else {
                     return self.rpc_err_direct(out, &me, "missing name");
                 };
+                let name = name.as_str();
                 if let Err(e) = self.check_name(name, id) {
                     return self.rpc_err_direct(out, &me, &e);
                 }
@@ -5119,6 +5150,49 @@ mod tests {
             br#"{"id":"u-add","op":"node_add","params":{"addr":"0x0000ef56","key":"00112233445566778899aabbccddeeff","name":"garage"}}"#,
         ));
         assert!(rpc_rsp(&out, "u-add").error.unwrap().contains("already used"));
+    }
+
+    /// A name is stored in NFC, and one that would look the same as another node's (another
+    /// case, the decomposed form macOS types) is refused naming the other; a long one says its
+    /// length in bytes.
+    #[test]
+    fn a_name_that_looks_like_another_is_refused() {
+        let mut e = engine();
+        let start = e.start();
+        let (req_id, _) = start.iter().find_map(sent_op).unwrap();
+        let recs = [
+            node_entry_record(0xAB12, "kuchyň", 0),
+            node_entry_record(0xCD34, "garage", 0),
+        ]
+        .concat();
+        let _ = reply(&mut e, req_id, MGMT_OK, &recs);
+        let rename = |e: &mut Engine, id: &str, name: &str| {
+            let req = serde_json::json!({
+                "id": id, "op": "node_rename", "params": { "addr": "0x0000cd34", "name": name }
+            });
+            e.handle(mqtt_in("tower/gateway/cmd", &serde_json::to_vec(&req).unwrap()))
+        };
+        // The decomposed form is the same name once stored; another case looks the same.
+        let out = rename(&mut e, "u-nfd", "kuchyn\u{30C}");
+        let error = rpc_rsp(&out, "u-nfd").error.unwrap();
+        assert_eq!(error, "name \"kuchyň\" is already used by 0x0000ab12");
+        let out = rename(&mut e, "u-case", "Kuchyn\u{30C}");
+        let error = rpc_rsp(&out, "u-case").error.unwrap();
+        assert!(
+            error.contains("is too close to \"kuchyň\" of 0x0000ab12"),
+            "{error}"
+        );
+        let out = rename(&mut e, "u-long", "pracovní stůl u okna");
+        assert_eq!(
+            rpc_rsp(&out, "u-long").error.unwrap(),
+            "name is 22 bytes, at most 16 (a letter such as č or ů takes 2)"
+        );
+        // A decomposed name of its own is stored composed.
+        let _ = rename(&mut e, "u-ok", "dílna\u{30C}");
+        assert_eq!(
+            e.nodes[1].entry.name, "díln\u{1CE}",
+            "a + caron is ǎ, one character"
+        );
     }
 
     fn button_uplink(src: u32) -> Input {

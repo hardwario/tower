@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use tower_gateway::queue::PER_NODE_CAP;
 use tower_protocol::props::{self, Access, Class, Prop, Type};
 
-use crate::devices::Device;
+use crate::devices::{Described, Device, Image};
 use crate::settings::GatewayMode;
 use crate::state::{GatewayState, LinkState, NodeState, ServiceState, Snapshot};
 use crate::{MqttMessage, SetOutcome, ShellAnswer, ShellResult, payload, settable};
@@ -81,20 +81,55 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
     ))
 }
 
-/// The gateway, with its dongle's USB serial number when the dongle is among `devices`.
+/// The gateway: the app's gateway state (as `get_app_status` shows it), the dongle as its
+/// bridge describes it (`gateway/status`; its USB serial number when it is among `devices`), the
+/// bridge's own counters (`gateway/stats`, which count from the bridge's start, not the
+/// dongle's), the radio, the pairing window. Each fact once.
 pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
+    let local = s.settings.gateway.mode == GatewayMode::Local;
     let mut out = json!({
         "mode": s.settings.gateway.mode,
         "gateway": s.gateway,
         "link": s.link,
-        "status": s.status,
-        "stats": s.stats,
         "pairing": s.pairing,
     });
-    if s.settings.gateway.mode == GatewayMode::Local
-        && let Some(dongle) = devices.iter().find(|d| d.gateway)
-    {
-        out["usb_serial"] = json!(dongle.usb_serial);
+    let mut dongle = Map::new();
+    if let Some(st) = &s.status {
+        dongle.insert("addr".into(), json!(st.gateway));
+        dongle.insert("firmware".into(), json!(st.firmware));
+        dongle.insert("firmware_version".into(), json!(st.firmware_version));
+        if !local {
+            // A local gateway's port is the gateway state's.
+            dongle.insert("serial_port".into(), json!(st.serial_port));
+        }
+        dongle.insert("serial_up".into(), json!(st.serial_up));
+        dongle.insert("bridge_online".into(), json!(st.state != "offline"));
+        dongle.insert("session".into(), json!(st.session_id));
+        dongle.insert(
+            "session_note".into(),
+            json!("A new number after every restart of the dongle (reboot_gateway, a power cut)."),
+        );
+        dongle.insert(
+            "matches_this_app".into(),
+            json!(st.schema == payload::SCHEMA && st.wire == payload::wire_tags()),
+        );
+    }
+    if local && let Some(device) = devices.iter().find(|d| d.gateway) {
+        dongle.insert("usb_serial".into(), json!(device.usb_serial));
+    }
+    if !dongle.is_empty() {
+        out["dongle"] = Value::Object(dongle);
+    }
+    if let Some(stats) = &s.stats {
+        out["bridge"] = json!({
+            "uptime_s": stats.uptime,
+            "uplinks_since_start": stats.uplinks,
+            "nodes": stats.nodes,
+            "shell_lines_pending": stats.queued,
+            "note": "The bridge's counters, from its start (in local mode, the app's gateway \
+                start); a node's uplinks count from the dongle's.",
+        });
+        out["radio"] = json!({ "ambient_rssi_dbm": stats.rssi, "channel": stats.channel });
     }
     out
 }
@@ -110,25 +145,26 @@ fn class(n: &NodeState) -> &'static str {
     }
 }
 
-/// A node as `list_nodes` shows it: its registry row and its latest values, `now` the Unix time.
+/// A node as `list_nodes` shows it: its registry row, its latest values (what it measures and
+/// controls) and its settings, apart, `now` the Unix time.
 pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
     let kind = props::kind(&n.node.kind);
-    let values: Map<String, Value> = n
-        .states
-        .iter()
-        .map(|(name, state)| {
-            let mut v = json!({
-                "value": state.value,
-                "time": local_time(state.ts),
-                "age_s": now.saturating_sub(state.ts),
-            });
-            if let Some(unit) = kind.and_then(|k| k.prop_named(name)).and_then(unit) {
-                v["unit"] = json!(unit);
-            }
-            (name.clone(), v)
-        })
-        .collect();
-    json!({
+    let mut values = Map::new();
+    let mut settings = Map::new();
+    for (name, state) in &n.states {
+        let prop = kind.and_then(|k| k.prop_named(name));
+        let mut v = json!({
+            "value": state.value,
+            "time": local_time(state.ts),
+            "age_s": now.saturating_sub(state.ts),
+        });
+        if let Some(unit) = prop.and_then(unit) {
+            v["unit"] = json!(unit);
+        }
+        let setting = prop.is_some_and(|p| matches!(p.access, Access::Param | Access::LocalParam));
+        if setting { &mut settings } else { &mut values }.insert(name.clone(), v);
+    }
+    let mut out = json!({
         "addr": n.node.addr,
         "name": n.node.name,
         "kind": if n.node.kind.is_empty() { Value::Null } else { json!(n.node.kind) },
@@ -139,7 +175,14 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
         "uplinks": n.node.uplinks,
         "queued": n.node.queued,
         "values": values,
-    })
+        "settings": settings,
+    });
+    if n.heard_ts.is_none() && n.node.last_seen.is_none() {
+        // A row the dongle keeps for a node it has not heard: asleep, out of reach, without
+        // power, or paired elsewhere since.
+        out["heard"] = json!("not since the dongle started");
+    }
+    out
 }
 
 /// A node as `get_node` shows it: its summary, the shell lines waiting for it, and its kind's
@@ -206,7 +249,10 @@ pub(super) fn prop(p: &Prop) -> Value {
         }
     }
     if !p.default.is_empty() {
-        v["default"] = json!(p.default);
+        // Typed as the values are (`900`, `true`), the text where it does not parse.
+        v["default"] =
+            p.ty.parse(p.default)
+                .map_or_else(|| json!(p.default), |raw| payload::prop_value(&p.ty, raw));
     }
     v
 }
@@ -316,6 +362,35 @@ impl TopicFilter {
     }
 }
 
+/// An image of the firmware set, its time local.
+pub(super) fn firmware_image(i: &Image) -> Value {
+    json!({
+        "name": i.name,
+        "board": i.board,
+        "size": i.size,
+        "modified": i.modified_ms.and_then(local_time_ms),
+    })
+}
+
+/// What a board answered, and what it means when it is not TOWER firmware of this build.
+pub(super) fn described(d: &Described) -> Value {
+    let mut out = json!(d);
+    let note = match d {
+        Described::Silent => Some(
+            "No TOWER firmware answered: not a TOWER board, or one that runs other firmware, none, \
+             or sits in its bootloader. flash_firmware gives it TOWER firmware.",
+        ),
+        Described::Mismatch { .. } => {
+            Some("TOWER firmware of another version: flash_firmware puts this app's on it.")
+        }
+        _ => None,
+    };
+    if let Some(note) = note {
+        out["note"] = json!(note);
+    }
+    out
+}
+
 /// A page of the MQTT feed: of `all` (the feed after `after`, oldest first), the messages the
 /// filter takes, at most `limit`: the oldest when `forward` (paging on from `after`), else the
 /// newest. `last_seq` is where the next page starts: the last message answered while more
@@ -411,6 +486,29 @@ mod tests {
             (&json!(21.5), &json!("°C"), &json!(30))
         );
         assert!(value["time"].is_string());
+        assert!(summary.get("heard").is_none());
+
+        // A setting apart from the values.
+        let mut button = node("button", true);
+        button.states.insert(
+            "heartbeat".into(),
+            payload::State {
+                value: json!(900),
+                ts: 1_000,
+            },
+        );
+        let summary = node_summary(&button, 1_030);
+        assert_eq!(summary["settings"]["heartbeat"]["value"], 900);
+        assert!(summary["values"].get("heartbeat").is_none());
+        assert!(summary["values"].get("temperature/system").is_some());
+
+        // A row the dongle keeps for a node it has not heard.
+        let mut stale = node("button", true);
+        (stale.node.last_seen, stale.heard_ts) = (None, None);
+        assert_eq!(
+            node_summary(&stale, 1_030)["heard"],
+            "not since the dongle started"
+        );
 
         // Not introduced yet: no kind, the class from the registry, no property table.
         let unknown = node_detail(&node("", false), 1_030);
@@ -446,6 +544,9 @@ mod tests {
         assert_eq!(setpoint["settable"], true);
         assert_eq!(p("button", "temperature/system")["settable"], false);
         assert_eq!(p("button", "heartbeat")["access"], "setting");
+        // Defaults typed as the values are.
+        assert!(p("button", "heartbeat")["default"].is_number());
+        assert!(p("button", "led")["default"].is_boolean());
         assert_eq!(p("button", "accel")["type"], "enum");
         assert!(
             p("button", "accel")["values"]
@@ -618,8 +719,8 @@ mod tests {
             gateway: true,
         };
         let s = state.snapshot();
-        assert_eq!(gateway(&s, &[dongle])["usb_serial"], "bc-usb-dongle-1");
-        assert!(gateway(&s, &[]).get("usb_serial").is_none());
+        assert_eq!(gateway(&s, &[dongle])["dongle"]["usb_serial"], "bc-usb-dongle-1");
+        assert!(gateway(&s, &[]).get("dongle").is_none());
         let status = app_status(&state, &s);
         assert_eq!(status["api"]["server"]["state"], "off");
         assert_eq!(status["nodes"], 0);

@@ -21,7 +21,7 @@ use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
-use crate::ports::Claim;
+use crate::ports::{Claim, same_port};
 use crate::property::{self, SetOutcome};
 use crate::settings::{Applied, Found, Settings};
 use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
@@ -436,17 +436,21 @@ impl ServiceHandle {
         Ok(())
     }
 
-    /// Claim a port for an action: refused as [`hardware`](Self::hardware) is, and while the
-    /// gateway or another action holds the port.
-    fn claim(&self, port: &str) -> Result<Claim<'_>, Error> {
+    /// Claim a port for an action, `what` it is: refused as [`hardware`](Self::hardware) is,
+    /// and while the gateway or another action holds the port (under any of its names: macOS's
+    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when.
+    fn claim(&self, port: &str, what: &str) -> Result<Claim<'_>, Error> {
         self.hardware()?;
-        if self.gateway_port().as_deref() == Some(port) {
+        if self
+            .gateway_port()
+            .is_some_and(|gateway| same_port(&gateway, port))
+        {
             return Err(DeviceError::HeldByGateway.into());
         }
         self.state
             .ports
-            .claim(port)
-            .ok_or_else(|| DeviceError::Busy("the app is already working on this board".into()).into())
+            .claim(port, what)
+            .map_err(|held| DeviceError::Busy(format!("the app is already {held} on this board")).into())
     }
 
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
@@ -457,13 +461,13 @@ impl ServiceHandle {
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).
     pub fn describe_device(&self, port: &str) -> Result<Described, Error> {
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, "describing it")?;
         Ok(devices::describe(port)?)
     }
 
     /// Reset a board into its application (the NRST pulse).
     pub fn reset_device(&self, port: &str) -> Result<(), Error> {
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, "resetting it")?;
         Ok(devices::reset(port)?)
     }
 
@@ -494,9 +498,9 @@ impl ServiceHandle {
     ) -> Result<(), Error> {
         self.hardware()?;
         let boards = devices::list(None)?;
-        let on_port = boards.iter().find(|d| d.port == port).map(|d| &d.board);
+        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
         devices::check_board(image, port, on_port)?;
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, &format!("flashing {}", image.name()))?;
         let target = devices::open_for_flash(port)?;
         let result = target.flash(image.data(), progress);
         // A refused dongle may now run the gateway: the supervisor looks again.
@@ -511,10 +515,11 @@ impl ServiceHandle {
     /// the gateway again. `name` is the node's name as typed (empty: the gateway names the node).
     /// Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, "pairing it by cable")?;
         // 1. The node, on a board that can be one.
         let boards = devices::list(None)?;
-        devices::check_node_board(port, boards.iter().find(|d| d.port == port).map(|d| &d.board))?;
+        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
+        devices::check_node_board(port, on_port)?;
         let node = devices::probe_node(port)?;
         let addr = node.addr.clone();
         // 2. The gateway's network.

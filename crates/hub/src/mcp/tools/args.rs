@@ -306,23 +306,54 @@ pub(super) struct PublishArgs {
     pub retain: Option<bool>,
 }
 
-/// The node `key` names: its address (`0x0000ab12`) or its exact name.
+/// The node `key` names: its address (`0x0000ab12`, or the 8 hex digits without `0x`), its name
+/// in either Unicode form (a name typed on macOS may come decomposed, `n` and a caron for `ň`),
+/// or, when no name matches exactly, the one node whose name matches when case is ignored.
 pub(super) fn find_node<'a>(
     nodes: &'a BTreeMap<u32, NodeState>,
     key: &str,
 ) -> Result<&'a NodeState, ToolError> {
     let key = key.trim();
-    let found = match topics::parse_node_hex(key) {
-        Some(addr) => nodes.get(&addr),
-        None => nodes.values().find(|n| n.node.name == key),
-    };
-    found.ok_or_else(|| ToolError::NoSuchNode {
-        key: key.to_string(),
-        known: nodes
+    let shown = |n: &NodeState| format!("{} ({})", n.node.name, n.node.addr);
+    let hex = topics::parse_node_hex(key).or_else(|| {
+        (key.len() == 8)
+            .then(|| u32::from_str_radix(key, 16).ok())
+            .flatten()
+    });
+    if let Some(addr) = hex {
+        if let Some(node) = nodes.get(&addr) {
+            return Ok(node);
+        }
+    } else {
+        let wanted = nfc(key);
+        if let Some(node) = nodes.values().find(|n| nfc(&n.node.name) == wanted) {
+            return Ok(node);
+        }
+        let folded = wanted.to_lowercase();
+        let close: Vec<&NodeState> = nodes
             .values()
-            .map(|n| format!("{} ({})", n.node.name, n.node.addr))
-            .collect(),
+            .filter(|n| nfc(&n.node.name).to_lowercase() == folded)
+            .collect();
+        match close[..] {
+            [only] => return Ok(only),
+            [] => {}
+            _ => {
+                return Err(ToolError::AmbiguousNode {
+                    key: key.to_string(),
+                    matches: close.into_iter().map(shown).collect(),
+                });
+            }
+        }
+    }
+    Err(ToolError::NoSuchNode {
+        key: key.to_string(),
+        known: nodes.values().map(shown).collect(),
     })
+}
+
+fn nfc(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().collect()
 }
 
 #[cfg(test)]
@@ -393,6 +424,22 @@ mod tests {
         let nodes = BTreeMap::from([(1, node(1, "hall")), (2, node(2, "kitchen"))]);
         assert_eq!(find_node(&nodes, "0x00000002").unwrap().addr_num, 2);
         assert_eq!(find_node(&nodes, " hall ").unwrap().addr_num, 1);
+        // Without `0x`, in another case, in the decomposed form.
+        assert_eq!(find_node(&nodes, "00000002").unwrap().addr_num, 2);
+        assert_eq!(find_node(&nodes, "Hall").unwrap().addr_num, 1);
+        let nodes = BTreeMap::from([
+            (1, node(1, "hall")),
+            (2, node(2, "kuchyň")),
+            (3, node(3, "Kuchyň")),
+        ]);
+        assert_eq!(find_node(&nodes, "kuchyn\u{30C}").unwrap().addr_num, 2);
+        assert_eq!(find_node(&nodes, "Kuchyň").unwrap().addr_num, 3);
+        assert_eq!(
+            find_node(&nodes, "KUCHYŇ").unwrap_err().to_string(),
+            "'KUCHYŇ' matches 2 nodes when case is ignored (kuchyň (0x00000002), Kuchyň \
+             (0x00000003)): name one exactly or by its address"
+        );
+        let nodes = BTreeMap::from([(1, node(1, "hall")), (2, node(2, "kitchen"))]);
         let missing = find_node(&nodes, "attic").unwrap_err().to_string();
         assert_eq!(
             missing,

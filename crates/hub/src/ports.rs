@@ -6,32 +6,37 @@
 //! supervisor is **nudged**: a dongle it refused (other firmware, another schema) waits for the
 //! USB ports to change, and a re-flashed dongle does not change them.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The ports the app is working on, and the supervisor's nudge.
+/// The ports the app is working on (by [`port_key`], with what it does there and since when), and
+/// the supervisor's nudge.
 #[derive(Default)]
 pub(crate) struct Ports {
-    claimed: Mutex<HashSet<String>>,
+    claimed: Mutex<HashMap<String, String>>,
     nudge: AtomicBool,
 }
 
 impl Ports {
-    /// Claim `port` for one action; `None` while another holds it.
-    pub(crate) fn claim(&self, port: &str) -> Option<Claim<'_>> {
+    /// Claim `port` for one action, `what` it is (`flashing radio_button`); while another action
+    /// holds it, what that one is and since when.
+    pub(crate) fn claim(&self, port: &str, what: &str) -> Result<Claim<'_>, String> {
+        let key = port_key(port);
         let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
-        claimed.insert(port.to_string()).then(|| Claim {
-            ports: self,
-            port: port.to_string(),
-        })
+        if let Some(held) = claimed.get(&key) {
+            return Err(held.clone());
+        }
+        let since = chrono::Local::now().format("%H:%M:%S");
+        claimed.insert(key.clone(), format!("{what} since {since}"));
+        Ok(Claim { ports: self, key })
     }
 
     pub(crate) fn is_claimed(&self, port: &str) -> bool {
         self.claimed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(port)
+            .contains_key(&port_key(port))
     }
 
     /// Ask the supervisor to try again now (a dongle it refused was flashed).
@@ -48,7 +53,7 @@ impl Ports {
 /// A port claimed until dropped.
 pub(crate) struct Claim<'a> {
     ports: &'a Ports,
-    port: String,
+    key: String,
 }
 
 impl Drop for Claim<'_> {
@@ -57,8 +62,27 @@ impl Drop for Claim<'_> {
             .claimed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.port);
+            .remove(&self.key);
     }
+}
+
+/// One name per serial device, for telling whether two names are the same port: a link resolved
+/// (Linux's `/dev/serial/by-id/...`), and macOS's dial-in twin `/dev/tty.X` taken as its
+/// `/dev/cu.X`, which the ports are listed by.
+pub(crate) fn port_key(port: &str) -> String {
+    let resolved = std::fs::canonicalize(port)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| port.to_string());
+    match resolved.strip_prefix("/dev/tty.") {
+        Some(rest) => format!("/dev/cu.{rest}"),
+        None => resolved,
+    }
+}
+
+/// Whether `a` and `b` name the same serial device.
+pub(crate) fn same_port(a: &str, b: &str) -> bool {
+    a == b || port_key(a) == port_key(b)
 }
 
 #[cfg(test)]
@@ -68,15 +92,28 @@ mod tests {
     #[test]
     fn a_port_is_claimed_once_and_freed() {
         let ports = Ports::default();
-        let claim = ports.claim("/dev/a").unwrap();
+        let claim = ports.claim("/dev/a", "flashing blinky").unwrap();
         assert!(ports.is_claimed("/dev/a"));
-        assert!(ports.claim("/dev/a").is_none());
-        assert!(ports.claim("/dev/b").is_some());
+        let held = ports.claim("/dev/a", "resetting").err().unwrap();
+        assert!(held.starts_with("flashing blinky since "), "{held}");
+        assert!(ports.claim("/dev/b", "resetting").is_ok());
         drop(claim);
         assert!(!ports.is_claimed("/dev/a"));
         assert!(!ports.take_nudge());
         ports.nudge();
         assert!(ports.take_nudge());
         assert!(!ports.take_nudge());
+    }
+
+    #[test]
+    fn a_port_is_known_by_either_name() {
+        assert!(same_port("/dev/tty.usbserial-14330", "/dev/cu.usbserial-14330"));
+        assert!(!same_port("/dev/cu.usbserial-14330", "/dev/cu.usbserial-14120"));
+        assert_eq!(port_key("/dev/ttyUSB0"), "/dev/ttyUSB0");
+        assert_eq!(port_key("COM3"), "COM3");
+        let ports = Ports::default();
+        let _claim = ports.claim("/dev/cu.usbserial-1", "flashing blinky").unwrap();
+        assert!(ports.is_claimed("/dev/tty.usbserial-1"));
+        assert!(ports.claim("/dev/tty.usbserial-1", "resetting").is_err());
     }
 }
