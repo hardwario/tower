@@ -110,8 +110,7 @@ pub enum ApiState {
     Listening {
         addr: String,
     },
-    /// It could not listen (the port is taken); tried again when its port, its reach
-    /// (`allow_lan`) or its switch change.
+    /// It could not listen (the port is taken); tried again when its port or its switch change.
     Error {
         message: String,
     },

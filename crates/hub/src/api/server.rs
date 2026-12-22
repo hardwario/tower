@@ -9,7 +9,7 @@
 //! the blocking pool then finishes on its own, and its answer goes nowhere.
 
 use std::future::IntoFuture;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -23,7 +23,6 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::Reach;
 use super::security;
 use crate::mcp::tools::HubTools;
 use crate::mcp::{self, ErrorCode, McpError, McpHeader, McpServer, Reply};
@@ -51,24 +50,19 @@ pub(crate) struct Server {
 struct Ctx {
     mcp: Arc<McpServer>,
     token: Token,
-    reach: Reach,
 }
 
 impl Server {
-    /// Serve the service's tools on `port` (the port taken is the error), on a thread of its own.
-    pub(crate) fn start(port: u16, reach: Reach, handle: ServiceHandle) -> std::io::Result<Self> {
+    /// Serve the service's tools on `port` of 127.0.0.1 (the port taken is the error), on a thread
+    /// of its own.
+    pub(crate) fn start(port: u16, handle: ServiceHandle) -> std::io::Result<Self> {
         let tokens = handle.clone();
         let token: Token = Arc::new(move || tokens.state().settings().api.token.clone());
-        Self::serve(
-            port,
-            reach,
-            McpServer::new(Box::new(HubTools::new(handle))),
-            token,
-        )
+        Self::serve(port, McpServer::new(Box::new(HubTools::new(handle))), token)
     }
 
-    fn serve(port: u16, reach: Reach, mcp: McpServer, token: Token) -> std::io::Result<Self> {
-        let listener = std::net::TcpListener::bind(SocketAddr::new(reach.ip(), port))?;
+    fn serve(port: u16, mcp: McpServer, token: Token) -> std::io::Result<Self> {
+        let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -77,7 +71,6 @@ impl Server {
         let ctx = Ctx {
             mcp: Arc::new(mcp),
             token,
-            reach,
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
@@ -167,7 +160,7 @@ async fn not_allowed(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
 /// The access policy, with the token in force now (`settings.api.token`). A request refused for
 /// its token is told how to authenticate (RFC 9110: a 401 names its scheme).
 fn deny(ctx: &Ctx, headers: &HeaderMap) -> Option<Response> {
-    let denial = security::check(headers, &(ctx.token)(), ctx.reach).err()?;
+    let denial = security::check(headers, &(ctx.token)()).err()?;
     let mut refused = error(denial.status(), denial.message());
     if denial.status() == StatusCode::UNAUTHORIZED {
         refused
@@ -319,13 +312,8 @@ mod tests {
             started,
             until: Mutex::new(until),
         };
-        let server = Server::serve(
-            0,
-            Reach::Loopback,
-            McpServer::new(Box::new(tools)),
-            Arc::new(|| TOKEN.to_string()),
-        )
-        .unwrap();
+        let server =
+            Server::serve(0, McpServer::new(Box::new(tools)), Arc::new(|| TOKEN.to_string())).unwrap();
         let port = server.addr().port();
         let client = std::thread::spawn(move || {
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait"}}"#;

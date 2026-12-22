@@ -1,6 +1,6 @@
 //! Who may use the local server: a request that carries the API token, addresses this computer
-//! by a loopback name while the server listens on loopback only, and comes from no web page or
-//! from one served by this computer. Every request must pass all three.
+//! by a loopback name, and comes from no web page or from one served by this computer. Every
+//! request must pass all three.
 //!
 //! The token is the lock. The other two stay beside it because the token is kept in plain text
 //! (`settings.json`, the client's own configuration), and a leaked one must not be enough for a
@@ -9,8 +9,6 @@
 //! checked first, so such a page cannot use the server to try tokens either.
 
 use axum::http::{HeaderMap, StatusCode, header};
-
-use super::Reach;
 
 /// Why a request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,10 +81,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Whether a request may proceed.
-pub(crate) fn check(headers: &HeaderMap, token: &str, reach: Reach) -> Result<(), Denial> {
+pub(crate) fn check(headers: &HeaderMap, token: &str) -> Result<(), Denial> {
     let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    // On the local network a client addresses the server by another name.
-    if reach == Reach::Loopback && !get(header::HOST).is_some_and(is_loopback_host) {
+    if !get(header::HOST).is_some_and(is_loopback_host) {
         return Err(Denial::NotLocalhost);
     }
     if get(header::ORIGIN).is_some_and(|origin| !is_loopback_origin(origin)) {
@@ -125,9 +122,9 @@ mod tests {
             .collect()
     }
 
-    /// The answer to a request of a server on loopback whose token is `secret`.
+    /// The answer to a request of a server whose token is `secret`.
     fn local(pairs: &[Pair]) -> Result<(), Denial> {
-        check(&headers(pairs), "secret", Reach::Loopback)
+        check(&headers(pairs), "secret")
     }
 
     #[test]
@@ -198,19 +195,6 @@ mod tests {
         );
         // No token configured opens nothing.
         let empty = headers(&[host, (AUTHORIZATION, "Bearer ")]);
-        assert_eq!(check(&empty, "", Reach::Loopback), Err(Denial::InvalidToken));
-    }
-
-    #[test]
-    fn the_local_network() {
-        // Addressed by the computer's own name or address there; the rest is the same.
-        let lan = |pairs: &[Pair]| check(&headers(pairs), "secret", Reach::Lan);
-        let host = (HOST, "10.0.0.5:8181");
-        assert_eq!(lan(&[host, BEARER]), Ok(()));
-        assert_eq!(lan(&[host]), Err(Denial::TokenRequired));
-        assert_eq!(
-            lan(&[host, (ORIGIN, "https://evil.example"), BEARER]),
-            Err(Denial::CrossOrigin)
-        );
+        assert_eq!(check(&empty, ""), Err(Denial::InvalidToken));
     }
 }

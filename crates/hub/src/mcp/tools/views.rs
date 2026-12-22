@@ -24,7 +24,6 @@ pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
         "broker": s.broker,
         "api": {
             "server": s.api,
-            "allow_lan": s.settings.api.allow_lan,
             "allow_control": s.settings.api.allow_control,
         },
         "nodes": s.nodes.len(),

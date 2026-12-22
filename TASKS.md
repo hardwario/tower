@@ -51,9 +51,9 @@ can be driven over MCP, read and control, as a thin layer over `tower-hub` with 
 MCP, in the simulation and on hardware. The app's CI tests build on it and need the tool list
 early.
 
-Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 unless `allow_lan`, the
-token on every request (2026-12-22, after the review; it was required only with `allow_lan`), no
-stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
+Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 only, the token on every
+request (2026-12-22, after the review: it was required only with `allow_lan`, which is gone until
+the server has HTTPS, T46), no stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
 and control (listed and callable only with `api.allow_control`; a hidden tool answers like an
 unknown one); the app's settings over MCP, every one but access (`api`, the broker, the remote
 broker's login and TLS); no simulation tools and no `SimHandle` seam; no battery firmware yet;
@@ -191,7 +191,7 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
     residual risk 13), the hub's rules for agents, the crate's docs, `docs/test-strategy.md`, the
     hub's row in the layout
 - [x] `just check` in full (2026-12-21, on commit 3)
-- [ ] After the review of the MCP server (2026-12-22), which found that a request on loopback
+- [x] After the review of the MCP server (2026-12-22), which found that a request on loopback
   needed no token, so any local process could call every tool:
   - [x] 1. The token on every request (`Authorization: Bearer`, a 401 with `WWW-Authenticate`
     without it), on loopback too. The `Host` and `Origin` rules stay beside it, now on every
@@ -199,7 +199,7 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
     across origins, DNS rebinding). `docs/mcp.md` (the client's header, replacing the token),
     `docs/security-model.md` 4.4.1; the tests of `api::security` and `tests/mcp.rs` (a changed
     token applies at the next request)
-  - [ ] 2. Loopback only: `allow_lan` removed until the server has HTTPS (T46), as plain HTTP on
+  - [x] 2. Loopback only: `allow_lan` removed until the server has HTTPS (T46), as plain HTTP on
     a network lets the token and every answer be read and changed on the path (residual risk
     13); from another computer, an SSH tunnel to the loopback port
 - [ ] By hand in the simulation (`TOWER_SIMULATE=1`, `api.enabled` and `allow_control` in
@@ -480,6 +480,8 @@ Status: open (after T45)
 - [ ] The REST API (`crates/hub/src/api/`, beside the MCP endpoint on the server and access
       policy T51 brought: the `ROUTES` table, OpenAPI, `/metrics`; the server tests and the
       contract test over `docs/rest-api.md`)
+- [ ] HTTPS for the API server, and with it the switch to listen on the network (`allow_lan`,
+      removed in T51 while the server spoke plain HTTP; residual risk 13)
 - [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
       `docs/security-model.md`
 - [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, the

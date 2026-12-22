@@ -33,7 +33,6 @@ does not know are kept):
   "api": {
     "enabled": true,
     "port": 8181,
-    "allow_lan": false,
     "allow_control": true,
     "token": "..."
   }
@@ -44,14 +43,17 @@ does not know are kept):
 |---|---|---|
 | `enabled` | `false` | The server runs while the app runs |
 | `port` | `8181` | Its TCP port |
-| `allow_lan` | `false` | Listen on every interface, not only 127.0.0.1 |
 | `allow_control` | `false` | The tools that change anything (below) are listed and may be called |
 | `token` | generated | What every request must carry: 48 hex characters, made at the first start and kept; at least 16 characters if you set your own |
 
 Start the app. The server listens at `http://127.0.0.1:8181/mcp` (IPv4 only: a client that
 resolves `localhost` to `::1` first needs the address); a port that is taken is in the
 app's log (`logs/` in the data folder), and the app goes on without it. When the app saves its
-settings, the server follows them at once: it stops, or starts again on the new port or reach.
+settings, the server follows them at once: it stops, or starts again on the new port.
+
+It binds 127.0.0.1 only while it speaks plain HTTP: on a network the token and every answer could
+be read and changed on the way. Remote clients reach it through an encrypted tunnel (below); a
+network listener comes back together with HTTPS (T46).
 
 ## Connecting a client
 
@@ -60,9 +62,17 @@ first start). Claude Code:
 
 ```sh
 claude mcp add --transport http tower http://127.0.0.1:8181/mcp --header "Authorization: Bearer <token>"
-# with allow_lan, from another computer:
-claude mcp add --transport http tower http://<host>:8181/mcp --header "Authorization: Bearer <token>"
 ```
+
+From another computer, tunnel the port over SSH (the app's computer runs an SSH server) and use
+the same URL there:
+
+```sh
+ssh -N -L 8181:127.0.0.1:8181 <user>@<host>
+```
+
+The same goes for a client in a container, a VM or WSL2 on this computer: its 127.0.0.1 is not
+this computer's, so it needs the host's network or a tunnel.
 
 Any other client: a Streamable HTTP MCP server at that URL, with the header `Authorization:
 Bearer <token>`. A client is told the tools when it connects; after `allow_control` changes,
@@ -90,7 +100,7 @@ A request must pass all three, the token never alone:
 | What a request needs | Refused with |
 |---|---|
 | `Authorization: Bearer <token>` | 401 (and `WWW-Authenticate: Bearer`), without one or with a wrong one |
-| A `Host` that is a loopback name (`127.0.0.1`, `localhost`), while the server listens on loopback only | 403 |
+| A `Host` that is a loopback name (`127.0.0.1`, `localhost`) | 403 |
 | No `Origin`, or a page served by this computer (http or https on a loopback name) | 403 |
 
 The token is the lock: any program on the computer can reach a loopback port, and the read tools
@@ -99,8 +109,8 @@ out even when the token has leaked: a page of another site reaches the port thro
 by a request across origins or through a name that resolves to 127.0.0.1 (DNS rebinding), and
 both are refused before the token is looked at.
 
-The token and `allow_control` are read at every request; turning the server on or off, the port
-and `allow_lan` take effect when the app saves its settings (the server starts again) or at its
+The token and `allow_control` are read at every request; turning the server on or off and the
+port take effect when the app saves its settings (the server starts again) or at its
 next start. The MCP client asks its user before a tool call unless they allowed the tool; the
 tools that change anything are marked so (`readOnlyHint: false`, `openWorldHint: true`, and
 `destructiveHint` on those that remove, reset, reboot or flash).

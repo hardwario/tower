@@ -338,7 +338,8 @@ refused value (the `broker_access` policy) shows the CLI's own error text under 
   text off loopback" with a warning, a status line. External: Host, Port, TLS, User, Password,
   CA (`pem`), Client identity (`p12`).
 - **History**: Retention (7 d to 5 y), Data folder with Open, Database size.
-- **API**: Enabled, Port, Allow access from the network (the LAN warning), Token with show /
+- **API**: Enabled, Port, Allow access from the network (with HTTPS, T46: the server has no
+  network listener before it), Token with show /
   copy / regenerate, Allow changes.
 - **MQTT explorer**: Messages kept (1 000 to 100 000).
 - **Notifications**: Gateway lost or back; A node falls silent "longer than 3 x its heartbeat";

@@ -120,7 +120,7 @@ const settings: Settings = {
   },
   remote: { host: "", port: 1883, tls: false, ca: "", client_identity: "", username: "", password: "" },
   prefix: "tower",
-  api: { enabled: false, port: 8686, allow_lan: false, allow_control: false, token: "" },
+  api: { enabled: false, port: 8686, allow_control: false, token: "" },
   retention_days: 30,
   mqtt_log_size: 1000,
   notifications: { node_lost: true, gateway_lost: true, pairing: true },

@@ -1,13 +1,12 @@
 //! The service's local HTTP server (`settings.api`): for now one endpoint, `POST /mcp` (MCP's
-//! Streamable HTTP, request and answer only: no event stream). Off by default; on loopback unless
-//! `allow_lan`; every request needs the API token (`security`). The hub thread owns it as a
-//! [`Host`], which starts, restarts and stops it as the settings say. The REST API (T46) will join
-//! it.
+//! Streamable HTTP, request and answer only: no event stream). Off by default, on 127.0.0.1 only,
+//! and every request needs the API token (`security`). It speaks plain HTTP, so it stays off the
+//! network until it has HTTPS (T46): on a network the token and every answer could be read and
+//! changed on the way. The hub thread owns it as a [`Host`], which starts, restarts and stops it as
+//! the settings say. The REST API (T46) will join it.
 
 mod security;
 mod server;
-
-use std::net::{IpAddr, Ipv4Addr};
 
 use server::Server;
 
@@ -42,7 +41,7 @@ impl Host {
         self.server = None;
         Some(match listen {
             Listen::Off => ApiState::Off,
-            Listen::On { port, reach } => match Server::start(port, reach, handle()) {
+            Listen::On { port } => match Server::start(port, handle()) {
                 Ok(server) => {
                     let addr = server.addr().to_string();
                     self.server = Some(server);
@@ -59,44 +58,19 @@ impl Host {
     }
 }
 
-/// Where the server listens. The token and "Allow control" are read at every request, so only
-/// these restart it.
+/// Whether and where the server listens. The token and "Allow control" are read at every request,
+/// so only these restart it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Listen {
     Off,
-    On { port: u16, reach: Reach },
+    On { port: u16 },
 }
 
 impl Listen {
     fn of(api: &ApiSettings) -> Self {
         match api.enabled {
             false => Self::Off,
-            true => Self::On {
-                port: api.port,
-                reach: Reach::of(api.allow_lan),
-            },
+            true => Self::On { port: api.port },
         }
-    }
-}
-
-/// Who can reach the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
-    /// This computer only.
-    Loopback,
-    /// The local network too.
-    Lan,
-}
-
-impl Reach {
-    pub(crate) fn of(allow_lan: bool) -> Self {
-        if allow_lan { Self::Lan } else { Self::Loopback }
-    }
-
-    fn ip(self) -> IpAddr {
-        IpAddr::V4(match self {
-            Self::Loopback => Ipv4Addr::LOCALHOST,
-            Self::Lan => Ipv4Addr::UNSPECIFIED,
-        })
     }
 }

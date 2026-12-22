@@ -137,7 +137,7 @@ export interface Settings {
     password: string;
   };
   prefix: string;
-  api: { enabled: boolean; port: number; allow_lan: boolean; allow_control: boolean; token: string };
+  api: { enabled: boolean; port: number; allow_control: boolean; token: string };
   retention_days: number;
   mqtt_log_size: number;
   notifications: { node_lost: boolean; gateway_lost: boolean; pairing: boolean };

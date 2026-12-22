@@ -241,14 +241,14 @@ run node shell lines, publish on the broker.
   loopback listener stays anonymous by design, 4.4: a local process can still drive the gateway
   over MQTT. What the token keeps from it is what MQTT does not carry: flashing and resetting
   boards, the app's settings, its logs.)
-- **Loopback by default:** it binds 127.0.0.1, and there a request's `Host` must be a loopback
-  name. Its `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on
+- **Loopback only:** it binds 127.0.0.1, and a request's `Host` must be a loopback name. Its `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on
   every request and before the token: a web page of another site reaches a loopback port through
   the user's browser (a request across origins, or DNS rebinding: a name that resolves to
   127.0.0.1), and a leaked token must not be enough for it, nor the server a way to try tokens.
-- **`allow_lan`** binds every interface; a client then addresses the server by another name, so
-  the `Host` rule does not apply. The server speaks plain HTTP: the token crosses the LAN in
-  clear text (residual risk 13).
+- **No network listener:** the server speaks plain HTTP, where the token and every answer
+  could be read and changed on the way (an answer an AI assistant then acts on), so it has no
+  switch to listen on the network until it has HTTPS (T46). A client on another computer
+  tunnels the port over SSH (residual risk 13).
 - The token lives in `settings.json` in plain text (mode 0600 on Unix, the user profile's
   permissions on Windows; like the broker's passwords), and each client keeps a copy in its own
   configuration. A process of the same user can read it, and could as well open the dongle's
@@ -264,7 +264,7 @@ run node shell lines, publish on the broker.
   task, and the server stops with the app within 500 ms however long a call runs. There is no
   per-client connection limit yet (tower-bridge has one), nor a bound on the calls running at
   once or on a request's time (a batch runs its calls in turn, each up to its own wait, a shell
-  line's 300 s): this matters only with `allow_lan`, and only to a client with the token.
+  line's 300 s): only a client with the token on this computer can use that.
 
 ### 4.5 Storage (`crates/kv`, `firmware/src/storage.rs`)
 
@@ -408,10 +408,11 @@ run node shell lines, publish on the broker.
     that carries one listens for uplinks 125 ms instead of 250 ms (uplinks start right after the
     beacon). A publisher can still choose when its commands go out, and so which hop channel
     carries them (`docs/firmware/radio.md`, *A listening node on the schedule*).
-13. **The app's API is plain HTTP.** With `allow_lan` its token crosses the network in clear
-    text, and whoever reads it there can use every tool `allow_control` allows (4.4.1). Keep it on
-    loopback, or on a network you trust; HTTPS (as tower-bridge has) is for the REST API's phase
-    (T46).
+13. **The app's API is plain HTTP on loopback.** The server listens on 127.0.0.1 only, so its
+    traffic stays on this computer; the token that opens every tool `allow_control` allows is in
+    plain text in `settings.json` and in each client's configuration, readable by the user's own
+    processes (4.4.1). Reaching it from the network (a phone, another computer without an SSH
+    tunnel) waits for HTTPS, as tower-bridge has, in the REST API's phase (T46).
 
 ## 6. Questions for the reviewer
 

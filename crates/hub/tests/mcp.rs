@@ -474,18 +474,6 @@ fn the_access_policy() {
 }
 
 #[test]
-fn the_lan_needs_the_token_too() {
-    let Running { service, port, .. } = start(|s| s.api.allow_lan = true);
-    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
-    let bearer = format!("Bearer {TOKEN}");
-    assert_eq!(exchange(port, "POST", &ping, &[]).0, 401);
-    // There a client addresses the server by the computer's name or address.
-    let named = [("Host", "tower.example"), ("Authorization", bearer.as_str())];
-    assert_eq!(exchange(port, "POST", &ping, &named).0, 200);
-    assert!(service.shutdown(Duration::from_secs(5)));
-}
-
-#[test]
 fn pair_read_switch_rename_remove() {
     let Running { service, port, .. } = start(|s| s.api.allow_control = true);
     let tools = tool_names(port);
@@ -702,7 +690,7 @@ fn settings_change_but_not_access() {
     let refused = call_fails(
         port,
         "update_settings",
-        json!({ "changes": { "theme": "light", "api": { "allow_lan": true } } }),
+        json!({ "changes": { "theme": "light", "api": { "enabled": false } } }),
     );
     assert!(refused.contains("cannot be changed"), "{refused}");
     // Nor point the app at a broker of its choosing, which would get the stored login.
@@ -713,7 +701,7 @@ fn settings_change_but_not_access() {
     );
     assert!(elsewhere.contains("cannot be changed"), "{elsewhere}");
     let settings = hub.state().settings();
-    assert!(!settings.api.allow_lan);
+    assert!(settings.api.enabled);
     assert_eq!(settings.remote.host, Settings::default().remote.host);
     assert_eq!(
         settings.theme,
