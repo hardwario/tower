@@ -140,7 +140,10 @@ pub(super) fn updated(changed: &[String], wanted: &Settings, saved: &Settings, a
         out["adjusted"] = Value::Object(adjusted);
     }
     if applied == Applied::AtNextStart {
-        out["note"] = json!("Saved; the gateway, the broker and the prefix change at the app's next start.");
+        out["note"] = json!(
+            "Saved; the gateway runs already, so the gateway, the broker and the prefix change at the \
+             app's next start."
+        );
     }
     out
 }

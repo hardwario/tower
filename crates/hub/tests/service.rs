@@ -750,9 +750,6 @@ fn settings_are_saved_and_say_when_they_apply() {
     assert_eq!(hub.save_settings_over(&base, theirs), Err(Error::SettingsChanged));
     assert_eq!(hub.state().settings().retention_days, 40);
 
-    settings.gateway.mode = GatewayMode::Local;
-    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
-
     settings.prefix = "bad#prefix/".into();
     assert!(matches!(hub.save_settings(settings), Err(Error::Invalid(_))));
     assert_eq!(
@@ -760,5 +757,68 @@ fn settings_are_saved_and_say_when_they_apply() {
         "tower/",
         "a refused change is not taken on"
     );
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn the_gateway_settings_apply_at_once_until_a_gateway_started() {
+    // A port that is not there: the supervisor's start fails at once and it waits to try again,
+    // so no hardware on this computer is touched.
+    let missing = |n: u8| format!("/dev/tower-test-missing-{n}");
+    let (_dir, paths) = folder(|s| s.gateway.port = missing(1));
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let lost_on = |port: String| move |s: &ServiceState| matches!(s.gateway(), GatewayState::Lost { error } if error.contains(&port));
+    wait_for(
+        &hub,
+        10,
+        "the start on the missing port to fail",
+        lost_on(missing(1)),
+    );
+
+    // Another port: tried at once, without a restart.
+    let mut settings = (*hub.state().settings()).clone();
+    settings.gateway.port = missing(2);
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    wait_for(&hub, 5, "a try on the new port", lost_on(missing(2)));
+
+    // Remote mode: the link goes to the remote broker, the local gateway is off.
+    let remote = free_port();
+    settings.gateway.mode = GatewayMode::Remote;
+    settings.remote.host = "127.0.0.1".into();
+    settings.remote.port = remote;
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    assert_eq!(hub.state().gateway(), GatewayState::Off);
+    wait_for(
+        &hub,
+        10,
+        "the link to the remote broker",
+        |s| matches!(s.link(), LinkState::Connecting { target, error: Some(_) } if target.contains(&remote.to_string())),
+    );
+
+    // And back: the link stops and the supervisor looks again.
+    settings.gateway.mode = GatewayMode::Local;
+    settings.gateway.port = missing(3);
+    assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
+    assert_eq!(hub.state().link(), LinkState::Disconnected);
+    wait_for(&hub, 5, "a try on the third port", lost_on(missing(3)));
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_started_gateway_keeps_its_settings_until_the_next_start() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 10, "the gateway to run", |s| {
+        matches!(s.gateway(), GatewayState::Running { .. })
+    });
+    let mut settings = (*hub.state().settings()).clone();
+    settings.gateway.port = "/dev/tower-test-missing".into();
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
+    settings.gateway.mode = GatewayMode::Remote;
+    settings.remote.host = "127.0.0.1".into();
+    assert_eq!(hub.save_settings(settings), Ok(Applied::AtNextStart));
+    assert!(matches!(hub.state().gateway(), GatewayState::Running { .. }));
     assert!(service.shutdown(Duration::from_secs(5)));
 }

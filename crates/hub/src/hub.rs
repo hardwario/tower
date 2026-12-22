@@ -110,6 +110,8 @@ pub(crate) struct Hub {
     tx: Sender<HubMsg>,
     /// The simulated gateway's pace, for the supervisor (local mode).
     simulated: Option<Pace>,
+    /// The supervisor's hand-over of newer settings, while it runs (local mode).
+    supervisor: Option<Arc<supervisor::Retune>>,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -177,6 +179,7 @@ impl Hub {
             observer,
             tx,
             simulated,
+            supervisor: None,
             link: None,
             generation: 0,
             connected: false,
@@ -231,27 +234,33 @@ impl Hub {
         self.sync_api();
         let settings = self.state.settings();
         match settings.gateway.mode {
-            GatewayMode::Local => {
-                let spawned = supervisor::spawn(
-                    settings.clone(),
-                    self.simulated,
-                    self.tx.clone(),
-                    self.state.stopped.clone(),
-                    self.state.ports.clone(),
-                );
-                if let Err(e) = spawned {
-                    self.set_gateway(GatewayState::Lost {
-                        error: format!("starting the gateway's supervisor: {e}"),
-                    });
-                }
-            }
+            GatewayMode::Local => self.supervise(settings),
             GatewayMode::Remote => self.connect_remote(&settings),
+        }
+    }
+
+    /// Local mode: start the supervisor, which finds the dongle and starts the gateway.
+    fn supervise(&mut self, settings: Arc<Settings>) {
+        let spawned = supervisor::spawn(
+            settings,
+            self.simulated,
+            self.tx.clone(),
+            self.state.stopped.clone(),
+            self.state.ports.clone(),
+        );
+        match spawned {
+            Ok(retune) => self.supervisor = Some(retune),
+            Err(e) => self.set_gateway(GatewayState::Lost {
+                error: format!("starting the gateway's supervisor: {e}"),
+            }),
         }
     }
 
     fn handle(&mut self, msg: HubMsg) {
         match msg {
-            HubMsg::Gateway(gateway) => self.set_gateway(gateway),
+            // A supervisor the hub left for remote mode may still have said something.
+            HubMsg::Gateway(gateway) if self.supervisor.is_some() => self.set_gateway(gateway),
+            HubMsg::Gateway(_) => {}
             HubMsg::Broker(broker) => {
                 self.state.write().broker = broker.clone();
                 self.observer.broker(&self.state, &broker);
@@ -319,15 +328,39 @@ impl Hub {
         self.observer.link(&self.state, &link);
     }
 
-    /// Replace the link with one to `target`, reading `filter`.
-    fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
-        // The old link first (dropped, it stops), and what was asked through it: its answers
-        // would come through the old link, whose events are no longer read.
+    /// Stop the link (dropped, it stops), and what was asked through it: its answers would come
+    /// through the old link, whose events are no longer read. The network it showed goes too.
+    fn disconnect(&mut self) {
         self.link = None;
         self.connected = false;
         self.generation += 1;
         self.sent.clear();
         self.rpcs.fail_all(&Error::LinkLost);
+        self.forget_network();
+    }
+
+    /// Start from no nodes and no gateway status, as a new link's retained topics replay them.
+    fn forget_network(&mut self) {
+        let had_nodes = !self.registry.is_empty();
+        self.registry.clear();
+        self.states.clear();
+        self.pending.clear();
+        self.heard.clear();
+        {
+            let mut s = self.state.write();
+            s.nodes.clear();
+            s.status = None;
+            s.stats = None;
+            s.pairing = None;
+        }
+        if had_nodes {
+            self.observer.registry(&self.state, &[]);
+        }
+    }
+
+    /// Replace the link with one to `target`, reading `filter`.
+    fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
+        self.disconnect();
         match link::start(self.generation, target, creds, filter, self.tx.clone()) {
             Ok(link) => {
                 let target = link.target.clone();
@@ -381,22 +414,8 @@ impl Hub {
                 self.connected = true;
                 // The retained topics are replayed now: start from nothing, so a node removed
                 // while the link was down does not linger.
-                let had_nodes = !self.registry.is_empty();
-                self.registry.clear();
-                self.states.clear();
-                self.pending.clear();
-                self.heard.clear();
-                {
-                    let mut s = self.state.write();
-                    s.nodes.clear();
-                    s.status = None;
-                    s.stats = None;
-                    s.pairing = None;
-                }
+                self.forget_network();
                 self.set_link(LinkState::Connected { target });
-                if had_nodes {
-                    self.observer.registry(&self.state, &[]);
-                }
             }
             LinkEvent::Down(error) => {
                 self.connected = false;
@@ -720,8 +739,10 @@ impl Hub {
     }
 
     /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
-    /// the broker, the prefix in local mode) takes effect at the next start: a started gateway
-    /// cannot be stopped. In remote mode a new broker or prefix reconnects the link at once.
+    /// the broker, the prefix in local mode) takes effect at once while no local gateway has
+    /// started (searching, refused, busy), and at the next start once one has: a started
+    /// gateway cannot be stopped. In remote mode a new broker or prefix reconnects the link at
+    /// once, and the local mode starts the supervisor.
     fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.
         new.check().map_err(Error::Invalid)?;
@@ -738,19 +759,44 @@ impl Hub {
         }
         self.observer.settings_changed(&self.state, &old, &new);
         self.sync_api();
-        let remote = old.gateway.mode == GatewayMode::Remote && new.gateway.mode == GatewayMode::Remote;
-        if remote && (old.remote != new.remote || old.prefix != new.prefix) {
-            self.prefix = topics::normalize_prefix(&new.prefix);
-            self.state.write().prefix = self.prefix.clone();
-            self.connect_remote(&new);
-            return Ok(Applied::Now);
+        let gateway = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
+        let new = self.state.settings();
+        match &self.supervisor {
+            // Local mode, nothing of the gateway changed.
+            Some(_) if !gateway => Ok(Applied::Now),
+            Some(retune) => {
+                if !retune.offer(new.clone()) {
+                    return Ok(Applied::AtNextStart);
+                }
+                self.set_prefix(&new.prefix);
+                if new.gateway.mode == GatewayMode::Remote {
+                    // The supervisor ends at its next look; nothing of it ran.
+                    self.supervisor = None;
+                    self.set_gateway(GatewayState::Off);
+                    self.connect_remote(&new);
+                }
+                Ok(Applied::Now)
+            }
+            // Remote mode.
+            None if new.gateway.mode == GatewayMode::Local => {
+                self.disconnect();
+                self.set_link(LinkState::Disconnected);
+                self.set_prefix(&new.prefix);
+                self.supervise(new);
+                Ok(Applied::Now)
+            }
+            None if old.remote != new.remote || old.prefix != new.prefix => {
+                self.set_prefix(&new.prefix);
+                self.connect_remote(&new);
+                Ok(Applied::Now)
+            }
+            None => Ok(Applied::Now),
         }
-        let restart = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
-        Ok(if restart {
-            Applied::AtNextStart
-        } else {
-            Applied::Now
-        })
+    }
+
+    fn set_prefix(&mut self, prefix: &str) {
+        self.prefix = topics::normalize_prefix(prefix);
+        self.state.write().prefix = self.prefix.clone();
     }
 
     /// Start, restart or stop the API server as the settings say. Its handle is made here, on

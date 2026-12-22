@@ -86,10 +86,23 @@ impl Tools for HubTools {
         if tool.def().effect != Effect::Read && !self.control_allowed() {
             return Called::Unknown;
         }
-        // The one place a tool's failure becomes the text the model reads.
-        match tool.parse(args).and_then(|call| call.run(&self.handle)) {
-            Ok(data) => Called::Done(data),
-            Err(e) => Called::Failed(e.to_string()),
+        // The one place a tool's failure becomes the text the model reads, and an answer that
+        // depends on the network says when the app does not see it.
+        let result = tool.parse(args).and_then(|call| call.run(&self.handle));
+        let unseen = tool
+            .needs_network()
+            .then(|| views::unseen(&self.handle.state().snapshot()))
+            .flatten();
+        match (result, unseen) {
+            (Ok(mut data), Some(note)) => {
+                if let Some(out) = data.as_object_mut() {
+                    out.insert("network".into(), json!(note));
+                }
+                Called::Done(data)
+            }
+            (Ok(data), None) => Called::Done(data),
+            (Err(e), Some(note)) => Called::Failed(format!("{e}. {note}")),
+            (Err(e), None) => Called::Failed(e.to_string()),
         }
     }
 }
@@ -201,6 +214,34 @@ impl Def {
 impl Tool {
     fn named(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|t| t.def().name == name)
+    }
+
+    /// Whether its answer comes from the network, which the app sees only through its MQTT link.
+    fn needs_network(self) -> bool {
+        match self {
+            Self::ListNodes
+            | Self::GetNode
+            | Self::GetMqttLog
+            | Self::GetGatewayLog
+            | Self::StartPairing
+            | Self::CancelPairing
+            | Self::PairByCable
+            | Self::SetProperty
+            | Self::RenameNode
+            | Self::RemoveNode
+            | Self::RebootGateway
+            | Self::NodeShell
+            | Self::MqttPublish => true,
+            Self::GetAppStatus
+            | Self::GetGateway
+            | Self::ListDevices
+            | Self::DescribeDevice
+            | Self::ListFirmware
+            | Self::GetSettings
+            | Self::UpdateSettings
+            | Self::ResetDevice
+            | Self::FlashFirmware => false,
+        }
     }
 
     fn def(self) -> Def {
@@ -319,7 +360,8 @@ impl Tool {
                  notifications.pairing, check_for_updates, autostart. Access is not among them (the \
                  API, the embedded broker, the remote broker's host, login and TLS). Checked and saved as \
                  the app's Settings page does; answers what changed, the values the app adjusted \
-                 into range, and whether it takes effect now or at the app's next start. Node \
+                 into range, and whether it takes effect now or at the app's next start (the gateway's \
+                 settings apply at once while no gateway runs, so gateway.port fixes a search). Node \
                  settings (heartbeat, report-period) are set_property's.",
                 vec![Param::required(
                     "changes",

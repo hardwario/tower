@@ -94,6 +94,9 @@ tools that change anything are marked so (`readOnlyHint: false`, `openWorldHint:
 Name a node by its address (`0x0000ab12`) or its exact name. Values carry the units of the
 property tables (`tower_protocol::props`); times are the computer's local time. A tool's result
 is JSON (`structuredContent`, and the same as text); a failure is a tool error with the reason.
+While the app does not see the network (no gateway runs, or the MQTT link is down), an answer
+that comes from it carries a `network` note saying why, and a failure says it too, so an empty
+node list is not taken for an empty network.
 Arguments are checked against the tool's schema: an unknown one or one of the wrong type is
 refused, and an integer out of its bounds is clamped into them (a wait, a window, a limit) or,
 where no value near it means the same, refused (an MQTT QoS of 2).
@@ -102,7 +105,7 @@ Always listed:
 
 | Tool | What it answers |
 |---|---|
-| `get_app_status` | The app and its version, the data folder, whether the network is simulated, the gateway mode, the MQTT link and broker, the API server, whether control is allowed |
+| `get_app_status` | The app and its version, the data folder, whether the network is simulated, the gateway mode, the gateway's state (while it searches: why, and the Radio Dongles to choose from), the MQTT link and broker, the API server, whether control is allowed |
 | `get_gateway` | The gateway's state, the dongle's port, USB serial number, firmware and version, statistics, the pairing window (and the last join's address and SAS) |
 | `list_nodes` | Every node: address, name, kind, sleeping or listening, last heard, RSSI, uplinks, queued commands, latest values with units |
 | `get_node` | One node: its values and settings with their times, its pending shell lines, its kind's property table (type, range, unit, default, settable) |
@@ -127,7 +130,7 @@ Listed only with `allow_control`:
 | `flash_firmware` | Writes an image of the set onto a board, answering when it runs. Only onto the board it is for (`radio_gateway` onto a Radio Dongle, every other onto a Core Module); another is refused `wrong_board` |
 | `node_shell` | Runs one line in a node's shell (at most 56 bytes) and answers its output and result (`ok`, `not_found`, `bad_argument`, `storage`, `denied`); a sleeping node runs it at its next uplink, so a line unanswered within `wait_s` (30 s by default) stays queued and its answer comes later, in `get_mqtt_log` |
 | `mqtt_publish` | Publishes a message on the app's broker, as the MQTT explorer's form |
-| `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed, what the app adjusted into range, and whether it applies now or at the next start |
+| `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed, what the app adjusted into range, and whether it applies now or at the next start (the gateway's settings apply at once while no gateway runs: a new `gateway.port` ends a search or a refusal) |
 
 `update_settings` changes theme, language, `gateway.mode`, `gateway.port`,
 `gateway.reset_on_attach`, `prefix`, `retention_days`, `mqtt_log_size`, `notifications.*`,

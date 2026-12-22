@@ -7,7 +7,7 @@ use tower_protocol::props::{self, Access, Class, Prop, Type};
 
 use crate::devices::Device;
 use crate::settings::GatewayMode;
-use crate::state::{NodeState, ServiceState, Snapshot};
+use crate::state::{GatewayState, LinkState, NodeState, ServiceState, Snapshot};
 use crate::{MqttMessage, SetOutcome, ShellAnswer, ShellResult, payload, settable};
 
 /// The program, where its gateway is, and the state of its parts.
@@ -29,6 +29,55 @@ pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
         "nodes": s.nodes.len(),
         "first_run": s.first_run,
     })
+}
+
+/// Why the app does not see the network now, for an answer that depends on it, or `None` when
+/// it does (its MQTT link is up). Without it an empty node list reads as an empty network.
+pub(super) fn unseen(s: &Snapshot) -> Option<String> {
+    if matches!(s.link, LinkState::Connected { .. }) {
+        return None;
+    }
+    let why = match (&s.settings.gateway.mode, &s.gateway, &s.link) {
+        (_, _, LinkState::SchemaMismatch { theirs, ours }) => {
+            format!("the gateway publishes payload schema {theirs}, this app reads {ours}")
+        }
+        (GatewayMode::Local, GatewayState::Searching { reason, dongles }, _) if !dongles.is_empty() => {
+            format!(
+                "the gateway is not running: {reason}. update_settings can set gateway.port, which applies at once"
+            )
+        }
+        (GatewayMode::Local, GatewayState::Searching { reason, .. }, _) => {
+            format!("the gateway is not running: {reason}")
+        }
+        (GatewayMode::Local, GatewayState::Refused { reason, .. }, _) => {
+            format!("the gateway is not running, its port was refused: {reason}")
+        }
+        (GatewayMode::Local, GatewayState::Busy { error, .. }, _) => {
+            format!("the gateway is not running, its port is busy: {error}")
+        }
+        (GatewayMode::Local, GatewayState::Lost { error }, _) => {
+            format!("the gateway is not running: {error}")
+        }
+        (GatewayMode::Local, _, _) => "the gateway is starting".to_string(),
+        (
+            GatewayMode::Remote,
+            _,
+            LinkState::Connecting {
+                target,
+                error: Some(error),
+            },
+        ) => {
+            format!("the app cannot reach the remote broker {target}: {error}")
+        }
+        (GatewayMode::Remote, _, LinkState::Failed { target, error }) => {
+            format!("the app cannot connect to the remote broker {target}: {error}")
+        }
+        (GatewayMode::Remote, _, _) => "the app is connecting to the remote broker".to_string(),
+    };
+    Some(format!(
+        "The app does not see the network now ({why}), so an empty answer does not mean an empty \
+         network or no node; get_app_status has the details."
+    ))
 }
 
 /// The gateway, with its dongle's USB serial number when the dongle is among `devices`.
@@ -423,5 +472,69 @@ mod tests {
         let status = app_status(&state, &s);
         assert_eq!(status["api"]["server"]["state"], "off");
         assert_eq!(status["nodes"], 0);
+    }
+
+    #[test]
+    fn an_answer_says_when_the_app_does_not_see_the_network() {
+        let state = ServiceState::new(
+            crate::Paths::at(std::path::Path::new("/nowhere")),
+            false,
+            "test".into(),
+            "0".into(),
+            None,
+            crate::Settings::default(),
+            false,
+        );
+        let mut s = state.snapshot();
+        s.link = LinkState::Connected {
+            target: "mqtt://127.0.0.1:1883".into(),
+        };
+        assert_eq!(unseen(&s), None, "the link is up");
+
+        s.link = LinkState::Disconnected;
+        s.gateway = GatewayState::Searching {
+            reason: "2 Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one of them \
+                     (/dev/a, /dev/b)"
+                .into(),
+            dongles: vec![crate::state::SeenDongle {
+                port: "/dev/a".into(),
+                usb_serial: None,
+            }],
+        };
+        let note = unseen(&s).unwrap();
+        assert!(
+            note.starts_with(
+                "The app does not see the network now (the gateway is not running: 2 Radio Dongles"
+            ),
+            "{note}"
+        );
+        assert!(
+            note.contains("update_settings can set gateway.port, which applies at once"),
+            "{note}"
+        );
+        assert!(
+            note.contains("an empty answer does not mean an empty network"),
+            "{note}"
+        );
+
+        s.gateway = GatewayState::Refused {
+            port: None,
+            reason: "a node".into(),
+        };
+        assert!(unseen(&s).unwrap().contains("its port was refused: a node"));
+
+        let mut remote = (*s.settings).clone();
+        remote.gateway.mode = GatewayMode::Remote;
+        s.settings = std::sync::Arc::new(remote);
+        s.gateway = GatewayState::Off;
+        s.link = LinkState::Connecting {
+            target: "mqtt://hub:1883".into(),
+            error: Some("refused".into()),
+        };
+        assert!(
+            unseen(&s)
+                .unwrap()
+                .contains("cannot reach the remote broker mqtt://hub:1883: refused")
+        );
     }
 }

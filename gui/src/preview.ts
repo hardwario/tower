@@ -43,7 +43,7 @@ const PORT = "/dev/cu.usbmodem14101";
 function gateway(): GatewayState {
   switch (params.get("gateway")) {
     case "searching":
-      return { state: "searching", reason: "No Radio Dongle among 2 serial ports." };
+      return { state: "searching", reason: "no Radio Dongle on USB: plug one in", dongles: [] };
     case "busy":
       return { state: "busy", port: PORT, error: "Resource busy" };
     case "refused":

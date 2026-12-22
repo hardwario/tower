@@ -9,7 +9,7 @@ export type DecimalSeparator = "auto" | "point" | "comma";
 /** The local gateway (`tower_hub::state::GatewayState`). */
 export type GatewayState =
   | { state: "off" }
-  | { state: "searching"; reason: string }
+  | { state: "searching"; reason: string; dongles: { port: string; usb_serial: string | null }[] }
   | { state: "starting"; port: string }
   | { state: "running"; port: string; addr: string; serial_up: boolean }
   | { state: "refused"; port: string | null; reason: string }

@@ -702,3 +702,34 @@ fn a_waiting_call_answers_the_stop() {
     assert_eq!(answer["isError"], true, "{answer}");
     assert_eq!(answer["content"][0]["text"], "the service stopped", "{answer}");
 }
+
+#[test]
+fn an_answer_says_when_the_network_is_not_seen() {
+    // Remote mode at a closed port: the app never sees the network.
+    let closed = free_port();
+    let Running { service, port, .. } = start(|s| {
+        s.gateway.mode = tower_hub::settings::GatewayMode::Remote;
+        s.remote.host = "127.0.0.1".into();
+        s.remote.port = closed;
+        s.api.allow_control = true;
+    });
+    let nodes = call(port, "list_nodes", json!({}));
+    assert_eq!(nodes["count"], 0);
+    let note = nodes["network"].as_str().expect("a note on the empty list");
+    assert!(
+        note.contains("an empty answer does not mean an empty network"),
+        "{note}"
+    );
+    let failed = call_fails(
+        port,
+        "set_property",
+        json!({ "node": "kitchen", "property": "led", "value": true }),
+    );
+    assert!(
+        failed.contains("The app does not see the network now"),
+        "{failed}"
+    );
+    // A tool that does not read the network says nothing of it.
+    assert!(call(port, "get_settings", json!({})).get("network").is_none());
+    assert!(service.shutdown(Duration::from_secs(5)));
+}

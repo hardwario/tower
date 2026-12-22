@@ -29,6 +29,8 @@ pub enum GatewayState {
     /// between): looking again every few seconds.
     Searching {
         reason: String,
+        /// The Radio Dongles found when there are several (empty otherwise).
+        dongles: Vec<SeenDongle>,
     },
     Starting {
         port: String,
@@ -55,6 +57,14 @@ pub enum GatewayState {
     Lost {
         error: String,
     },
+}
+
+/// A Radio Dongle on USB, one the settings could name as the gateway's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeenDongle {
+    pub port: String,
+    /// The USB bridge's serial number (`bc-usb-dongle-...`).
+    pub usb_serial: Option<String>,
 }
 
 /// The MQTT link the service reads the network through.

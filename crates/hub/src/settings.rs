@@ -264,7 +264,7 @@ impl Loaded {
 #[serde(rename_all = "snake_case")]
 pub enum Applied {
     Now,
-    /// They change what the gateway runs with: at the next start of the service.
+    /// They change what a started gateway runs with: at the next start of the service.
     AtNextStart,
 }
 
