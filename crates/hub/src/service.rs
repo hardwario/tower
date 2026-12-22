@@ -425,10 +425,21 @@ impl ServiceHandle {
         Ok(())
     }
 
-    /// Claim a port for an action: refused once the service stopped, and while the gateway or
-    /// another action holds the port.
-    fn claim(&self, port: &str) -> Result<Claim<'_>, Error> {
+    /// Refused once the service stopped, and in the simulated mode, which leaves the boards on
+    /// USB alone (its gateway and nodes are simulated; a real board paired to the simulated
+    /// gateway would lose its real pairing).
+    fn hardware(&self) -> Result<(), Error> {
         self.running()?;
+        if self.state.simulated {
+            return Err(DeviceError::Simulated.into());
+        }
+        Ok(())
+    }
+
+    /// Claim a port for an action: refused as [`hardware`](Self::hardware) is, and while the
+    /// gateway or another action holds the port.
+    fn claim(&self, port: &str) -> Result<Claim<'_>, Error> {
+        self.hardware()?;
         if self.gateway_port().as_deref() == Some(port) {
             return Err(DeviceError::HeldByGateway.into());
         }
@@ -440,7 +451,7 @@ impl ServiceHandle {
 
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
     pub fn list_devices(&self) -> Result<Vec<Device>, Error> {
-        self.running()?;
+        self.hardware()?;
         Ok(devices::list(self.gateway_port().as_deref())?)
     }
 
@@ -481,7 +492,7 @@ impl ServiceHandle {
         image: &LoadedImage,
         progress: &mut dyn FnMut(FlashStep),
     ) -> Result<(), Error> {
-        self.running()?;
+        self.hardware()?;
         let boards = devices::list(None)?;
         let on_port = boards.iter().find(|d| d.port == port).map(|d| &d.board);
         devices::check_board(image, port, on_port)?;

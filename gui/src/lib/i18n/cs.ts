@@ -177,6 +177,7 @@ export const cs: Messages = {
     mismatch: "Na desce běží firmware TOWER z jiné verze: nahrajte ho znovu odsud.",
     gateway: "Brána uzel nepřijala.",
     unsupported: "Core Module r1 se programuje přes USB DFU, což aplikace zatím neumí: použijte `tower flash`.",
+    simulated: "Simulovaný režim pracuje bez hardwaru: desky na USB nepoužívá.",
   },
   devices: {
     title: "Zařízení",

@@ -221,7 +221,17 @@ pub(super) fn pairing_outcome(data: &Value) -> Value {
 }
 
 /// A pairing window that is still open when `start_pairing` answers, and what to do next.
-pub(super) fn pairing_open(window_s: u64) -> Value {
+pub(super) fn pairing_open(window_s: u64, simulated: bool) -> Value {
+    if simulated {
+        return json!({
+            "state": "open",
+            "window_s": window_s,
+            "next": "The network is simulated: a simulated node joins by itself within seconds, \
+                nothing for the user to do. Call get_gateway: pairing.joined is the node's address \
+                and pairing.sas its code; get_node with the address gives its name and values soon \
+                after.",
+        });
+    }
     json!({
         "state": "open",
         "window_s": window_s,
@@ -294,6 +304,37 @@ pub(super) fn shell_pending(n: &NodeState, line: &str, id: &str, wait_s: u64) ->
 }
 
 /// One message of the MQTT feed.
+/// Which topics `get_mqtt_log` answers: those containing `topic`, without `exclude`.
+pub(super) struct TopicFilter {
+    pub topic: String,
+    pub exclude: Option<String>,
+}
+
+impl TopicFilter {
+    fn takes(&self, topic: &str) -> bool {
+        topic.contains(&self.topic) && !self.exclude.as_ref().is_some_and(|x| topic.contains(x.as_str()))
+    }
+}
+
+/// A page of the MQTT feed: of `all` (the feed after `after`, oldest first), the messages the
+/// filter takes, at most `limit`: the oldest when `forward` (paging on from `after`), else the
+/// newest. `last_seq` is where the next page starts: the last message answered while more
+/// follow, else the last one scanned, so a page the filter thinned still moves on.
+pub(super) fn mqtt_page(all: &[MqttMessage], forward: bool, filter: &TopicFilter, limit: usize) -> Value {
+    let matching: Vec<&MqttMessage> = all.iter().filter(|m| filter.takes(&m.topic)).collect();
+    let (page, more) = if forward {
+        (&matching[..limit.min(matching.len())], matching.len() > limit)
+    } else {
+        (&matching[matching.len().saturating_sub(limit)..], false)
+    };
+    let last_seq = if more { page.last().copied() } else { all.last() }.map(|m| m.seq);
+    json!({
+        "messages": page.iter().map(|m| mqtt_message(m)).collect::<Vec<_>>(),
+        "last_seq": last_seq,
+        "more": more,
+    })
+}
+
 pub(super) fn mqtt_message(m: &MqttMessage) -> Value {
     json!({
         "seq": m.seq,
@@ -423,7 +464,19 @@ mod tests {
             pairing_outcome(&json!({ "joined": null })),
             json!({ "state": "closed", "joined": null })
         );
-        assert_eq!(pairing_open(30)["window_s"], 30);
+        assert_eq!(pairing_open(30, false)["window_s"], 30);
+        assert!(
+            pairing_open(30, false)["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Ask the user")
+        );
+        assert!(
+            pairing_open(30, true)["next"]
+                .as_str()
+                .unwrap()
+                .contains("simulated")
+        );
 
         let unconfirmed = SetOutcome {
             value: json!(600),
@@ -462,6 +515,88 @@ mod tests {
         assert!(
             note.contains("get_node shows its output joined under recent_shell (id shell-42c6e8-2)"),
             "{pending}"
+        );
+    }
+
+    /// The feed of seq 1 to `n`, every second message the ambient RSSI.
+    fn feed(after: u64, n: u64) -> Vec<MqttMessage> {
+        (after + 1..=n)
+            .map(|seq| MqttMessage {
+                seq,
+                ts_ms: 0,
+                topic: if seq % 2 == 0 {
+                    "tower/radio/rssi"
+                } else {
+                    "tower/nodes/0x00000001"
+                }
+                .into(),
+                payload: None,
+                size: 0,
+                truncated: false,
+                retained: false,
+                qos: 0,
+                direction: crate::Direction::FromGateway,
+                ours: false,
+            })
+            .collect()
+    }
+
+    /// Paging forward from `after: 0` answers every message once, in order, and says when it
+    /// is done; a filter thins the pages but does not stop them.
+    #[test]
+    fn the_mqtt_log_pages_forward_without_gaps() {
+        let page = |after: Option<u64>, filter: &TopicFilter| {
+            mqtt_page(&feed(after.unwrap_or(0), 100), after.is_some(), filter, 25)
+        };
+        let seqs = |page: &Value| -> Vec<u64> {
+            page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["seq"].as_u64().unwrap())
+                .collect()
+        };
+        let all = TopicFilter {
+            topic: String::new(),
+            exclude: None,
+        };
+        let mut seen = Vec::new();
+        let mut after = 0;
+        loop {
+            let p = page(Some(after), &all);
+            seen.extend(seqs(&p));
+            after = p["last_seq"].as_u64().unwrap();
+            if p["more"] == false {
+                break;
+            }
+        }
+        assert_eq!(seen, (1..=100).collect::<Vec<_>>());
+        assert_eq!(after, 100);
+
+        // Without the RSSI: the 50 node messages, in pages of 25.
+        let no_rssi = TopicFilter {
+            topic: String::new(),
+            exclude: Some("radio/rssi".into()),
+        };
+        let first = page(Some(0), &no_rssi);
+        assert_eq!(seqs(&first), (1..=49).step_by(2).collect::<Vec<_>>());
+        assert_eq!(
+            (first["last_seq"].clone(), first["more"].clone()),
+            (json!(49), json!(true))
+        );
+        let second = page(Some(49), &no_rssi);
+        assert_eq!(seqs(&second), (51..=99).step_by(2).collect::<Vec<_>>());
+        assert_eq!(
+            (second["last_seq"].clone(), second["more"].clone()),
+            (json!(100), json!(false))
+        );
+
+        // Without `after`: the newest, nothing to page on to.
+        let newest = page(None, &no_rssi);
+        assert_eq!(seqs(&newest), (51..=99).step_by(2).collect::<Vec<_>>());
+        assert_eq!(
+            (newest["last_seq"].clone(), newest["more"].clone()),
+            (json!(100), json!(false))
         );
     }
 

@@ -41,6 +41,10 @@ const RECENT_SHELL: usize = 5;
 /// (a gateway that is down), before it answers that the window is open.
 const PAIRING_EARLY: Duration = Duration::from_secs(2);
 
+/// How long `rename_node` waits at most for the new name to show in the app's state after the
+/// gateway took it (on the bench, about 0.3 s).
+const RENAME_SHOWN: Duration = Duration::from_secs(2);
+
 /// The service's tools, for one MCP server.
 pub(crate) struct HubTools {
     handle: ServiceHandle,
@@ -274,7 +278,8 @@ impl Tool {
                 "Gateway",
                 READ,
                 "The gateway: its state, the dongle's serial port, USB serial number, firmware and \
-                 version, statistics (uptime, uplinks, queued commands, ambient RSSI) and the \
+                 version, the bridge's statistics (seconds since it started, uplinks heard, remote \
+                 shell lines pending, ambient RSSI; a node's queued commands are get_node's) and the \
                  pairing window (open with the seconds left, or idle; after a join the node's \
                  address and the 6-digit SAS code).",
                 vec![],
@@ -302,14 +307,20 @@ impl Tool {
                 "get_mqtt_log",
                 "MQTT log",
                 READ,
-                "The MQTT messages the app saw and sent (the MQTT explorer's feed), oldest first. \
-                 Page with 'after' (the last_seq of the previous answer). The feed holds the newest \
-                 messages only (the app's MQTT log size).",
+                "The MQTT messages the app saw and sent (the MQTT explorer's feed), oldest first: \
+                 the newest, or with 'after' (the last_seq of the previous answer) the next ones, \
+                 'more' saying whether others follow. The feed holds the newest messages only (the \
+                 app's MQTT log size), and the gateway's ambient RSSI (radio/rssi) is about two of \
+                 them a second: exclude 'radio/rssi' to reach further back.",
                 vec![
                     MQTT_LOG_AFTER.param(),
                     Param::optional(
                         "topic",
                         json!({ "type": "string", "description": "Only topics containing this text (e.g. 'event/' or a node's address)." }),
+                    ),
+                    Param::optional(
+                        "exclude",
+                        json!({ "type": "string", "description": "Leave out topics containing this text (e.g. 'radio/rssi')." }),
                     ),
                     MQTT_LOG_LIMIT.param(),
                 ],
@@ -326,7 +337,8 @@ impl Tool {
                 "USB boards",
                 READ,
                 "The TOWER boards on this computer's USB ports (Core Modules, Radio Dongles), the \
-                 gateway's port marked. Real USB ports only: a simulated network has none.",
+                 gateway's port marked. None while the app runs a simulated network: it leaves the \
+                 boards on USB alone, and the board tools refuse.",
                 vec![],
             ),
             Self::DescribeDevice => def(
@@ -392,7 +404,7 @@ impl Tool {
                 "cancel_pairing",
                 "Cancel pairing",
                 CONTROL,
-                "Close the open pairing window.",
+                "Close the open pairing window; cancelled is false when none was open.",
                 vec![],
             ),
             Self::PairByCable => def(
@@ -496,7 +508,7 @@ impl Tool {
                 "Run a shell command on a node",
                 CONTROL,
                 "Run one line in a node's shell over the radio (the commands of its USB console, \
-                 e.g. 'node status', 'system settings list'), at most 56 bytes, and answer its \
+                 e.g. 'node status', 'system settings print'), at most 56 bytes, and answer its \
                  output. A sleeping node runs it at its next uplink: when that is later than \
                  wait_s, the answer is pending with the line's id, the line stays queued, and its \
                  output shows up in get_node's recent_shell once the node answered (do not send it \
@@ -623,28 +635,32 @@ impl Call {
                 Ok(out)
             }
             Self::GetMqttLog(args) => {
-                let all = state.mqtt_log(MQTT_LOG_AFTER.get(args.after)?);
-                let last_seq = all.last().map(|m| m.seq);
-                let topic = args.topic.unwrap_or_default();
-                let matching: Vec<_> = all.iter().filter(|m| m.topic.contains(&topic)).collect();
+                let after = MQTT_LOG_AFTER.get(args.after)?;
                 let limit = MQTT_LOG_LIMIT.get(args.limit)? as usize;
-                let newest = matching.iter().skip(matching.len().saturating_sub(limit));
-                Ok(json!({
-                    "messages": newest.map(|m| views::mqtt_message(m)).collect::<Vec<_>>(),
-                    "last_seq": last_seq,
-                }))
+                let filter = views::TopicFilter {
+                    topic: args.topic.unwrap_or_default(),
+                    exclude: args.exclude.filter(|x| !x.is_empty()),
+                };
+                Ok(views::mqtt_page(
+                    &state.mqtt_log(after),
+                    after.is_some(),
+                    &filter,
+                    limit,
+                ))
             }
             Self::GetGatewayLog(args) => {
                 let limit = GATEWAY_LOG_LIMIT.get(args.limit)? as usize;
                 Ok(json!({ "lines": state.gateway_log(limit) }))
             }
-            Self::ListDevices => {
-                let mut out = json!({ "devices": handle.list_devices()? });
-                if state.simulated {
-                    out["note"] = json!("The network is simulated: its gateway has no USB port.");
-                }
-                Ok(out)
-            }
+            Self::ListDevices => match handle.list_devices() {
+                Ok(devices) => Ok(json!({ "devices": devices })),
+                Err(Error::Device(devices::DeviceError::Simulated)) => Ok(json!({
+                    "devices": [],
+                    "note": "The network is simulated: the app leaves the boards on USB alone, and its \
+                        gateway has no USB port.",
+                })),
+                Err(e) => Err(e.into()),
+            },
             Self::DescribeDevice(args) => Ok(json!(handle.describe_device(&args.port)?)),
             Self::ListFirmware => {
                 let dir = state.firmware_dir.as_deref().ok_or(ToolError::NoFirmware)?;
@@ -661,6 +677,10 @@ impl Call {
             },
             Self::StartPairing(args) => start_pairing(handle, args),
             Self::CancelPairing => {
+                let open = state.snapshot().pairing.is_some_and(|p| p.state == "open");
+                if !open {
+                    return Ok(json!({ "cancelled": false, "note": "No pairing window was open." }));
+                }
                 handle.ask_gateway(GatewayOp::CancelPairing)?;
                 Ok(json!({ "cancelled": true }))
             }
@@ -683,6 +703,20 @@ impl Call {
                     addr: node.node.addr.clone(),
                     name: name.clone(),
                 })?;
+                // The gateway took it; the node's topic with the new name follows a moment
+                // later. Answered once the app shows it, so the next read has it.
+                let shown = || {
+                    state.stopped()
+                        || state
+                            .snapshot()
+                            .nodes
+                            .get(&node.addr_num)
+                            .is_some_and(|n| n.node.name == name)
+                };
+                let deadline = Instant::now() + RENAME_SHOWN;
+                while !shown() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 Ok(json!({ "addr": node.node.addr, "name": name }))
             }
             Self::RemoveNode(args) => {
@@ -793,7 +827,7 @@ fn start_pairing(handle: &ServiceHandle, args: PairingArgs) -> Result<Value, Too
                     .pairing
                     .is_some_and(|p| p.state == "open");
                 if open || Instant::now() >= deadline {
-                    return Ok(views::pairing_open(window.as_secs()));
+                    return Ok(views::pairing_open(window.as_secs(), handle.state().simulated));
                 }
             }
         }
@@ -833,6 +867,17 @@ mod tests {
         let description = Tool::UpdateSettings.def().description;
         for path in settings::CHANGEABLE {
             assert!(description.contains(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_instructions_name_every_control_tool() {
+        let text = instructions::instructions();
+        for &tool in Tool::ALL {
+            let def = tool.def();
+            if def.effect != Effect::Read {
+                assert!(text.contains(def.name), "{}", def.name);
+            }
         }
     }
 

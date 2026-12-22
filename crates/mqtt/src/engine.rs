@@ -342,9 +342,21 @@ struct NodeMirror {
     last_counter: Option<u32>,
     /// Property bookkeeping (taf): retained topics published, values waiting for the kind.
     props: PropMirror,
+    /// The engine's tick when `entry.last_seen` was set (a listing, an uplink): the published
+    /// `last_seen` is aged from it.
+    seen_tick: u64,
 }
 
 impl NodeMirror {
+    /// Seconds since the node's last uplink as of `tick`; `None` if not heard since the dongle
+    /// booted.
+    fn last_seen(&self, tick: u64) -> Option<u32> {
+        (self.entry.last_seen != mgmt::LAST_SEEN_NEVER).then(|| {
+            let aged = u32::try_from(tick.saturating_sub(self.seen_tick)).unwrap_or(u32::MAX);
+            self.entry.last_seen.saturating_add(aged)
+        })
+    }
+
     /// The commands for the node not yet delivered (its `queued`): the gateway's count (kept
     /// current between listings), at least the shell lines this bridge knows are still on the
     /// gateway, and the sets waiting in the bridge. A shell line delivered and awaiting its
@@ -2694,6 +2706,7 @@ impl Engine {
             pending: Vec::new(),
             last_counter: None,
             props: PropMirror::default(),
+            seen_tick: self.tick,
         });
     }
 
@@ -2820,6 +2833,7 @@ impl Engine {
             })
             .collect();
         let mut next: Vec<NodeMirror> = Vec::with_capacity(fresh.len());
+        let tick = self.tick;
         for mut entry in fresh {
             let old = self.nodes.iter_mut().find(|n| n.entry.addr == entry.addr);
             match old {
@@ -2841,6 +2855,7 @@ impl Engine {
                     pending: std::mem::take(&mut o.pending),
                     last_counter: o.last_counter,
                     props: std::mem::take(&mut o.props),
+                    seen_tick: tick,
                 }),
                 None => next.push(NodeMirror {
                     kind: stored_kind(entry.kind),
@@ -2849,6 +2864,7 @@ impl Engine {
                     pending: Vec::new(),
                     last_counter: None,
                     props: PropMirror::default(),
+                    seen_tick: tick,
                 }),
             }
         }
@@ -2872,6 +2888,7 @@ impl Engine {
     fn touch_node(&mut self, id: u32, rssi: i16) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.entry.addr == id) {
             n.entry.last_seen = 0;
+            n.seen_tick = self.tick;
             n.entry.rssi = rssi.clamp(i8::MIN as i16, i8::MAX as i16) as i8;
             n.entry.uplinks = n.entry.uplinks.saturating_add(1);
         }
@@ -2886,7 +2903,7 @@ impl Engine {
                 kind: n.kind.clone(),
                 sleeping: n.entry.flags & mgmt::NODE_FLAG_SLEEPING != 0,
                 unnamed: n.entry.flags & mgmt::NODE_FLAG_UNNAMED != 0,
-                last_seen: (n.entry.last_seen != mgmt::LAST_SEEN_NEVER).then_some(n.entry.last_seen),
+                last_seen: n.last_seen(self.tick),
                 rssi: (n.entry.rssi != mgmt::RSSI_NONE).then_some(n.entry.rssi),
                 uplinks: n.entry.uplinks,
                 queued: n.not_delivered(),
@@ -2933,7 +2950,7 @@ impl Engine {
                 kind: n.kind.clone(),
                 sleeping: n.entry.flags & mgmt::NODE_FLAG_SLEEPING != 0,
                 unnamed: n.entry.flags & mgmt::NODE_FLAG_UNNAMED != 0,
-                last_seen: (n.entry.last_seen != mgmt::LAST_SEEN_NEVER).then_some(n.entry.last_seen),
+                last_seen: n.last_seen(self.tick),
                 rssi: (n.entry.rssi != mgmt::RSSI_NONE).then_some(n.entry.rssi),
                 uplinks: n.entry.uplinks,
                 queued: n.not_delivered(),
@@ -3180,6 +3197,25 @@ mod tests {
         let (sync, op) = out.iter().find_map(sent_op).expect("then the queue sync");
         assert!(op.contains("QueueList"), "{op}");
         let _ = reply(e, sync, MGMT_OK, &[]);
+    }
+
+    /// A node's `last_seen` is its age when the object is published: the listing's count, aged
+    /// by the bridge, and from an uplink on, the time since it.
+    #[test]
+    fn last_seen_ages_between_listings() {
+        let mut e = engine();
+        with_node(&mut e, 0xAB12, "kitchen", 0);
+        assert_eq!(e.node_payloads()[0].last_seen, Some(3));
+        for _ in 0..10 {
+            let _ = e.handle(Input::Tick);
+        }
+        assert_eq!(e.node_payloads()[0].last_seen, Some(13));
+        e.touch_node(0xAB12, -50);
+        assert_eq!(e.node_payloads()[0].last_seen, Some(0));
+        for _ in 0..4 {
+            let _ = e.handle(Input::Tick);
+        }
+        assert_eq!(e.node_payloads()[0].last_seen, Some(4));
     }
 
     #[test]

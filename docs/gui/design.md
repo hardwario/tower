@@ -289,7 +289,9 @@ contract below.
   the console takes the port (the gateway is paused if it is the dongle).
 - **States**: empty: "No TOWER boards on USB" with per-OS hints; non-TOWER ports are never
   listed; a board held by the gateway shows "in use by the gateway" and offers Flash (with the
-  pause) but not Console.
+  pause) but not Console. The simulated mode leaves the boards on USB alone (a real node paired
+  to the simulated gateway would lose its real pairing): the page shows its refusal
+  (`errors.simulated`) instead of a list.
 - **Uses**: `list_devices`, `list_bundled_firmware`, `flash_firmware`, `cancel_flash`,
   `reset_device`, `open_console`, `close_console`, `console_send`, `console_complete`; the
   events `flash-progress`, `devices-changed`, `console-line`, `console-state`;

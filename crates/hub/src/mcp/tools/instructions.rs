@@ -48,9 +48,12 @@ led. The kinds and their own properties:\n{kinds}\n\n\
 A listening node takes a set or a shell line at once; a sleeping node only after its next uplink (at \
 the latest after its heartbeat, 900 s by default). A set is confirmed by the node's next report of \
 the property.\n\n\
-The tools that change anything (pairing, set_property, rename_node, remove_node, flashing, \
-node_shell, mqtt_publish, update_settings) are listed only while the app's settings allow control \
-(api.allow_control in settings.json, which no tool changes)."
+The tools that change anything (start_pairing, cancel_pairing, pair_by_cable, set_property, \
+rename_node, remove_node, reboot_gateway, reset_device, flash_firmware, node_shell, mqtt_publish, \
+update_settings) are listed only while the app's settings allow control (api.allow_control in \
+settings.json, which no tool changes).\n\n\
+A simulated app (get_app_status: simulated) runs a simulated gateway and nodes and leaves the boards \
+on USB alone: the board tools refuse there."
     )
 }
 

@@ -171,6 +171,7 @@ export const en = {
     mismatch: "The board runs TOWER firmware from another version: flash it again from here.",
     gateway: "The gateway did not take the node.",
     unsupported: "A Core Module r1 is flashed over USB DFU, which the app cannot do yet: use `tower flash`.",
+    simulated: "The simulated mode works without hardware: it leaves the boards on USB alone.",
   },
   devices: {
     title: "Devices",

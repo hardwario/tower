@@ -144,7 +144,7 @@ pub(super) const MQTT_LOG_AFTER: Int<NoDefault> = Int {
     min: 0,
     max: None,
     default: NoDefault,
-    description: "Only messages after this sequence number",
+    description: "Page forward: the messages after this sequence number (the last_seq of the previous answer), oldest first",
     beyond: Beyond::Clamp,
 };
 
@@ -154,7 +154,7 @@ pub(super) const MQTT_LOG_LIMIT: Int<u64> = Int {
     min: 1,
     max: Some(500),
     default: 50,
-    description: "At most this many, the newest",
+    description: "At most this many: the newest, or with 'after' the next ones",
     beyond: Beyond::Clamp,
 };
 
@@ -237,6 +237,7 @@ pub(super) struct PortArgs {
 pub(super) struct MqttLogArgs {
     pub after: Option<u64>,
     pub topic: Option<String>,
+    pub exclude: Option<String>,
     pub limit: Option<u64>,
 }
 
@@ -349,7 +350,7 @@ mod tests {
         assert_eq!(
             schema,
             json!({ "type": "integer", "minimum": 1, "maximum": 500,
-                "description": "At most this many, the newest (default 50)." })
+                "description": "At most this many: the newest, or with 'after' the next ones (default 50)." })
         );
         assert!(MQTT_LOG_AFTER.param().schema.get("maximum").is_none());
     }

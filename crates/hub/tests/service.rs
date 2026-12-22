@@ -187,6 +187,18 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     let nodes = hub.state().nodes();
     let (renamed, removed) = (nodes[0].node.addr.clone(), nodes[1].node.addr.clone());
 
+    // The simulated mode leaves the boards on USB alone: a real board paired to the simulated
+    // gateway would lose its real pairing.
+    let simulated = Some(Error::Device(devices::DeviceError::Simulated));
+    assert_eq!(hub.list_devices().err(), simulated);
+    assert_eq!(hub.describe_device("/dev/tower-none").err(), simulated);
+    assert_eq!(hub.reset_device("/dev/tower-none").err(), simulated);
+    assert_eq!(
+        hub.flash_device("/dev/tower-none", &image(), &mut |_| {}).err(),
+        simulated
+    );
+    assert_eq!(hub.pair_by_cable("/dev/tower-none", "real").err(), simulated);
+
     // A rename, sent trimmed.
     let rename = GatewayOp::Rename {
         addr: renamed.clone(),

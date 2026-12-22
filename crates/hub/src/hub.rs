@@ -435,7 +435,7 @@ impl Hub {
                 if !self.is_echo(&topic, &payload) {
                     self.log_mqtt(&topic, &payload, retained, qos, false);
                 }
-                self.on_message(&topic, &payload);
+                self.on_message(&topic, &payload, retained);
             }
         }
     }
@@ -453,7 +453,9 @@ impl Hub {
         }
     }
 
-    fn on_message(&mut self, topic: &str, payload: &[u8]) {
+    /// A message of the MQTT API; `retained`: the broker's stored copy (sent at the subscription),
+    /// as old as its publish.
+    fn on_message(&mut self, topic: &str, payload: &[u8], retained: bool) {
         let cleared = payload.is_empty();
         match topics::classify_published(&self.prefix, topic) {
             Published::Status => {
@@ -507,6 +509,12 @@ impl Hub {
                     let Some(node) = self.parse::<payload::Node>(topic, payload) else {
                         return;
                     };
+                    // A live row's `last_seen` is the node's age as the bridge published it (it
+                    // ages it), so it dates a node heard before the app started, which no `ts`
+                    // of this run does. A retained copy is as old as its publish: not that.
+                    if !retained && let Some(age) = node.last_seen {
+                        self.heard_at(addr, unix_now().saturating_sub(u64::from(age)));
+                    }
                     self.registry.insert(addr, node);
                 }
                 self.rebuild(addr);
@@ -819,6 +827,13 @@ fn log_pairing(before: Option<&payload::Pairing>, now: &payload::Pairing) {
     if was_open && now.state == "idle" && now.joined.is_none() {
         tracing::info!("pairing window closed, no node joined");
     }
+}
+
+/// Now, in Unix seconds (the `ts` of the MQTT API).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

@@ -317,14 +317,16 @@ fn the_read_tools() {
             .all(|m| m["seq"].as_u64() > log["last_seq"].as_u64())
     );
 
-    // The dongle's log, the boards on USB (none of the simulation's), the firmware set.
+    // The dongle's log, the boards on USB (left alone by a simulated app), the firmware set.
     assert!(call(port, "get_gateway_log", json!({ "limit": 5 }))["lines"].is_array());
     let devices = call(port, "list_devices", json!({}));
+    assert_eq!(devices["devices"], json!([]), "{devices}");
     assert!(
         devices["note"].as_str().unwrap().contains("simulated"),
         "{devices}"
     );
-    assert!(!call_fails(port, "describe_device", json!({ "port": "/dev/tower-none" })).is_empty());
+    let described = call_fails(port, "describe_device", json!({ "port": "/dev/tower-none" }));
+    assert!(described.contains("simulated mode"), "{described}");
     let firmware = call(port, "list_firmware", json!({}));
     assert_eq!(firmware["images"], json!([]));
 
@@ -457,6 +459,9 @@ fn pair_read_switch_rename_remove() {
     );
     wait_for_the_network(port);
     let before = props::KINDS.len();
+    // Nothing to cancel yet.
+    let cancel = call(port, "cancel_pairing", json!({}));
+    assert_eq!(cancel["cancelled"], false, "{cancel}");
 
     // 1. Pair a node over the radio (the simulated dongle joins a button); a second window is
     // refused while the first is open.
@@ -465,6 +470,10 @@ fn pair_read_switch_rename_remove() {
         paired["joined"].as_str().unwrap().to_string()
     } else {
         assert_eq!(paired["state"], "open", "{paired}");
+        assert!(
+            paired["next"].as_str().unwrap().contains("joins by itself"),
+            "nothing to ask the user of a simulated network: {paired}"
+        );
         let mut joined = None;
         wait_for(15, "the join", || {
             let gateway = call(port, "get_gateway", json!({}));
@@ -541,11 +550,12 @@ fn pair_read_switch_rename_remove() {
     assert_eq!(last["answer"]["text"], shell["output"], "{recent}");
     assert!(call_fails(port, "node_shell", json!({ "node": control, "line": "  " })).contains("empty"));
 
-    // 4. Rename the joined node; it is found by its new name.
+    // 4. Rename the joined node; it is found by its new name as soon as the rename answered.
     call(port, "rename_node", json!({ "node": joined, "name": "mcp-test" }));
-    wait_for(10, "the new name", || {
-        call(port, "get_node", json!({ "node": joined }))["name"] == "mcp-test"
-    });
+    assert_eq!(
+        call(port, "get_node", json!({ "node": "mcp-test" }))["addr"],
+        json!(joined)
+    );
 
     // 5. Remove it, by its name.
     call(port, "remove_node", json!({ "node": "mcp-test" }));

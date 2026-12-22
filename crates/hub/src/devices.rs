@@ -167,6 +167,8 @@ pub enum DeviceError {
     Gateway(String),
     /// A Core Module r1 (USB DFU), which the app cannot flash yet.
     Unsupported,
+    /// The simulated mode, which works without hardware: it leaves the boards on USB alone.
+    Simulated,
     Failed(String),
 }
 
@@ -187,6 +189,7 @@ impl DeviceError {
             Self::Mismatch(_) => "mismatch",
             Self::Gateway(_) => "gateway",
             Self::Unsupported => "unsupported",
+            Self::Simulated => "simulated",
             Self::Failed(_) => "failed",
         }
     }
@@ -206,6 +209,10 @@ impl std::fmt::Display for DeviceError {
             | Self::Failed(e) => f.write_str(e),
             Self::NoAnswer => write!(f, "the board does not answer; does it run TOWER firmware?"),
             Self::Unsupported => write!(f, "a Core Module r1 is flashed over USB DFU (`tower flash`)"),
+            Self::Simulated => write!(
+                f,
+                "the simulated mode works without hardware and leaves the boards on USB alone"
+            ),
         }
     }
 }
@@ -413,8 +420,17 @@ pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
         return Err(DeviceError::BadImage(format!("no image named {name:?}")));
     }
     let path = dir.join(format!("{name}.bin"));
-    let data = std::fs::read(&path)
-        .map_err(|e| DeviceError::BadImage(format!("reading {}: {e}", path.display())))?;
+    let data = std::fs::read(&path).map_err(|e| {
+        DeviceError::BadImage(if e.kind() == std::io::ErrorKind::NotFound {
+            let names: Vec<String> = images(dir).into_iter().map(|i| i.name).collect();
+            match names.as_slice() {
+                [] => format!("no image named {name:?}: the firmware set is empty"),
+                names => format!("no image named {name:?}; the set has {}", names.join(", ")),
+            }
+        } else {
+            format!("reading {}: {e}", path.display())
+        })
+    })?;
     tower_flasher::firmware::validate(&data).map_err(|e| DeviceError::BadImage(e.to_string()))?;
     Ok(LoadedImage {
         name: name.to_string(),
@@ -604,7 +620,19 @@ mod tests {
         let loaded = load_image(dir.path(), "radio_climate").unwrap();
         assert_eq!((loaded.name(), loaded.data().len()), ("radio_climate", 64));
         assert_eq!(load_image(dir.path(), "../etc").unwrap_err().code(), "bad_image");
-        assert_eq!(load_image(dir.path(), "missing").unwrap_err().code(), "bad_image");
+        // A missing image names the set's.
+        assert_eq!(
+            load_image(dir.path(), "missing").unwrap_err(),
+            DeviceError::BadImage(
+                "no image named \"missing\"; the set has radio_climate, radio_gateway".into()
+            )
+        );
+        assert_eq!(
+            load_image(&dir.path().join("none"), "missing")
+                .unwrap_err()
+                .to_string(),
+            "no image named \"missing\": the firmware set is empty"
+        );
         assert!(images(&dir.path().join("none")).is_empty());
 
         // Each image goes only onto its board.
