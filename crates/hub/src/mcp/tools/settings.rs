@@ -18,6 +18,7 @@ pub(super) const CHANGEABLE: &[&str] = &[
     "language",
     "gateway.mode",
     "gateway.port",
+    "gateway.dongle",
     "gateway.reset_on_attach",
     "prefix",
     "retention_days",

@@ -292,6 +292,7 @@ impl Hub {
                     }),
                 }
             }
+            HubMsg::Remember { serial, started } => self.remember(&serial, &started),
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
             HubMsg::Link { .. } => {}
             HubMsg::AskGateway { op, reply } => self.ask_gateway(&op, reply),
@@ -347,6 +348,34 @@ impl Hub {
             tracing::warn!("no gateway: {why}");
         }
         self.observer.gateway(&self.state, &gateway);
+    }
+
+    /// Remember `serial` in `gateway.dongle`, as the supervisor asks once the gateway `started`
+    /// with those settings runs on it; not when the gateway's dongle settings changed since (the
+    /// newer choice wins at the next start). Only that value is written: the other settings are
+    /// not checked again, and a first run stays one (the user has saved nothing).
+    fn remember(&mut self, serial: &str, started: &Settings) {
+        let current = self.state.settings();
+        if !current.gateway.same_dongle_choice(&started.gateway) {
+            tracing::info!(
+                "not remembering the Radio Dongle {serial}: the gateway's dongle settings changed since it \
+                 started"
+            );
+            return;
+        }
+        let mut new = (*current).clone();
+        new.gateway.dongle = serial.to_string();
+        let path = self.state.paths.settings();
+        if let Err(e) = new.save(&path) {
+            tracing::warn!(
+                "remembering the Radio Dongle {serial}: saving {}: {e}",
+                path.display()
+            );
+            return;
+        }
+        let old = std::mem::replace(&mut self.state.write().settings, Arc::new(new.clone()));
+        self.observer.settings_changed(&self.state, &old, &new);
+        tracing::info!("remembering the Radio Dongle {serial} as the gateway's");
     }
 
     fn set_link(&mut self, link: LinkState) {
@@ -908,6 +937,8 @@ mod tests {
             port: "/dev/ttyUSB0".into(),
             addr: "0x00000001".into(),
             serial_up: false,
+            usb_serial: None,
+            chosen: Some(crate::state::Chosen::Only),
         };
         assert_eq!(no_gateway(&running), None);
     }

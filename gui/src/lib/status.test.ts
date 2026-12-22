@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { overall } from "./status";
 import type { GatewayState, GatewayStatus, LinkState } from "./types";
 
-const RUNNING: GatewayState = { state: "running", port: "p", addr: "0x1", serial_up: true };
+const RUNNING: GatewayState = {
+  state: "running",
+  port: "p",
+  addr: "0x1",
+  serial_up: true,
+  usb_serial: null,
+  chosen: "only",
+};
 const CONNECTED: LinkState = { state: "connected", target: "127.0.0.1:1883" };
 
 function status(state: string): GatewayStatus {

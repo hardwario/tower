@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) use tower_host::port::{port_key, same_port};
+
 /// The ports the app is working on (by [`port_key`], with what it does there and since when), and
 /// the supervisor's nudge.
 #[derive(Default)]
@@ -68,28 +70,55 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// One name per serial device, for telling whether two names are the same port: a link resolved
-/// (Linux's `/dev/serial/by-id/...`), and macOS's dial-in twin `/dev/tty.X` taken as its
-/// `/dev/cu.X`, which the ports are listed by.
-pub(crate) fn port_key(port: &str) -> String {
-    let resolved = std::fs::canonicalize(port)
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_string))
-        .unwrap_or_else(|| port.to_string());
-    match resolved.strip_prefix("/dev/tty.") {
-        Some(rest) => format!("/dev/cu.{rest}"),
-        None => resolved,
-    }
+/// The dongle the local gateway holds (starting or running): its port and its USB serial number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GatewayDongle {
+    pub port: String,
+    pub usb_serial: Option<String>,
 }
 
-/// Whether `a` and `b` name the same serial device.
-pub(crate) fn same_port(a: &str, b: &str) -> bool {
-    a == b || port_key(a) == port_key(b)
+impl GatewayDongle {
+    /// Whether the port `name`, whose USB bridge reports `usb_serial`, is the gateway's dongle:
+    /// by the USB serial number when both are known (the bridge follows its dongle by it), else
+    /// by the port's name. So another dongle put into the gateway's old socket (macOS names a
+    /// port by its socket) is not the gateway's, and the gateway's own in a new socket is, before
+    /// the bridge has reopened it there.
+    pub(crate) fn is(&self, name: &str, usb_serial: Option<&str>) -> bool {
+        match (self.usb_serial.as_deref(), usb_serial) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => same_port(&self.port, name),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gateways_port_is_its_serial_number_else_its_name() {
+        let gateway = GatewayDongle {
+            port: "/dev/cu.usbserial-14330".into(),
+            usb_serial: Some("bc-usb-dongle-r1.0-8cf56936bcb1".into()),
+        };
+        assert!(gateway.is("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-8cf56936bcb1")));
+        assert!(gateway.is(
+            "/dev/tty.usbserial-14330",
+            Some("bc-usb-dongle-r1.0-8cf56936bcb1")
+        ));
+        // Another dongle in the gateway's old socket.
+        assert!(!gateway.is("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-0e4951c19b97")));
+        // The gateway's dongle in a new socket, before the bridge reopened it there.
+        assert!(gateway.is("/dev/cu.usbserial-14120", Some("bc-usb-dongle-r1.0-8cf56936bcb1")));
+        assert!(!gateway.is("/dev/cu.usbserial-14120", None));
+        // A serial number unknown on either side: the name decides.
+        assert!(gateway.is("/dev/cu.usbserial-14330", None));
+        let unknown = GatewayDongle {
+            usb_serial: None,
+            ..gateway
+        };
+        assert!(unknown.is("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-0e4951c19b97")));
+    }
 
     #[test]
     fn a_port_is_claimed_once_and_freed() {
@@ -113,11 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_port_is_known_by_either_name() {
-        assert!(same_port("/dev/tty.usbserial-14330", "/dev/cu.usbserial-14330"));
-        assert!(!same_port("/dev/cu.usbserial-14330", "/dev/cu.usbserial-14120"));
-        assert_eq!(port_key("/dev/ttyUSB0"), "/dev/ttyUSB0");
-        assert_eq!(port_key("COM3"), "COM3");
+    fn a_port_is_claimed_by_either_name() {
         let ports = Ports::default();
         let _claim = ports.claim("/dev/cu.usbserial-1", "flashing blinky").unwrap();
         assert!(ports.held("/dev/tty.usbserial-1").is_some());

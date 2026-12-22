@@ -53,7 +53,14 @@ function gateway(): GatewayState {
     case "off":
       return { state: "off" };
     default:
-      return { state: "running", port: PORT, addr: "0x00a1b2c3", serial_up: true };
+      return {
+        state: "running",
+        port: PORT,
+        addr: "0x00a1b2c3",
+        serial_up: true,
+        usb_serial: "bc-usb-dongle-r1.0-0123456789ab",
+        chosen: "remembered",
+      };
   }
 }
 
@@ -109,7 +116,7 @@ const settings: Settings = {
   version: 1,
   theme: (params.get("theme") as ThemePref | null) ?? "system",
   language: (params.get("lang") as LanguagePref | null) ?? "en",
-  gateway: { mode: "local", port: "", reset_on_attach: true },
+  gateway: { mode: "local", port: "", dongle: "bc-usb-dongle-r1.0-0123456789ab", reset_on_attach: true },
   broker: {
     bind: "127.0.0.1:1883",
     username: "",

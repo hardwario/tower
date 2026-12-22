@@ -25,6 +25,12 @@ pub(crate) enum HubMsg {
         addr: SocketAddr,
         started: Arc<Settings>,
     },
+    /// Remember `serial` in `gateway.dongle`: the gateway `started` with those settings runs on
+    /// that dongle (sent once per start, as `to_remember` decides).
+    Remember {
+        serial: String,
+        started: Arc<Settings>,
+    },
     Link {
         generation: u64,
         event: LinkEvent,

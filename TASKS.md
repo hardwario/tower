@@ -19,6 +19,65 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T54. Several Radio Dongles: the app remembers its dongle and tells them apart
+
+Status: in progress (2026-12-22); built on the MCP server's PR (T51) and rebased onto `main` once
+that merges. Found on hardware with two dongles and two Core Modules: started with both dongles
+plugged in and `gateway.port` "auto", the app finds no gateway, although it ran on one of them a
+minute before; a port name is no identity (on macOS it follows the USB socket); nothing says
+which dongle holds the network or which node a board on USB is. **Done when** the app starts on
+the dongle it used last among several, says why when it cannot choose, and `describe_device` /
+the Devices page tell the dongles and the node boards apart.
+
+Decided with the maintainer (2026-12-22):
+
+- The dongle is remembered by its USB serial number in one setting, `gateway.dongle` (`""` for
+  none): readable without opening a port, kept by the USB bridge across a reflash and a socket
+  change. The CLI does not read it.
+- Remembered when a real gateway reaches `Running` on a port with a USB serial number, and
+  either none is remembered yet or the port was set explicitly (`gateway.port` a path); never on
+  a refusal, in the simulation, or for a port without a serial number.
+- The remembered dongle absent and exactly one other plugged in: the gateway starts on that one
+  as a substitute, and the memory keeps the first.
+- A change of `gateway.dongle` applies as `gateway.port` does: at the next try, or at the app's
+  next start once a gateway has started.
+
+The choice (R = the remembered serial): `gateway.port` a path, that path (`configured`); R
+plugged in, its port (`remembered`), also when it runs other firmware (then `Refused`, no
+fall-through); R absent or none, one dongle, that one (`substitute` / `only`); R absent or none,
+several dongles, no gateway and a reason that lists them; R on two ports, the same; no dongle
+but one USB port, that port (as now); nothing, none.
+
+- [x] `tower-host`: `pick_dongle` over the ports and R, with the table above as its tests (a
+  duplicate serial, a port without one, a Core Module beside the dongles); `choose` stays for the
+  CLI; the reason names only dongles
+- [x] `tower-hub`: the setting `gateway.dongle` (trimmed, changeable over MCP, applied like
+  `gateway.port`); the supervisor picks with it; `GatewayState::Starting` / `Running` carry the
+  USB serial and how the dongle was chosen; the hub thread saves R on `Running` (a pure rule,
+  tested)
+- [x] The gateway's port matched by its name and its USB serial number, not by the name alone:
+  the Devices page and `list_devices` marked another dongle in the gateway's old socket as the
+  gateway's, and refused to flash or describe it
+- [ ] Two ports with the gateway's USB serial number (the duplicate case, chosen by
+  `gateway.port`): the Devices page and `claim` take both for the gateway's; fall back to the
+  name when the serial number is on more than one port
+- [ ] The bridge's log says once that it waits for its dongle while another device sits on the
+  old port (`crates/mqtt/src/serial.rs`)
+- [ ] `describe_device` and the Devices page: a gateway's node count, capacity, band and
+  channel (already in `DeviceInfo`, dropped by the hub), its USB serial; a node board linked to
+  its registry row ("paired here" with its name; paired to another gateway; paired to this one
+  but no longer in its registry, pair it again)
+- [ ] `pair_by_cable` and `flash_firmware` aimed at the gateway's dongle with two dongles
+  plugged in: checked, and a Radio Dongle refused for cable pairing
+- [ ] Docs: `docs/mcp.md`, `docs/gui/design.md`, `docs/cli/mqtt-api.md` where touched
+- [ ] Gates (`just check`)
+- [ ] On hardware (two dongles, two Core Modules): a fresh data folder with one dongle remembers
+  it; the second plugged in and a restart keep the first; the first unplugged and a restart run
+  the second as a substitute with the memory kept; the first back wins again, in any socket;
+  `gateway.dongle` "" with both lists them, set to the second starts it
+- [ ] The PR (Windows: FTDI serial numbers may differ in case or carry a letter; checked on
+  Windows hardware later)
+
 ### T53. A simulation set by a scenario file and driven at run time
 
 Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next

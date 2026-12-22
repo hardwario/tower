@@ -30,8 +30,6 @@ use self::args::{
 use self::error::ToolError;
 use super::{Called, ServerInfo, Tools};
 use crate::devices;
-use crate::settings::GatewayMode;
-use crate::state::GatewayState;
 use crate::{Applied, Error, GatewayOp, PairingWindow, ServiceHandle, ShellLine};
 
 /// How many of a node's ended shell lines `get_node` shows.
@@ -379,13 +377,14 @@ impl Tool {
                 CONTROL,
                 "Change some of the app's settings: theme (system, light, dark), language (system, \
                  en, cs), gateway.mode (local, remote), gateway.port ('auto' or a serial port), \
-                 gateway.reset_on_attach, prefix (the MQTT topic prefix), \
+                 gateway.dongle (the USB serial number of the Radio Dongle 'auto' takes, as \
+                 get_gateway's remembered_dongle; '' for none), gateway.reset_on_attach, prefix (the MQTT topic prefix), \
                  retention_days, mqtt_log_size, notifications.node_lost, notifications.gateway_lost, \
                  notifications.pairing, check_for_updates, autostart. Access is not among them (the \
                  API, the embedded broker, the remote broker's host, login and TLS). Checked and saved as \
                  the app's Settings page does; answers what changed, the values the app adjusted \
                  into range, and whether it takes effect now or at the app's next start (the gateway's \
-                 settings apply at once while no gateway runs, so gateway.port fixes a search). Node \
+                 settings apply at once while no gateway runs, so gateway.dongle or gateway.port fixes a search). Node \
                  settings (heartbeat, report-period) are set_property's.",
                 vec![Param::required(
                     "changes",
@@ -617,18 +616,7 @@ impl Call {
         let state = handle.state();
         match self {
             Self::GetAppStatus => Ok(views::app_status(state, &state.snapshot())),
-            Self::GetGateway => {
-                let s = state.snapshot();
-                // The dongle's USB serial number is what its USB bridge reports for its port.
-                let local = s.settings.gateway.mode == GatewayMode::Local
-                    && matches!(s.gateway, GatewayState::Running { .. });
-                let devices = if local {
-                    handle.list_devices().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                Ok(views::gateway(&s, &devices))
-            }
+            Self::GetGateway => Ok(views::gateway(&state.snapshot())),
             Self::ListNodes => {
                 let nodes = state.nodes();
                 let now = now_s();

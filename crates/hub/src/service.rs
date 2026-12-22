@@ -21,7 +21,7 @@ use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
-use crate::ports::{Claim, same_port};
+use crate::ports::{Claim, GatewayDongle, same_port};
 use crate::property::{self, SetOutcome};
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Applied, Found, Settings};
@@ -415,10 +415,11 @@ impl ServiceHandle {
 /// time of the action. They run on the caller's thread and block it (a flash for a minute): call
 /// them off the UI thread. They begin only while the service runs.
 impl ServiceHandle {
-    /// The port the local gateway holds (starting or running).
-    fn gateway_port(&self) -> Option<String> {
+    /// The dongle the local gateway holds (starting or running).
+    fn gateway_dongle(&self) -> Option<GatewayDongle> {
         match self.state.gateway() {
-            GatewayState::Starting { port } | GatewayState::Running { port, .. } => Some(port),
+            GatewayState::Starting { port, usb_serial, .. }
+            | GatewayState::Running { port, usb_serial, .. } => Some(GatewayDongle { port, usb_serial }),
             _ => None,
         }
     }
@@ -445,12 +446,13 @@ impl ServiceHandle {
 
     /// Claim a port for an action, `what` it is: refused as [`hardware`](Self::hardware) is,
     /// and while the gateway or another action holds the port (under any of its names: macOS's
-    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when.
+    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when. The
+    /// gateway's dongle is told by its USB serial number, read as the action begins
+    /// ([`GatewayDongle::is`]): another dongle in its old socket is free, and it is not, in a new one.
     fn claim(&self, port: &str, what: &str) -> Result<Claim<'_>, Error> {
         self.hardware()?;
-        if self
-            .gateway_port()
-            .is_some_and(|gateway| same_port(&gateway, port))
+        if let Some(gateway) = self.gateway_dongle()
+            && gateway.is(port, devices::usb_serial_of(port).as_deref())
         {
             return Err(DeviceError::HeldByGateway.into());
         }
@@ -463,7 +465,7 @@ impl ServiceHandle {
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
     pub fn list_devices(&self) -> Result<Vec<Device>, Error> {
         self.hardware()?;
-        Ok(devices::list(self.gateway_port().as_deref())?)
+        Ok(devices::list(self.gateway_dongle().as_ref())?)
     }
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).

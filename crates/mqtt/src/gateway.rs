@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
-use tower_host::port::{Board, enumerate, open_console_responsive, pick_port_for};
+use tower_host::port::{Board, enumerate, open_console_responsive, pick_port_for, same_port};
 use tower_host::session::Mismatch;
 use tower_host::term::sanitize_line;
 use tower_protocol::FrameDecoder;
@@ -157,6 +157,9 @@ pub struct Gateway {
     pub prefix: String,
     /// The dongle's serial port.
     pub port: String,
+    /// The dongle's USB serial number, by which the bridge follows it into another USB socket
+    /// (none for a port without one, and in a simulated gateway).
+    pub usb_serial: Option<String>,
     /// The gateway's network parameters, for cable pairing.
     pub gw_params: pair::GwParams,
     engine: JoinHandle<()>,
@@ -357,14 +360,14 @@ impl Gateway {
         );
         let usb_serial = enumerate("listing serial ports")
             .ok()
-            .and_then(|ports| ports.into_iter().find(|p| p.name == port))
+            .and_then(|ports| ports.into_iter().find(|p| same_port(&p.name, &port)))
             .and_then(|p| p.usb_serial);
         let device = Box::new(SerialDevice {
             sp,
             port: port.clone(),
-            usb_serial,
+            usb_serial: usb_serial.clone(),
         });
-        Self::launch(&config, checked, port, device, info)
+        Self::launch(&config, checked, port, usb_serial, device, info)
     }
 
     /// A gateway on another [`Device`] than a serial port: a simulated dongle. The configuration
@@ -378,7 +381,7 @@ impl Gateway {
         info: DeviceInfoOwned,
     ) -> Result<Self, StartError> {
         let checked = check(&config).map_err(StartError::Config)?;
-        Self::launch(&config, checked, port, device, info)
+        Self::launch(&config, checked, port, None, device, info)
     }
 
     /// The broker (embedded or its client), the threads and the engine, over an attached device.
@@ -386,6 +389,7 @@ impl Gateway {
         config: &GatewayConfig,
         checked: Checked,
         port: String,
+        usb_serial: Option<String>,
         device: Box<dyn Device>,
         info: DeviceInfoOwned,
     ) -> Result<Self, StartError> {
@@ -535,6 +539,7 @@ impl Gateway {
             frontend: input_tx,
             prefix,
             port,
+            usb_serial,
             gw_params,
             engine,
             #[cfg(feature = "embedded-broker")]

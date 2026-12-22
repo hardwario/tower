@@ -56,8 +56,14 @@ pub enum GatewayMode {
 #[serde(default)]
 pub struct GatewaySettings {
     pub mode: GatewayMode,
-    /// The dongle's serial port, or `auto`: the one Radio Dongle among the USB serial ports.
+    /// The dongle's serial port, or `auto`: the Radio Dongle used last ([`dongle`](Self::dongle)),
+    /// else the one among the USB serial ports (`tower_host::port::choose_dongle`).
     pub port: String,
+    /// The USB serial number of the Radio Dongle used last (`""` for none), so `auto` finds it
+    /// among several and in any USB socket. The hub writes it when a gateway runs on a dongle
+    /// chosen by `port` or the only one there; a substitute taken while it is absent does not
+    /// replace it.
+    pub dongle: String,
     /// Reboot the dongle on attach (clears its RAM downlink queue).
     pub reset_on_attach: bool,
 }
@@ -67,16 +73,29 @@ impl Default for GatewaySettings {
         Self {
             mode: GatewayMode::Local,
             port: "auto".into(),
+            dongle: String::new(),
             reset_on_attach: false,
         }
     }
 }
 
 impl GatewaySettings {
-    /// The configured port; `None` = pick the one Radio Dongle.
+    /// The configured port; `None` = pick the Radio Dongle.
     pub fn port_choice(&self) -> Option<&str> {
         let port = self.port.trim();
         (!port.is_empty() && !port.eq_ignore_ascii_case("auto")).then_some(port)
+    }
+
+    /// Whether `other` chooses the dongle as these do (`port` and `dongle`): a dongle is
+    /// remembered only while the settings its gateway started with still choose it so.
+    pub(crate) fn same_dongle_choice(&self, other: &Self) -> bool {
+        self.port == other.port && self.dongle == other.dongle
+    }
+
+    /// The remembered dongle's USB serial number; `None` = none.
+    pub fn dongle_choice(&self) -> Option<&str> {
+        let dongle = self.dongle.trim();
+        (!dongle.is_empty()).then_some(dongle)
     }
 }
 
@@ -277,6 +296,7 @@ impl Settings {
         }
         self.prefix = tower_mqtt::topics::normalize_prefix(&self.prefix);
         self.remote.host = self.remote.host.trim().to_string();
+        self.gateway.dongle = self.gateway.dongle.trim().to_string();
         if self.remote.port == 0 {
             self.remote.port = if self.remote.tls { 8883 } else { 1883 };
         }
@@ -574,6 +594,7 @@ mod tests {
         let s = loaded.settings;
         assert_eq!(s.gateway.mode, GatewayMode::Local);
         assert_eq!(s.gateway.port_choice(), None, "auto");
+        assert_eq!(s.gateway.dongle_choice(), None, "no dongle used yet");
         assert_eq!(s.prefix, "tower/");
         assert_eq!(s.api.port, API_PORT);
         assert!(!s.api.enabled, "network services are off by default");
@@ -606,6 +627,7 @@ mod tests {
         let mut s = Settings::default().validated();
         s.language = Language::Cs;
         s.gateway.port = "/dev/ttyUSB0".into();
+        s.gateway.dongle = "bc-usb-dongle-r1.0-8cf56936bcb1".into();
         s.save(&path).unwrap();
         let back = Settings::load(&path);
         assert_eq!(back.found, Found::AsIs);
@@ -686,6 +708,10 @@ mod tests {
         assert_eq!(loaded.settings.language, Language::Cs);
         assert_eq!(loaded.settings.gateway.mode, GatewayMode::Local);
         assert_eq!(loaded.settings.gateway.port, "COM3");
+        assert_eq!(
+            loaded.settings.gateway.dongle, "",
+            "a file without the key remembers none"
+        );
     }
 
     #[test]
@@ -703,6 +729,19 @@ mod tests {
     }
 
     #[test]
+    fn the_dongle_choice_is_the_port_and_the_dongle() {
+        let started = GatewaySettings::default();
+        let mut now = started.clone();
+        now.reset_on_attach = true;
+        assert!(now.same_dongle_choice(&started), "another gateway setting");
+        now.dongle = "bc-usb-dongle-r1.0-0e4951c19b97".into();
+        assert!(!now.same_dongle_choice(&started), "the user chose a dongle since");
+        let mut now = started.clone();
+        now.port = "/dev/ttyUSB0".into();
+        assert!(!now.same_dongle_choice(&started), "the user chose a port since");
+    }
+
+    #[test]
     fn validation_brings_values_into_range() {
         let mut s = Settings {
             prefix: "home".into(),
@@ -714,8 +753,11 @@ mod tests {
         s.remote.port = 0;
         s.remote.tls = true;
         s.api.token = "short".into();
+        s.gateway.dongle = " bc-usb-dongle-r1.0-8cf56936bcb1\n".into();
         let s = s.validated();
         assert_eq!(s.prefix, "home/");
+        assert_eq!(s.gateway.dongle, "bc-usb-dongle-r1.0-8cf56936bcb1");
+        assert_eq!(s.gateway.dongle_choice(), Some("bc-usb-dongle-r1.0-8cf56936bcb1"));
         assert_eq!(s.retention_days, 1);
         assert_eq!(s.mqtt_log_size, 1_000);
         assert_eq!(s.api.port, API_PORT);

@@ -18,6 +18,8 @@ use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
 
+use crate::ports::{GatewayDongle, same_port};
+
 /// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
 /// board in the middle of its boot takes up to a second or two).
 const DESCRIBE_WITHIN: Duration = Duration::from_secs(2);
@@ -245,9 +247,10 @@ fn is_busy(error: &str) -> bool {
     error.contains("busy") || error.contains("in use") || error.contains("access is denied")
 }
 
-/// The TOWER boards among the serial ports, `gateway_port` marked (nothing is opened to list
-/// them). A front end lists them through the service's handle, which knows the gateway's port.
-pub(crate) fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceError> {
+/// The TOWER boards among the serial ports, the `gateway`'s marked (by its port and its USB
+/// serial number; nothing is opened to list them). A front end lists them through the service's
+/// handle, which knows the gateway's dongle.
+pub(crate) fn list(gateway: Option<&GatewayDongle>) -> Result<Vec<Device>, DeviceError> {
     let ports = enumerate("listing serial ports").map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
     Ok(ports
         .into_iter()
@@ -258,13 +261,23 @@ pub(crate) fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceErro
                 Board::CoreModule => BoardKind::CoreModule,
             };
             Some(Device {
-                gateway: gateway_port == Some(p.name.as_str()),
+                gateway: gateway.is_some_and(|g| g.is(&p.name, p.usb_serial.as_deref())),
                 port: p.name,
                 board,
                 usb_serial: p.usb_serial,
             })
         })
         .collect())
+}
+
+/// The USB serial number the port `name` reports now (none when the OS does not list it, or it
+/// has none).
+pub(crate) fn usb_serial_of(name: &str) -> Option<String> {
+    enumerate("listing serial ports")
+        .ok()?
+        .into_iter()
+        .find(|p| same_port(&p.name, name))?
+        .usb_serial
 }
 
 /// What `Describe` answered, as the window shows it.

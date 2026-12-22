@@ -5,8 +5,9 @@
 //!
 //! The policy, by outcome of a start:
 //!
-//! - no Radio Dongle (or several, and the settings name none): `Searching`, look again every
-//!   3 s (only a Radio Dongle is looked for: a Core Module is a node);
+//! - no Radio Dongle (or several, none of them the one used last, `gateway.dongle`): `Searching`,
+//!   look again every 3 s (only a Radio Dongle is looked for: a Core Module is a node; the
+//!   choice is `tower_host::port::choose_dongle`);
 //! - a refusal (other firmware, another schema, a mute device): `Refused`, try again only when
 //!   the USB serial ports change (a re-flashed dongle comes back as a new device), so a node on
 //!   the cable is not probed over and over;
@@ -31,7 +32,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tower_host::port::{Board, Port, enumerate, usb_ports};
+use tower_host::port::{Board, Chosen, NoDongle, Picked, enumerate, pick_dongle, usb_ports};
 use tower_host::term::sanitize_line;
 use tower_mqtt::engine::Event;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
@@ -126,72 +127,50 @@ impl Retune {
     }
 }
 
-/// Where the local gateway runs, as [`find_dongle`] decides.
-#[derive(Debug, PartialEq)]
-enum Found {
-    Port(String),
-    /// No port to try: why, and the Radio Dongles there are (several, which the settings must
-    /// choose between).
-    Nothing {
-        reason: String,
-        dongles: Vec<SeenDongle>,
-    },
+/// The search's state when [`pick_dongle`] chose no port: its reason, and the dongles the
+/// settings can choose between.
+fn searching(none: &NoDongle) -> GatewayState {
+    GatewayState::Searching {
+        reason: none.to_string(),
+        dongles: none
+            .candidates()
+            .iter()
+            .map(|p| SeenDongle {
+                port: p.name.clone(),
+                usb_serial: p.usb_serial.clone(),
+            })
+            .collect(),
+    }
 }
 
-/// The gateway's port (pure): the one the settings name, else the one Radio Dongle among the
-/// ports; a single USB serial port of no known board is tried too (a dongle whose bridge
-/// predates the serial numbers). Never a Core Module: it is a node.
-fn find_dongle(named: Option<&str>, ports: &[Port]) -> Found {
-    if let Some(port) = named {
-        return Found::Port(port.to_string());
-    }
-    let dongles: Vec<&Port> = ports
-        .iter()
-        .filter(|p| p.board() == Some(Board::RadioDongle))
-        .collect();
-    match dongles[..] {
-        [only] => return Found::Port(only.name.clone()),
-        [] => {}
-        _ => {
-            let names: Vec<&str> = dongles.iter().map(|p| p.name.as_str()).collect();
-            return Found::Nothing {
-                reason: format!(
-                    "{} Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one \
-                     of them ({})",
-                    dongles.len(),
-                    names.join(", ")
-                ),
-                dongles: dongles
-                    .iter()
-                    .map(|p| SeenDongle {
-                        port: p.name.clone(),
-                        usb_serial: p.usb_serial.clone(),
-                    })
-                    .collect(),
-            };
-        }
-    }
-    let unknown: Vec<&Port> = ports
-        .iter()
-        .filter(|p| p.usb_like() && p.board().is_none())
-        .collect();
-    if let [only] = unknown[..] {
-        return Found::Port(only.name.clone());
-    }
-    let cores = ports
-        .iter()
-        .filter(|p| p.board() == Some(Board::CoreModule))
-        .count();
-    Found::Nothing {
-        reason: match cores {
-            0 => "no Radio Dongle on USB: plug one in".to_string(),
-            n => format!(
-                "no Radio Dongle on USB (only {n} Core Module{}, which {} a node): plug one in",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "is" } else { "are each" }
-            ),
-        },
-        dongles: Vec::new(),
+/// The USB serial number to remember as `gateway.dongle` once a gateway runs on a dongle with
+/// `usb_serial` (as its bridge follows it), `chosen` so, while `remembered` is the one remembered
+/// (`""` for none): the first one, and one the settings named by its port; never a substitute
+/// taken while the one remembered is absent, a dongle without a serial number, nor the simulated
+/// one (`chosen` none), nor one with blanks around it (the settings keep it trimmed, so it would
+/// never match again). Decided once per start, against the settings the gateway started with.
+fn to_remember(remembered: &str, chosen: Option<Chosen>, usb_serial: Option<&str>) -> Option<String> {
+    let serial = usb_serial.filter(|s| !s.is_empty() && s.trim() == *s)?;
+    let chosen = chosen?;
+    let first = remembered.is_empty();
+    (serial != remembered && (first || chosen == Chosen::Configured)).then(|| serial.to_string())
+}
+
+/// The log's line for a dongle the settings did not name.
+fn using(picked: &Picked) -> Option<String> {
+    let Picked {
+        port,
+        usb_serial,
+        chosen,
+    } = picked;
+    let serial = usb_serial.as_deref().unwrap_or("no USB serial number");
+    match chosen {
+        Chosen::Configured => None,
+        Chosen::Remembered => Some(format!("using the Radio Dongle used last ({serial}) on {port}")),
+        Chosen::Substitute => Some(format!(
+            "using the Radio Dongle {serial} on {port}: the one used last is not plugged in"
+        )),
+        Chosen::Only => Some(format!("using the Radio Dongle {serial} on {port}, the only one")),
     }
 }
 
@@ -264,32 +243,31 @@ impl Supervisor {
     /// to wait for before the next.
     fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
         let config = gateway_config(settings);
-        let (port, started) = match simulated {
+        // The port, the dongle as chosen (none in the simulation), the start.
+        let (port, picked, started) = match simulated {
             Some(scenario) => {
                 let port = simulate::PORT.to_string();
-                self.gateway(GatewayState::Starting { port: port.clone() });
+                self.gateway(GatewayState::Starting {
+                    port: port.clone(),
+                    usb_serial: None,
+                    chosen: None,
+                });
                 let (sim, commands) = std::sync::mpsc::channel();
                 let _ = self.hub.send(HubMsg::SimReady(sim));
                 let device = Box::new(FakeDongle::new(scenario, commands));
                 let info = simulate::device_info(scenario);
                 let started = Gateway::start_on(config.clone(), port.clone(), device, info);
-                (port, started)
+                (port, None, started)
             }
             None => {
-                let found = match enumerate("listing serial ports") {
-                    Ok(ports) => find_dongle(config.port.as_deref(), &ports),
-                    Err(e) => Found::Nothing {
-                        reason: format!("{e:#}"),
-                        dongles: Vec::new(),
-                    },
-                };
-                let port = match found {
-                    Found::Port(port) => port,
-                    Found::Nothing { reason, dongles } => {
-                        self.gateway(GatewayState::Searching { reason, dongles });
+                let picked = match pick_dongle(config.port.as_deref(), settings.gateway.dongle_choice()) {
+                    Ok(picked) => picked,
+                    Err(none) => {
+                        self.gateway(searching(&none));
                         return Some(Next::After(SEARCH_EVERY));
                     }
                 };
+                let port = picked.port.clone();
                 // What holds it: a flash, or only the Devices page asking what the board runs.
                 if let Some(held) = self.ports.held(&port) {
                     self.gateway(GatewayState::Busy {
@@ -298,15 +276,19 @@ impl Supervisor {
                     });
                     return Some(Next::After(BUSY_EVERY));
                 }
-                if config.port.is_none() {
-                    tracing::info!("using the Radio Dongle on {port} (gateway.port is \"auto\")");
+                if let Some(line) = using(&picked) {
+                    tracing::info!("{line}");
                 }
-                self.gateway(GatewayState::Starting { port: port.clone() });
+                self.gateway(GatewayState::Starting {
+                    port: port.clone(),
+                    usb_serial: picked.usb_serial.clone(),
+                    chosen: Some(picked.chosen),
+                });
                 let config = GatewayConfig {
                     port: Some(port.clone()),
                     ..config
                 };
-                (port, Gateway::start(config))
+                (port, Some(picked), Gateway::start(config))
             }
         };
         Some(match started {
@@ -328,7 +310,15 @@ impl Supervisor {
                         started: settings.clone(),
                     });
                 }
-                self.pump(gateway);
+                let chosen = picked.map(|p| p.chosen);
+                let usb_serial = gateway.usb_serial.as_deref();
+                if let Some(serial) = to_remember(&settings.gateway.dongle, chosen, usb_serial) {
+                    let _ = self.hub.send(HubMsg::Remember {
+                        serial,
+                        started: settings.clone(),
+                    });
+                }
+                self.pump(gateway, chosen);
                 return None;
             }
             Err(StartError::Refused(refusal)) => {
@@ -402,14 +392,18 @@ impl Supervisor {
         }
     }
 
-    /// Relay the running gateway's log lines and serial link until the stop or its end.
-    fn pump(&self, gateway: Gateway) {
+    /// Relay the running gateway's log lines and serial link until the stop or its end. `chosen`
+    /// is how [`pick_dongle`] chose its dongle (none in the simulation).
+    fn pump(&self, gateway: Gateway, chosen: Option<Chosen>) {
         let mut port = gateway.port.clone();
         let addr = topics::node_hex(gateway.gw_params.addr);
+        let usb_serial = gateway.usb_serial.clone();
         let running = |port: &str, serial_up| GatewayState::Running {
             port: port.to_string(),
             addr: addr.clone(),
             serial_up,
+            usb_serial: usb_serial.clone(),
+            chosen,
         };
         self.gateway(running(&port, true));
         let mut serial_up = true;
@@ -478,6 +472,8 @@ fn is_busy(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use tower_host::port::{Port, choose_dongle};
+
     use super::*;
 
     #[test]
@@ -544,51 +540,19 @@ mod tests {
         }
     }
 
+    /// The search shows the choice's reason and the dongles the settings can choose between,
+    /// never a Core Module and never the CLI's advice (the choice itself is tested in
+    /// `tower_host::port`).
     #[test]
-    fn the_gateway_is_only_ever_looked_for_on_a_radio_dongle() {
+    fn the_search_lists_only_the_dongles_to_choose_between() {
         let core = usb("/dev/cu.usbserial-14130", Some("hio-core-module-2416969388"));
-        let dongle = usb("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-8cf56936bcb1"));
-        let other_dongle = usb("/dev/cu.usbserial-14120", Some("bc-usb-dongle-r1.0-0e4951c19b97"));
-        let plain = usb("/dev/ttyUSB0", Some("A50285BI"));
-        let port = |p: &Port| Found::Port(p.name.clone());
-
-        // The settings' port, whatever is there.
-        assert_eq!(
-            find_dongle(Some("/dev/ttyS9"), &[]),
-            Found::Port("/dev/ttyS9".into())
-        );
-        // The one dongle, next to Core Modules and other ports.
-        assert_eq!(
-            find_dongle(None, &[core.clone(), dongle.clone(), plain.clone()]),
-            port(&dongle)
-        );
-        // A lone port of no known board may be an older dongle; a lone Core Module never is.
-        assert_eq!(find_dongle(None, &[plain.clone(), core.clone()]), port(&plain));
-        let Found::Nothing { reason, dongles } = find_dongle(None, std::slice::from_ref(&core)) else {
-            panic!("a Core Module is not the gateway");
+        let a = usb("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-8cf56936bcb1"));
+        let b = usb("/dev/cu.usbserial-14120", Some("bc-usb-dongle-r1.0-0e4951c19b97"));
+        let none = choose_dongle(&[core.clone(), a, b], None, None).unwrap_err();
+        let GatewayState::Searching { reason, dongles } = searching(&none) else {
+            panic!("a search");
         };
-        assert_eq!(
-            reason,
-            "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
-        );
-        assert!(dongles.is_empty());
-        assert_eq!(
-            find_dongle(None, &[]),
-            Found::Nothing {
-                reason: "no Radio Dongle on USB: plug one in".into(),
-                dongles: Vec::new()
-            }
-        );
-
-        // Two dongles: the settings choose, and the answer lists only the dongles.
-        let Found::Nothing { reason, dongles } = find_dongle(None, &[core, dongle, other_dongle]) else {
-            panic!("two dongles are a choice for the settings");
-        };
-        assert_eq!(
-            reason,
-            "2 Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one of them \
-             (/dev/cu.usbserial-14330, /dev/cu.usbserial-14120)"
-        );
+        assert!(reason.contains("set gateway.dongle"), "{reason}");
         assert!(!reason.contains("-d/--device"), "no CLI advice in the app");
         assert_eq!(
             dongles,
@@ -603,6 +567,60 @@ mod tests {
                 },
             ]
         );
+        let alone = choose_dongle(&[core], None, None).unwrap_err();
+        assert_eq!(
+            searching(&alone),
+            GatewayState::Searching {
+                reason: "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in".into(),
+                dongles: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_dongle_is_remembered_when_first_or_named() {
+        const A: &str = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        const B: &str = "bc-usb-dongle-r1.0-0e4951c19b97";
+        // The first dongle, whichever way it was found.
+        assert_eq!(to_remember("", Some(Chosen::Only), Some(A)).as_deref(), Some(A));
+        assert_eq!(
+            to_remember("", Some(Chosen::Configured), Some(A)).as_deref(),
+            Some(A)
+        );
+        // A port the settings name replaces the one remembered.
+        assert_eq!(
+            to_remember(A, Some(Chosen::Configured), Some(B)).as_deref(),
+            Some(B)
+        );
+        // Already remembered; a substitute while it is absent does not replace it.
+        assert_eq!(to_remember(A, Some(Chosen::Remembered), Some(A)), None);
+        assert_eq!(to_remember(A, Some(Chosen::Configured), Some(A)), None);
+        assert_eq!(to_remember(A, Some(Chosen::Substitute), Some(B)), None);
+        // No serial number to remember, or the simulation.
+        assert_eq!(to_remember("", Some(Chosen::Only), None), None);
+        assert_eq!(to_remember("", Some(Chosen::Configured), Some("")), None);
+        assert_eq!(to_remember("", None, Some(A)), None);
+        assert_eq!(to_remember("", Some(Chosen::Only), Some(" A1 ")), None);
+    }
+
+    #[test]
+    fn the_log_says_which_dongle_was_taken_and_why() {
+        let picked = |chosen| Picked {
+            port: "/dev/cu.usbserial-14120".into(),
+            usb_serial: Some("bc-usb-dongle-r1.0-0e4951c19b97".into()),
+            chosen,
+        };
+        assert_eq!(using(&picked(Chosen::Configured)), None, "the settings named it");
+        assert_eq!(
+            using(&picked(Chosen::Remembered)).unwrap(),
+            "using the Radio Dongle used last (bc-usb-dongle-r1.0-0e4951c19b97) on /dev/cu.usbserial-14120"
+        );
+        assert_eq!(
+            using(&picked(Chosen::Substitute)).unwrap(),
+            "using the Radio Dongle bc-usb-dongle-r1.0-0e4951c19b97 on /dev/cu.usbserial-14120: the one \
+             used last is not plugged in"
+        );
+        assert!(using(&picked(Chosen::Only)).unwrap().ends_with("the only one"));
     }
 
     #[test]

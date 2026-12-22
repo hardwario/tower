@@ -6,12 +6,22 @@ export type DateFormat = "auto";
 export type TimeFormat = "auto";
 export type DecimalSeparator = "auto" | "point" | "comma";
 
+/** How the gateway's Radio Dongle was chosen (`tower_host::port::Chosen`); null in the simulation. */
+export type DongleChoice = "configured" | "remembered" | "substitute" | "only";
+
 /** The local gateway (`tower_hub::state::GatewayState`). */
 export type GatewayState =
   | { state: "off" }
   | { state: "searching"; reason: string; dongles: { port: string; usb_serial: string | null }[] }
-  | { state: "starting"; port: string }
-  | { state: "running"; port: string; addr: string; serial_up: boolean }
+  | { state: "starting"; port: string; usb_serial: string | null; chosen: DongleChoice | null }
+  | {
+      state: "running";
+      port: string;
+      addr: string;
+      serial_up: boolean;
+      usb_serial: string | null;
+      chosen: DongleChoice | null;
+    }
   | { state: "refused"; port: string | null; reason: string }
   | { state: "busy"; port: string | null; error: string }
   | { state: "lost"; error: string };
@@ -118,7 +128,7 @@ export interface Settings {
   version: number;
   theme: ThemePref;
   language: LanguagePref;
-  gateway: { mode: "local" | "remote"; port: string; reset_on_attach: boolean };
+  gateway: { mode: "local" | "remote"; port: string; dongle: string; reset_on_attach: boolean };
   broker: {
     bind: string;
     username: string;

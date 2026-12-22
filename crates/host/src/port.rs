@@ -138,6 +138,25 @@ fn prefer_callout(names: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// One name per serial device, for telling whether two names are the same port: a link resolved
+/// (Linux's `/dev/serial/by-id/...`), and macOS's dial-in twin `/dev/tty.X` taken as its
+/// `/dev/cu.X`, which the ports are listed by.
+pub fn port_key(port: &str) -> String {
+    let resolved = std::fs::canonicalize(port)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| port.to_string());
+    match resolved.strip_prefix("/dev/tty.") {
+        Some(rest) => format!("/dev/cu.{rest}"),
+        None => resolved,
+    }
+}
+
+/// Whether `a` and `b` name the same serial device.
+pub fn same_port(a: &str, b: &str) -> bool {
+    a == b || port_key(a) == port_key(b)
+}
+
 /// Resolve the serial-port path to use: the explicit `--device`, else the sole USB serial
 /// device. Ambiguity (zero or several) is an error telling the user to pass `--device`; a
 /// failed enumeration surfaces its own cause (not a misleading "no device found").
@@ -184,6 +203,214 @@ fn choose(ports: Vec<Port>, board: Option<Board>) -> Result<(String, bool)> {
         "multiple USB serial devices; pass -d/--device (one of: {})",
         labels.join(", ")
     )
+}
+
+// ---- the gateway's Radio Dongle (TOWER Playground) -------------------------
+
+/// How [`pick_dongle`] chose the gateway's port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chosen {
+    /// The settings name the port.
+    Configured,
+    /// The Radio Dongle used last, found by its USB serial number in whatever socket.
+    Remembered,
+    /// The one Radio Dongle plugged in, taken while the one used last is absent.
+    Substitute,
+    /// The one Radio Dongle plugged in, none used before.
+    Only,
+}
+
+/// The gateway's port, as [`pick_dongle`] chose it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picked {
+    pub port: String,
+    /// The port's USB serial number: `None` for a port without one, or a configured port the OS
+    /// does not list now.
+    pub usb_serial: Option<String>,
+    pub chosen: Chosen,
+}
+
+/// Why [`pick_dongle`] chose no port. Its `Display` is the reason, in the app's words (the
+/// settings to change); it names only Radio Dongles, never a Core Module, which is a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoDongle {
+    /// No Radio Dongle, nor a lone USB serial port of no known board.
+    None { core_modules: usize },
+    /// Several Radio Dongles, none of them the one used last (`remembered`, if any).
+    Several {
+        remembered: Option<String>,
+        dongles: Vec<Port>,
+    },
+    /// The USB serial number of the dongle used last is on more than one port (bridges whose
+    /// serial numbers were never programmed apart): only a port can tell them apart.
+    Duplicate { serial: String, ports: Vec<Port> },
+    /// The ports could not be listed.
+    Enumerate(String),
+}
+
+impl NoDongle {
+    /// The ports the settings can choose between (empty when there is no choice).
+    pub fn candidates(&self) -> &[Port] {
+        match self {
+            Self::Several { dongles: ports, .. } | Self::Duplicate { ports, .. } => ports,
+            Self::None { .. } | Self::Enumerate(_) => &[],
+        }
+    }
+}
+
+impl std::fmt::Display for NoDongle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let by_serial = |dongles: &[Port]| {
+            dongles
+                .iter()
+                .map(|p| format!("{} ({})", p.usb_serial.as_deref().unwrap_or("?"), p.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Self::None { core_modules: 0 } => write!(f, "no Radio Dongle on USB: plug one in"),
+            Self::None { core_modules: 1 } => write!(
+                f,
+                "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
+            ),
+            Self::None { core_modules: n } => write!(
+                f,
+                "no Radio Dongle on USB (only {n} Core Modules, which are each a node): plug one in"
+            ),
+            Self::Several {
+                remembered: None,
+                dongles,
+            } => write!(
+                f,
+                "{} Radio Dongles on USB and none used before: set gateway.dongle to one of them: {}",
+                dongles.len(),
+                by_serial(dongles)
+            ),
+            Self::Several {
+                remembered: Some(serial),
+                dongles,
+            } => write!(
+                f,
+                "{} Radio Dongles on USB, but not the one used last ({serial}): plug it in, or set \
+                 gateway.dongle to one of them: {}",
+                dongles.len(),
+                by_serial(dongles)
+            ),
+            Self::Duplicate { serial, ports } => write!(
+                f,
+                "the Radio Dongle used last ({serial}) is on {} ports, which carry the same USB serial \
+                 number: set gateway.port to one of them: {}",
+                ports.len(),
+                ports
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Enumerate(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// The gateway's port among the ports the OS lists now: the one `explicit` names (the settings'
+/// `gateway.port`), else the dongle whose USB serial number is `remembered` (the one used last),
+/// else the one Radio Dongle plugged in. See [`choose_dongle`].
+pub fn pick_dongle(explicit: Option<&str>, remembered: Option<&str>) -> Result<Picked, NoDongle> {
+    match enumerate("listing serial ports") {
+        Ok(ports) => choose_dongle(&ports, explicit, remembered),
+        // A configured port is tried even so (its serial number unknown).
+        Err(e) if explicit.is_some() => {
+            tracing::debug!("{e:#}: the configured port's USB serial number is unknown");
+            choose_dongle(&[], explicit, remembered)
+        }
+        Err(e) => Err(NoDongle::Enumerate(format!("{e:#}"))),
+    }
+}
+
+/// The decision of [`pick_dongle`] over listed `ports` (nothing is opened; a configured port's
+/// name is resolved as [`same_port`] does). In order:
+///
+/// 1. `explicit`: that port, whatever is there (`Configured`);
+/// 2. `remembered` on one port: that port (`Remembered`), also when it runs other firmware (the
+///    gateway refuses it then; there is no fall-through to another dongle); on several ports:
+///    [`NoDongle::Duplicate`];
+/// 3. one Radio Dongle: that one (`Substitute` when another is remembered, `Only` otherwise);
+///    several: [`NoDongle::Several`];
+/// 4. no Radio Dongle but one USB serial port of no known board (a dongle whose bridge predates
+///    the serial numbers): that port, as in 3;
+/// 5. else [`NoDongle::None`]. A Core Module is never chosen: it is a node.
+///
+/// An empty `remembered` is none.
+pub fn choose_dongle(
+    ports: &[Port],
+    explicit: Option<&str>,
+    remembered: Option<&str>,
+) -> Result<Picked, NoDongle> {
+    let picked = |p: &Port, chosen| Picked {
+        port: p.name.clone(),
+        usb_serial: p.usb_serial.clone(),
+        chosen,
+    };
+    if let Some(port) = explicit {
+        return Ok(Picked {
+            port: port.to_string(),
+            usb_serial: ports
+                .iter()
+                .find(|p| same_port(&p.name, port))
+                .and_then(|p| p.usb_serial.clone()),
+            chosen: Chosen::Configured,
+        });
+    }
+    let remembered = remembered.filter(|r| !r.is_empty());
+    if let Some(serial) = remembered {
+        let at: Vec<&Port> = ports
+            .iter()
+            .filter(|p| p.usb_serial.as_deref() == Some(serial))
+            .collect();
+        match at[..] {
+            [] => {}
+            [port] => return Ok(picked(port, Chosen::Remembered)),
+            _ => {
+                return Err(NoDongle::Duplicate {
+                    serial: serial.to_string(),
+                    ports: at.into_iter().cloned().collect(),
+                });
+            }
+        }
+    }
+    let lone = if remembered.is_some() {
+        Chosen::Substitute
+    } else {
+        Chosen::Only
+    };
+    let dongles: Vec<&Port> = ports
+        .iter()
+        .filter(|p| p.board() == Some(Board::RadioDongle))
+        .collect();
+    match dongles[..] {
+        [only] => return Ok(picked(only, lone)),
+        [] => {}
+        _ => {
+            return Err(NoDongle::Several {
+                remembered: remembered.map(str::to_string),
+                dongles: dongles.into_iter().cloned().collect(),
+            });
+        }
+    }
+    let unknown: Vec<&Port> = ports
+        .iter()
+        .filter(|p| p.usb_like() && p.board().is_none())
+        .collect();
+    if let [only] = unknown[..] {
+        return Ok(picked(only, lone));
+    }
+    Err(NoDongle::None {
+        core_modules: ports
+            .iter()
+            .filter(|p| p.board() == Some(Board::CoreModule))
+            .count(),
+    })
 }
 
 /// Whether `name` is the USB CDC console of a Core Module r1.x (looked up among the ports the OS
@@ -289,7 +516,10 @@ pub fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn serial
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, NATIVE_USB_CONSOLE, Port, choose, prefer_callout};
+    use super::{
+        Board, Chosen, NATIVE_USB_CONSOLE, NoDongle, Picked, Port, choose, choose_dongle, port_key,
+        prefer_callout, same_port,
+    };
 
     fn port(name: &str, usb_serial: Option<&str>) -> Port {
         Port {
@@ -334,6 +564,134 @@ mod tests {
         assert!(choose(Vec::new(), None).is_err());
     }
 
+    /// The gateway's dongle, row by row of T54's table: the configured port, the one used last
+    /// (in any socket, whatever it runs), the one dongle (a substitute when another is
+    /// remembered), a lone port of no known board, else a reason that names only dongles.
+    #[test]
+    fn choosing_the_gateways_dongle() {
+        const A: &str = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        const B: &str = "bc-usb-dongle-r1.0-0e4951c19b97";
+        let a = port("/dev/cu.usbserial-14330", Some(A));
+        let b = port("/dev/cu.usbserial-14120", Some(B));
+        let core = port("/dev/cu.usbserial-14130", Some("hio-core-module-2416969388"));
+        let plain = port("/dev/ttyUSB0", Some("A50285BI"));
+        let bare = port("/dev/ttyUSB1", None);
+        let ok = |p: &Port, chosen| {
+            Ok(Picked {
+                port: p.name.clone(),
+                usb_serial: p.usb_serial.clone(),
+                chosen,
+            })
+        };
+        let all = [core.clone(), a.clone(), b.clone()];
+
+        // 1. A configured port, with its serial number when the OS lists it (under either of
+        // macOS's names), whatever is there.
+        assert_eq!(
+            choose_dongle(&all, Some("/dev/cu.usbserial-14120"), Some(A)),
+            ok(&b, Chosen::Configured)
+        );
+        assert_eq!(
+            choose_dongle(&all, Some("/dev/tty.usbserial-14120"), Some(A))
+                .unwrap()
+                .usb_serial
+                .as_deref(),
+            Some(B)
+        );
+        assert_eq!(
+            choose_dongle(&[], Some("/dev/ttyS9"), None),
+            Ok(Picked {
+                port: "/dev/ttyS9".into(),
+                usb_serial: None,
+                chosen: Chosen::Configured
+            })
+        );
+        // 2. The one used last, alone or among others, in any socket; also a Core Module's
+        // serial (the gateway refuses it then: no fall-through to the other dongle).
+        assert_eq!(choose_dongle(&all, None, Some(A)), ok(&a, Chosen::Remembered));
+        assert_eq!(
+            choose_dongle(std::slice::from_ref(&a), None, Some(A)),
+            ok(&a, Chosen::Remembered)
+        );
+        let moved = port("/dev/cu.usbserial-99999", Some(A));
+        assert_eq!(
+            choose_dongle(&[b.clone(), moved.clone()], None, Some(A)),
+            ok(&moved, Chosen::Remembered)
+        );
+        assert_eq!(
+            choose_dongle(&all, None, core.usb_serial.as_deref()),
+            ok(&core, Chosen::Remembered)
+        );
+        // 3. Its serial number on two ports: only a port can choose.
+        let twin = port("/dev/cu.usbserial-14110", Some(A));
+        let e = choose_dongle(&[a.clone(), twin.clone(), b.clone()], None, Some(A)).unwrap_err();
+        assert_eq!(e.candidates(), [a.clone(), twin]);
+        assert_eq!(
+            e.to_string(),
+            "the Radio Dongle used last (bc-usb-dongle-r1.0-8cf56936bcb1) is on 2 ports, which carry \
+             the same USB serial number: set gateway.port to one of them: /dev/cu.usbserial-14330, \
+             /dev/cu.usbserial-14110"
+        );
+        // 4. None used before, or not plugged in: the one dongle, beside a Core Module and other
+        // ports.
+        let one = [core.clone(), b.clone(), plain.clone()];
+        assert_eq!(choose_dongle(&one, None, None), ok(&b, Chosen::Only));
+        assert_eq!(
+            choose_dongle(&one, None, Some("")),
+            ok(&b, Chosen::Only),
+            "empty is none"
+        );
+        assert_eq!(choose_dongle(&one, None, Some(A)), ok(&b, Chosen::Substitute));
+        // 5. Several dongles and none of them remembered: the reason lists the dongles alone.
+        let e = choose_dongle(&all, None, None).unwrap_err();
+        assert_eq!(e.candidates(), [a.clone(), b.clone()]);
+        assert_eq!(
+            e.to_string(),
+            "2 Radio Dongles on USB and none used before: set gateway.dongle to one of them: \
+             bc-usb-dongle-r1.0-8cf56936bcb1 (/dev/cu.usbserial-14330), \
+             bc-usb-dongle-r1.0-0e4951c19b97 (/dev/cu.usbserial-14120)"
+        );
+        let c = port("/dev/cu.usbserial-14100", Some("bc-usb-dongle-r1.0-1"));
+        let e = choose_dongle(&[core.clone(), b.clone(), c.clone()], None, Some(A)).unwrap_err();
+        assert_eq!(e.candidates(), [b.clone(), c]);
+        assert_eq!(
+            e.to_string(),
+            "2 Radio Dongles on USB, but not the one used last (bc-usb-dongle-r1.0-8cf56936bcb1): \
+             plug it in, or set gateway.dongle to one of them: bc-usb-dongle-r1.0-0e4951c19b97 \
+             (/dev/cu.usbserial-14120), bc-usb-dongle-r1.0-1 (/dev/cu.usbserial-14100)"
+        );
+        assert!(!e.to_string().contains("Core Module"));
+        // 6. No dongle known, but one port of no known board (a serial number or none): tried.
+        assert_eq!(
+            choose_dongle(&[plain.clone(), core.clone()], None, None),
+            ok(&plain, Chosen::Only)
+        );
+        assert_eq!(
+            choose_dongle(std::slice::from_ref(&bare), None, Some(A)),
+            ok(&bare, Chosen::Substitute)
+        );
+        // 7. Nothing to try: a Core Module alone is not the gateway; two unknown ports are no
+        // choice either.
+        let e = choose_dongle(std::slice::from_ref(&core), None, None).unwrap_err();
+        assert_eq!(e, NoDongle::None { core_modules: 1 });
+        assert_eq!(
+            e.to_string(),
+            "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
+        );
+        assert!(e.candidates().is_empty());
+        let e = choose_dongle(&[plain, bare], None, Some(A)).unwrap_err();
+        assert_eq!(e.to_string(), "no Radio Dongle on USB: plug one in");
+        assert_eq!(
+            choose_dongle(&[], None, None),
+            Err(NoDongle::None { core_modules: 0 })
+        );
+        let two_cores = [core.clone(), port("/dev/ttyUSB5", Some("hio-core-module-1"))];
+        assert_eq!(
+            choose_dongle(&two_cores, None, None).unwrap_err().to_string(),
+            "no Radio Dongle on USB (only 2 Core Modules, which are each a node): plug one in"
+        );
+    }
+
     /// The r1 USB CDC console is told apart from an r2 FTDI port by its USB id, and named so.
     #[test]
     fn a_core_module_r1_console_is_recognised() {
@@ -358,6 +716,14 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_port_is_known_by_either_name() {
+        assert!(same_port("/dev/tty.usbserial-14330", "/dev/cu.usbserial-14330"));
+        assert!(!same_port("/dev/cu.usbserial-14330", "/dev/cu.usbserial-14120"));
+        assert_eq!(port_key("/dev/ttyUSB0"), "/dev/ttyUSB0");
+        assert_eq!(port_key("COM3"), "COM3");
     }
 
     #[test]

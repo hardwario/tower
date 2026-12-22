@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
+pub use tower_host::port::Chosen;
 use tower_mqtt::payload;
 
 use crate::Paths;
@@ -25,38 +26,38 @@ pub const GATEWAY_LOG_LINES: usize = 200;
 pub enum GatewayState {
     /// Not run here: remote mode.
     Off,
-    /// No Radio Dongle among the USB serial ports (or several, which the settings must choose
-    /// between): looking again every few seconds.
+    /// No Radio Dongle among the USB serial ports (or several, none of them the one used last,
+    /// which the settings must choose between): looking again every few seconds.
     Searching {
         reason: String,
-        /// The Radio Dongles found when there are several (empty otherwise).
+        /// The Radio Dongles the settings can choose between (empty when there is no choice).
         dongles: Vec<SeenDongle>,
     },
     Starting {
         port: String,
+        /// The port's USB serial number (none in the simulation, or for a port without one).
+        usb_serial: Option<String>,
+        /// How the dongle was chosen (none in the simulation).
+        chosen: Option<Chosen>,
     },
     /// The bridge runs (its firmware and version are in `gateway/status`, [`Snapshot::status`]).
     Running {
+        /// Where the dongle is now: the bridge follows it by its USB serial number into another
+        /// socket.
         port: String,
         addr: String,
         /// The serial link: down while the dongle is unplugged (the bridge reopens it).
         serial_up: bool,
+        usb_serial: Option<String>,
+        chosen: Option<Chosen>,
     },
     /// The device on the port is not a gateway this build can drive (other firmware, another
     /// schema): tried again when the USB ports change.
-    Refused {
-        port: Option<String>,
-        reason: String,
-    },
+    Refused { port: Option<String>, reason: String },
     /// The port is open by another program (`tower gateway`, `tower console`).
-    Busy {
-        port: Option<String>,
-        error: String,
-    },
+    Busy { port: Option<String>, error: String },
     /// It could not start, or stopped (the configuration, the broker, the engine).
-    Lost {
-        error: String,
-    },
+    Lost { error: String },
 }
 
 /// A Radio Dongle on USB, one the settings could name as the gateway's.
