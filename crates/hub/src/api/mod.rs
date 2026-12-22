@@ -1,6 +1,6 @@
 //! The service's local HTTP server (`settings.api`): for now one endpoint, `POST /mcp` (MCP's
 //! Streamable HTTP, request and answer only: no event stream). Off by default; on loopback unless
-//! `allow_lan`, where every request needs the API token (`security`). The hub thread owns it as a
+//! `allow_lan`; every request needs the API token (`security`). The hub thread owns it as a
 //! [`Host`], which starts, restarts and stops it as the settings say. The REST API (T46) will join
 //! it.
 
@@ -84,7 +84,7 @@ impl Listen {
 pub(crate) enum Reach {
     /// This computer only.
     Loopback,
-    /// The local network too: every request needs the token.
+    /// The local network too.
     Lan,
 }
 

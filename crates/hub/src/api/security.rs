@@ -1,20 +1,16 @@
-//! Who may use the local server (tower-bridge's policy): a request with the API token, or, while
-//! the server listens on loopback only, a request without one that addresses this computer by a
-//! loopback name, from no web page or from one served by this computer (DNS rebinding: a page of
-//! another site must not reach the server through a name that resolves to 127.0.0.1).
+//! Who may use the local server: a request that carries the API token, addresses this computer
+//! by a loopback name while the server listens on loopback only, and comes from no web page or
+//! from one served by this computer. Every request must pass all three.
+//!
+//! The token is the lock. The other two stay beside it because the token is kept in plain text
+//! (`settings.json`, the client's own configuration), and a leaked one must not be enough for a
+//! web page: a page of another site reaches a loopback port through the user's browser, by a
+//! request across origins or through a name that resolves to 127.0.0.1 (DNS rebinding). They are
+//! checked first, so such a page cannot use the server to try tokens either.
 
 use axum::http::{HeaderMap, StatusCode, header};
 
 use super::Reach;
-
-/// Who a request was let in as.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Access {
-    /// The API token.
-    Token,
-    /// A local request without a token (the server listens on loopback only).
-    Local,
-}
 
 /// Why a request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,30 +83,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Whether a request may proceed.
-pub(crate) fn check(headers: &HeaderMap, token: &str, reach: Reach) -> Result<Access, Denial> {
+pub(crate) fn check(headers: &HeaderMap, token: &str, reach: Reach) -> Result<(), Denial> {
     let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    if let Some(auth) = get(header::AUTHORIZATION) {
-        let given = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-            .map(str::trim);
-        return match given {
-            Some(t) if !token.is_empty() && constant_time_eq(t.as_bytes(), token.as_bytes()) => {
-                Ok(Access::Token)
-            }
-            _ => Err(Denial::InvalidToken),
-        };
-    }
-    if reach == Reach::Lan {
-        return Err(Denial::TokenRequired);
-    }
-    if !get(header::HOST).is_some_and(is_loopback_host) {
+    // On the local network a client addresses the server by another name.
+    if reach == Reach::Loopback && !get(header::HOST).is_some_and(is_loopback_host) {
         return Err(Denial::NotLocalhost);
     }
     if get(header::ORIGIN).is_some_and(|origin| !is_loopback_origin(origin)) {
         return Err(Denial::CrossOrigin);
     }
-    Ok(Access::Local)
+    let Some(auth) = get(header::AUTHORIZATION) else {
+        return Err(Denial::TokenRequired);
+    };
+    let given = auth
+        .strip_prefix("Bearer ")
+        .or_else(|| auth.strip_prefix("bearer "))
+        .map(str::trim);
+    match given {
+        Some(t) if !token.is_empty() && constant_time_eq(t.as_bytes(), token.as_bytes()) => Ok(()),
+        _ => Err(Denial::InvalidToken),
+    }
 }
 
 #[cfg(test)]
@@ -119,12 +111,23 @@ mod tests {
 
     use super::*;
 
-    fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        for (k, v) in pairs {
-            h.insert(k.clone(), HeaderValue::from_str(v).unwrap());
-        }
-        h
+    type Pair = (&'static str, &'static str);
+
+    const HOST: &str = "host";
+    const ORIGIN: &str = "origin";
+    const AUTHORIZATION: &str = "authorization";
+    const BEARER: Pair = (AUTHORIZATION, "Bearer secret");
+
+    fn headers(pairs: &[Pair]) -> HeaderMap {
+        pairs
+            .iter()
+            .map(|&(k, v)| (header::HeaderName::from_static(k), HeaderValue::from_static(v)))
+            .collect()
+    }
+
+    /// The answer to a request of a server on loopback whose token is `secret`.
+    fn local(pairs: &[Pair]) -> Result<(), Denial> {
+        check(&headers(pairs), "secret", Reach::Loopback)
     }
 
     #[test]
@@ -143,44 +146,71 @@ mod tests {
     }
 
     #[test]
-    fn local_requests_need_a_loopback_host_and_origin() {
-        let local = |pairs: &[(header::HeaderName, &str)]| check(&headers(pairs), "secret", Reach::Loopback);
-        assert_eq!(local(&[(header::HOST, "127.0.0.1:8181")]), Ok(Access::Local));
+    fn a_request_needs_a_loopback_host_and_origin_beside_the_token() {
+        assert_eq!(local(&[(HOST, "127.0.0.1:8181"), BEARER]), Ok(()));
         assert_eq!(
-            local(&[(header::HOST, "attacker.example:8181")]),
+            local(&[
+                (HOST, "localhost:8181"),
+                (ORIGIN, "http://localhost:3000"),
+                BEARER
+            ]),
+            Ok(())
+        );
+        // A leaked token is not enough for a web page: a name that only resolves here (DNS
+        // rebinding), a page of another site.
+        assert_eq!(
+            local(&[(HOST, "attacker.example:8181"), BEARER]),
             Err(Denial::NotLocalhost)
         );
+        assert_eq!(local(&[BEARER]), Err(Denial::NotLocalhost), "no Host at all");
         assert_eq!(
-            local(&[
-                (header::HOST, "localhost:8181"),
-                (header::ORIGIN, "https://evil.example")
-            ]),
+            local(&[(HOST, "localhost:8181"), (ORIGIN, "https://evil.example"), BEARER]),
             Err(Denial::CrossOrigin)
         );
+        // Checked before the token, so such a page learns nothing about one.
         assert_eq!(
-            local(&[
-                (header::HOST, "localhost:8181"),
-                (header::ORIGIN, "http://localhost:3000")
-            ]),
-            Ok(Access::Local)
+            local(&[(HOST, "attacker.example:8181"), (AUTHORIZATION, "Bearer nope")]),
+            Err(Denial::NotLocalhost)
         );
     }
 
     #[test]
     fn the_token() {
-        let ok = headers(&[
-            (header::HOST, "10.0.0.5:8181"),
-            (header::AUTHORIZATION, "Bearer secret"),
-        ]);
-        assert_eq!(check(&ok, "secret", Reach::Lan), Ok(Access::Token));
-        let bad = headers(&[
-            (header::HOST, "127.0.0.1"),
-            (header::AUTHORIZATION, "Bearer nope"),
-        ]);
-        assert_eq!(check(&bad, "secret", Reach::Loopback), Err(Denial::InvalidToken));
-        let none = headers(&[(header::HOST, "10.0.0.5:8181")]);
-        assert_eq!(check(&none, "secret", Reach::Lan), Err(Denial::TokenRequired));
-        let empty = headers(&[(header::AUTHORIZATION, "Bearer ")]);
+        let host = (HOST, "127.0.0.1:8181");
+        assert_eq!(
+            local(&[host]),
+            Err(Denial::TokenRequired),
+            "even from this computer"
+        );
+        assert_eq!(
+            local(&[host, (AUTHORIZATION, "Bearer nope")]),
+            Err(Denial::InvalidToken)
+        );
+        assert_eq!(
+            local(&[host, (AUTHORIZATION, "Basic c2VjcmV0")]),
+            Err(Denial::InvalidToken),
+            "another scheme"
+        );
+        assert_eq!(
+            local(&[host, (AUTHORIZATION, "secret")]),
+            Err(Denial::InvalidToken),
+            "no scheme"
+        );
+        // No token configured opens nothing.
+        let empty = headers(&[host, (AUTHORIZATION, "Bearer ")]);
         assert_eq!(check(&empty, "", Reach::Loopback), Err(Denial::InvalidToken));
+    }
+
+    #[test]
+    fn the_local_network() {
+        // Addressed by the computer's own name or address there; the rest is the same.
+        let lan = |pairs: &[Pair]| check(&headers(pairs), "secret", Reach::Lan);
+        let host = (HOST, "10.0.0.5:8181");
+        assert_eq!(lan(&[host, BEARER]), Ok(()));
+        assert_eq!(lan(&[host]), Err(Denial::TokenRequired));
+        assert_eq!(
+            lan(&[host, (ORIGIN, "https://evil.example"), BEARER]),
+            Err(Denial::CrossOrigin)
+        );
     }
 }

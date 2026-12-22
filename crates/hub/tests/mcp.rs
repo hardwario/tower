@@ -24,6 +24,9 @@ fn free_port() -> u16 {
         .expect("a free port")
 }
 
+/// The API token of every service here (long enough to be kept as it is).
+const TOKEN: &str = "a-token-of-the-mcp-tests";
+
 /// A simulated service with the API on, at a port of its own, its firmware set an empty folder.
 struct Running {
     service: Service,
@@ -52,6 +55,7 @@ fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {
     settings.broker.bind = format!("127.0.0.1:{}", free_port());
     settings.api.enabled = true;
     settings.api.port = port;
+    settings.api.token = TOKEN.into();
     edit(&mut settings);
     std::fs::create_dir_all(paths.root()).unwrap();
     settings.save(&paths.settings()).unwrap();
@@ -85,8 +89,27 @@ fn wait_for(secs: u64, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// One HTTP request; the status and the JSON body (`Null` when there is none).
+/// One HTTP request with the API token, unless `headers` name an `Authorization` of their own;
+/// the status and the JSON body (`Null` when there is none).
 fn http(port: u16, method: &str, body: &str, headers: &[(&str, &str)]) -> (u16, Value) {
+    let (status, _, body) = match headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    {
+        true => exchange(port, method, body, headers),
+        false => {
+            let bearer = format!("Bearer {TOKEN}");
+            let mut with_token = headers.to_vec();
+            with_token.push(("Authorization", &bearer));
+            exchange(port, method, body, &with_token)
+        }
+    };
+    (status, body)
+}
+
+/// One HTTP request with these headers and no other (but a `Host`); the status, the response's
+/// head and the JSON body.
+fn exchange(port: u16, method: &str, body: &str, headers: &[(&str, &str)]) -> (u16, String, Value) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let mut request = format!(
@@ -110,8 +133,12 @@ fn http(port: u16, method: &str, body: &str, headers: &[(&str, &str)]) -> (u16, 
         .nth(1)
         .and_then(|s| s.parse().ok())
         .expect("a status line");
-    let body = response.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (
+        status,
+        head.to_ascii_lowercase(),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
 }
 
 fn rpc(port: u16, method: &str, params: Value) -> Value {
@@ -382,6 +409,14 @@ fn the_server_follows_the_settings() {
     );
     assert!(refused(port));
 
+    // A new token opens it from the next request on, and the old one no longer does.
+    settings.api.token = "another-token-of-the-mcp-tests".into();
+    hub.save_settings(settings.clone()).unwrap();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    assert_eq!(http(other, "POST", &ping, &[]).0, 401, "the old token");
+    let new = [("Authorization", "Bearer another-token-of-the-mcp-tests")];
+    assert_eq!(http(other, "POST", &ping, &new).0, 200);
+
     // A port that is taken: the error, and nothing listens.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     settings.api.port = taken.local_addr().unwrap().port();
@@ -398,31 +433,35 @@ fn the_server_follows_the_settings() {
 fn the_access_policy() {
     let Running { service, port, .. } = start(|_| {});
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
-    let token = service.handle().state().settings().api.token.clone();
-    let bearer = format!("Bearer {token}");
+    let bearer = format!("Bearer {TOKEN}");
+    let token = ("Authorization", bearer.as_str());
 
-    // Local, without a token.
-    assert_eq!(http(port, "POST", &ping, &[]).0, 200);
-    // A web page of another site, or a name that only resolves here (DNS rebinding).
-    assert_eq!(
-        http(port, "POST", &ping, &[("Origin", "https://evil.example")]).0,
-        403
-    );
-    assert_eq!(http(port, "POST", &ping, &[("Host", "evil.example")]).0, 403);
-    // The token opens it; a wrong one does not.
-    assert_eq!(
-        http(
-            port,
-            "POST",
-            &ping,
-            &[("Host", "evil.example"), ("Authorization", &bearer)]
-        )
-        .0,
-        200
-    );
+    // The token opens it; none or a wrong one does not, from this computer either, and the
+    // refusal names the scheme.
+    assert_eq!(exchange(port, "POST", &ping, &[token]).0, 200);
+    let (status, head, body) = exchange(port, "POST", &ping, &[]);
+    assert_eq!(status, 401, "{body}");
+    assert!(head.contains("www-authenticate: bearer"), "{head}");
+    assert_eq!(body["error"], "access token required");
     assert_eq!(
         http(port, "POST", &ping, &[("Authorization", "Bearer wrong")]).0,
         401
+    );
+    assert_eq!(http(port, "GET", "", &[("Authorization", "Bearer wrong")]).0, 401);
+    // A web page of another site, or a name that only resolves here (DNS rebinding): refused
+    // with the token too, so a leaked one is not enough for a page.
+    assert_eq!(
+        exchange(port, "POST", &ping, &[("Origin", "https://evil.example"), token]).0,
+        403
+    );
+    assert_eq!(
+        exchange(port, "POST", &ping, &[("Host", "evil.example"), token]).0,
+        403
+    );
+    // A page served by this computer may.
+    assert_eq!(
+        exchange(port, "POST", &ping, &[("Origin", "http://localhost:5173"), token]).0,
+        200
     );
     // No event stream; malformed JSON is a JSON-RPC parse error.
     assert_eq!(http(port, "GET", "", &[]).0, 405);
@@ -435,13 +474,14 @@ fn the_access_policy() {
 }
 
 #[test]
-fn the_lan_needs_the_token() {
+fn the_lan_needs_the_token_too() {
     let Running { service, port, .. } = start(|s| s.api.allow_lan = true);
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
-    let token = service.handle().state().settings().api.token.clone();
-    assert_eq!(http(port, "POST", &ping, &[]).0, 401, "even from this computer");
-    let bearer = format!("Bearer {token}");
-    assert_eq!(http(port, "POST", &ping, &[("Authorization", &bearer)]).0, 200);
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(exchange(port, "POST", &ping, &[]).0, 401);
+    // There a client addresses the server by the computer's name or address.
+    let named = [("Host", "tower.example"), ("Authorization", bearer.as_str())];
+    assert_eq!(exchange(port, "POST", &ping, &named).0, 200);
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 

@@ -312,8 +312,8 @@ the app; pairing a node creates its card, the user rearranges it.
 The back end stores every state and event in SQLite (tower-bridge's way), so charts survive
 restarts and export works. From outside, history is read through a local REST API on
 tower-bridge's model (`/api/v1`, with an OpenAPI description): off by default, loopback only
-without a token, a token for network access, read-only unless changes are allowed. MQTT alone
-can't serve it: a retained topic holds only the latest value. The database schema becomes a
+unless the network is allowed, a token on every request, read-only unless changes are allowed.
+MQTT alone can't serve it: a retained topic holds only the latest value. The database schema becomes a
 public interface only once it has settled over a few iterations of a working app.
 
 ### Rules

@@ -234,17 +234,28 @@ run node shell lines, publish on the broker.
   cannot widen its own access. `get_settings` hides the token and the passwords, all outside the
   allowlist. It saves over the settings it read and is refused when they changed meanwhile, so
   it cannot put back a change of the user's (the API's switches included).
-- **Loopback by default:** it binds 127.0.0.1. A request without a token is accepted only when
-  its `Host` is a loopback name and its `Origin`, if any, is an http(s) page on a loopback name;
-  this keeps a web page of another site out, including through DNS rebinding (a name that
-  resolves to 127.0.0.1). Any local process of any user can still reach a loopback port: on a
-  shared computer, a local user can use the tools while the server is on.
-- **`allow_lan`** binds every interface, and then every request needs `Authorization: Bearer`
-  with the token (48 hex characters from the OS random source, compared in constant time). The
-  server speaks plain HTTP: the token crosses the LAN in clear text (residual risk 13).
-- The token lives in `settings.json` (mode 0600, like the broker's passwords); it is generated at
-  the first start and saved, and is read at every request, so a new one in the file takes effect
-  at the next start.
+- **The token on every request:** `Authorization: Bearer` with the token (48 hex characters from
+  the OS random source, compared in constant time), on loopback too. Any local process of any
+  user can reach a loopback port, and the read tools alone show the network, its MQTT traffic and
+  the gateway's log, so no request is let in for where it comes from. (The embedded broker's
+  loopback listener stays anonymous by design, 4.4: a local process can still drive the gateway
+  over MQTT. What the token keeps from it is what MQTT does not carry: flashing and resetting
+  boards, the app's settings, its logs.)
+- **Loopback by default:** it binds 127.0.0.1, and there a request's `Host` must be a loopback
+  name. Its `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on
+  every request and before the token: a web page of another site reaches a loopback port through
+  the user's browser (a request across origins, or DNS rebinding: a name that resolves to
+  127.0.0.1), and a leaked token must not be enough for it, nor the server a way to try tokens.
+- **`allow_lan`** binds every interface; a client then addresses the server by another name, so
+  the `Host` rule does not apply. The server speaks plain HTTP: the token crosses the LAN in
+  clear text (residual risk 13).
+- The token lives in `settings.json` in plain text (mode 0600 on Unix, the user profile's
+  permissions on Windows; like the broker's passwords), and each client keeps a copy in its own
+  configuration. A process of the same user can read it, and could as well open the dongle's
+  port or edit the settings: the token is no defence against it. A copy of the file given away
+  gives the token away (`docs/mcp.md` says how to replace it). It is generated at the first start
+  and saved, and is read at every request: one the app saves applies at once, one written into
+  the file by hand at the next start.
 - The tools reach the service only through its handle, the calls the app's pages make, so they
   pass the same checks: a set against the property table, a board's port claimed by one action
   at a time, the gateway's own refusals.

@@ -44,9 +44,9 @@ does not know are kept):
 |---|---|---|
 | `enabled` | `false` | The server runs while the app runs |
 | `port` | `8181` | Its TCP port |
-| `allow_lan` | `false` | Listen on every interface, not only 127.0.0.1; every request then needs the token |
+| `allow_lan` | `false` | Listen on every interface, not only 127.0.0.1 |
 | `allow_control` | `false` | The tools that change anything (below) are listed and may be called |
-| `token` | generated | 48 hex characters, made at the first start and kept; at least 16 characters if you set your own |
+| `token` | generated | What every request must carry: 48 hex characters, made at the first start and kept; at least 16 characters if you set your own |
 
 Start the app. The server listens at `http://127.0.0.1:8181/mcp` (IPv4 only: a client that
 resolves `localhost` to `::1` first needs the address); a port that is taken is in the
@@ -55,33 +55,49 @@ settings, the server follows them at once: it stops, or starts again on the new 
 
 ## Connecting a client
 
-Claude Code:
+Every request carries the token: copy `api.token` from `settings.json` (the app makes it at its
+first start). Claude Code:
 
 ```sh
-claude mcp add --transport http tower http://127.0.0.1:8181/mcp
+claude mcp add --transport http tower http://127.0.0.1:8181/mcp --header "Authorization: Bearer <token>"
 # with allow_lan, from another computer:
 claude mcp add --transport http tower http://<host>:8181/mcp --header "Authorization: Bearer <token>"
 ```
 
-Any other client: a Streamable HTTP MCP server at that URL. A client is told the tools when it
-connects; after `allow_control` changes, reconnect it (in Claude Code, `/mcp`).
+Any other client: a Streamable HTTP MCP server at that URL, with the header `Authorization:
+Bearer <token>`. A client is told the tools when it connects; after `allow_control` changes,
+reconnect it (in Claude Code, `/mcp`).
 
 Checking the server without an AI, with the MCP Inspector:
 
 ```sh
-npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8181/mcp --transport http --method tools/list
+npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8181/mcp --transport http --method tools/list \
+  --header "Authorization: Bearer <token>"
 ```
+
+The token is a password: whoever has it can use every tool the server lists. `settings.json`
+holds it in plain text (as it holds the broker's passwords), so take it out before you share the
+file, in a bug report for example. To replace it, quit the app, delete the value of `api.token`
+and start the app: it makes a new one, and every client needs it.
 
 Clients that only start a local program over stdio (Claude Desktop) are not supported yet: they
 need a small forwarder to the running app, as tower-bridge's `--mcp-stdio`.
 
 ## Access
 
-| Request | Loopback only (default) | With `allow_lan` |
-|---|---|---|
-| With `Authorization: Bearer <token>` | Accepted | Accepted |
-| Without a token, `Host` a loopback name, no `Origin` or a loopback one | Accepted | 401 |
-| Without a token, another `Host` or `Origin` (a web page of another site, DNS rebinding) | 403 | 401 |
+A request must pass all three, the token never alone:
+
+| What a request needs | Refused with |
+|---|---|
+| `Authorization: Bearer <token>` | 401 (and `WWW-Authenticate: Bearer`), without one or with a wrong one |
+| A `Host` that is a loopback name (`127.0.0.1`, `localhost`), while the server listens on loopback only | 403 |
+| No `Origin`, or a page served by this computer (http or https on a loopback name) | 403 |
+
+The token is the lock: any program on the computer can reach a loopback port, and the read tools
+alone show the network, its MQTT traffic and the gateway's log. The other two keep a web page
+out even when the token has leaked: a page of another site reaches the port through your browser,
+by a request across origins or through a name that resolves to 127.0.0.1 (DNS rebinding), and
+both are refused before the token is looked at.
 
 The token and `allow_control` are read at every request; turning the server on or off, the port
 and `allow_lan` take effect when the app saves its settings (the server starts again) or at its

@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
@@ -164,11 +164,17 @@ async fn not_allowed(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
 
-/// The access policy, with the token in force now (`settings.api.token`).
+/// The access policy, with the token in force now (`settings.api.token`). A request refused for
+/// its token is told how to authenticate (RFC 9110: a 401 names its scheme).
 fn deny(ctx: &Ctx, headers: &HeaderMap) -> Option<Response> {
-    security::check(headers, &(ctx.token)(), ctx.reach)
-        .err()
-        .map(|denial| error(denial.status(), denial.message()))
+    let denial = security::check(headers, &(ctx.token)(), ctx.reach).err()?;
+    let mut refused = error(denial.status(), denial.message());
+    if denial.status() == StatusCode::UNAUTHORIZED {
+        refused
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    Some(refused)
 }
 
 fn rpc_error(status: StatusCode, id: Value, err: &McpError) -> Response {
@@ -270,6 +276,9 @@ mod tests {
     use super::*;
     use crate::mcp::{Called, ServerInfo, Tools};
 
+    /// The API token of these servers.
+    const TOKEN: &str = "a-token-of-the-server-tests";
+
     /// One tool, `wait`, which tells it started and then waits as long as its sender lives.
     struct Waits {
         started: mpsc::Sender<()>,
@@ -314,7 +323,7 @@ mod tests {
             0,
             Reach::Loopback,
             McpServer::new(Box::new(tools)),
-            Arc::new(String::new),
+            Arc::new(|| TOKEN.to_string()),
         )
         .unwrap();
         let port = server.addr().port();
@@ -322,8 +331,9 @@ mod tests {
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait"}}"#;
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
             let request = format!(
-                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+                 {body}",
                 body.len()
             );
             stream.write_all(request.as_bytes()).unwrap();
