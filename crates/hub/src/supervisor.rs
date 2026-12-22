@@ -33,8 +33,9 @@ use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
 use crate::ports::Ports;
+use crate::scenario::Scenario;
 use crate::settings::Settings;
-use crate::simulate::{self, FakeDongle, Pace};
+use crate::simulate::{self, FakeDongle};
 use crate::state::{BrokerState, GatewayState};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(3);
@@ -46,14 +47,14 @@ const PORTS_EVERY: Duration = Duration::from_secs(2);
 /// Start the supervisor thread.
 pub(crate) fn spawn(
     settings: Arc<Settings>,
-    simulated: Option<Pace>,
+    simulated: Option<Scenario>,
     hub: Sender<HubMsg>,
     stop: Arc<AtomicBool>,
     ports: Arc<Ports>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("hub-supervisor".into())
-        .spawn(move || Supervisor { hub, stop, ports }.run(&settings, simulated))?;
+        .spawn(move || Supervisor { hub, stop, ports }.run(&settings, simulated.as_ref()))?;
     Ok(())
 }
 
@@ -102,7 +103,7 @@ impl Supervisor {
         let _ = self.hub.send(HubMsg::Gateway(state));
     }
 
-    fn run(self, settings: &Settings, simulated: Option<Pace>) {
+    fn run(self, settings: &Settings, simulated: Option<&Scenario>) {
         let config = gateway_config(settings);
         let broker_state = BrokerState::Listening {
             addr: settings.broker.bind.clone(),
@@ -111,12 +112,14 @@ impl Supervisor {
         };
         while !self.stopped() {
             let (port, started) = match simulated {
-                Some(pace) => {
+                Some(scenario) => {
                     let port = simulate::PORT.to_string();
                     self.gateway(GatewayState::Starting { port: port.clone() });
-                    let device = Box::new(FakeDongle::new(pace));
-                    let started =
-                        Gateway::start_on(config.clone(), port.clone(), device, simulate::device_info());
+                    let (sim, commands) = std::sync::mpsc::channel();
+                    let _ = self.hub.send(HubMsg::SimReady(sim));
+                    let device = Box::new(FakeDongle::new(scenario, commands));
+                    let info = simulate::device_info(scenario);
+                    let started = Gateway::start_on(config.clone(), port.clone(), device, info);
                     (port, started)
                 }
                 None => match pick_port_for(config.port.clone(), Some(Board::RadioDongle)) {

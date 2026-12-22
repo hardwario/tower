@@ -6,7 +6,9 @@ use std::sync::mpsc::Sender;
 
 use crate::error::Error;
 use crate::gateway_op::GatewayOp;
+use crate::scenario::SimCmd;
 use crate::settings::{Applied, Settings};
+use crate::simulate::SimRequest;
 use crate::state::{BrokerState, GatewayState};
 
 /// Where a request's answer goes back: answered once, or dropped with the hub thread.
@@ -38,6 +40,11 @@ pub(crate) enum HubMsg {
         qos: u8,
         retain: bool,
         reply: Reply<()>,
+    },
+    SimReady(Sender<SimRequest>),
+    Simulate {
+        cmd: SimCmd,
+        reply: Reply<serde_json::Value>,
     },
     /// Empty the MQTT explorer's feed; answered when it is empty.
     ClearMqttLog {

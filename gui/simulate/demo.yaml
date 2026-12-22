@@ -1,0 +1,8 @@
+# A small home at demo pace (docs/gui/simulate.md).
+nodes:
+  - {kind: thermostat, name: Living room, addr: "0x51570201", values: {setpoint: 21.5}}
+  - {kind: climate, name: Kitchen, addr: "0x51570202"}
+  - {kind: climate, name: Bedroom, addr: "0x51570203", rssi: -82}
+  - {kind: control, name: Hall lights, addr: "0x51570204"}
+  - {kind: button, name: Front door, addr: "0x51570205"}
+  - {kind: motion, name: Hallway, addr: "0x51570206"}

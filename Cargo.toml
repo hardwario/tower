@@ -32,6 +32,7 @@ tower-flasher = { path = "crates/flasher" }
 tower-host = { path = "crates/host" }
 # Default features off: a member turns `embedded-broker` on (the CLI forwards it).
 tower-mqtt = { path = "crates/mqtt", default-features = false }
+tower-gateway = { path = "crates/gateway" }
 tower-hub = { path = "crates/hub" }
 
 # Third-party crates shared by several members. Declared no_std-safe (default features off)
@@ -52,6 +53,7 @@ getrandom = { version = "0.4", features = ["std"] }
 # (crates/mqtt/Cargo.toml has the whole story). Never enable a rustls feature.
 rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
 serde_json = "1"
+serde-saphyr = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 uuid = { version = "1", features = ["v4"] }
