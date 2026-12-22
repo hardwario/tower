@@ -1,0 +1,10 @@
+{
+  "pace": "fast",
+  "nodes": [
+    {"kind": "climate", "count": 6, "name": "Room"},
+    {"kind": "thermostat", "count": 2, "name": "Radiator"},
+    {"kind": "button", "count": 4, "name": "Button"},
+    {"kind": "motion", "count": 3, "name": "Motion"},
+    {"kind": "control", "name": "Lights"}
+  ]
+}

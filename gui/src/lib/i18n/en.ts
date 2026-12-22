@@ -61,7 +61,7 @@ export const en = {
   },
   banners: {
     simulatedTitle: "Simulated mode",
-    simulatedBody: "A simulated Radio Dongle with one node of each kind; no hardware, its data in a folder of its own.",
+    simulatedBody: "A simulated Radio Dongle and its nodes; no hardware, its data in a folder of its own.",
     notFoundTitle: "Plug the Radio Dongle into USB",
     notFoundBody: "TOWER Playground finds it by itself. {reason}",
     busyTitle: "Another program holds the Radio Dongle",

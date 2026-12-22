@@ -22,7 +22,8 @@ tower-flasher.workspace = true
 tower-protocol.workspace = true
 postcard = { workspace = true, features = ["use-std"] }
 heapless.workspace = true
-# The gateway's queue limits, which a full queue's answer names.
+# The simulated dongle keeps the real one's limits (its registry's size, its queue's), and
+# a full queue's answer names them.
 tower-gateway.workspace = true
 # The settings' local backup stamp.
 chrono.workspace = true
@@ -33,6 +34,8 @@ rumqttc.workspace = true
 # `rc`: the snapshot shares the settings (`Arc<Settings>`) and serializes them.
 serde = { workspace = true, features = ["std", "rc"] }
 serde_json.workspace = true
+# The simulation's scenario files in YAML.
+serde-saphyr.workspace = true
 tracing.workspace = true
 # The local HTTP server of the MCP endpoint (`api`): one route on a runtime of its own; the tools
 # themselves are blocking calls, run off the runtime.

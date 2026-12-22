@@ -273,7 +273,10 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   service's end (T51): a handle held on another thread past the shutdown and the drop answers
   `stopped` from every kind of call while its state still reads, the data folder is free once
   the shutdown returned, a request waiting for the gateway or still queued is answered by the
-  stop, and a hub thread that panicked counts as stopped. Since 2026-12-21 also the MCP server
+  stop, and a hub thread that panicked counts as stopped. Also the simulation's scenarios (T53):
+  a scenario file sets the nodes, and its commands change what the app shows (a value, the
+  serial link down and up, a node offline whose sets wait and arrive once it is back, nodes added
+  and removed); every example in `gui/simulate/` loads. Since 2026-12-21 also the MCP server
   (T51): `crates/hub/tests/mcp.rs` drives the service over HTTP as an AI assistant does (pair a
   node over the radio, read its temperature, switch a relay confirmed by its report, run a shell
   line, rename and remove the node), with the control tools hidden until allowed, the settings a

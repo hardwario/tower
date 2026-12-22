@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tower_hub::scenario::Scenario;
 use tower_hub::simulate::Pace;
 use tower_hub::state::ApiState;
 use tower_hub::{Paths, Service, ServiceConfig, Settings, Silent};
@@ -35,8 +36,10 @@ fn start(edit: impl FnOnce(&mut Settings)) -> Running {
 }
 
 /// The simulation at `pace`, for the service's config.
-fn paced(pace: Pace) -> Option<Pace> {
-    Some(pace)
+fn paced(pace: Pace) -> Option<Scenario> {
+    let mut scenario = Scenario::default();
+    scenario.pace = pace;
+    Some(scenario)
 }
 
 fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {

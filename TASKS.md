@@ -19,6 +19,28 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T53. A simulation set by a scenario file and driven at run time
+
+Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next
+once the MCP server (T51) is in `main`. The app's tests over MCP in CI start the app on a
+scenario of their own and cause faults while it runs (a node offline above all). **Done when** the app starts on a scenario file (`--simulate=<file>`, `TOWER_SIMULATE`),
+JSON or YAML, and the simulation's commands (one `SimCmd` for the file's schedule, the
+`ServiceHandle` and the MCP tool) change what the app shows.
+
+Decided with the maintainer: no battery (T4, no firmware); the simulation keeps the real dongle's
+limits (`tower_gateway`: 16 nodes, a queue of 4 shared by all, 2 per node); a full queue comes of a node
+offline, no mechanism of its own; a node's class follows from its kind; the commands go through
+the hub thread (`HubMsg`); the MCP tool comes last, once the MCP server (T51) is in `main`.
+
+- [x] Setup: the branch, this task
+- [x] The YAML dependency (`serde-saphyr`), `tower-gateway` in the hub, the notices
+- [x] The simulated dongle keeps the real dongle's limits
+- [x] A scenario from a file: the nodes, their names, addresses, RSSI, periods, values, offline;
+  the app's `--simulate=<file>` and `TOWER_SIMULATE=<file>`, exit 2 on a bad file; the banner
+- [x] The commands at run time, the faults and the schedule (`ServiceHandle::simulate`)
+- [x] Examples in `gui/simulate/` and the guide `docs/gui/simulate.md`
+- [ ] The MCP tool `simulate` (after the MCP server is in `main`)
+
 ### T51. MCP server in the hub
 
 Status: in progress (2026-12-17), two PRs: the hub's groundwork (the service handle, the
@@ -191,7 +213,9 @@ change, or a shell command; firmware either way, flash headroom T32). To agree o
 task asks and the hub cannot do yet: battery (T4, no firmware now), a node's firmware version (the
 registry has its kind only), switching the simulation at run time (a restart; #36). Who builds
 the simulation tools with #36, and whether `get_app_status` then turns `simulated` into a
-`simulation` object. The CI tests' "node offline" scenario needs a fault from #36. Turning MCP
+`simulation` object. The CI tests' "node offline" scenario needs a fault from #36. Answered
+2026-12-21: T53 builds the simulation's commands and their MCP tool `simulate`; `simulated`
+stays a `bool`. Turning MCP
 on without the window (a `tower` settings command, or the headless hub, D26).
 
 ### T50. The app's installers every night, and in PRs that change their build
@@ -1276,7 +1300,7 @@ Status: open
 **Why.** The taf apps have run on USB power only. The sleeping apps are meant for batteries.
 
 **What it takes.** A Battery Module driver and the battery voltage as a common property of every
-sleeping app; the PPK2 power numbers of each sleeping app (idle floor, energy per report and per
+sleeping app (then also the simulation's battery fault, T53); the PPK2 power numbers of each sleeping app (idle floor, energy per report and per
 event); a long soak on batteries.
 
 **Done when.** Every sleeping app reports its battery voltage over MQTT, docs/firmware/taf.md

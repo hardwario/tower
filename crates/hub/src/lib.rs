@@ -48,7 +48,8 @@
 //!   `mcp`: the protocol without I/O, and its tools, which reach the service only through a
 //!   [`ServiceHandle`].
 //! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
-//!   MQTT explorer's feed, the simulated gateway.
+//!   MQTT explorer's feed, the simulated gateway; `scenario`: what the simulated gateway plays,
+//!   read from a file.
 //!
 //! # Who owns what, and for how long
 //!
@@ -92,6 +93,7 @@ mod msg;
 pub mod observer;
 mod ports;
 mod property;
+pub mod scenario;
 mod service;
 pub mod settings;
 mod shell;

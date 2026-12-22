@@ -29,9 +29,10 @@ use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
+use crate::scenario::Scenario;
 use crate::service::ServiceHandle;
 use crate::settings::{Applied, GatewayMode, Settings, login};
-use crate::simulate::Pace;
+use crate::simulate::SimRequest;
 use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
 use crate::supervisor;
 
@@ -108,8 +109,9 @@ pub(crate) struct Hub {
     observer: Arc<dyn Observer>,
     /// For the supervisor and the links this thread starts.
     tx: Sender<HubMsg>,
-    /// The simulated gateway's pace, for the supervisor (local mode).
-    simulated: Option<Pace>,
+    /// The simulated gateway's scenario, for the supervisor (local mode).
+    simulated: Option<Scenario>,
+    sim: Option<Sender<SimRequest>>,
     /// The supervisor's hand-over of newer settings, while it runs (local mode).
     supervisor: Option<Arc<supervisor::Retune>>,
     /// The normalized prefix the link reads.
@@ -154,7 +156,7 @@ impl Hub {
         lock: InstanceLock,
         tx: Sender<HubMsg>,
         rx: Receiver<HubMsg>,
-        simulated: Option<Pace>,
+        simulated: Option<Scenario>,
     ) -> std::io::Result<JoinHandle<()>> {
         Self::spawn_with(state, observer, lock, tx, rx, simulated, |run| {
             std::thread::Builder::new().name("hub".into()).spawn(run)
@@ -168,7 +170,7 @@ impl Hub {
         lock: InstanceLock,
         tx: Sender<HubMsg>,
         rx: Receiver<HubMsg>,
-        simulated: Option<Pace>,
+        simulated: Option<Scenario>,
         spawn: impl FnOnce(Run) -> std::io::Result<JoinHandle<()>>,
     ) -> std::io::Result<JoinHandle<()>> {
         let mut session = [0u8; 3];
@@ -179,6 +181,7 @@ impl Hub {
             observer,
             tx,
             simulated,
+            sim: None,
             supervisor: None,
             link: None,
             generation: 0,
@@ -243,7 +246,7 @@ impl Hub {
     fn supervise(&mut self, settings: Arc<Settings>) {
         let spawned = supervisor::spawn(
             settings,
-            self.simulated,
+            self.simulated.clone(),
             self.tx.clone(),
             self.state.stopped.clone(),
             self.state.ports.clone(),
@@ -309,6 +312,19 @@ impl Hub {
                 reply,
             } => {
                 let _ = reply.send(self.publish(&topic, payload, qos, retain));
+            }
+            HubMsg::SimReady(sim) => self.sim = Some(sim),
+            HubMsg::Simulate { cmd, reply } => {
+                let not = |why: &str| Err(Error::Invalid(why.into()));
+                match &self.sim {
+                    _ if self.simulated.is_none() => drop(reply.send(not("the service does not simulate"))),
+                    None => drop(reply.send(not("the simulated gateway is not running yet"))),
+                    Some(sim) => {
+                        if let Err(std::sync::mpsc::SendError((_, reply))) = sim.send((cmd, reply)) {
+                            let _ = reply.send(not("the simulated gateway is not running"));
+                        }
+                    }
+                }
             }
             HubMsg::ClearMqttLog { reply } => {
                 self.state.mqtt_ring().clear();
@@ -923,7 +939,7 @@ mod tests {
             lock,
             tx.clone(),
             rx,
-            Some(Pace::FAST),
+            Some(Scenario::default()),
             |_run| Err(std::io::Error::other("no thread to have")),
         );
         assert_eq!(failed.unwrap_err().to_string(), "no thread to have");

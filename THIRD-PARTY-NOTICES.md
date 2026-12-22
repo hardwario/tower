@@ -2417,7 +2417,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 
 </details>
 
-## Rust crates (579)
+## Rust crates (584)
 
 - adler2 2.0.1: 0BSD OR MIT OR Apache-2.0, used under MIT, https://github.com/oyvindln/adler2
 - ahash 0.8.15: MIT OR Apache-2.0, used under MIT, https://github.com/tkaitchuck/ahash
@@ -2425,6 +2425,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - alloc-no-stdlib 3.0.0: BSD-3-Clause, https://github.com/dropbox/rust-alloc-no-stdlib
 - alloc-stdlib 0.3.0: BSD-3-Clause, https://github.com/dropbox/rust-alloc-no-stdlib
 - allocator-api2 0.2.22: MIT OR Apache-2.0, used under MIT, https://github.com/zakarumych/allocator-api2
+- annotate-snippets 0.12.18: MIT OR Apache-2.0, used under MIT, https://github.com/rust-lang/annotate-snippets-rs
 - anstream 1.0.0: MIT OR Apache-2.0, used under MIT, https://github.com/rust-cli/anstyle.git
 - anstyle 1.0.14: MIT OR Apache-2.0, used under MIT, https://github.com/rust-cli/anstyle.git
 - anstyle-parse 1.0.0: MIT OR Apache-2.0, used under MIT, https://github.com/rust-cli/anstyle.git
@@ -2548,6 +2549,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - embedded-io 0.6.1: MIT OR Apache-2.0, used under MIT, https://github.com/rust-embedded/embedded-hal
 - encode_unicode 1.0.0: Apache-2.0 OR MIT, used under MIT, https://github.com/tormol/encode_unicode
 - encoding_rs 0.8.44: (Apache-2.0 OR MIT) AND BSD-3-Clause, used under MIT AND BSD-3-Clause, https://github.com/hsivonen/encoding_rs
+- encoding_rs_io 0.1.8: MIT OR Apache-2.0, used under MIT, https://github.com/BurntSushi/encoding_rs_io
 - endi 1.1.1: MIT, https://github.com/zeenix/endi
 - endian-type 0.2.0: MIT, https://github.com/Lolirofle/endian-type.git
 - enumflags2 0.7.12: MIT OR Apache-2.0, used under MIT, https://github.com/meithecatte/enumflags2
@@ -2604,6 +2606,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - glib-sys 0.22.11: MIT, https://github.com/gtk-rs/gtk-rs-core
 - glob 0.3.4: MIT OR Apache-2.0, used under MIT, https://github.com/rust-lang/glob
 - gobject-sys 0.22.9: MIT, https://github.com/gtk-rs/gtk-rs-core
+- granit-parser 3.1.1: MIT OR Apache-2.0, used under MIT, https://github.com/bourumir-wyngs/granit-parser
 - gtk 0.19.0: MIT, https://github.com/gtk-rs/gtk3-rs
 - gtk-sys 0.19.0: MIT, https://github.com/gtk-rs/gtk3-rs
 - gtk3-macros 0.19.0: MIT, https://github.com/gtk-rs/gtk3-rs
@@ -2709,6 +2712,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - nix 0.26.4: MIT, https://github.com/nix-rust/nix
 - nix 0.29.0: MIT, https://github.com/nix-rust/nix
 - nix 0.31.4: MIT, https://github.com/nix-rust/nix
+- nohash-hasher 0.2.0: Apache-2.0 OR MIT, used under MIT, https://github.com/paritytech/nohash-hasher
 - nom 7.1.3: MIT, https://github.com/Geal/nom
 - nu-ansi-term 0.50.3: MIT, https://github.com/nushell/nu-ansi-term
 - num-conv 0.2.2: MIT OR Apache-2.0, used under MIT, https://github.com/jhpratt/num-conv
@@ -2821,6 +2825,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - selectors 0.41.0: MPL-2.0, https://github.com/servo/stylo
 - semver 1.0.28: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/semver
 - serde 1.0.229: MIT OR Apache-2.0, used under MIT, https://github.com/serde-rs/serde
+- serde-saphyr 3.1.0: MIT OR Apache-2.0, used under MIT, https://github.com/bourumir-wyngs/serde-saphyr
 - serde-untagged 0.1.9: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/serde-untagged
 - serde_core 1.0.229: MIT OR Apache-2.0, used under MIT, https://github.com/serde-rs/serde
 - serde_derive 1.0.229: MIT OR Apache-2.0, used under MIT, https://github.com/serde-rs/serde
@@ -3000,7 +3005,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - zvariant_utils 4.2.0: MIT, https://github.com/z-galaxy/zbus/
 
 <details>
-<summary>MIT: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, camino 1.2.6, cargo-platform 0.3.3, cargo_metadata 0.23.1, concurrent-queue 2.5.0, ctor 1.0.14, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.11, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, finl_unicode 1.5.1, flume 0.11.1, futures-lite 2.6.1, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gdkwayland-sys 0.19.0, gdkx11 0.19.0, gdkx11-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, home 0.5.12, indoc 2.0.8, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, nusb 0.2.9, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pathdiff 0.2.3, pest 2.9.7, pest_derive 2.9.7, pest_generator 2.9.7, pest_meta 2.9.7, pest_stack_guard 1.0.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, servo_arc 0.5.0, siphasher 1.0.4, syn 1.0.109, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.13.3, typeid 1.0.3, winnow 0.7.15, winnow 1.0.5, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0</summary>
+<summary>MIT: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, camino 1.2.6, cargo-platform 0.3.3, cargo_metadata 0.23.1, concurrent-queue 2.5.0, ctor 1.0.14, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.11, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, finl_unicode 1.5.1, flume 0.11.1, futures-lite 2.6.1, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gdkwayland-sys 0.19.0, gdkx11 0.19.0, gdkx11-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, home 0.5.12, indoc 2.0.8, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, nusb 0.2.9, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pathdiff 0.2.3, pest 2.9.7, pest_derive 2.9.7, pest_generator 2.9.7, pest_meta 2.9.7, pest_stack_guard 1.0.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-saphyr 3.1.0, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, servo_arc 0.5.0, siphasher 1.0.4, syn 1.0.109, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.13.3, typeid 1.0.3, winnow 0.7.15, winnow 1.0.5, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0</summary>
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -3064,7 +3069,7 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: aho-corasick 1.1.5, byteorder 1.5.0, jiff 0.2.46, jiff 1.1.1, jiff-core 0.1.8, jiff-core 1.1.1, jiff-tzdb 0.1.10, jiff-tzdb 1.0.0, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0, memchr 2.8.3, ucd-trie 0.1.8, walkdir 2.5.1</summary>
+<summary>MIT: aho-corasick 1.1.5, byteorder 1.5.0, encoding_rs_io 0.1.8, jiff 0.2.46, jiff 1.1.1, jiff-core 0.1.8, jiff-core 1.1.1, jiff-tzdb 0.1.10, jiff-tzdb 1.0.0, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0, memchr 2.8.3, ucd-trie 0.1.8, walkdir 2.5.1</summary>
 
 ```text
 The MIT License (MIT)
@@ -3093,7 +3098,7 @@ THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.10, clap_builder 4.6.10, clap_derive 4.6.9, clap_lex 1.1.2, colorchoice 1.0.5, config 0.14.1, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.21+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0</summary>
+<summary>MIT: annotate-snippets 0.12.18, anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.10, clap_builder 4.6.10, clap_derive 4.6.9, clap_lex 1.1.2, colorchoice 1.0.5, config 0.14.1, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.21+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0</summary>
 
 ```text
 Copyright (c) Individual contributors
@@ -5823,6 +5828,29 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
+<summary>MIT: granit-parser 3.1.1</summary>
+
+```text
+Inherited license notices:
+
+Code up to and including commit `da52a68615f2ecdd6b7e4567019f280c433c1521` is licensed by Chen Yuheng under either of:
+  - [Apache License, Version 2.0](.licenses/ChenYuheng-Apache) (http://www.apache.org/licenses/LICENSE-2.0)
+  - [MIT License](.licenses/ChenYuheng-MIT) (http://opensource.org/licenses/MIT)
+
+Code modifications starting with commit `1d71a23b151dcc12b289d0f06d8207dd9c764216` (included) are licensed by Ethiraric under either of:
+  - [Apache License, Version 2.0](.licenses/Ethiraric-Apache) (http://www.apache.org/licenses/LICENSE-2.0)
+  - [MIT License](.licenses/Ethiraric-MIT) (http://opensource.org/licenses/MIT)
+
+granit-parser modification notice:
+
+Modifications after commit `825edf857426d034954523fed19599635cbb5043` are Copyright (c) 2026 Bourumir Wyngs and licensed under MIT OR Apache-2.0.
+
+Redistributions of this Work must include all inherited and new license notices, including the notices for Chen Yuheng, Ethiraric, and Bourumir Wyngs.
+```
+
+</details>
+
+<details>
 <summary>MIT: hash32 0.3.1</summary>
 
 ```text
@@ -7536,6 +7564,32 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+</details>
+
+<details>
+<summary>MIT: nohash-hasher 0.2.0</summary>
+
+```text
+Copyright 2018 Parity Technologies (UK) Ltd.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 </details>

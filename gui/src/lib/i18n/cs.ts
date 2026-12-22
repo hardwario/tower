@@ -67,7 +67,7 @@ export const cs: Messages = {
   },
   banners: {
     simulatedTitle: "Simulovaný režim",
-    simulatedBody: "Simulovaný Radio Dongle s jedním uzlem od každého druhu; žádný hardware, data ve vlastní složce.",
+    simulatedBody: "Simulovaný Radio Dongle a jeho uzly; žádný hardware, data ve vlastní složce.",
     notFoundTitle: "Připojte Radio Dongle do USB",
     notFoundBody: "TOWER Playground ho najde sám. {reason}",
     busyTitle: "Radio Dongle drží jiný program",

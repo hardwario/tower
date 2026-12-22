@@ -37,8 +37,9 @@ use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
 use crate::ports::Ports;
+use crate::scenario::Scenario;
 use crate::settings::{GatewayMode, Settings};
-use crate::simulate::{self, FakeDongle, Pace};
+use crate::simulate::{self, FakeDongle};
 use crate::state::{BrokerState, GatewayState, SeenDongle};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(3);
@@ -50,7 +51,7 @@ const PORTS_EVERY: Duration = Duration::from_secs(2);
 /// Start the supervisor thread. The hub hands it newer settings through the [`Retune`] returned.
 pub(crate) fn spawn(
     settings: Arc<Settings>,
-    simulated: Option<Pace>,
+    simulated: Option<Scenario>,
     hub: Sender<HubMsg>,
     stop: Arc<AtomicBool>,
     ports: Arc<Ports>,
@@ -234,7 +235,7 @@ impl Supervisor {
         let _ = self.hub.send(HubMsg::Gateway(state));
     }
 
-    fn run(self, mut settings: Arc<Settings>, simulated: Option<Pace>) {
+    fn run(self, mut settings: Arc<Settings>, simulated: Option<Scenario>) {
         while !self.stopped() {
             if let Some(newer) = self.retune.begin() {
                 settings = newer;
@@ -243,7 +244,7 @@ impl Supervisor {
                 // The hub switched to remote mode before a gateway started here.
                 return;
             }
-            match self.attempt(&settings, simulated) {
+            match self.attempt(&settings, simulated.as_ref()) {
                 Some(next) => {
                     self.retune.end();
                     self.wait(next);
@@ -255,15 +256,17 @@ impl Supervisor {
 
     /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
     /// to wait for before the next.
-    fn attempt(&self, settings: &Settings, simulated: Option<Pace>) -> Option<Next> {
+    fn attempt(&self, settings: &Settings, simulated: Option<&Scenario>) -> Option<Next> {
         let config = gateway_config(settings);
         let (port, started) = match simulated {
-            Some(pace) => {
+            Some(scenario) => {
                 let port = simulate::PORT.to_string();
                 self.gateway(GatewayState::Starting { port: port.clone() });
-                let device = Box::new(FakeDongle::new(pace));
-                let started =
-                    Gateway::start_on(config.clone(), port.clone(), device, simulate::device_info());
+                let (sim, commands) = std::sync::mpsc::channel();
+                let _ = self.hub.send(HubMsg::SimReady(sim));
+                let device = Box::new(FakeDongle::new(scenario, commands));
+                let info = simulate::device_info(scenario);
+                let started = Gateway::start_on(config.clone(), port.clone(), device, info);
                 (port, started)
             }
             None => {

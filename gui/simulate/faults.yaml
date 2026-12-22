@@ -1,0 +1,14 @@
+# The faults one after another (docs/gui/simulate.md): a node offline, a weak signal, the dongle's
+# serial link lost for a while, then all well again.
+pace: {sleeping_period_ms: 5000}
+nodes:
+  - {kind: climate, name: Kitchen, addr: "0x51570201"}
+  - {kind: thermostat, name: Living room, addr: "0x51570202"}
+  - {kind: control, name: Hall lights, addr: "0x51570203"}
+schedule:
+  - {at_s: 20, do: offline, node: "0x51570201"}
+  - {at_s: 30, do: rssi, node: "0x51570202", rssi: -105}
+  - {at_s: 40, do: disconnect, for_s: 10}
+  - {at_s: 60, do: online, node: "0x51570201"}
+  - {at_s: 60, do: rssi, node: "0x51570202", rssi: -70}
+  - {at_s: 70, do: set, node: "0x51570203", prop: power-relay, value: true}

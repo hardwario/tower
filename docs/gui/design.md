@@ -97,7 +97,7 @@ page; pair a node on the Nodes page) and "Try the demo"; the dongle online and n
 nodes yet" with "Pair a node" (opens the Nodes page's pairing panel). "Try the demo" relaunches
 the app in the simulated mode (`tower_hub::simulate`: a fake dongle driving the real engine and
 broker; data in `<data>/simulated/`); the same mode serves CI's end-to-end run and the
-maintainer's screenshots.
+maintainer's screenshots, and a scenario file sets what it plays ([simulate.md](simulate.md)).
 
 ## The pages
 
