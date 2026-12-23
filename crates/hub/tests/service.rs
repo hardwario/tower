@@ -934,6 +934,14 @@ fn the_gateway_settings_apply_at_once_until_a_gateway_started() {
     settings.gateway.port = missing(2);
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
     wait_for(&hub, 5, "a try on the new port", lost_on(missing(2)));
+    // A port that is not plugged in is not looked at (the settings may name a dongle to come),
+    // over a base too.
+    settings.gateway.port = missing(4);
+    assert_eq!(
+        hub.save_settings_over(&hub.state().settings(), settings.clone()),
+        Ok(Applied::Now)
+    );
+    wait_for(&hub, 5, "a try on the fourth port", lost_on(missing(4)));
 
     // Remote mode: the link goes to the remote broker, the local gateway is off.
     let remote = free_port();

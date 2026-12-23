@@ -102,6 +102,14 @@ but one USB port, that port (as now); nothing, none.
   for a check of the board under way instead of failing; the log names "the Radio Dongle chosen
   for the gateway" (the setting is remembered and chosen alike); a node board known to the
   gateway but holding another gateway's key names that gateway.
+- [x] Review of the branch (2026-12-23): the dongle the hub remembers counts as one the gateway
+  started with (no restart pending after it moved socket or was lost); a gateway that started
+  before the hub heard of it is no refusal; `get_gateway` describes the dongle fields; tests of
+  both and of a choice saved over a base
+- [ ] Twins (two dongles with one USB serial number, the gateway's chosen by `gateway.port`):
+  the gateway's twin unplugged, the bridge may reopen the other one, which answers with another
+  gateway address. Left for later; a fix would compare the gateway's address after the bridge
+  reconnects
 - [ ] The PR (Windows: FTDI serial numbers may differ in case or carry a letter; checked on
   Windows hardware later)
 

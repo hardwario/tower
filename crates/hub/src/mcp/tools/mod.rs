@@ -275,8 +275,10 @@ impl Tool {
                 "get_gateway",
                 "Gateway",
                 READ,
-                "The gateway: the app's gateway state (with its port), the dongle (address, \
-                 firmware and version, USB serial number, whether its serial link is up, its \
+                "The gateway: the app's gateway state (with its port, its dongle's USB serial \
+                 number and how the dongle was chosen: configured, remembered, substitute or \
+                 only), the dongle remembered for the next start (remembered_dongle, local mode), \
+                 the dongle (address, firmware and version, whether its serial link is up, its \
                  session, which changes at every restart, and whether its firmware matches this \
                  app), the bridge's counters (from the bridge's start, not the dongle's: uptime, \
                  uplinks, remote shell lines pending; a node's queued commands are get_node's), \

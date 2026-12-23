@@ -86,16 +86,31 @@ struct Slot {
     started: bool,
 }
 
+/// What became of settings handed to the supervisor ([`Retune::offer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// Taken: the next try uses them.
+    Taken,
+    /// Refused: a gateway started, and keeps the settings it started with until the app's next
+    /// start (the hub may not have heard of the start yet).
+    Started,
+    /// Refused: remote mode during a try, which may start a local gateway the hub could no
+    /// longer stop. The supervisor searches on with the settings it had.
+    Trying,
+}
+
 impl Retune {
-    /// Hand `settings` over: whether they are taken (no gateway started). Remote mode is refused
-    /// during a try, which may start a local gateway the hub could no longer stop.
-    pub(crate) fn offer(&self, settings: Arc<Settings>) -> bool {
+    /// Hand `settings` over: taken while no gateway started, except remote mode during a try.
+    pub(crate) fn offer(&self, settings: Arc<Settings>) -> Offer {
         let mut slot = self.slot();
-        if slot.started || (slot.trying && settings.gateway.mode != GatewayMode::Local) {
-            return false;
+        if slot.started {
+            return Offer::Started;
+        }
+        if slot.trying && settings.gateway.mode != GatewayMode::Local {
+            return Offer::Trying;
         }
         slot.next = Some(settings);
-        true
+        Offer::Taken
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
@@ -124,6 +139,22 @@ impl Retune {
 
     fn pending(&self) -> bool {
         self.slot().next.is_some()
+    }
+
+    /// A supervisor in the middle of a try, for the hub's tests.
+    #[cfg(test)]
+    pub(crate) fn trying() -> Self {
+        let retune = Self::default();
+        retune.begin();
+        retune
+    }
+
+    /// A supervisor whose gateway started, for the hub's tests.
+    #[cfg(test)]
+    pub(crate) fn after_start() -> Self {
+        let retune = Self::default();
+        retune.started();
+        retune
     }
 }
 
@@ -630,24 +661,25 @@ mod tests {
         let retune = Retune::default();
         let settings = Arc::new(Settings::default());
         // Waiting between tries: taken at the next.
-        assert!(retune.offer(settings.clone()));
+        assert_eq!(retune.offer(settings.clone()), Offer::Taken);
         assert!(retune.pending());
         assert!(retune.begin().is_some());
         // During a try (a Core Module named as the port, refused): kept for the next one.
-        assert!(retune.offer(settings.clone()));
+        assert_eq!(retune.offer(settings.clone()), Offer::Taken);
         retune.end();
         assert!(retune.pending(), "the try that failed did not swallow them");
         assert!(retune.begin().is_some());
         // Remote mode during a try, which may start a local gateway: refused.
         let mut remote = Settings::default();
         remote.gateway.mode = GatewayMode::Remote;
-        assert!(!retune.offer(Arc::new(remote)));
+        assert_eq!(retune.offer(Arc::new(remote)), Offer::Trying);
         // A try that starts the gateway keeps its own settings and says newer ones came.
-        assert!(retune.offer(settings.clone()));
+        assert_eq!(retune.offer(settings.clone()), Offer::Taken);
         assert!(retune.started(), "newer settings came during the try");
         retune.end();
-        assert!(
-            !retune.offer(settings.clone()),
+        assert_eq!(
+            retune.offer(settings.clone()),
+            Offer::Started,
             "a started gateway keeps its settings"
         );
         assert!(!Retune::default().started(), "none came");

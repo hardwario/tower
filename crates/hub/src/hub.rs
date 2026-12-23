@@ -180,9 +180,21 @@ impl Hub {
         simulated: Option<Scenario>,
         spawn: impl FnOnce(Run) -> std::io::Result<JoinHandle<()>>,
     ) -> std::io::Result<JoinHandle<()>> {
+        let hub = Self::new(state, observer, lock, tx, simulated);
+        spawn(Box::new(move || hub.run(rx)))
+    }
+
+    /// The hub before its thread starts anything ([`run`](Self::run)).
+    fn new(
+        state: Arc<ServiceState>,
+        observer: Arc<dyn Observer>,
+        lock: InstanceLock,
+        tx: Sender<HubMsg>,
+        simulated: Option<Scenario>,
+    ) -> Self {
         let mut session = [0u8; 3];
         let _ = getrandom::fill(&mut session);
-        let hub = Hub {
+        Hub {
             prefix: topics::normalize_prefix(&state.settings().prefix),
             state,
             observer,
@@ -206,8 +218,7 @@ impl Hub {
             sent: VecDeque::new(),
             api: api::Host::default(),
             _lock: lock,
-        };
-        spawn(Box::new(move || hub.run(rx)))
+        }
     }
 
     fn run(mut self, rx: Receiver<HubMsg>) {
@@ -405,6 +416,14 @@ impl Hub {
             return;
         }
         let old = std::mem::replace(&mut self.state.write().settings, Arc::new(new.clone()));
+        // The gateway runs as if it had started with the dongle remembered: what it runs with is
+        // compared against that, so the hub's own write never reads as a choice waiting for a
+        // restart.
+        if let Some(started) = &self.started {
+            let mut with = (**started).clone();
+            with.gateway.dongle = serial.to_string();
+            self.started = Some(Arc::new(with));
+        }
         self.observer.settings_changed(&self.state, &old, &new);
         self.sync_restart_pending();
         tracing::info!("remembering the Radio Dongle {serial} as the gateway's");
@@ -857,19 +876,19 @@ impl Hub {
         let gateway = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
         let new = self.state.settings();
         // Handed to the supervisor (local mode), which takes them until a gateway started.
-        let taken = match &self.supervisor {
+        let offer = match &self.supervisor {
             Some(retune) if gateway => Some(retune.offer(new.clone())),
             _ => None,
         };
-        if let Some(taken) = taken {
-            self.refused = !taken && self.started.is_none();
+        if let Some(offer) = offer {
+            self.refused = offer == supervisor::Offer::Trying;
         }
         self.sync_restart_pending();
         match &self.supervisor {
             // Local mode, nothing of the gateway changed.
             Some(_) if !gateway => Ok(Applied::Now),
             Some(_) => {
-                if taken == Some(false) {
+                if offer.is_some_and(|o| o != supervisor::Offer::Taken) {
                     // A started gateway: unless the settings keep it as it runs (the dongle it
                     // runs on chosen again, or kept instead of the one remembered).
                     let keeps = self.started.is_some() && !self.state.read().restart_pending;
@@ -1077,6 +1096,108 @@ mod tests {
         // The simulated gateway runs on no dongle: choosing one changes nothing it runs with.
         assert!(!restart_pending(&started, &with("auto", B), &on_a, true));
         assert!(restart_pending(&started, &prefix, &on_a, true));
+    }
+
+    /// A hub without its thread, on a data folder of its own, with `settings` taken on.
+    fn hub(settings: Settings) -> (tempfile::TempDir, Hub) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let lock = InstanceLock::acquire(&paths.lock(), "test").unwrap().unwrap();
+        let state = Arc::new(ServiceState::new(
+            paths,
+            false,
+            "test".into(),
+            "0".into(),
+            None,
+            settings,
+            false,
+        ));
+        let (tx, _rx) = mpsc::channel();
+        (dir, Hub::new(state, Arc::new(Silent), lock, tx, None))
+    }
+
+    #[test]
+    fn the_dongle_the_hub_remembers_is_what_the_gateway_runs_with() {
+        const A: &str = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        const B: &str = "bc-usb-dongle-r1.0-0e4951c19b97";
+        let with = |port: &str, dongle: &str| {
+            let mut s = Settings::default();
+            s.gateway.port = port.into();
+            s.gateway.dongle = dongle.into();
+            s
+        };
+        let pending = |hub: &Hub| hub.state.read().restart_pending;
+
+        // A port named in the settings, and the dongle moved to another socket before it was
+        // remembered: the port no longer names it, yet the gateway runs as it started.
+        let started = with("/dev/cu.usbserial-14330", "");
+        let (_dir, mut hub) = hub(started.clone());
+        hub.started = Some(Arc::new(started.clone()));
+        hub.set_gateway(GatewayState::Running {
+            port: "/dev/cu.usbserial-14120".into(),
+            addr: "0x00000001".into(),
+            serial_up: true,
+            usb_serial: Some(A.into()),
+            chosen: Some(crate::state::Chosen::Configured),
+        });
+        assert!(!pending(&hub));
+        hub.remember(A, &started);
+        assert_eq!(hub.state.settings().gateway.dongle, A);
+        assert_eq!(
+            Settings::load(&hub.state.paths.settings())
+                .settings
+                .gateway
+                .dongle,
+            A,
+            "saved"
+        );
+        assert!(!pending(&hub), "the hub's own write waits for no restart");
+
+        // A gateway lost after its start: nothing runs to compare with, still no restart.
+        let started = with("auto", "");
+        let (_dir, mut hub) = self::hub(started.clone());
+        hub.started = Some(Arc::new(started.clone()));
+        hub.remember(A, &started);
+        hub.set_gateway(GatewayState::Lost {
+            error: "the engine stopped".into(),
+        });
+        assert!(!pending(&hub));
+
+        // The choice changed since the gateway started: the newer one is kept.
+        let (_dir, mut hub) = self::hub(with("auto", B));
+        hub.started = Some(Arc::new(started.clone()));
+        hub.remember(A, &started);
+        assert_eq!(hub.state.settings().gateway.dongle, B);
+    }
+
+    #[test]
+    fn remote_mode_during_a_try_waits_for_the_next_start() {
+        let (_dir, mut hub) = hub(Settings::default());
+        hub.supervisor = Some(Arc::new(supervisor::Retune::trying()));
+        let mut remote = Settings::default();
+        remote.gateway.mode = GatewayMode::Remote;
+        remote.remote.host = "127.0.0.1".into();
+        // Refused by the supervisor, which searches on: the app says why it stays local.
+        assert_eq!(hub.save_settings(remote), Ok(Applied::AtNextStart));
+        assert!(hub.state.read().restart_pending);
+        assert!(hub.supervisor.is_some() && hub.started.is_none());
+        assert_eq!(hub.state.settings().gateway.mode, GatewayMode::Remote, "saved");
+        // Local mode again: taken by the try, nothing waits any more.
+        assert_eq!(hub.save_settings(Settings::default()), Ok(Applied::Now));
+        assert!(!hub.state.read().restart_pending);
+
+        // A gateway that started before the hub heard of it (its broker not ready yet): not a
+        // refusal, and once the hub knows what it started with, the restart is pending.
+        let started = Settings::default();
+        let (_dir, mut hub) = self::hub(started.clone());
+        hub.supervisor = Some(Arc::new(supervisor::Retune::after_start()));
+        let mut prefix = started.clone();
+        prefix.prefix = "home/".into();
+        assert_eq!(hub.save_settings(prefix), Ok(Applied::AtNextStart));
+        assert!(!hub.refused && !hub.state.read().restart_pending);
+        hub.started = Some(Arc::new(started));
+        hub.sync_restart_pending();
+        assert!(hub.state.read().restart_pending);
     }
 
     #[test]
