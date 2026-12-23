@@ -16,6 +16,8 @@
   const POLL_EVERY_MS = 2000;
 
   let devices = $state<Device[]>([]);
+  /** The Radio Dongles, which a card's "Use as the gateway" chooses between. */
+  const dongles = $derived(devices.filter((d) => d.board === "radio_dongle"));
   let loaded = $state(false);
   let error = $state<string | null>(null);
   let info = $state<Record<string, BoardInfo>>({});
@@ -118,6 +120,7 @@
     {#each devices as device (device.port)}
       <DeviceCard
         {device}
+        {dongles}
         info={info[device.port] ?? null}
         onbusy={(b) => (busy[device.port] = b)}
         onchanged={(ms) => changed(device.port, ms)}

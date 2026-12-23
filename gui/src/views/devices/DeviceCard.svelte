@@ -9,21 +9,25 @@
   // One board on USB: what it is, what it runs, and its actions (flash, pair by cable, reset).
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
-  import { actions, pairing, pairingBroken } from "../../lib/devices";
+  import RestartButton from "../../lib/components/RestartButton.svelte";
+  import { actions, canBeGateway, chosenAsGateway, pairing, pairingBroken } from "../../lib/devices";
   import { explain, shortAddr } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
-  import type { Described, Device } from "../../lib/types";
+  import type { Described, Device, SeenDongle } from "../../lib/types";
   import CablePair from "./CablePair.svelte";
   import FlashWizard from "./FlashWizard.svelte";
 
   let {
     device,
+    dongles,
     info,
     onbusy,
     onchanged,
   }: {
     device: Device;
+    /** Every Radio Dongle on the page (a USB serial number shared by two cannot choose one). */
+    dongles: SeenDongle[];
     info: BoardInfo | null;
     onbusy: (busy: boolean) => void;
     onchanged: (afterMs: number) => void;
@@ -35,6 +39,51 @@
 
   const described = $derived(info?.described ?? null);
   const can = $derived(actions(device, described));
+  /** A Radio Dongle the local gateway could be told to use (not in the simulation, not in remote mode). */
+  const dongle = $derived(
+    device.board === "radio_dongle" && !live.app?.simulated && live.settings?.gateway.mode === "local",
+  );
+  /** Its firmware is known not to be this build's gateway: it must be flashed before it can run. */
+  const unfit = $derived(!device.gateway && described !== null && !canBeGateway(described));
+  /**
+   * A dongle the user may choose: one that answered as this build's gateway, and the gateway's own
+   * (so a substitute can be kept and a choice made by mistake undone).
+   */
+  const candidate = $derived(dongle && (device.gateway || canBeGateway(described)));
+  /**
+   * A choice of this one waits for a restart: the settings wait for one (the service decides
+   * it), or a gateway runs on another dongle (a substitute, while the chosen one came back).
+   */
+  const elsewhere = $derived(
+    !device.gateway &&
+      (live.restartPending || live.gateway.state === "running" || live.gateway.state === "starting"),
+  );
+  /**
+   * The gateway's own dongle, which the settings would leave: a substitute for the one used last,
+   * or another chosen since. Only then does its card offer to keep it.
+   */
+  const leaving = $derived(
+    device.gateway &&
+      (live.restartPending ||
+        ((live.gateway.state === "running" || live.gateway.state === "starting") &&
+          live.gateway.chosen === "substitute")),
+  );
+  const asDongle = $derived<SeenDongle>({ port: device.port, usb_serial: device.usb_serial });
+  const chosen = $derived(
+    dongle && live.settings !== null && chosenAsGateway(asDongle, dongles, live.settings.gateway),
+  );
+  let choosing = $state(false);
+
+  async function useAsGateway() {
+    choosing = true;
+    note = null;
+    try {
+      // A failed save shows in the app's save bar.
+      await live.useAsGateway(asDongle, dongles);
+    } finally {
+      choosing = false;
+    }
+  }
 
   /** The status line: what the board runs, and a second part (amber when `warn`). */
   function status(d: Described): { text: string; sub: string | null; warn: boolean } {
@@ -53,7 +102,9 @@
             : p.kind === "orphan"
               ? m.pairedOrphan
               : p.kind === "lost_key"
-                ? fill(m.pairedLostKey, { name: p.name })
+                ? p.holds
+                  ? fill(m.pairedLostKeyOther, { name: p.name, addr: shortAddr(p.holds) })
+                  : fill(m.pairedLostKey, { name: p.name })
                 : p.kind === "elsewhere"
                   ? fill(m.pairedElsewhere, { addr: shortAddr(p.gateway) })
                   : p.kind === "credentials"
@@ -97,6 +148,11 @@
       </div>
     </div>
     <div class="actions">
+      {#if candidate && !chosen && (!device.gateway || leaving)}
+        <button class="btn" type="button" data-action="use-as-gateway" disabled={choosing} onclick={useAsGateway}>
+          <Icon name="link" size={14} />{device.gateway ? t().devices.keepAsGateway : t().devices.useAsGateway}
+        </button>
+      {/if}
       {#if can.flash}
         <button class="btn" type="button" data-action="flash" disabled={panel === "flash"} onclick={() => (panel = "flash")}>
           <Icon name="download" size={14} />{t().devices.flash}
@@ -135,6 +191,15 @@
     {/if}
     {#if note}<span class="note muted">· {note}</span>{/if}
   </div>
+  {#if chosen && !device.gateway}
+    <div class="status chosen" data-gateway="chosen">
+      <span class="dot" class:on={!unfit} class:warn={unfit}></span>
+      <span>
+        {unfit ? t().devices.chosenNeedsFirmware : elsewhere ? t().devices.chosenAfterRestart : t().devices.chosenGateway}
+      </span>
+      {#if elsewhere && !unfit}<RestartButton />{/if}
+    </div>
+  {/if}
   {#if device.board === "core_module_r1"}
     <p class="muted small hint">{t().devices.r1Hint}</p>
   {/if}

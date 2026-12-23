@@ -34,6 +34,8 @@ export const api = {
   rebootGateway: () => invoke<void>("reboot_gateway"),
   gatewayLog: (limit = 200) => invoke<string[]>("get_gateway_log", { limit }),
   saveSettings: (settings: Settings) => invoke<Saved>("save_settings", { settings }),
+  /** Start the app again (the service stops as at a quit first). */
+  restartApp: () => invoke<void>("restart_app"),
   /** The MQTT explorer's feed after sequence number `after` (all without it). */
   mqttLog: (after?: number) => invoke<MqttMessage[]>("get_mqtt_log", { after: after ?? null }),
   mqttPublish: (topic: string, payload: string, qos: number, retain: boolean) =>
@@ -58,6 +60,8 @@ export interface Events {
   pairing: PairingState;
   "gateway-log": string;
   "settings-changed": Settings;
+  /** Whether saved settings wait for the app's next start changed. */
+  "restart-pending": boolean;
   /** New messages of the MQTT explorer's feed, in batches. */
   "mqtt-messages": MqttMessage[];
   "flash-progress": FlashProgress;

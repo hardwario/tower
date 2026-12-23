@@ -51,6 +51,7 @@ pub fn run() {
             commands::reboot_gateway,
             commands::get_gateway_log,
             commands::save_settings,
+            commands::restart_app,
             commands::get_mqtt_log,
             commands::mqtt_publish,
             commands::clear_mqtt_log,

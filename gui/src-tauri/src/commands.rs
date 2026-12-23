@@ -7,10 +7,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tower_hub::devices::{self, Described, Device, FlashStep, Image};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
 use tower_hub::{Applied, GatewayOp, MqttMessage, PairingWindow, Service, ServiceHandle, Settings, payload};
@@ -96,6 +97,8 @@ pub struct Snapshot {
     stats: Option<payload::Stats>,
     pairing: Option<payload::Pairing>,
     nodes: Vec<NodeState>,
+    /// Saved settings wait for the app's next start (`restart-pending` follows it).
+    restart_pending: bool,
 }
 
 /// The languages the front end has.
@@ -129,6 +132,7 @@ pub fn get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdRes
         stats: s.stats,
         pairing: s.pairing,
         nodes: s.nodes.into_values().collect(),
+        restart_pending: s.restart_pending,
     })
 }
 
@@ -172,6 +176,49 @@ pub fn get_gateway_log(state: State<'_, AppState>, limit: usize) -> CmdResult<Ve
 pub struct Saved {
     settings: Arc<Settings>,
     applied: Applied,
+}
+
+/// How long a restart waits for the service to stop (a settings save, the API server's answers
+/// in flight): the new instance needs the data folder free.
+const RESTART_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a restart then waits for an action on a board that began as the service stopped (a
+/// flash takes about a minute; a look at a board, seconds).
+const BOARDS_WAIT: Duration = Duration::from_secs(180);
+
+/// Start the app again, so settings that apply at the next start take effect (the gateway's
+/// dongle). Refused (`restart_busy`) while it would cut work short (a flash, a cable pairing, the
+/// open pairing window). The service is stopped here first, so the new instance finds the data
+/// folder free, and an action on a board that began meanwhile is waited for; either not ending in
+/// time leaves the app as it is, with the error. Then the exit runs as at a quit and the app
+/// starts anew.
+#[tauri::command]
+pub async fn restart_app(app: AppHandle) -> CmdResult<()> {
+    let stopping = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let state = stopping.state::<AppState>();
+        if let Ok(service) = &state.service {
+            if let Some(what) = service.handle().busy_with() {
+                return Err(CmdError {
+                    code: Some("restart_busy"),
+                    message: format!("the app is {what}"),
+                });
+            }
+            let stopped = service.shutdown(RESTART_WAIT) && service.handle().wait_for_boards(BOARDS_WAIT);
+            if !stopped {
+                return Err(CmdError {
+                    code: None,
+                    message: "the service did not stop in time: quit TOWER Playground and start it again"
+                        .into(),
+                });
+            }
+        }
+        Ok(())
+    })
+    .await??;
+    tracing::info!("restarting the app");
+    app.request_restart();
+    Ok(())
 }
 
 /// Check, save and take on the settings; answers what is stored and when it applies.

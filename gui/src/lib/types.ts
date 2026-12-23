@@ -6,13 +6,19 @@ export type DateFormat = "auto";
 export type TimeFormat = "auto";
 export type DecimalSeparator = "auto" | "point" | "comma";
 
+/** A Radio Dongle on USB as the gateway's choice sees it (`tower_hub::state::SeenDongle`). */
+export interface SeenDongle {
+  port: string;
+  usb_serial: string | null;
+}
+
 /** How the gateway's Radio Dongle was chosen (`tower_host::port::Chosen`); null in the simulation. */
 export type DongleChoice = "configured" | "remembered" | "substitute" | "only";
 
 /** The local gateway (`tower_hub::state::GatewayState`). */
 export type GatewayState =
   | { state: "off" }
-  | { state: "searching"; reason: string; dongles: { port: string; usb_serial: string | null }[] }
+  | { state: "searching"; reason: string; dongles: SeenDongle[] }
   | { state: "starting"; port: string; usb_serial: string | null; chosen: DongleChoice | null }
   | {
       state: "running";
@@ -173,6 +179,8 @@ export interface Snapshot {
   stats: GatewayStats | null;
   pairing: PairingState | null;
   nodes: Node[];
+  /** Saved settings wait for the app's next start (`restart-pending` follows it). */
+  restart_pending: boolean;
 }
 
 /** `node_add_ota`'s answer: the joined node and its code, or `joined: null`. */

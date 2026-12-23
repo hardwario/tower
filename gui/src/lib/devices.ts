@@ -1,7 +1,7 @@
 // The Devices page's pure helpers (docs/gui/design.md, *Devices*): which images fit a board,
 // the progress of a flash as one bar, and what a board can do. Unit-tested.
 
-import type { BoardKind, Described, Device, FirmwareImage, FlashStep } from "./types";
+import type { BoardKind, Described, Device, FirmwareImage, FlashStep, SeenDongle, Settings } from "./types";
 
 /** The order the wizard lists images in: the products, then the example. */
 const ORDER = [
@@ -70,7 +70,8 @@ export function kib(bytes: number): number {
  * the gateway never reaches the board, and flashing foreign firmware can wipe the board's.
  * - `here`: both agree (the key itself can't be compared: the board never reveals it);
  * - `orphan`: the board holds this gateway's key, but the gateway no longer lists it;
- * - `lost_key`: the gateway lists it, but the board holds no key or another gateway's;
+ * - `lost_key`: the gateway lists it, but the board holds no key (`holds` null) or another
+ *   gateway's (`holds`: that one, which another Radio Dongle may run);
  * - `elsewhere`: the board holds another gateway's key, this one doesn't list it;
  * - `credentials`: the board holds a key, but no gateway is online to check it against;
  * - `none`: no key on the board, and no gateway lists it.
@@ -78,7 +79,7 @@ export function kib(bytes: number): number {
 export type Pairing =
   | { kind: "here"; name: string }
   | { kind: "orphan" }
-  | { kind: "lost_key"; name: string }
+  | { kind: "lost_key"; name: string; holds: string | null }
   | { kind: "elsewhere"; gateway: string }
   | { kind: "credentials"; gateway: string }
   | { kind: "none" };
@@ -102,8 +103,16 @@ export function pairing(
   const listed = registry.find((n) => n.addr_num === addrNum(board.addr));
   const ours = holds !== null && addrNum(holds) === addrNum(gateway);
   if (ours) return listed ? { kind: "here", name: listed.name } : { kind: "orphan" };
-  if (listed) return { kind: "lost_key", name: listed.name };
+  if (listed) return { kind: "lost_key", name: listed.name, holds };
   return holds ? { kind: "elsewhere", gateway: holds } : { kind: "none" };
+}
+
+/**
+ * Whether a board can be the gateway's dongle as it is: it answered as the gateway firmware of
+ * this build. A board that runs none, another build's or a node's must be flashed first.
+ */
+export function canBeGateway(described: Described | null): boolean {
+  return described?.state === "tower" && described.role === "gateway";
 }
 
 /** Whether a pairing needs the user: the two records disagree, so the node can't talk to it. */
@@ -151,4 +160,26 @@ export function actions(device: Device, described: Described | null) {
     pair: free && described?.state === "tower" && described.role === "node",
     reset: free,
   };
+}
+
+/**
+ * The settings that make `target` the gateway's dongle: its USB serial number with the port on
+ * auto, so it is found in any USB socket; its port when it has no serial number or shares it with
+ * another of `all` (the serial number could not tell them apart) or has blanks around it, the
+ * remembered one then left as it is (the gateway remembers the dongle once it runs on it).
+ */
+export function gatewayChoice(target: SeenDongle, all: SeenDongle[]): { port: string; dongle?: string } {
+  const serial = target.usb_serial;
+  const shared = all.some((d) => d.port !== target.port && d.usb_serial === serial);
+  // The settings keep the number trimmed: one with blanks around it would never match again.
+  const usable = serial !== null && serial !== "" && serial === serial.trim();
+  return usable && !shared ? { port: "auto", dongle: serial } : { port: target.port };
+}
+
+/** Whether the settings already choose `target` as the gateway's dongle ([`gatewayChoice`]). */
+export function chosenAsGateway(target: SeenDongle, all: SeenDongle[], gateway: Settings["gateway"]): boolean {
+  const choice = gatewayChoice(target, all);
+  return choice.dongle !== undefined
+    ? gateway.dongle === choice.dongle && ["", "auto"].includes(gateway.port.trim().toLowerCase())
+    : gateway.port === choice.port;
 }

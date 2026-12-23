@@ -76,7 +76,8 @@ per active condition, in this order:
 
 | Condition | Level | Text (the idea) | Actions |
 |---|---|---|---|
-| `not_found` | info | Plug the Radio Dongle into USB | Devices; "Try the demo" when nothing was ever paired |
+| restart pending | info | A saved setting applies at the next start (the gateway's dongle while a gateway runs) | "Restart now" (asked once more; `restart_app`) |
+| `not_found` | info | Plug the Radio Dongle into USB; with several dongles and none of them the one used last, its reason and the dongles to choose between | Devices; "Use as the gateway" beside each listed dongle; "Try the demo" when nothing was ever paired |
 | `permission_denied` | error | No access to the port; on Linux the udev rule as a `CopyBlock` the back end supplies | Retry |
 | `busy` | warning | Another program holds the port (`tower gateway`?) | Retry |
 | `wrong_firmware` | warning | The dongle runs {firmware}; the gateway needs `radio_gateway` | "Flash the gateway firmware" (Devices) |
@@ -272,6 +273,22 @@ contract below.
   every 10 s while the answer is not TOWER firmware or an error, so a board out of its bootloader
   shows without Refresh; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
   "built from another version" on a schema tag mismatch.
+- **The gateway's dongle**: the gateway runs on the Radio Dongle used last, found by its USB
+  serial number in any socket (`gateway.dongle`). Every other Radio Dongle (local mode, not
+  simulated) that answers as this build's gateway offers "Use as the gateway" (one that runs
+  other firmware, an older build or a node offers Flash only): it saves `gateway.dongle` with
+  `gateway.port` back on auto (by the port instead, when the dongle has no serial number or
+  shares it with another), which applies at once while no gateway runs and after a restart
+  while one runs on another dongle: the card then says "applies after a restart" beside "Restart
+  now", as the restart banner does (`restart_pending`, which the service decides). A chosen
+  dongle that does not answer as the gateway says to flash the gateway firmware onto it first;
+  once flashed, the gateway starts on it. The gateway's own card offers "Keep as the gateway"
+  when the settings choose another (a substitute kept, a choice undone). A gateway that runs
+  cannot change its dongle (it cannot be stopped), and the nodes paired to the dongle it leaves
+  are reachable only through that one. An action on a board waits a few seconds for a check of
+  it under way. The service refuses the choice of a plugged-in dongle that does not answer as
+  this build's gateway (`not_a_gateway`, in any save of the settings, MCP's too), so the
+  `Searching` banner's buttons cannot choose one either; a dongle not plugged in is not checked.
 - **`FlashWizard`**: (1) firmware from the bundled matched set (the images CI builds from the
   same commit: radio_button, radio_climate, radio_motion, radio_control, radio_thermostat,
   radio_gateway, blinky; one-line descriptions; filtered to what fits the board, "Show all" to
@@ -515,7 +532,10 @@ in `api.ts`).
 
 ### Commands (name: args -> returns)
 
-- App: `get_snapshot`; `save_settings {settings} -> Settings`; `set_open_at_login {enabled}`;
+- App: `get_snapshot`; `save_settings {settings} -> {settings, applied: now | at_next_start}`;
+  `restart_app` (refused with `restart_busy` during a flash, a cable pairing or an open pairing
+  window; the service stops first and a flash that began meanwhile is waited for, then the app
+  starts again); `set_open_at_login {enabled}`;
   `send_test_notification -> "sent" | "blocked"`; `check_for_updates`; `open_release`;
   `open_data_folder`; `reveal_file {path}`; `open_link {target}` (an allowlist: docs, forum,
   store, mqtt_api, openapi, node_red, notification_settings); `pick_file {kind: firmware | pem |
@@ -560,7 +580,9 @@ has a text for (`errors.<code>`) and shows the message otherwise.
 
 `gateway-state: GatewayState`; `broker-state`; `api-state`; `pairing` (every change and every
 second while open); `nodes: Node[]` (whole, 16 at most); `node-state: StateUpdate`;
-`node-event: EventRecord`; `shell-response {addr, id, chunk, text, done, result, truncated,
+`node-event: EventRecord`; `restart-pending: boolean` (saved settings wait for the app's next
+start: the gateway runs with those it started with, and they would not keep it as it runs);
+`shell-response {addr, id, chunk, text, done, result, truncated,
 error?}`; `shell-pending {addr, items}`; `radio-sample` (only while watched); `mqtt-message:
 MqttMessage`; `rules-changed: Rule[]`; `rule-fired: RuleLogEntry`; `devices-changed:
 UsbDevice[]`; `flash-progress {step: connecting | identified | erase | write | verify |

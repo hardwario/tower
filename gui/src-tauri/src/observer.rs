@@ -119,6 +119,10 @@ impl Observer for AppObserver {
         self.emit("settings-changed", new);
     }
 
+    fn restart_pending(&self, _: &ServiceState, pending: bool) {
+        self.emit("restart-pending", pending);
+    }
+
     fn mqtt_message(&self, _: &ServiceState, message: &MqttMessage) {
         self.mqtt
             .lock()

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   actions,
+  chosenAsGateway,
   describeDue,
   flashFraction,
+  gatewayChoice,
   imagesFor,
   isNodeImage,
   kib,
@@ -78,8 +80,13 @@ describe("pairing", () => {
     expect(pairing(board(GW), GW, registry)).toEqual({ kind: "here", name: "kitchen" });
     expect(pairing(board("0xa1b2c3"), GW, registry)).toEqual({ kind: "here", name: "kitchen" });
     expect(pairing(board(GW, "0x0000ee01"), GW, registry)).toEqual({ kind: "orphan" });
-    expect(pairing(board(null), GW, registry)).toEqual({ kind: "lost_key", name: "kitchen" });
-    expect(pairing(board("0x00000bad"), GW, registry)).toEqual({ kind: "lost_key", name: "kitchen" });
+    expect(pairing(board(null), GW, registry)).toEqual({ kind: "lost_key", name: "kitchen", holds: null });
+    // The key of another gateway (another Radio Dongle's): named, so the user can go back to it.
+    expect(pairing(board("0x00000bad"), GW, registry)).toEqual({
+      kind: "lost_key",
+      name: "kitchen",
+      holds: "0x00000bad",
+    });
     expect(pairing(board("0x00000bad", "0x0000ee01"), GW, registry)).toEqual({
       kind: "elsewhere",
       gateway: "0x00000bad",
@@ -94,7 +101,7 @@ describe("pairing", () => {
 
   it("flags the two records disagreeing", () => {
     expect(pairingBroken({ kind: "orphan" })).toBe(true);
-    expect(pairingBroken({ kind: "lost_key", name: "x" })).toBe(true);
+    expect(pairingBroken({ kind: "lost_key", name: "x", holds: null })).toBe(true);
     expect(pairingBroken({ kind: "here", name: "x" })).toBe(false);
     expect(pairingBroken({ kind: "none" })).toBe(false);
   });
@@ -147,5 +154,29 @@ describe("describeDue", () => {
 
   it("does not ask a board that is being asked", () => {
     expect(describeDue(answer({ described: { state: "silent" }, checking: true }), "A", at + RECHECK_EVERY_MS)).toBe(false);
+  });
+});
+
+describe("gatewayChoice", () => {
+  const a = { port: "/dev/cu.usbserial-14330", usb_serial: "bc-usb-dongle-r1.0-8cf56936bcb1" };
+  const b = { port: "/dev/cu.usbserial-14120", usb_serial: "bc-usb-dongle-r1.0-0e4951c19b97" };
+  const gateway = { mode: "local" as const, port: "auto", dongle: "", reset_on_attach: false };
+
+  it("chooses a dongle by its USB serial number, the port back on auto", () => {
+    expect(gatewayChoice(b, [a, b])).toEqual({ port: "auto", dongle: b.usb_serial });
+    expect(chosenAsGateway(b, [a, b], { ...gateway, dongle: b.usb_serial })).toBe(true);
+    expect(chosenAsGateway(b, [a, b], { ...gateway, port: " AUTO ", dongle: b.usb_serial })).toBe(true);
+    expect(chosenAsGateway(b, [a, b], { ...gateway, dongle: a.usb_serial })).toBe(false);
+    // A port the settings name wins over the remembered dongle: not chosen yet.
+    expect(chosenAsGateway(b, [a, b], { ...gateway, port: a.port, dongle: b.usb_serial })).toBe(false);
+  });
+
+  it("chooses by the port when the serial number cannot tell the dongle apart", () => {
+    const twin = { port: "/dev/cu.usbserial-14110", usb_serial: a.usb_serial };
+    expect(gatewayChoice(a, [a, twin, b])).toEqual({ port: a.port });
+    expect(gatewayChoice({ port: "/dev/ttyUSB0", usb_serial: null }, [a])).toEqual({ port: "/dev/ttyUSB0" });
+    expect(gatewayChoice({ port: "/dev/ttyUSB1", usb_serial: " A50285BI " }, [a])).toEqual({ port: "/dev/ttyUSB1" });
+    expect(chosenAsGateway(a, [a, twin], { ...gateway, port: a.port })).toBe(true);
+    expect(chosenAsGateway(a, [a, twin], gateway)).toBe(false);
   });
 });

@@ -41,6 +41,9 @@ Decided with the maintainer (2026-12-22):
   as a substitute, and the memory keeps the first.
 - A change of `gateway.dongle` applies as `gateway.port` does: at the next try, or at the app's
   next start once a gateway has started.
+- (2026-12-23) "Use as the gateway" while a gateway runs saves the choice and says it applies
+  after a restart, with a "Restart now" button (Tauri's `AppHandle::request_restart`, after the
+  hub's orderly shutdown).
 - (2026-12-23) Serial numbers stay an exact match; Windows FTDI serials (another case, an
   appended letter) are checked on Windows hardware first and noted in the PR.
 - (2026-12-23) The service checks a choice of the gateway's dongle: a save of the settings that
@@ -68,6 +71,10 @@ but one USB port, that port (as now); nothing, none.
   name when the serial number is on more than one port
 - [x] The bridge's log says once that it waits for its dongle while another device sits on the
   old port (`crates/mqtt/src/serial.rs`)
+- [x] Choosing the gateway's dongle in the window (there is no Settings page yet; today only
+  MCP's `update_settings` or `settings.json` by hand): "Use as the gateway" beside each Radio
+  Dongle on the Devices page and in the `Searching` banner's list; it sets `gateway.dongle`,
+  applies at once while no gateway runs, and after a restart of the app while one does
 - [ ] `describe_device` and the Devices page: a gateway's node count, capacity, band and
   channel (already in `DeviceInfo`, dropped by the hub), its USB serial; a node board linked to
   its registry row ("paired here" with its name; paired to another gateway; paired to this one
@@ -75,11 +82,26 @@ but one USB port, that port (as now); nothing, none.
 - [ ] `pair_by_cable` and `flash_firmware` aimed at the gateway's dongle with two dongles
   plugged in: checked, and a Radio Dongle refused for cable pairing
 - [ ] Docs: `docs/mcp.md`, `docs/gui/design.md`, `docs/cli/mqtt-api.md` where touched
-- [ ] Gates (`just check`)
-- [ ] On hardware (two dongles, two Core Modules): a fresh data folder with one dongle remembers
-  it; the second plugged in and a restart keep the first; the first unplugged and a restart run
-  the second as a substitute with the memory kept; the first back wins again, in any socket;
-  `gateway.dongle` "" with both lists them, set to the second starts it
+- [x] Gates (`just check`, 2026-12-23, on the window commit)
+- [x] On hardware (2026-12-23, three dongles: two with this build's gateway, one with other
+  firmware, later with a gateway of an older schema; two Core Modules; the release bundle):
+  - the only dongle chosen and, without TOWER firmware, refused (nothing remembered);
+  - two dongles and none remembered list both; choosing one starts it at once and remembers it;
+  - another chosen while one runs waits for "Restart now"; "Keep as the gateway" undoes it;
+  - the restart is refused while the pairing window is open, and runs once it closed;
+  - a substitute in the remembered dongle's old socket is not taken for it, and can be kept;
+  - the gateway's dongle unplugged and back, in its socket or another, resumes; another dongle
+    in its socket is left alone, with the log line;
+  - a chosen dongle of an older schema is refused with no fall-back, and once flashed from the
+    Devices page the gateway starts on it with no restart.
+
+  Fixed from the run: "Use as the gateway" on the Devices page only on a dongle that answers as
+  this build's gateway, and the service refuses the choice of a plugged-in one that does not
+  (the `Searching` banner's buttons, MCP); the chosen row says to flash one chosen while it was
+  not plugged in; a flash or a reset waits
+  for a check of the board under way instead of failing; the log names "the Radio Dongle chosen
+  for the gateway" (the setting is remembered and chosen alike); a node board known to the
+  gateway but holding another gateway's key names that gateway.
 - [ ] The PR (Windows: FTDI serial numbers may differ in case or carry a letter; checked on
   Windows hardware later)
 

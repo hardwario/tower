@@ -139,6 +139,9 @@ const g = gateway();
 const l = link();
 const online = g.state === "running" && l.state === "connected";
 
+/** A saved change of the gateway's dongle waits for the app's next start (the preview's gateway runs). */
+let restartPending = false;
+
 function snapshot(): Snapshot {
   return {
     app: {
@@ -168,6 +171,7 @@ function snapshot(): Snapshot {
     stats: online ? { uptime: 93784, nodes: nodes.length, uplinks: 1234, queued: 1, rssi: -101, channel: 3 } : null,
     pairing: online ? pairing : null,
     nodes,
+    restart_pending: restartPending,
   };
 }
 
@@ -420,9 +424,20 @@ mockIPC(
         void emit("nodes", nodes);
         return d.addr;
       }
-      case "save_settings":
-        Object.assign(settings, a.settings);
-        return { settings, applied: "now" };
+      case "save_settings": {
+        // The preview's gateway runs: a change of its dongle applies at the next start.
+        const next = a.settings as Settings;
+        const gatewayChanged = JSON.stringify(next.gateway) !== JSON.stringify(settings.gateway);
+        Object.assign(settings, next);
+        if (gatewayChanged && !restartPending) {
+          restartPending = true;
+          void emit("restart-pending", true);
+        }
+        return { settings, applied: gatewayChanged ? "at_next_start" : "now" };
+      }
+      case "restart_app":
+        location.reload();
+        return null;
       default:
         throw new Error(`preview: no mock for the command ${cmd}`);
     }

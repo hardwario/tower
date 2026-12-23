@@ -3,6 +3,7 @@
 // then apply the snapshot only where no event beat it.
 
 import { api, errorMessage, on } from "./api";
+import { gatewayChoice } from "./devices";
 import { i18n, resolveLang } from "./i18n/index.svelte";
 import { theme } from "./theme.svelte";
 import type {
@@ -15,6 +16,7 @@ import type {
   LinkState,
   Node,
   PairingState,
+  SeenDongle,
   Settings,
 } from "./types";
 
@@ -37,6 +39,11 @@ class Live {
   settings = $state<Settings | null>(null);
   /** Why the last settings save failed, until the next one works. */
   saveError = $state<string | null>(null);
+  /**
+   * Saved settings apply only at the app's next start: the gateway runs on with those it started
+   * with (the service decides, comparing them with what the settings now choose).
+   */
+  restartPending = $state(false);
   /** The pairing join the user acknowledged, so the retained `gateway/pairing` stops showing it. */
   seenJoin = $state<string | null>(null);
   /** Counts seconds, so relative times re-render. */
@@ -90,6 +97,10 @@ class Live {
         fresh.add("pairing");
         this.pairing = p;
       }),
+      on("restart-pending", (p) => {
+        fresh.add("restart");
+        this.restartPending = p;
+      }),
       on("settings-changed", (s) => {
         fresh.add("settings");
         // An echo of a save still under way would undo later changes.
@@ -108,6 +119,7 @@ class Live {
     }
     if (!fresh.has("nodes")) this.nodes = sortNodes(s.nodes);
     if (!fresh.has("pairing")) this.pairing = s.pairing;
+    if (!fresh.has("restart")) this.restartPending = s.restart_pending;
     if (!fresh.has("settings") || !this.settings) this.setSettings(s.settings);
     setInterval(() => this.tick++, 1000);
     this.ready = true;
@@ -148,6 +160,21 @@ class Live {
     });
     this.saving = run;
     return run;
+  }
+
+  /**
+   * Make the dongle `target` the gateway's (docs/gui/design.md, *Devices*): by its USB serial
+   * number (`gateway.dongle`, `gateway.port` back to auto), or by its port when the number is
+   * missing or shared with another of `all` ([`gatewayChoice`]). Applies at once while no gateway
+   * runs; after a restart while one runs on another dongle (`restartPending`). A failed save shows
+   * in the app's save bar (`saveError`).
+   */
+  async useAsGateway(target: SeenDongle, all: SeenDongle[]): Promise<void> {
+    const choice = gatewayChoice(target, all);
+    await this.save((s) => {
+      s.gateway.port = choice.port;
+      if (choice.dongle !== undefined) s.gateway.dongle = choice.dongle;
+    });
   }
 
   /** A join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
