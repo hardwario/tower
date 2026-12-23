@@ -681,7 +681,7 @@ jobs:
           v="$GITHUB_REF_NAME"
           expected=()
           for f in "tower-gui-$v-macos-universal.dmg" "tower-gui-$v-linux-x86_64.AppImage" \
-                   "tower-gui-$v-windows-x64-portable.exe" \
+                   "tower-gui-$v-linux-amd64.deb" "tower-gui-$v-windows-x64-portable.exe" \
                    "tower-cli-$v-x86_64-unknown-linux-gnu.tar.gz" "tower-cli-$v-aarch64-unknown-linux-gnu.tar.gz" \
                    "tower-cli-$v-armv7-unknown-linux-gnueabihf.tar.gz" "tower-cli-$v-universal-apple-darwin.tar.gz" \
                    "tower-cli-$v-x86_64-pc-windows-msvc.zip" "tower-firmware-$v.zip"; do
@@ -700,6 +700,7 @@ jobs:
           subject-path: |
             dist/*.dmg
             dist/*.AppImage
+            dist/*.deb
             dist/*.exe
             dist/*.tar.gz
             dist/*.zip
@@ -726,7 +727,8 @@ jobs:
             | Platform | File |
             |----------|------|
             | macOS 11 or later (Apple Silicon and Intel) | `tower-gui-${{ github.ref_name }}-macos-universal.dmg` |
-            | Linux x86_64 | `tower-gui-${{ github.ref_name }}-linux-x86_64.AppImage` |
+            | Ubuntu 22.04 or later x86_64, installed with its menu entry and icon | `tower-gui-${{ github.ref_name }}-linux-amd64.deb` |
+            | Linux x86_64, without installing | `tower-gui-${{ github.ref_name }}-linux-x86_64.AppImage` |
             | Windows 10 and 11 x64 | `tower-gui-${{ github.ref_name }}-windows-x64-portable.exe` |
 
             ### tower CLI

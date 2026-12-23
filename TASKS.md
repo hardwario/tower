@@ -19,6 +19,26 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T55. A .deb package of TOWER Playground next to the AppImage
+
+Status: in progress (2026-12-23), issue #43. Started directly, the AppImage installs nothing, so
+GNOME (Wayland) finds no desktop file for the window's app id `tower-gui` and shows a gear in the
+dock instead of the TOWER icon. A .deb installs the desktop file and the icons into the system.
+It is built by the same Linux job as the AppImage (ubuntu-22.04, so the same glibc floor), every
+night, in a pull request that changes the build, and on a tag; it goes into the release as
+`tower-gui-vX.Y.Z-linux-amd64.deb` (Debian's name for the architecture, the one `dpkg` and `apt`
+show). Integrating the AppImage itself at its first start, the issue's other option, stays out.
+
+- [x] `gui/src-tauri/tauri.conf.json`: `deb` among the bundle targets, `libudev1` among its
+      dependencies (the serial ports are found through libudev; Tauri adds WebKitGTK and GTK)
+- [x] `build-gui.yml`: `--bundles appimage,deb`, the .deb and its checksum in the `linux` artifact
+- [x] `release.yml`: the .deb among the expected files, attested, a row in the release's notes
+- [x] `AGENTS.md` and `README.md`: the release's files
+- [ ] The pull request's `build-gui.yml` run green, the `linux` artifact holds the .deb
+- [ ] By hand on Ubuntu 24.04 (GNOME, Wayland): `sudo apt install ./tower-gui-*.deb`, the app in
+      the menu, the TOWER icon in the dock, the Radio Dongle found; removing the package with
+      `apt remove` removes the menu entry
+
 ### T53. A simulation set by a scenario file and driven at run time
 
 Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next
