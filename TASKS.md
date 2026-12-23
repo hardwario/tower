@@ -106,6 +106,15 @@ but one USB port, that port (as now); nothing, none.
   started with (no restart pending after it moved socket or was lost); a gateway that started
   before the hub heard of it is no refusal; `get_gateway` describes the dongle fields; tests of
   both and of a choice saved over a base
+- [x] Second review, fixes: the window saves over its last copy of the settings and reapplies
+  its change once they changed (the hub's own write of the dongle is not put back); the dongle
+  check refuses only on a completed `Describe`, after the cheap checks; a restart closes the
+  ports atomically, so a cable pairing cannot begin under it; "Keep as the gateway" only when
+  the choice does not name the running dongle; the restart's two timeouts each with a code
+- [ ] Second review, refactors: one state for what the gateway ran with (`Ran`); exhaustive
+  matches on the hub's own enums; the bridge's reopen as one pure decision; one list of the
+  ports carrying a serial number; the claim's wait ends at the stop; `Pairing::is_open`; a
+  `Held` claim; ports normalized in `same_dongle_choice`; `NoDongle::Absent`
 - [ ] Twins (two dongles with one USB serial number, the gateway's chosen by `gateway.port`):
   the gateway's twin unplugged, the bridge may reopen the other one, which answers with another
   gateway address. Left for later; a fix would compare the gateway's address after the bridge

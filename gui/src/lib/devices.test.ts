@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   actions,
+  choiceNames,
   chosenAsGateway,
   describeDue,
   flashFraction,
@@ -177,6 +178,17 @@ describe("gatewayChoice", () => {
     expect(gatewayChoice({ port: "/dev/ttyUSB0", usb_serial: null }, [a])).toEqual({ port: "/dev/ttyUSB0" });
     expect(gatewayChoice({ port: "/dev/ttyUSB1", usb_serial: " A50285BI " }, [a])).toEqual({ port: "/dev/ttyUSB1" });
     expect(chosenAsGateway(a, [a, twin], { ...gateway, port: a.port })).toBe(true);
+    expect(chosenAsGateway(a, [a, twin], { ...gateway, port: "/dev/tty.usbserial-14330" })).toBe(true);
     expect(chosenAsGateway(a, [a, twin], gateway)).toBe(false);
+  });
+
+  it("knows when the settings would leave the dongle the gateway runs on", () => {
+    // Remembered, or chosen by its port (either of macOS's names): kept at a restart.
+    expect(choiceNames(a, { ...gateway, dongle: a.usb_serial })).toBe(true);
+    expect(choiceNames(a, { ...gateway, port: "/dev/tty.usbserial-14330", dongle: b.usb_serial })).toBe(true);
+    expect(choiceNames(a, gateway)).toBe(true);
+    // A substitute for the one remembered, or another port set: left.
+    expect(choiceNames(a, { ...gateway, dongle: b.usb_serial })).toBe(false);
+    expect(choiceNames(a, { ...gateway, port: b.port, dongle: a.usb_serial })).toBe(false);
   });
 });

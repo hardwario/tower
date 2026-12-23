@@ -21,7 +21,7 @@ use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
-use crate::ports::{Action, Claim, GatewayDongle, same_port};
+use crate::ports::{Action, Claim, GatewayDongle, Held, Refused, same_port};
 use crate::property::{self, SetOutcome};
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Applied, Found, GatewayMode, Settings};
@@ -397,6 +397,8 @@ impl ServiceHandle {
     /// gateway as it is ([`check_dongle_choice`](Self::check_dongle_choice)); nothing was saved
     /// then.
     pub fn save_settings(&self, settings: Settings) -> Result<Applied, Error> {
+        // The cheap refusals before the look at a dongle, which can take seconds.
+        settings.check().map_err(Error::Invalid)?;
         self.check_dongle_choice(&settings)?;
         self.ask(|reply| HubMsg::SaveSettings {
             settings: Box::new(settings),
@@ -409,6 +411,12 @@ impl ServiceHandle {
     /// [`ServiceState::settings`]): refused with [`Error::SettingsChanged`] when the settings
     /// changed since, so a change made meanwhile is not put back. Read them again and retry.
     pub fn save_settings_over(&self, base: &Arc<Settings>, settings: Settings) -> Result<Applied, Error> {
+        // The cheap refusals before the look at a dongle, which can take seconds; the hub thread
+        // compares the base again when it saves.
+        settings.check().map_err(Error::Invalid)?;
+        if !Arc::ptr_eq(base, &self.state.settings()) {
+            return Err(Error::SettingsChanged);
+        }
         self.check_dongle_choice(&settings)?;
         self.ask(|reply| HubMsg::SaveSettings {
             settings: Box::new(settings),
@@ -422,28 +430,34 @@ impl ServiceHandle {
 /// time of the action. They run on the caller's thread and block it (a flash for a minute): call
 /// them off the UI thread. They begin only while the service runs.
 impl ServiceHandle {
-    /// What stopping the service now would cut short, in the app's words: work on a board (a
-    /// flash, a cable pairing: `flashing radio_climate since 09:12:01`; a look at one is not) or
-    /// the open pairing window. A front end asks before it restarts or quits on its own, and once
-    /// the service stopped waits for what began meanwhile ([`wait_for_boards`](Self::wait_for_boards)).
-    pub fn busy_with(&self) -> Option<String> {
-        if let Some(work) = self.state.ports.working() {
-            return Some(work);
-        }
+    /// Before a stop the front end decides on (a restart): refused with what it would cut short,
+    /// in the app's words (work on a board, a flash or a cable pairing: `flashing radio_climate
+    /// since 09:12:01`, a look at one is not; or the open pairing window). Otherwise no action on a
+    /// board begins any more (each answers [`Error::Stopped`]), so none can begin between this look
+    /// and the stop; the stop must follow. Once the service stopped, wait for what began before
+    /// ([`wait_for_boards`](Self::wait_for_boards)).
+    pub fn close_boards(&self) -> Result<(), String> {
+        self.state.ports.close()?;
         let pairing = self
             .state
             .read()
             .pairing
             .as_ref()
             .is_some_and(|p| p.state == "open");
-        pairing.then(|| "pairing a node (the pairing window is open)".to_string())
+        if pairing {
+            self.state.ports.reopen();
+            return Err("pairing a node (the pairing window is open)".into());
+        }
+        Ok(())
     }
 
     /// Before a save that changes the gateway's dongle (local mode, real hardware): the dongle the
     /// new settings choose, when it is plugged in and not the gateway's own, is asked what it runs
     /// (a `Describe`, up to 2 s on the caller's thread) and must answer as this build's gateway
     /// ([`devices::dongle_to_check`], [`devices::as_gateway`]). A dongle not plugged in, twins
-    /// and a port the OS cannot list are not checked: the settings may name a dongle to come.
+    /// and a port the OS cannot list are not checked: the settings may name a dongle to come. Only
+    /// a completed `Describe` refuses: a dongle that cannot be asked now (another program or an
+    /// action holds it, it went, the gateway took it) may be the gateway's at its next try.
     fn check_dongle_choice(&self, new: &Settings) -> Result<(), Error> {
         if self.state.simulated || new.gateway.mode != GatewayMode::Local {
             return Ok(());
@@ -457,8 +471,13 @@ impl ServiceHandle {
         else {
             return Ok(());
         };
-        let described = self.describe_device(&port.name)?;
-        Ok(devices::as_gateway(&port.name, described)?)
+        match self.describe_device(&port.name) {
+            Ok(described) => Ok(devices::as_gateway(&port.name, described)?),
+            Err(Error::Device(
+                DeviceError::Busy(_) | DeviceError::Unplugged(_) | DeviceError::HeldByGateway,
+            )) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// After the service stopped, wait up to `timeout` for the actions on the boards to end (none
@@ -525,11 +544,16 @@ impl ServiceHandle {
         let claim = loop {
             match self.state.ports.claim(port, what, action) {
                 Ok(claim) => break claim,
-                Err((_, Action::Probe)) if Instant::now() < deadline => {
+                Err(Refused::Closed) => return Err(Error::Stopped),
+                Err(Refused::Held(Held {
+                    action: Action::Probe,
+                    ..
+                })) if Instant::now() < deadline => {
                     std::thread::sleep(WATCH_EVERY);
                 }
-                Err((held, _)) => {
-                    return Err(DeviceError::Busy(format!("the app is already {held} on this board")).into());
+                Err(Refused::Held(held)) => {
+                    let what = held.what;
+                    return Err(DeviceError::Busy(format!("the app is already {what} on this board")).into());
                 }
             }
         };

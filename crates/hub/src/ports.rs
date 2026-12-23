@@ -13,12 +13,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tower_host::port::{Port, dongle_port};
 pub(crate) use tower_host::port::{port_key, same_port};
 
-/// The ports the app is working on (by [`port_key`], with what it does there and since when, and
-/// its [`Action`]), and the supervisor's nudge.
+/// The ports the app is working on, and the supervisor's nudge.
 #[derive(Default)]
 pub(crate) struct Ports {
-    claimed: Mutex<HashMap<String, (String, Action)>>,
+    claimed: Mutex<Claimed>,
     nudge: AtomicBool,
+}
+
+/// The claims (by [`port_key`]), and whether a new one is refused: the service is about to stop.
+/// One lock for both, so a claim either shows to [`Ports::close`] or is refused.
+#[derive(Default)]
+struct Claimed {
+    held: HashMap<String, Held>,
+    closed: bool,
+}
+
+/// An action holding a port: what it does there and since when (`flashing radio_button since
+/// 09:12:01`), and its kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub what: String,
+    pub action: Action,
+}
+
+/// Why a claim was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Another action holds the port.
+    Held(Held),
+    /// The ports were closed for the service's stop ([`Ports::close`]).
+    Closed,
 }
 
 /// What a claim is for: whether stopping the service would cut it short.
@@ -31,46 +55,57 @@ pub(crate) enum Action {
 }
 
 impl Ports {
-    /// Claim `port` for one action, `what` it is (`flashing radio_button`); while another action
-    /// holds it, what that one is and since when, and its kind.
-    pub(crate) fn claim(
-        &self,
-        port: &str,
-        what: &str,
-        action: Action,
-    ) -> Result<Claim<'_>, (String, Action)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Claimed> {
+        self.claimed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Claim `port` for one action, `what` it is (`flashing radio_button`); refused while another
+    /// action holds it, or once the ports are closed.
+    pub(crate) fn claim(&self, port: &str, what: &str, action: Action) -> Result<Claim<'_>, Refused> {
         let key = port_key(port);
-        let mut claimed = self.claimed.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(held) = claimed.get(&key) {
-            return Err(held.clone());
+        let mut claimed = self.lock();
+        if claimed.closed {
+            return Err(Refused::Closed);
+        }
+        if let Some(held) = claimed.held.get(&key) {
+            return Err(Refused::Held(held.clone()));
         }
         let since = chrono::Local::now().format("%H:%M:%S");
-        claimed.insert(key.clone(), (format!("{what} since {since}"), action));
+        let held = Held {
+            what: format!("{what} since {since}"),
+            action,
+        };
+        claimed.held.insert(key.clone(), held);
         Ok(Claim { ports: self, key })
     }
 
     /// What the action holding `port` does and since when, if one holds it.
     pub(crate) fn held(&self, port: &str) -> Option<String> {
-        self.claimed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.lock()
+            .held
             .get(&port_key(port))
-            .map(|(held, _)| held.clone())
+            .map(|held| held.what.clone())
     }
 
-    /// Work under way on any port ([`Action::Work`]: what it does and since when), if some is.
-    pub(crate) fn working(&self) -> Option<String> {
-        self.claimed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .find(|(_, action)| *action == Action::Work)
-            .map(|(held, _)| held.clone())
+    /// Refuse every claim from now on, for the service's stop: unless work is under way on a port
+    /// ([`Action::Work`]: then what it does and since when, and nothing is closed).
+    pub(crate) fn close(&self) -> Result<(), String> {
+        let mut claimed = self.lock();
+        if let Some(work) = claimed.held.values().find(|held| held.action == Action::Work) {
+            return Err(work.what.clone());
+        }
+        claimed.closed = true;
+        Ok(())
+    }
+
+    /// Take claims again (the stop [`close`](Self::close) was for did not come).
+    pub(crate) fn reopen(&self) {
+        self.lock().closed = false;
     }
 
     /// Whether any port is claimed (a probe too).
     pub(crate) fn any(&self) -> bool {
-        !self.claimed.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.lock().held.is_empty()
     }
 
     /// Ask the supervisor to try again now (a dongle it refused was flashed).
@@ -92,11 +127,7 @@ pub(crate) struct Claim<'a> {
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.ports
-            .claimed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.key);
+        self.ports.lock().held.remove(&self.key);
     }
 }
 
@@ -185,18 +216,27 @@ mod tests {
                 .unwrap()
                 .starts_with("flashing blinky since ")
         );
-        let (held, kind) = ports.claim("/dev/a", "resetting", Action::Probe).err().unwrap();
-        assert!(held.starts_with("flashing blinky since "), "{held}");
-        assert_eq!(kind, Action::Work);
+        let Err(Refused::Held(held)) = ports.claim("/dev/a", "resetting", Action::Probe) else {
+            panic!("a held port claimed again");
+        };
+        assert!(held.what.starts_with("flashing blinky since "), "{held:?}");
+        assert_eq!(held.action, Action::Work);
         let probe = ports.claim("/dev/b", "resetting", Action::Probe).unwrap();
-        assert!(ports.working().unwrap().starts_with("flashing blinky since "));
+        // Work under way: the ports stay open.
+        assert!(ports.close().unwrap_err().starts_with("flashing blinky since "));
         drop(claim);
         assert_eq!(ports.held("/dev/a"), None);
         // A probe is no work a stop would cut short, but a claim all the same.
-        assert_eq!(ports.working(), None);
         assert!(ports.any());
+        assert_eq!(ports.close(), Ok(()));
+        assert_eq!(
+            ports.claim("/dev/a", "flashing blinky", Action::Work).err(),
+            Some(Refused::Closed)
+        );
         drop(probe);
         assert!(!ports.any());
+        ports.reopen();
+        assert!(ports.claim("/dev/a", "flashing blinky", Action::Work).is_ok());
         assert!(!ports.take_nudge());
         ports.nudge();
         assert!(ports.take_nudge());

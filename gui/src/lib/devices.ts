@@ -180,6 +180,30 @@ export function gatewayChoice(target: SeenDongle, all: SeenDongle[]): { port: st
 export function chosenAsGateway(target: SeenDongle, all: SeenDongle[], gateway: Settings["gateway"]): boolean {
   const choice = gatewayChoice(target, all);
   return choice.dongle !== undefined
-    ? gateway.dongle === choice.dongle && ["", "auto"].includes(gateway.port.trim().toLowerCase())
-    : gateway.port === choice.port;
+    ? gateway.dongle === choice.dongle && portChoice(gateway) === null
+    : samePort(gateway.port, choice.port);
+}
+
+/**
+ * Whether the settings' choice of the gateway's dongle names `running`, the dongle it runs on, as
+ * the service decides it (`restart_pending`): the port set, else the dongle remembered; none
+ * remembered names whichever runs. Only when it does not would a restart leave that dongle.
+ */
+export function choiceNames(running: SeenDongle, gateway: Settings["gateway"]): boolean {
+  const port = portChoice(gateway);
+  if (port !== null) return samePort(port, running.port);
+  const dongle = gateway.dongle.trim();
+  return dongle === "" || dongle === running.usb_serial;
+}
+
+/** The port the settings set for the gateway; null for "auto" (or none). */
+function portChoice(gateway: Settings["gateway"]): string | null {
+  const port = gateway.port.trim();
+  return port === "" || port.toLowerCase() === "auto" ? null : port;
+}
+
+/** Whether two names are the same serial port: macOS's dial-in `/dev/tty.X` is its `/dev/cu.X` (`same_port`). */
+export function samePort(a: string, b: string): boolean {
+  const key = (p: string) => p.trim().replace(/^\/dev\/tty\./, "/dev/cu.");
+  return key(a) === key(b);
 }

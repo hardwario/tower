@@ -182,35 +182,40 @@ pub struct Saved {
 /// in flight): the new instance needs the data folder free.
 const RESTART_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a restart then waits for an action on a board that began as the service stopped (a
-/// flash takes about a minute; a look at a board, seconds).
-const BOARDS_WAIT: Duration = Duration::from_secs(180);
+/// How long a restart then waits for a look at a board that began before it (a `Describe`, a
+/// reset: seconds); work on a board refuses the restart, and none begins once it was asked for.
+const BOARDS_WAIT: Duration = Duration::from_secs(10);
 
 /// Start the app again, so settings that apply at the next start take effect (the gateway's
 /// dongle). Refused (`restart_busy`) while it would cut work short (a flash, a cable pairing, the
-/// open pairing window). The service is stopped here first, so the new instance finds the data
-/// folder free, and an action on a board that began meanwhile is waited for; either not ending in
-/// time leaves the app as it is, with the error. Then the exit runs as at a quit and the app
-/// starts anew.
+/// open pairing window); the app goes on as it was. Otherwise no action on a board begins any
+/// more and the service is stopped here first, so the new instance finds the data folder free; a
+/// service that does not stop in time (`restart_stuck`) leaves the window over a stopping
+/// service, to be quit and started again by hand. A look at a board still under way is waited
+/// for, briefly: it holds no data the new instance needs. Then the exit runs as at a quit and
+/// the app starts anew.
 #[tauri::command]
 pub async fn restart_app(app: AppHandle) -> CmdResult<()> {
     let stopping = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
         let state = stopping.state::<AppState>();
         if let Ok(service) = &state.service {
-            if let Some(what) = service.handle().busy_with() {
+            let handle = service.handle();
+            if let Err(what) = handle.close_boards() {
                 return Err(CmdError {
                     code: Some("restart_busy"),
                     message: format!("the app is {what}"),
                 });
             }
-            let stopped = service.shutdown(RESTART_WAIT) && service.handle().wait_for_boards(BOARDS_WAIT);
-            if !stopped {
+            if !service.shutdown(RESTART_WAIT) {
                 return Err(CmdError {
-                    code: None,
+                    code: Some("restart_stuck"),
                     message: "the service did not stop in time: quit TOWER Playground and start it again"
                         .into(),
                 });
+            }
+            if !handle.wait_for_boards(BOARDS_WAIT) {
+                tracing::warn!("restarting while the app still looks at a board");
             }
         }
         Ok(())
@@ -221,11 +226,23 @@ pub async fn restart_app(app: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
-/// Check, save and take on the settings; answers what is stored and when it applies.
+/// Check, save and take on the settings, made from `base` (the window's last copy of the stored
+/// ones); answers what is stored and when it applies. Refused with `settings_changed` when the
+/// stored settings are no longer `base` (the hub remembered the gateway's dongle, an MCP client
+/// saved): the window applies its change to them again, so a change made meanwhile is not put
+/// back.
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Saved> {
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: Settings,
+    base: Settings,
+) -> CmdResult<Saved> {
     blocking(state, move |handle| {
-        let applied = handle.save_settings(settings)?;
+        let current = handle.state().settings();
+        if *current != base {
+            return Err(tower_hub::Error::SettingsChanged);
+        }
+        let applied = handle.save_settings_over(&current, settings)?;
         Ok(Saved {
             settings: handle.state().settings(),
             applied,

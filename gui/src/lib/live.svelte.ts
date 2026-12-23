@@ -2,7 +2,7 @@
 // `Live`, docs/gui/design.md, *`Live`*): subscribe first, remember which keys an event touched,
 // then apply the snapshot only where no event beat it.
 
-import { api, errorMessage, on } from "./api";
+import { api, errorCode, errorMessage, on } from "./api";
 import { gatewayChoice } from "./devices";
 import { i18n, resolveLang } from "./i18n/index.svelte";
 import { theme } from "./theme.svelte";
@@ -16,6 +16,7 @@ import type {
   LinkState,
   Node,
   PairingState,
+  Saved,
   SeenDongle,
   Settings,
 } from "./types";
@@ -49,6 +50,11 @@ class Live {
   /** Counts seconds, so relative times re-render. */
   tick = $state(0);
   private pendingSaves = 0;
+  /**
+   * The settings as the back end last stored them (its event, a save's answer, the snapshot),
+   * whatever the page shows meanwhile: every save is made from them.
+   */
+  private stored: Settings | null = null;
   private saving: Promise<void> = Promise.resolve();
 
   async init(): Promise<void> {
@@ -103,6 +109,7 @@ class Live {
       }),
       on("settings-changed", (s) => {
         fresh.add("settings");
+        this.stored = s;
         // An echo of a save still under way would undo later changes.
         if (this.pendingSaves === 0) this.setSettings(s);
       }),
@@ -120,7 +127,10 @@ class Live {
     if (!fresh.has("nodes")) this.nodes = sortNodes(s.nodes);
     if (!fresh.has("pairing")) this.pairing = s.pairing;
     if (!fresh.has("restart")) this.restartPending = s.restart_pending;
-    if (!fresh.has("settings") || !this.settings) this.setSettings(s.settings);
+    if (!fresh.has("settings") || !this.settings) {
+      this.stored = s.settings;
+      this.setSettings(s.settings);
+    }
     setInterval(() => this.tick++, 1000);
     this.ready = true;
   }
@@ -134,7 +144,10 @@ class Live {
 
   /**
    * Persist settings: shown at once, saved one after another; only the reply to the last save
-   * replaces what the page shows. A failed save puts back what the back end has and says why.
+   * replaces what the page shows. Each save applies `mutate` to the settings the back end stores
+   * then, over them as its base: when they changed meanwhile (the gateway's dongle remembered, an
+   * MCP client), it reads them again and applies `mutate` once more, so that change is kept. A
+   * failed save puts back what the back end has and says why.
    */
   async save(mutate: (s: Settings) => void): Promise<void> {
     if (!this.settings) return;
@@ -144,7 +157,15 @@ class Live {
     this.pendingSaves++;
     const run = this.saving.then(async () => {
       try {
-        const saved = await api.saveSettings(structuredClone($state.snapshot(this.settings)) as Settings);
+        let saved: Saved;
+        try {
+          saved = await this.saveOnStored(mutate);
+        } catch (e) {
+          if (errorCode(e) !== "settings_changed") throw e;
+          this.stored = (await api.snapshot()).settings;
+          saved = await this.saveOnStored(mutate);
+        }
+        this.stored = saved.settings;
         this.saveError = null;
         if (this.pendingSaves === 1) this.setSettings(saved.settings);
       } catch (e) {
@@ -160,6 +181,16 @@ class Live {
     });
     this.saving = run;
     return run;
+  }
+
+  /** `mutate` applied to the settings stored now, saved over them. */
+  private saveOnStored(mutate: (s: Settings) => void): Promise<Saved> {
+    const stored = this.stored ?? this.settings;
+    if (!stored) return Promise.reject(new Error("no settings yet"));
+    const base = structuredClone($state.snapshot(stored)) as Settings;
+    const next = structuredClone(base);
+    mutate(next);
+    return api.saveSettings(next, base);
   }
 
   /**

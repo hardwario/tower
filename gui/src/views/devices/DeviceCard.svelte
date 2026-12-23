@@ -10,7 +10,7 @@
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
   import RestartButton from "../../lib/components/RestartButton.svelte";
-  import { actions, canBeGateway, chosenAsGateway, pairing, pairingBroken } from "../../lib/devices";
+  import { actions, canBeGateway, choiceNames, chosenAsGateway, pairing, pairingBroken } from "../../lib/devices";
   import { explain, shortAddr } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
@@ -58,17 +58,15 @@
     !device.gateway &&
       (live.restartPending || live.gateway.state === "running" || live.gateway.state === "starting"),
   );
+  const asDongle = $derived<SeenDongle>({ port: device.port, usb_serial: device.usb_serial });
   /**
    * The gateway's own dongle, which the settings would leave: a substitute for the one used last,
-   * or another chosen since. Only then does its card offer to keep it.
+   * or another chosen since (a restart pending for anything else does not count). Only then does
+   * its card offer to keep it.
    */
   const leaving = $derived(
-    device.gateway &&
-      (live.restartPending ||
-        ((live.gateway.state === "running" || live.gateway.state === "starting") &&
-          live.gateway.chosen === "substitute")),
+    device.gateway && live.settings !== null && !choiceNames(asDongle, live.settings.gateway),
   );
-  const asDongle = $derived<SeenDongle>({ port: device.port, usb_serial: device.usb_serial });
   const chosen = $derived(
     dongle && live.settings !== null && chosenAsGateway(asDongle, dongles, live.settings.gateway),
   );

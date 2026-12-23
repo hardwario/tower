@@ -988,3 +988,15 @@ fn a_started_gateway_keeps_its_settings_until_the_next_start() {
     assert!(matches!(hub.state().gateway(), GatewayState::Running { .. }));
     assert!(service.shutdown(Duration::from_secs(5)));
 }
+
+#[test]
+fn a_restart_closes_the_boards_before_the_stop() {
+    let (_dir, paths) = offline_folder();
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    assert_eq!(hub.close_boards(), Ok(()));
+    // No action on a board begins between that look and the stop: each answers as after it.
+    assert_eq!(hub.reset_device("/dev/tower-test-missing"), Err(Error::Stopped));
+    assert!(service.shutdown(Duration::from_secs(5)));
+    assert!(hub.wait_for_boards(Duration::from_secs(1)));
+}

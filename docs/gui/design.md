@@ -532,10 +532,14 @@ in `api.ts`).
 
 ### Commands (name: args -> returns)
 
-- App: `get_snapshot`; `save_settings {settings} -> {settings, applied: now | at_next_start}`;
+- App: `get_snapshot`; `save_settings {settings, base} -> {settings, applied: now |
+  at_next_start}` (`base` the stored settings the window made them from: refused with
+  `settings_changed` once the stored ones differ, the hub's own write of the gateway's dongle or
+  an MCP client's save; the window then applies its change to them again, once);
   `restart_app` (refused with `restart_busy` during a flash, a cable pairing or an open pairing
-  window; the service stops first and a flash that began meanwhile is waited for, then the app
-  starts again); `set_open_at_login {enabled}`;
+  window; otherwise no action on a board begins any more, the service stops first and a look at
+  a board under way is waited for briefly, then the app starts again; `restart_stuck` when the
+  service does not stop in time); `set_open_at_login {enabled}`;
   `send_test_notification -> "sent" | "blocked"`; `check_for_updates`; `open_release`;
   `open_data_folder`; `reveal_file {path}`; `open_link {target}` (an allowlist: docs, forum,
   store, mqtt_api, openapi, node_red, notification_settings); `pick_file {kind: firmware | pem |

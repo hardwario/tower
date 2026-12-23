@@ -33,7 +33,8 @@ export const api = {
   removeNode: (addr: string) => invoke<void>("remove_node", { addr }),
   rebootGateway: () => invoke<void>("reboot_gateway"),
   gatewayLog: (limit = 200) => invoke<string[]>("get_gateway_log", { limit }),
-  saveSettings: (settings: Settings) => invoke<Saved>("save_settings", { settings }),
+  /** Save `settings`, made from `base` (refused with `settings_changed` once the stored ones differ). */
+  saveSettings: (settings: Settings, base: Settings) => invoke<Saved>("save_settings", { settings, base }),
   /** Start the app again (the service stops as at a quit first). */
   restartApp: () => invoke<void>("restart_app"),
   /** The MQTT explorer's feed after sequence number `after` (all without it). */

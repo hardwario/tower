@@ -179,6 +179,7 @@ export const en = {
     unsupported: "A Core Module r1 is flashed over USB DFU, which the app cannot do yet: use `tower flash`.",
     simulated: "The simulated mode works without hardware: it leaves the boards on USB alone.",
     restart_busy: "The app is busy (a flash, a cable pairing or the pairing window): restart once it is done.",
+    restart_stuck: "The app did not stop in time: quit it and start it again.",
   },
   devices: {
     title: "Devices",

@@ -184,6 +184,7 @@ export const cs: Messages = {
     gateway: "Brána uzel nepřijala.",
     unsupported: "Core Module r1 se programuje přes USB DFU, což aplikace zatím neumí: použijte `tower flash`.",
     restart_busy: "Aplikace právě pracuje (nahrává firmware, páruje kabelem nebo má otevřené párovací okno): spusťte ji znovu, až skončí.",
+    restart_stuck: "Aplikace se nezastavila včas: ukončete ji a spusťte znovu.",
     simulated: "Simulovaný režim pracuje bez hardwaru: desky na USB nepoužívá.",
   },
   devices: {
