@@ -29,6 +29,7 @@ use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
+use crate::ports::same_port;
 use crate::scenario::Scenario;
 use crate::service::ServiceHandle;
 use crate::settings::{Applied, GatewayMode, Settings, login};
@@ -114,6 +115,12 @@ pub(crate) struct Hub {
     sim: Option<Sender<SimRequest>>,
     /// The supervisor's hand-over of newer settings, while it runs (local mode).
     supervisor: Option<Arc<supervisor::Retune>>,
+    /// The settings the local gateway started with, once it has (it keeps them until the app's
+    /// next start): what [`restart_pending`] compares the settings with.
+    started: Option<Arc<Settings>>,
+    /// Remote mode refused during a try that started no gateway (yet): the supervisor searches
+    /// on with the settings it had, so the switch waits for the app's next start.
+    refused: bool,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -183,6 +190,8 @@ impl Hub {
             simulated,
             sim: None,
             supervisor: None,
+            started: None,
+            refused: false,
             link: None,
             generation: 0,
             connected: false,
@@ -277,6 +286,8 @@ impl Hub {
                 // the login it started with: newer settings saved during its start wait for the
                 // app's next start.
                 self.set_prefix(&started.prefix);
+                self.started = Some(started.clone());
+                self.sync_restart_pending();
                 let settings = started;
                 let target = Target {
                     host: addr.ip().to_string(),
@@ -348,6 +359,26 @@ impl Hub {
             tracing::warn!("no gateway: {why}");
         }
         self.observer.gateway(&self.state, &gateway);
+        // The gateway's port follows its dongle into another socket: a choice by port may now
+        // name it, or no longer.
+        self.sync_restart_pending();
+    }
+
+    /// Bring the snapshot's `restart_pending` up to date ([`restart_pending`]); the observer
+    /// hears of a change.
+    fn sync_restart_pending(&mut self) {
+        let pending = {
+            let s = self.state.read();
+            let simulated = self.simulated.is_some();
+            match &self.started {
+                Some(started) => restart_pending(started, &s.settings, &s.gateway, simulated),
+                None => self.refused,
+            }
+        };
+        let before = std::mem::replace(&mut self.state.write().restart_pending, pending);
+        if before != pending {
+            self.observer.restart_pending(&self.state, pending);
+        }
     }
 
     /// Remember `serial` in `gateway.dongle`, as the supervisor asks once the gateway `started`
@@ -375,6 +406,7 @@ impl Hub {
         }
         let old = std::mem::replace(&mut self.state.write().settings, Arc::new(new.clone()));
         self.observer.settings_changed(&self.state, &old, &new);
+        self.sync_restart_pending();
         tracing::info!("remembering the Radio Dongle {serial} as the gateway's");
     }
 
@@ -824,12 +856,24 @@ impl Hub {
         self.sync_api();
         let gateway = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
         let new = self.state.settings();
+        // Handed to the supervisor (local mode), which takes them until a gateway started.
+        let taken = match &self.supervisor {
+            Some(retune) if gateway => Some(retune.offer(new.clone())),
+            _ => None,
+        };
+        if let Some(taken) = taken {
+            self.refused = !taken && self.started.is_none();
+        }
+        self.sync_restart_pending();
         match &self.supervisor {
             // Local mode, nothing of the gateway changed.
             Some(_) if !gateway => Ok(Applied::Now),
-            Some(retune) => {
-                if !retune.offer(new.clone()) {
-                    return Ok(Applied::AtNextStart);
+            Some(_) => {
+                if taken == Some(false) {
+                    // A started gateway: unless the settings keep it as it runs (the dongle it
+                    // runs on chosen again, or kept instead of the one remembered).
+                    let keeps = self.started.is_some() && !self.state.read().restart_pending;
+                    return Ok(if keeps { Applied::Now } else { Applied::AtNextStart });
                 }
                 self.set_prefix(&new.prefix);
                 if new.gateway.mode == GatewayMode::Remote {
@@ -891,6 +935,37 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Whether settings saved since the local gateway started with `started` apply only at the app's
+/// next start (a started gateway cannot be stopped): anything else it runs with changed (the
+/// mode, the reset on attach, the broker, the prefix), or the choice of its dongle did and does
+/// not name the one it runs on (`gateway`). Choosing the running dongle again, or keeping it
+/// instead of the one remembered, needs no restart; nor does any choice of the dongle in the
+/// simulation (`simulated`), whose gateway runs on none.
+fn restart_pending(started: &Settings, now: &Settings, gateway: &GatewayState, simulated: bool) -> bool {
+    let (was, is) = (&started.gateway, &now.gateway);
+    if was.mode != is.mode
+        || was.reset_on_attach != is.reset_on_attach
+        || started.broker != now.broker
+        || started.prefix != now.prefix
+    {
+        return true;
+    }
+    if simulated || was.same_dongle_choice(is) {
+        return false;
+    }
+    let (port, usb_serial) = match gateway {
+        GatewayState::Starting { port, usb_serial, .. } | GatewayState::Running { port, usb_serial, .. } => {
+            (port, usb_serial)
+        }
+        _ => return true,
+    };
+    let names_it = match is.port_choice() {
+        Some(configured) => same_port(configured, port),
+        None => usb_serial.is_some() && is.dongle_choice() == usb_serial.as_deref(),
+    };
+    !names_it
+}
+
 /// Why the app has no gateway, in the log's words; `None` while one starts or runs.
 fn no_gateway(gateway: &GatewayState) -> Option<String> {
     match gateway {
@@ -941,6 +1016,67 @@ mod tests {
             chosen: Some(crate::state::Chosen::Only),
         };
         assert_eq!(no_gateway(&running), None);
+    }
+
+    #[test]
+    fn a_restart_is_pending_only_when_the_gateway_would_not_run_as_it_does() {
+        const A: &str = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        const B: &str = "bc-usb-dongle-r1.0-0e4951c19b97";
+        let with = |port: &str, dongle: &str| {
+            let mut s = Settings::default();
+            s.gateway.port = port.into();
+            s.gateway.dongle = dongle.into();
+            s
+        };
+        let running = |port: &str, serial: &str| GatewayState::Running {
+            port: port.into(),
+            addr: "0x00000001".into(),
+            serial_up: true,
+            usb_serial: Some(serial.into()),
+            chosen: Some(crate::state::Chosen::Remembered),
+        };
+        let on_a = running("/dev/cu.usbserial-14330", A);
+        let started = with("auto", A);
+        // Nothing changed, or something the gateway does not run with.
+        assert!(!restart_pending(&started, &started, &on_a, false));
+        let mut theme = started.clone();
+        theme.retention_days = 7;
+        assert!(!restart_pending(&started, &theme, &on_a, false));
+        // Another dongle chosen, by its serial number or its port: after a restart.
+        assert!(restart_pending(&started, &with("auto", B), &on_a, false));
+        assert!(restart_pending(
+            &started,
+            &with("/dev/cu.usbserial-14120", A),
+            &on_a,
+            false
+        ));
+        // The running one chosen again, by either: no restart (an undo, or its port named).
+        assert!(!restart_pending(
+            &started,
+            &with("/dev/tty.usbserial-14330", A),
+            &on_a,
+            false
+        ));
+        // A substitute (B runs, A remembered) kept by choosing it.
+        let on_b = running("/dev/cu.usbserial-14120", B);
+        assert!(!restart_pending(&started, &with("auto", B), &on_b, false));
+        // The first dongle remembered by the hub itself.
+        assert!(!restart_pending(&with("auto", ""), &started, &on_a, false));
+        // What else the gateway runs with: after a restart, whatever the dongle.
+        let mut prefix = started.clone();
+        prefix.prefix = "home/".into();
+        assert!(restart_pending(&started, &prefix, &on_a, false));
+        let mut remote = started.clone();
+        remote.gateway.mode = GatewayMode::Remote;
+        assert!(restart_pending(&started, &remote, &on_a, false));
+        // No running gateway to compare with: another choice waits for the restart.
+        let lost = GatewayState::Lost {
+            error: "the engine stopped".into(),
+        };
+        assert!(restart_pending(&started, &with("auto", B), &lost, false));
+        // The simulated gateway runs on no dongle: choosing one changes nothing it runs with.
+        assert!(!restart_pending(&started, &with("auto", B), &on_a, true));
+        assert!(restart_pending(&started, &prefix, &on_a, true));
     }
 
     #[test]

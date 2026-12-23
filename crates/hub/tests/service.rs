@@ -967,8 +967,13 @@ fn a_started_gateway_keeps_its_settings_until_the_next_start() {
         matches!(s.gateway(), GatewayState::Running { .. })
     });
     let mut settings = (*hub.state().settings()).clone();
+    // The simulated gateway runs on no dongle: another port changes nothing it runs with.
     settings.gateway.port = "/dev/tower-test-missing".into();
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    assert!(!hub.state().snapshot().restart_pending);
+    settings.prefix = "home/".into();
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
+    assert!(hub.state().snapshot().restart_pending);
     settings.gateway.mode = GatewayMode::Remote;
     settings.remote.host = "127.0.0.1".into();
     assert_eq!(hub.save_settings(settings), Ok(Applied::AtNextStart));

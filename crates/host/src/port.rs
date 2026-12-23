@@ -93,7 +93,8 @@ pub fn enumerate(what: &str) -> Result<Vec<Port>> {
             serialport::SerialPortType::UsbPort(info) => Port {
                 name: p.port_name,
                 usb: true,
-                usb_serial: info.serial_number,
+                // A bridge that reports an empty one has none (an unprogrammed EEPROM).
+                usb_serial: info.serial_number.filter(|s| !s.trim().is_empty()),
                 usb_id: Some((info.vid, info.pid)),
             },
             _ => Port {
@@ -155,6 +156,22 @@ pub fn port_key(port: &str) -> String {
 /// Whether `a` and `b` name the same serial device.
 pub fn same_port(a: &str, b: &str) -> bool {
     a == b || port_key(a) == port_key(b)
+}
+
+/// Where the dongle with the USB serial number `serial`, last on the port `old`, is among `ports`
+/// (the one rule of the bridge's reconnect and of the hub's "the gateway's port"): the one port
+/// that carries the number, in whatever socket; when several do (bridges whose serial numbers
+/// were never programmed apart), the one of them named `old`; none while no port carries it, so
+/// another device put into the old socket is never taken for the dongle.
+pub fn dongle_port<'a>(serial: &str, old: &str, ports: &'a [Port]) -> Option<&'a Port> {
+    let carriers: Vec<&Port> = ports
+        .iter()
+        .filter(|p| p.usb_serial.as_deref() == Some(serial))
+        .collect();
+    match carriers[..] {
+        [only] => Some(only),
+        _ => carriers.into_iter().find(|p| same_port(&p.name, old)),
+    }
 }
 
 /// Resolve the serial-port path to use: the explicit `--device`, else the sole USB serial
@@ -292,14 +309,14 @@ impl std::fmt::Display for NoDongle {
                 dongles,
             } => write!(
                 f,
-                "{} Radio Dongles on USB, but not the one used last ({serial}): plug it in, or set \
+                "{} Radio Dongles on USB, but not the one chosen for the gateway ({serial}): plug it in, or set \
                  gateway.dongle to one of them: {}",
                 dongles.len(),
                 by_serial(dongles)
             ),
             Self::Duplicate { serial, ports } => write!(
                 f,
-                "the Radio Dongle used last ({serial}) is on {} ports, which carry the same USB serial \
+                "the Radio Dongle chosen for the gateway ({serial}) is on {} ports, which carry the same USB serial \
                  number: set gateway.port to one of them: {}",
                 ports.len(),
                 ports
@@ -517,8 +534,8 @@ pub fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn serial
 #[cfg(test)]
 mod tests {
     use super::{
-        Board, Chosen, NATIVE_USB_CONSOLE, NoDongle, Picked, Port, choose, choose_dongle, port_key,
-        prefer_callout, same_port,
+        Board, Chosen, NATIVE_USB_CONSOLE, NoDongle, Picked, Port, choose, choose_dongle, dongle_port,
+        port_key, prefer_callout, same_port,
     };
 
     fn port(name: &str, usb_serial: Option<&str>) -> Port {
@@ -628,7 +645,7 @@ mod tests {
         assert_eq!(e.candidates(), [a.clone(), twin]);
         assert_eq!(
             e.to_string(),
-            "the Radio Dongle used last (bc-usb-dongle-r1.0-8cf56936bcb1) is on 2 ports, which carry \
+            "the Radio Dongle chosen for the gateway (bc-usb-dongle-r1.0-8cf56936bcb1) is on 2 ports, which carry \
              the same USB serial number: set gateway.port to one of them: /dev/cu.usbserial-14330, \
              /dev/cu.usbserial-14110"
         );
@@ -656,7 +673,7 @@ mod tests {
         assert_eq!(e.candidates(), [b.clone(), c]);
         assert_eq!(
             e.to_string(),
-            "2 Radio Dongles on USB, but not the one used last (bc-usb-dongle-r1.0-8cf56936bcb1): \
+            "2 Radio Dongles on USB, but not the one chosen for the gateway (bc-usb-dongle-r1.0-8cf56936bcb1): \
              plug it in, or set gateway.dongle to one of them: bc-usb-dongle-r1.0-0e4951c19b97 \
              (/dev/cu.usbserial-14120), bc-usb-dongle-r1.0-1 (/dev/cu.usbserial-14100)"
         );
@@ -716,6 +733,39 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_dongle_is_found_by_its_serial_number_and_twins_by_their_name() {
+        const OURS: &str = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        let old = "/dev/cu.usbserial-14330";
+        let found = |ports: &[Port]| dongle_port(OURS, old, ports).map(|p| p.name.clone());
+        let here = port(old, Some(OURS));
+        let moved = port("/dev/cu.usbserial-14120", Some(OURS));
+        let core = port("/dev/cu.usbserial-14130", Some("hio-core-module-1"));
+        assert_eq!(found(&[core.clone(), here.clone()]).as_deref(), Some(old));
+        assert_eq!(
+            found(&[core.clone(), moved.clone()]).as_deref(),
+            Some("/dev/cu.usbserial-14120")
+        );
+        // Another device in the old socket, or nothing: none.
+        assert_eq!(
+            found(&[port(old, Some("bc-usb-dongle-r1.0-0e4951c19b97")), core]),
+            None
+        );
+        assert_eq!(found(&[]), None);
+        // Twins: the one under the old name (either of macOS's names), else none.
+        assert_eq!(found(&[moved.clone(), here]).as_deref(), Some(old));
+        assert_eq!(
+            dongle_port(
+                OURS,
+                "/dev/tty.usbserial-14330",
+                &[moved.clone(), port(old, Some(OURS))]
+            )
+            .map(|p| p.name.as_str()),
+            Some(old)
+        );
+        assert_eq!(found(&[moved, port("/dev/cu.usbserial-14110", Some(OURS))]), None);
     }
 
     #[test]

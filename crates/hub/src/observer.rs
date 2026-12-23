@@ -32,6 +32,9 @@ pub trait Observer: Send + Sync + 'static {
     /// [`ServiceState::gateway_log`].
     fn gateway_log(&self, _state: &ServiceState, _line: &str) {}
     fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {}
+    /// Whether saved settings apply only at the app's next start changed
+    /// ([`Snapshot::restart_pending`](crate::state::Snapshot::restart_pending)).
+    fn restart_pending(&self, _state: &ServiceState, _pending: bool) {}
     /// A message for the MQTT explorer, as stored in the feed (secret values blanked).
     fn mqtt_message(&self, _state: &ServiceState, _message: &MqttMessage) {}
 }

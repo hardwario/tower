@@ -115,6 +115,25 @@ pub enum SerialMsg {
     Foreign(Mismatch),
 }
 
+/// What the serial thread waits for while the dongle (`usb_serial`, last on `port`) is away,
+/// when it can say more than that it is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// Another device (`there`, its USB serial number if it has one) sits under the old name.
+    OtherDevice {
+        port: String,
+        usb_serial: String,
+        there: Option<String>,
+    },
+    /// Several ports carry the dongle's serial number (`ports`) and none of them has its old
+    /// name: the serial number cannot tell which one it is, so none is opened.
+    Ambiguous {
+        port: String,
+        usb_serial: String,
+        ports: Vec<String>,
+    },
+}
+
 /// Everything that can happen to the engine.
 #[derive(Debug)]
 pub enum Input {
@@ -127,6 +146,9 @@ pub enum Input {
     SerialDown {
         error: String,
     },
+    /// While down: the serial thread waits for the dongle, and another device sits under its old
+    /// port name (sent once per change). Logged.
+    SerialWaiting(Waiting),
     SerialFrame(SerialMsg),
     MqttUp,
     MqttDown {
@@ -743,6 +765,32 @@ impl Engine {
                 }));
                 out.push(Output::Event(Event::Log(format!("serial lost: {error}"))));
                 self.fail_unsent_mgmt(&mut out);
+            }
+            Input::SerialWaiting(waiting) => {
+                let line = match waiting {
+                    Waiting::OtherDevice {
+                        port,
+                        usb_serial,
+                        there,
+                    } => {
+                        let other =
+                            there.map_or("another device".to_string(), |s| format!("another device ({s})"));
+                        format!(
+                            "waiting for the dongle {usb_serial} to come back: {port} is now {other}, which \
+                             the gateway does not open"
+                        )
+                    }
+                    Waiting::Ambiguous {
+                        port,
+                        usb_serial,
+                        ports,
+                    } => format!(
+                        "waiting for the dongle {usb_serial}: {} carry its USB serial number and none of \
+                         them is {port}, so the gateway cannot tell which one it is",
+                        ports.join(", ")
+                    ),
+                };
+                out.push(Output::Event(Event::Log(line)));
             }
             Input::SerialFrame(msg) => self.on_serial(msg, &mut out),
             Input::MqttUp => {
@@ -3179,6 +3227,40 @@ mod tests {
         }
         let req: tower_protocol::msg::MgmtRequest = postcard::from_bytes(payload).ok()?;
         Some((req.req_id, format!("{:?}", req.op)))
+    }
+
+    #[test]
+    fn what_the_reconnect_waits_for_reaches_the_log_alone() {
+        let mut e = engine();
+        let _ = e.handle(Input::SerialDown { error: "gone".into() });
+        let out = e.handle(Input::SerialWaiting(Waiting::OtherDevice {
+            port: "/dev/cu.usbserial-14310".into(),
+            usb_serial: "bc-usb-dongle-r1.0-0e4951c19b97".into(),
+            there: Some("bc-usb-dongle-r1.0-8cf56936bcb1".into()),
+        }));
+        assert_eq!(
+            out,
+            [Output::Event(Event::Log(
+                "waiting for the dongle bc-usb-dongle-r1.0-0e4951c19b97 to come back: \
+                 /dev/cu.usbserial-14310 is now another device (bc-usb-dongle-r1.0-8cf56936bcb1), which \
+                 the gateway does not open"
+                    .into()
+            ))]
+        );
+        let out = e.handle(Input::SerialWaiting(Waiting::Ambiguous {
+            port: "/dev/cu.usbserial-14310".into(),
+            usb_serial: "bc-usb-dongle-r1.0-0e4951c19b97".into(),
+            ports: vec!["/dev/cu.usbserial-14320".into(), "/dev/cu.usbserial-14330".into()],
+        }));
+        assert_eq!(
+            out,
+            [Output::Event(Event::Log(
+                "waiting for the dongle bc-usb-dongle-r1.0-0e4951c19b97: /dev/cu.usbserial-14320, \
+                 /dev/cu.usbserial-14330 carry its USB serial number and none of them is \
+                 /dev/cu.usbserial-14310, so the gateway cannot tell which one it is"
+                    .into()
+            ))]
+        );
     }
 
     #[test]

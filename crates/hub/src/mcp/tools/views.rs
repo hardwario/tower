@@ -28,6 +28,8 @@ pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
         },
         "nodes": s.nodes.len(),
         "first_run": s.first_run,
+        // Saved settings wait for the app's next start (a new dongle while a gateway runs).
+        "restart_pending": s.restart_pending,
     })
 }
 

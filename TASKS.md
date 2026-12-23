@@ -41,6 +41,11 @@ Decided with the maintainer (2026-12-22):
   as a substitute, and the memory keeps the first.
 - A change of `gateway.dongle` applies as `gateway.port` does: at the next try, or at the app's
   next start once a gateway has started.
+- (2026-12-23) Serial numbers stay an exact match; Windows FTDI serials (another case, an
+  appended letter) are checked on Windows hardware first and noted in the PR.
+- (2026-12-23) The service checks a choice of the gateway's dongle: a save of the settings that
+  would choose a plugged-in dongle not answering as this build's gateway is refused
+  (`not_a_gateway`), for the window and MCP alike; a dongle not plugged in is not checked.
 
 The choice (R = the remembered serial): `gateway.port` a path, that path (`configured`); R
 plugged in, its port (`remembered`), also when it runs other firmware (then `Refused`, no
@@ -58,10 +63,10 @@ but one USB port, that port (as now); nothing, none.
 - [x] The gateway's port matched by its name and its USB serial number, not by the name alone:
   the Devices page and `list_devices` marked another dongle in the gateway's old socket as the
   gateway's, and refused to flash or describe it
-- [ ] Two ports with the gateway's USB serial number (the duplicate case, chosen by
+- [x] Two ports with the gateway's USB serial number (the duplicate case, chosen by
   `gateway.port`): the Devices page and `claim` take both for the gateway's; fall back to the
   name when the serial number is on more than one port
-- [ ] The bridge's log says once that it waits for its dongle while another device sits on the
+- [x] The bridge's log says once that it waits for its dongle while another device sits on the
   old port (`crates/mqtt/src/serial.rs`)
 - [ ] `describe_device` and the Devices page: a gateway's node count, capacity, band and
   channel (already in `DeviceInfo`, dropped by the hub), its USB serial; a node board linked to

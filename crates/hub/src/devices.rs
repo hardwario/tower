@@ -12,13 +12,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::Serialize;
 use tower_flasher::flash::{FlashOptions, Progress};
 use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, mgmt_roundtrip};
-use tower_host::port::{Board, enumerate, open_console};
+use tower_host::port::{Board, Port, enumerate, open_console};
 use tower_host::session::Transport;
 use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
 
 use crate::ports::{GatewayDongle, same_port};
+use crate::settings::GatewaySettings;
 
 /// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
 /// board in the middle of its boot takes up to a second or two).
@@ -171,6 +172,9 @@ pub enum DeviceError {
     Unsupported,
     /// The simulated mode, which works without hardware: it leaves the boards on USB alone.
     Simulated,
+    /// The settings would choose a dongle that cannot be the gateway as it is (no TOWER firmware,
+    /// another build's, a node's): it must be flashed first.
+    NotAGateway(String),
     Failed(String),
 }
 
@@ -192,6 +196,7 @@ impl DeviceError {
             Self::Gateway(_) => "gateway",
             Self::Unsupported => "unsupported",
             Self::Simulated => "simulated",
+            Self::NotAGateway(_) => "not_a_gateway",
             Self::Failed(_) => "failed",
         }
     }
@@ -208,6 +213,7 @@ impl std::fmt::Display for DeviceError {
             | Self::NotANode(e)
             | Self::Mismatch(e)
             | Self::Gateway(e)
+            | Self::NotAGateway(e)
             | Self::Failed(e) => f.write_str(e),
             Self::NoAnswer => write!(f, "the board does not answer; does it run TOWER firmware?"),
             Self::Unsupported => write!(f, "a Core Module r1 is flashed over USB DFU (`tower flash`)"),
@@ -252,6 +258,7 @@ fn is_busy(error: &str) -> bool {
 /// handle, which knows the gateway's dongle.
 pub(crate) fn list(gateway: Option<&GatewayDongle>) -> Result<Vec<Device>, DeviceError> {
     let ports = enumerate("listing serial ports").map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
+    let gateway_port = gateway.and_then(|g| g.port_among(&ports)).map(|p| p.name.clone());
     Ok(ports
         .into_iter()
         .filter_map(|p| {
@@ -261,7 +268,7 @@ pub(crate) fn list(gateway: Option<&GatewayDongle>) -> Result<Vec<Device>, Devic
                 Board::CoreModule => BoardKind::CoreModule,
             };
             Some(Device {
-                gateway: gateway.is_some_and(|g| g.is(&p.name, p.usb_serial.as_deref())),
+                gateway: gateway_port.as_deref() == Some(p.name.as_str()),
                 port: p.name,
                 board,
                 usb_serial: p.usb_serial,
@@ -270,14 +277,64 @@ pub(crate) fn list(gateway: Option<&GatewayDongle>) -> Result<Vec<Device>, Devic
         .collect())
 }
 
-/// The USB serial number the port `name` reports now (none when the OS does not list it, or it
-/// has none).
-pub(crate) fn usb_serial_of(name: &str) -> Option<String> {
-    enumerate("listing serial ports")
-        .ok()?
-        .into_iter()
-        .find(|p| same_port(&p.name, name))?
-        .usb_serial
+/// Whether `port` is the `gateway`'s, among the ports the OS lists now
+/// ([`GatewayDongle::port_among`]); by the name alone when they cannot be listed.
+pub(crate) fn is_gateways(gateway: &GatewayDongle, port: &str) -> bool {
+    match enumerate("listing serial ports") {
+        Ok(ports) => gateway
+            .port_among(&ports)
+            .is_some_and(|p| same_port(&p.name, port)),
+        Err(_) => same_port(&gateway.port, port),
+    }
+}
+
+/// The dongle that settings `new` would choose for the gateway and that is looked at before they
+/// are saved: the port `gateway.port` names, else the one port carrying `gateway.dongle`. None
+/// when the choice is the one of `now`, names no dongle, names one not plugged in or carried by
+/// several ports (twins: which one is meant is not known), or names the gateway's own, which
+/// runs it.
+pub(crate) fn dongle_to_check<'a>(
+    now: &GatewaySettings,
+    new: &GatewaySettings,
+    ports: &'a [Port],
+    gateway: Option<&GatewayDongle>,
+) -> Option<&'a Port> {
+    if now.same_dongle_choice(new) {
+        return None;
+    }
+    let target = match new.port_choice() {
+        Some(configured) => ports.iter().find(|p| same_port(configured, &p.name))?,
+        None => {
+            let serial = new.dongle_choice()?;
+            let mut carriers = ports.iter().filter(|p| p.usb_serial.as_deref() == Some(serial));
+            let one = carriers.next()?;
+            if carriers.next().is_some() {
+                return None;
+            }
+            one
+        }
+    };
+    let own = gateway
+        .and_then(|g| g.port_among(ports))
+        .is_some_and(|p| same_port(&p.name, &target.name));
+    (!own).then_some(target)
+}
+
+/// Whether the board on `port`, which answered `described`, can be the gateway as it is: only
+/// this build's gateway firmware can ([`DeviceError::NotAGateway`] says what it runs instead).
+pub(crate) fn as_gateway(port: &str, described: Described) -> Result<(), DeviceError> {
+    let runs = match described {
+        Described::Tower {
+            role: Role::Gateway, ..
+        } => return Ok(()),
+        Described::Tower { firmware, .. } => format!("runs {firmware}, not the gateway"),
+        Described::Mismatch { .. } => "runs TOWER firmware from another version".into(),
+        Described::Silent => "does not answer (other firmware, or none)".into(),
+        Described::Refused { code } => format!("refused the probe (code {code})"),
+    };
+    Err(DeviceError::NotAGateway(format!(
+        "the board on {port} {runs}: flash the gateway firmware onto it first"
+    )))
 }
 
 /// What `Describe` answered, as the window shows it.
@@ -589,6 +646,100 @@ pub(crate) fn gateway_params(gw: &serde_json::Value) -> Result<(u32, u8, u8), De
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn usb(name: &str, usb_serial: Option<&str>) -> Port {
+        Port {
+            name: name.into(),
+            usb: true,
+            usb_serial: usb_serial.map(String::from),
+            usb_id: None,
+        }
+    }
+
+    #[test]
+    fn a_new_dongle_choice_is_looked_at_unless_it_cannot_be() {
+        const A: &str = "bc-usb-dongle-r1.0-889a14267697";
+        const B: &str = "bc-usb-dongle-r1.0-0e4951c19b97";
+        let choice = |port: &str, dongle: &str| GatewaySettings {
+            port: port.into(),
+            dongle: dongle.into(),
+            ..GatewaySettings::default()
+        };
+        let ports = [
+            usb("/dev/cu.usbserial-14310", Some(A)),
+            usb("/dev/cu.usbserial-14320", Some(B)),
+        ];
+        let now = choice("auto", B);
+        let check = |new: &GatewaySettings, gateway: Option<&GatewayDongle>| {
+            dongle_to_check(&now, new, &ports, gateway).map(|p| p.name.clone())
+        };
+        // By its serial number, or a port named (under either of macOS's names).
+        assert_eq!(
+            check(&choice("auto", A), None).as_deref(),
+            Some("/dev/cu.usbserial-14310")
+        );
+        assert_eq!(
+            check(&choice("/dev/tty.usbserial-14310", B), None).as_deref(),
+            Some("/dev/cu.usbserial-14310")
+        );
+        // Unchanged, no dongle named, or one not plugged in: nothing to look at.
+        assert_eq!(check(&now, None), None);
+        assert_eq!(check(&choice("auto", ""), None), None);
+        assert_eq!(check(&choice("auto", "bc-usb-dongle-r1.0-absent"), None), None);
+        assert_eq!(check(&choice("/dev/cu.usbserial-14999", B), None), None);
+        // The gateway's own runs it already.
+        let gateway = GatewayDongle {
+            port: "/dev/cu.usbserial-14310".into(),
+            usb_serial: Some(A.into()),
+        };
+        assert_eq!(check(&choice("auto", A), Some(&gateway)), None);
+        // Twins: which one is meant is not known.
+        let twins = [
+            usb("/dev/cu.usbserial-14310", Some(A)),
+            usb("/dev/cu.usbserial-14330", Some(A)),
+        ];
+        assert_eq!(dongle_to_check(&now, &choice("auto", A), &twins, None), None);
+    }
+
+    #[test]
+    fn only_the_gateway_firmware_of_this_build_can_be_the_gateway() {
+        let tower = |role: Role| Described::Tower {
+            role,
+            firmware: if role == Role::Gateway {
+                "radio_gateway"
+            } else {
+                "radio_climate"
+            }
+            .into(),
+            version: "0.1.0".into(),
+            addr: "0x0000ab12".into(),
+            provisioned: false,
+            paired_to: None,
+        };
+        let port = "/dev/cu.usbserial-14310";
+        assert_eq!(as_gateway(port, tower(Role::Gateway)), Ok(()));
+        let refused = |d: Described| as_gateway(port, d).unwrap_err();
+        assert_eq!(refused(tower(Role::Node)).code(), "not_a_gateway");
+        assert!(
+            refused(tower(Role::Node))
+                .to_string()
+                .contains("runs radio_climate, not the gateway")
+        );
+        let other = refused(Described::Mismatch {
+            what: "schema mismatch".into(),
+        });
+        assert_eq!(
+            other.to_string(),
+            "the board on /dev/cu.usbserial-14310 runs TOWER firmware from another version: flash the \
+             gateway firmware onto it first"
+        );
+        assert!(refused(Described::Silent).to_string().contains("does not answer"));
+        assert!(
+            refused(Described::Refused { code: 3 })
+                .to_string()
+                .contains("code 3")
+        );
+    }
 
     #[test]
     fn the_gateway_params_are_required() {

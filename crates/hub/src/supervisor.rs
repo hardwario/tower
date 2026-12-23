@@ -166,9 +166,11 @@ fn using(picked: &Picked) -> Option<String> {
     let serial = usb_serial.as_deref().unwrap_or("no USB serial number");
     match chosen {
         Chosen::Configured => None,
-        Chosen::Remembered => Some(format!("using the Radio Dongle used last ({serial}) on {port}")),
+        Chosen::Remembered => Some(format!(
+            "using the Radio Dongle chosen for the gateway ({serial}) on {port}"
+        )),
         Chosen::Substitute => Some(format!(
-            "using the Radio Dongle {serial} on {port}: the one used last is not plugged in"
+            "using the Radio Dongle {serial} on {port}: the one chosen for the gateway is not plugged in"
         )),
         Chosen::Only => Some(format!("using the Radio Dongle {serial} on {port}, the only one")),
     }
@@ -613,12 +615,12 @@ mod tests {
         assert_eq!(using(&picked(Chosen::Configured)), None, "the settings named it");
         assert_eq!(
             using(&picked(Chosen::Remembered)).unwrap(),
-            "using the Radio Dongle used last (bc-usb-dongle-r1.0-0e4951c19b97) on /dev/cu.usbserial-14120"
+            "using the Radio Dongle chosen for the gateway (bc-usb-dongle-r1.0-0e4951c19b97) on /dev/cu.usbserial-14120"
         );
         assert_eq!(
             using(&picked(Chosen::Substitute)).unwrap(),
             "using the Radio Dongle bc-usb-dongle-r1.0-0e4951c19b97 on /dev/cu.usbserial-14120: the one \
-             used last is not plugged in"
+             chosen for the gateway is not plugged in"
         );
         assert!(using(&picked(Chosen::Only)).unwrap().ends_with("the only one"));
     }

@@ -171,6 +171,10 @@ pub struct Snapshot {
     pub stats: Option<payload::Stats>,
     pub pairing: Option<payload::Pairing>,
     pub nodes: BTreeMap<u32, NodeState>,
+    /// Saved settings apply only at the app's next start: the local gateway started with others
+    /// and runs on (it cannot be stopped), and they would not keep it as it runs (another dongle
+    /// chosen, another broker or prefix).
+    pub restart_pending: bool,
 }
 
 /// The service's state, shared by the hub thread (its only writer), the service's handles and
@@ -229,6 +233,7 @@ impl ServiceState {
                 stats: None,
                 pairing: None,
                 nodes: BTreeMap::new(),
+                restart_pending: false,
             }),
         }
     }

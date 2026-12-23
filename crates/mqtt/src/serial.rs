@@ -18,8 +18,8 @@ use std::time::Duration;
 use tower_protocol::msg::{Hello, Log, MgmtResponse, Print, RadioStat, Uplink};
 use tower_protocol::{Error, FrameDecoder, MsgType, decode_frame};
 
-use super::engine::{Input, SerialMsg};
-use tower_host::port::{Port, enumerate, open_console_responsive};
+use super::engine::{Input, SerialMsg, Waiting};
+use tower_host::port::{Port, dongle_port, enumerate, open_console_responsive, same_port};
 use tower_host::session::Mismatch;
 
 /// What the engine hands the serial thread.
@@ -132,17 +132,47 @@ fn level_tag(l: tower_protocol::msg::Level) -> &'static str {
 }
 
 /// Where to reopen the dongle (pure): the port that has its USB serial number now, wherever it
-/// was plugged back in; `None` while none has it, even when the old name exists again (another
-/// device swapped into the socket would be driven as this dongle, with the other's registry and
-/// keys). A dongle whose USB bridge reports no serial number is reopened by its name.
+/// was plugged back in (`tower_host::port::dongle_port`, the rule the hub marks the gateway's
+/// port by: between twins, the one under the old name); `None` while none has it, even when the
+/// old name exists again (another device swapped into the socket would be driven as this
+/// dongle, with the other's registry and keys). A dongle whose USB bridge reports no serial
+/// number is reopened by its name.
 pub(crate) fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<String> {
     match usb_serial {
         None => Some(old.to_string()),
-        Some(serial) => ports
-            .iter()
-            .find(|p| p.usb_serial.as_deref() == Some(serial))
-            .map(|p| p.name.clone()),
+        Some(serial) => dongle_port(serial, old, ports).map(|p| p.name.clone()),
     }
+}
+
+/// What a reconnect waits for (pure), called while [`reopen_at`] finds no port: several ports
+/// carrying the dongle's serial number, none under its old name; else another device under the
+/// old name (another dongle put into its socket); `None` while the old name is gone (the dongle
+/// is simply away), and for a dongle without a serial number (reopened by its name).
+pub(crate) fn waiting_for(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<Waiting> {
+    let serial = usb_serial?;
+    let carriers: Vec<String> = ports
+        .iter()
+        .filter(|p| p.usb_serial.as_deref() == Some(serial))
+        .map(|p| p.name.clone())
+        .collect();
+    if carriers.len() > 1 {
+        return Some(Waiting::Ambiguous {
+            port: old.to_string(),
+            usb_serial: serial.to_string(),
+            ports: carriers,
+        });
+    }
+    let there = ports.iter().find(|p| same_port(&p.name, old))?;
+    (there.usb_serial.as_deref() != Some(serial)).then(|| Waiting::OtherDevice {
+        port: old.to_string(),
+        usb_serial: serial.to_string(),
+        there: there.usb_serial.clone(),
+    })
+}
+
+/// `now`, when it differs from `last`: what is reported once per change.
+fn changed<'a, T: PartialEq>(now: &'a Option<T>, last: &Option<T>) -> Option<&'a T> {
+    now.as_ref().filter(|_| now != last)
 }
 
 /// Run the serial loop until the input channel's receiver hangs up. `sp` is the
@@ -159,6 +189,8 @@ pub fn run(
     let mut buf = [0u8; 512];
     let mut up = true;
     let mut foreign = false;
+    // What the reconnect last waited for, so it is reported once per change.
+    let mut waiting: Option<Waiting> = None;
     loop {
         // Outbound first: mgmt requests are latency-sensitive (the TUI is waiting).
         loop {
@@ -194,15 +226,27 @@ pub fn run(
         if !up {
             std::thread::sleep(Duration::from_millis(800));
             let ports = match usb_serial {
-                Some(_) => enumerate("listing serial ports").unwrap_or_default(),
+                // A listing that failed says nothing about the dongle: the next one does.
+                Some(_) => match enumerate("listing serial ports") {
+                    Ok(ports) => ports,
+                    Err(_) => continue,
+                },
                 None => Vec::new(),
             };
             let Some(at) = reopen_at(&port, usb_serial.as_deref(), &ports) else {
+                let now = waiting_for(&port, usb_serial.as_deref(), &ports);
+                if let Some(w) = changed(&now, &waiting)
+                    && input.send(Input::SerialWaiting(w.clone())).is_err()
+                {
+                    return;
+                }
+                waiting = now;
                 continue;
             };
             match open_console_responsive(&at, false) {
                 Ok(reopened) => {
                     sp = reopened;
+                    waiting = None;
                     dec.reset();
                     up = true;
                     if at != port {
@@ -279,6 +323,48 @@ mod tests {
         // A bridge without a serial number: by its name, as before.
         assert_eq!(reopen_at(old, None, &[]).as_deref(), Some(old));
     }
+
+    #[test]
+    fn a_reconnect_waits_for_the_dongle_while_another_device_sits_in_its_socket() {
+        let ours = Some("bc-usb-dongle-r1.0-0e4951c19b97");
+        let other = "bc-usb-dongle-r1.0-8cf56936bcb1";
+        let old = "/dev/cu.usbserial-14310";
+        let waiting = |there: Option<&str>| Waiting::OtherDevice {
+            port: old.into(),
+            usb_serial: "bc-usb-dongle-r1.0-0e4951c19b97".into(),
+            there: there.map(String::from),
+        };
+        assert_eq!(
+            waiting_for(old, ours, &[port(old, Some(other))]),
+            Some(waiting(Some(other)))
+        );
+        assert_eq!(waiting_for(old, ours, &[port(old, None)]), Some(waiting(None)));
+        // Nothing to wait for: the old name gone, the dongle's own, or no serial number to tell by.
+        assert_eq!(waiting_for(old, ours, &[]), None);
+        assert_eq!(waiting_for(old, ours, &[port(old, ours)]), None);
+        assert_eq!(waiting_for(old, None, &[port(old, Some(other))]), None);
+        // Twins, neither under the old name: which one is the dongle cannot be told.
+        let twins = [
+            port("/dev/cu.usbserial-14320", ours),
+            port("/dev/cu.usbserial-14330", ours),
+        ];
+        assert_eq!(reopen_at(old, ours, &twins), None);
+        assert_eq!(
+            waiting_for(old, ours, &twins),
+            Some(Waiting::Ambiguous {
+                port: old.into(),
+                usb_serial: "bc-usb-dongle-r1.0-0e4951c19b97".into(),
+                ports: vec!["/dev/cu.usbserial-14320".into(), "/dev/cu.usbserial-14330".into()],
+            })
+        );
+        // Once per change: the same again is not reported, nor the end of it.
+        let now = Some(waiting(Some(other)));
+        assert_eq!(changed(&now, &None), now.as_ref());
+        assert_eq!(changed(&now, &now.clone()), None);
+        assert_eq!(changed(&Some(waiting(None)), &now), Some(&waiting(None)));
+        assert_eq!(changed::<Waiting>(&None, &now), None);
+    }
+
     use tower_protocol::mgmt::MGMT_OK;
     use tower_protocol::msg::{Dropped, Level, ShellResponse};
     use tower_protocol::{MAX_WIRE, encode_frame};
