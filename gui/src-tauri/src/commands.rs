@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tower_hub::devices::{self, Described, Device, FlashStep, Image};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
 use tower_hub::{Applied, GatewayOp, MqttMessage, PairingWindow, Service, ServiceHandle, Settings, payload};
@@ -232,20 +232,10 @@ pub async fn reset_device(state: State<'_, AppState>, port: String) -> CmdResult
     blocking(state, move |handle| handle.reset_device(&port)).await
 }
 
-/// Where the matched firmware set is: `TOWER_FIRMWARE_DIR` when set; in a debug build
-/// `gui/src-tauri/firmware`, which `just gui firmware` fills from the checkout; in a release
-/// build the bundled resources' `firmware` folder (T43).
-fn firmware_dir(app: &AppHandle) -> PathBuf {
-    if let Some(dir) = std::env::var_os("TOWER_FIRMWARE_DIR").filter(|d| !d.is_empty()) {
-        return dir.into();
-    }
-    if cfg!(debug_assertions) {
-        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("firmware");
-    }
-    app.path()
-        .resource_dir()
-        .map(|d| d.join("firmware"))
-        .unwrap_or_default()
+/// The matched firmware set's folder, as the app gave it to the service (`firmware_dir` in
+/// `lib.rs`).
+fn firmware_dir(handle: &ServiceHandle) -> PathBuf {
+    handle.state().firmware_dir.clone().unwrap_or_default()
 }
 
 #[derive(Serialize)]
@@ -257,12 +247,12 @@ pub struct FirmwareSet {
 
 /// The matched firmware set the wizard offers.
 #[tauri::command]
-pub fn list_firmware(app: AppHandle) -> FirmwareSet {
-    let dir = firmware_dir(&app);
-    FirmwareSet {
+pub fn list_firmware(state: State<'_, AppState>) -> CmdResult<FirmwareSet> {
+    let dir = firmware_dir(&state.handle()?);
+    Ok(FirmwareSet {
         images: devices::images(&dir),
         dir: dir.display().to_string(),
-    }
+    })
 }
 
 /// One step of a flash, as the `flash-progress` event carries it.
@@ -282,9 +272,8 @@ pub async fn flash_firmware(
     port: String,
     image: String,
 ) -> CmdResult<()> {
-    let dir = firmware_dir(&app);
     blocking(state, move |handle| {
-        let loaded = devices::load_image(&dir, &image)?;
+        let loaded = devices::load_image(&firmware_dir(&handle), &image)?;
         handle.flash_device(&port, &loaded, &mut |step| {
             let _ = app.emit(
                 "flash-progress",

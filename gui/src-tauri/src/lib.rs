@@ -10,7 +10,7 @@ mod commands;
 mod logging;
 mod observer;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -109,6 +109,7 @@ fn setup(app: &mut App, simulated: Option<Scenario>) {
             simulated: simulated.clone(),
             program: PROGRAM.into(),
             version: handle.package_info().version.to_string(),
+            firmware_dir: Some(firmware_dir(&handle)),
             observer,
         })
         .map_err(|e| e.to_string()),
@@ -120,6 +121,22 @@ fn setup(app: &mut App, simulated: Option<Scenario>) {
         service,
         simulated: simulated.is_some(),
     });
+}
+
+/// Where the matched firmware set is: `TOWER_FIRMWARE_DIR` when set; in a debug build
+/// `gui/src-tauri/firmware`, which `just gui firmware` fills from the checkout; in a release
+/// build the bundled resources' `firmware` folder (T43).
+fn firmware_dir(app: &AppHandle) -> PathBuf {
+    if let Some(dir) = std::env::var_os("TOWER_FIRMWARE_DIR").filter(|d| !d.is_empty()) {
+        return dir.into();
+    }
+    if cfg!(debug_assertions) {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("firmware");
+    }
+    app.path()
+        .resource_dir()
+        .map(|d| d.join("firmware"))
+        .unwrap_or_default()
 }
 
 /// The window is created at run time (`app.windows` in `tauri.conf.json` is empty), so its

@@ -1,11 +1,13 @@
 <script lang="ts">
   // The Devices page (docs/gui/design.md, *Devices*): the TOWER boards on USB, what each runs,
   // flashing from the matched firmware set, cable pairing, reset. The list is polled while the
-  // page is open; a board is asked what it runs (`Describe`) when it appears, and again after an
-  // action changed it.
+  // page is open; a board is asked what it runs (`Describe`) when it appears, again after an
+  // action changed it, and every few seconds while its answer is not TOWER firmware
+  // (`describeDue`): a board that leaves its bootloader shows what it runs without a Refresh.
   import { onDestroy, onMount } from "svelte";
   import { api, errorCode } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
+  import { describeDue } from "../lib/devices";
   import { explain } from "../lib/format";
   import { t } from "../lib/i18n/index.svelte";
   import type { Device } from "../lib/types";
@@ -40,12 +42,15 @@
     loaded = true;
     const ports = new Set(devices.map((d) => d.port));
     for (const port of Object.keys(info)) if (!ports.has(port)) delete info[port];
+    const now = Date.now();
     for (const d of devices) {
       const known = info[d.port];
-      const stale = !known || known.usb !== d.usb_serial || known.retry;
-      if (d.gateway) info[d.port] = { usb: d.usb_serial, described: null, checking: false, error: null, retry: false };
-      else if ((force || stale) && !busy[d.port]) {
-        info[d.port] = { usb: d.usb_serial, described: known?.described ?? null, checking: true, error: null, retry: false };
+      const blank = { usb: d.usb_serial, described: null, error: null, retry: false, at: 0 };
+      if (d.gateway) info[d.port] = { ...blank, checking: false };
+      else if ((force || describeDue(known, d.usb_serial, now)) && !busy[d.port]) {
+        // The same board keeps its answer on screen while it is asked again; another one does not.
+        const same = known?.usb === d.usb_serial;
+        info[d.port] = { ...blank, described: same ? (known?.described ?? null) : null, checking: true };
       }
     }
     void describeQueued();
@@ -65,10 +70,14 @@
           if (!entry.checking || busy[port]) continue;
           try {
             const described = await api.describeDevice(port);
-            if (info[port]) info[port] = { ...info[port], described, checking: false, error: null };
+            if (info[port]) info[port] = { ...info[port], described, checking: false, error: null, at: Date.now() };
           } catch (e) {
-            // Busy (a terminal, the supervisor's probe): asked again at the next poll.
-            if (info[port]) info[port] = { ...info[port], checking: false, error: e, retry: errorCode(e) === "busy" };
+            // The error replaces the earlier answer, which no longer holds. Busy (a terminal, the
+            // supervisor's probe): asked again at the next poll.
+            if (info[port]) {
+              const retry = errorCode(e) === "busy";
+              info[port] = { ...info[port], described: null, checking: false, error: e, retry, at: Date.now() };
+            }
           }
         }
       } while (again);

@@ -3,23 +3,49 @@
 //! starts the supervisor or the remote link. [`ServiceHandle`] is what every front end calls the
 //! running service through, the device actions too.
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use tower_mqtt::{payload, topics};
+
 use crate::Paths;
-use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
+use crate::devices::{self, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
 use crate::gateway_op::{GatewayOp, NodeKey};
 use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
+use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
-use crate::ports::Claim;
+use crate::ports::{Claim, same_port};
+use crate::property::{self, SetOutcome};
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Applied, Found, Settings};
+use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
 use crate::state::{GatewayState, ServiceState};
+
+/// The longest a call waits for a node's answer: a longer wait is this one (an unbounded
+/// deadline would overflow).
+pub const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// How often a call that waits for a node's answer reads the MQTT feed.
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+
+/// A request id of the handle's own (`shell-<session>-<n>`): unique for the program's life, and
+/// apart from the hub thread's (`hub-<session>-<n>`), as the bridge drops a repeated id.
+fn request_id() -> String {
+    static SESSION: OnceLock<String> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let session = SESSION.get_or_init(|| {
+        let mut bytes = [0u8; 3];
+        let _ = getrandom::fill(&mut bytes);
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    });
+    format!("shell-{session}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 /// How a service is started.
 pub struct ServiceConfig {
@@ -30,6 +56,9 @@ pub struct ServiceConfig {
     /// The program that runs it (named in the lock file to the next one), and its version.
     pub program: String,
     pub version: String,
+    /// The folder of the matched firmware set the program offers for flashing
+    /// (`devices::images`), kept in the state for every front end; `None` when it has none.
+    pub firmware_dir: Option<PathBuf>,
     pub observer: Arc<dyn Observer>,
 }
 
@@ -109,6 +138,7 @@ impl Service {
             config.simulated.is_some(),
             config.program,
             config.version,
+            config.firmware_dir,
             loaded.settings,
             first_run,
         ));
@@ -122,11 +152,7 @@ impl Service {
             config.simulated,
         )
         .map_err(StartError::Io)?;
-        let handle = ServiceHandle {
-            state,
-            tx,
-            hub_thread: hub.thread().id(),
-        };
+        let handle = ServiceHandle::new(state, tx, hub.thread().id());
         Ok(Self {
             handle,
             hub: Mutex::new(Some(hub)),
@@ -174,6 +200,16 @@ impl Drop for Service {
 }
 
 impl ServiceHandle {
+    /// The one way a handle is made: by [`Service::start`], and by the hub thread for the API
+    /// server it owns (`hub_thread` is then its own id).
+    pub(crate) fn new(state: Arc<ServiceState>, tx: Sender<HubMsg>, hub_thread: ThreadId) -> Self {
+        Self {
+            state,
+            tx,
+            hub_thread,
+        }
+    }
+
     /// What the service knows. It reads for as long as the handle lives, after the service
     /// stopped too (the last state then; [`ServiceState::stopped`] says so).
     pub fn state(&self) -> &ServiceState {
@@ -207,6 +243,126 @@ impl ServiceHandle {
         self.ask(|reply| HubMsg::AskGateway { op, reply })
     }
 
+    /// Run one line in node `addr`'s remote shell (docs/cli/mqtt-api.md, section 5) and wait up
+    /// to `timeout` for its output. A listening node runs it at once, a sleeping one at its next
+    /// uplink: a `timeout` shorter than that ends [`ShellLine::Pending`] with the line's request
+    /// id, while the line stays queued on the gateway (its answer then reaches only the MQTT
+    /// feed, [`recent_shell`](Self::recent_shell)). A failure the bridge
+    /// reports instead of the node's answer (an unknown node, a line over 56 bytes, a full
+    /// queue, a line that expired) is [`Error::Refused`]. Blocks; call it off the UI thread.
+    ///
+    /// The line is published through the handle and its answer read from the MQTT feed on the
+    /// caller's thread, as any client of the MQTT API would: the hub thread owes nothing for it.
+    pub fn node_shell(&self, addr: u32, line: &str, timeout: Duration) -> Result<ShellLine, Error> {
+        self.running()?;
+        let prefix = self.state.read().prefix.clone();
+        let id = request_id();
+        let request = payload::ShellReq {
+            id: id.clone(),
+            line: line.to_string(),
+            ttl: 0,
+        };
+        let body = serde_json::to_vec(&request).map_err(|e| Error::Invalid(e.to_string()))?;
+        let seen = self.state.mqtt_ring().last_seq();
+        self.publish(&topics::node_shell_req(&prefix, addr), body, 1, false)?;
+        let answers = topics::node_shell_rsp(&prefix, addr);
+        let mut dialog = ShellDialog::new(id.clone());
+        let answer = self.watch(seen, timeout, |m| {
+            let rsp = (m.topic == answers).then(|| serde_json::from_str(m.payload.as_deref()?).ok())??;
+            dialog.take(&rsp)
+        })?;
+        match answer {
+            Some(answer) => answer.map(ShellLine::Answered),
+            None => Ok(ShellLine::Pending { id }),
+        }
+    }
+
+    /// The last `limit` lines of node `addr`'s remote shell that ended, oldest first, their
+    /// answers joined, as far back as the MQTT feed reaches (a line left pending by
+    /// [`node_shell`](Self::node_shell) shows up here once the node answered). Reads the feed
+    /// on the caller's thread.
+    pub fn recent_shell(&self, addr: u32, limit: usize) -> Vec<ShellRecord> {
+        let prefix = self.state.read().prefix.clone();
+        shell::recent(
+            &self.state.mqtt_log(None),
+            &topics::node_shell_req(&prefix, addr),
+            &topics::node_shell_rsp(&prefix, addr),
+            limit,
+        )
+    }
+
+    /// Set `property` of node `addr` to `value` (`true`, `21.5`, `"22 °C"`, `"auto"`, `"0x00ff00"`),
+    /// checked against the node kind's property table first, as the bridge checks it, and wait
+    /// for the node's report of the value. `wait` is how long; `None` is the node's class: 5 s
+    /// for a listening node, which takes a set at once, nothing for a sleeping one, which takes it
+    /// after its next uplink. When the wait runs out the set was still sent: the outcome says it
+    /// is not confirmed. A set the table refuses, or one the bridge would refuse (its serial link
+    /// to the dongle down), is an [`Error`] and was not sent. Blocks; call it off the UI thread.
+    ///
+    /// Like [`node_shell`](Self::node_shell) it publishes through the handle and reads the
+    /// node's report from the MQTT feed on the caller's thread. The first live report of the
+    /// value after the set confirms it; the protocol has no id that ties a report to its set, so
+    /// a periodic report of the same value confirms it too.
+    pub fn set_property(
+        &self,
+        addr: u32,
+        property: &str,
+        value: serde_json::Value,
+        wait: Option<Duration>,
+    ) -> Result<SetOutcome, Error> {
+        self.running()?;
+        let (set, prefix) = {
+            let s = self.state.read();
+            let node = s.nodes.get(&addr).map(|n| &n.node);
+            (
+                property::check(node, s.status.as_ref(), addr, property, &value)?,
+                s.prefix.clone(),
+            )
+        };
+        let wait = wait.unwrap_or(set.wait);
+        let body = set.value().to_string().into_bytes();
+        let seen = self.state.mqtt_ring().last_seq();
+        self.publish(&topics::node_set(&prefix, addr, set.prop.name), body, 1, false)?;
+        if wait.is_zero() {
+            return Ok(set.outcome(false));
+        }
+        let reports = topics::node_state(&prefix, addr, set.prop.name);
+        let confirmed = self.watch(seen, wait, |m| {
+            (m.topic == reports && !m.retained && set.confirmed_by(m.payload.as_deref()?)).then_some(())
+        })?;
+        Ok(set.outcome(confirmed.is_some()))
+    }
+
+    /// Read the MQTT feed after sequence number `seen` on the caller's thread until `step` finds
+    /// the answer in a message, `wait` runs out (`Ok(None)`) or the service stops
+    /// ([`Error::Stopped`]). A wait beyond [`MAX_WAIT`] is that one. A clear of the feed while
+    /// it waits loses what was cleared.
+    fn watch<T>(
+        &self,
+        seen: u64,
+        wait: Duration,
+        mut step: impl FnMut(&MqttMessage) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let deadline = Instant::now() + wait.min(MAX_WAIT);
+        let mut seen = seen;
+        loop {
+            for message in self.state.mqtt_log(Some(seen)) {
+                seen = message.seq;
+                if let Some(answer) = step(&message) {
+                    return Ok(Some(answer));
+                }
+            }
+            if self.state.stopped() {
+                return Err(Error::Stopped);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            std::thread::sleep(left.min(WATCH_EVERY));
+        }
+    }
+
     /// Publish one message (the MQTT explorer's form); it enters the explorer's feed as ours.
     /// Returns once the message is queued on the link, not when the broker has it.
     pub fn publish(&self, topic: &str, payload: Vec<u8>, qos: u8, retain: bool) -> Result<(), Error> {
@@ -238,6 +394,18 @@ impl ServiceHandle {
     pub fn save_settings(&self, settings: Settings) -> Result<Applied, Error> {
         self.ask(|reply| HubMsg::SaveSettings {
             settings: Box::new(settings),
+            base: None,
+            reply,
+        })
+    }
+
+    /// [`save_settings`](Self::save_settings) for settings made from `base` (read with
+    /// [`ServiceState::settings`]): refused with [`Error::SettingsChanged`] when the settings
+    /// changed since, so a change made meanwhile is not put back. Read them again and retry.
+    pub fn save_settings_over(&self, base: &Arc<Settings>, settings: Settings) -> Result<Applied, Error> {
+        self.ask(|reply| HubMsg::SaveSettings {
+            settings: Box::new(settings),
+            base: Some(Arc::clone(base)),
             reply,
         })
     }
@@ -255,8 +423,8 @@ impl ServiceHandle {
         }
     }
 
-    /// A device action begins only while the service runs: [`Error::Stopped`] once its hub
-    /// thread ended. An action already running then finishes.
+    /// A device action, or a call that waits for a node, begins only while the service runs:
+    /// [`Error::Stopped`] once its hub thread ended. An action already running then finishes.
     fn running(&self) -> Result<(), Error> {
         if self.state.stopped() {
             return Err(Error::Stopped);
@@ -264,34 +432,49 @@ impl ServiceHandle {
         Ok(())
     }
 
-    /// Claim a port for an action: refused once the service stopped, and while the gateway or
-    /// another action holds the port.
-    fn claim(&self, port: &str) -> Result<Claim<'_>, Error> {
+    /// Refused once the service stopped, and in the simulated mode, which leaves the boards on
+    /// USB alone (its gateway and nodes are simulated; a real board paired to the simulated
+    /// gateway would lose its real pairing).
+    fn hardware(&self) -> Result<(), Error> {
         self.running()?;
-        if self.gateway_port().as_deref() == Some(port) {
+        if self.state.simulated {
+            return Err(DeviceError::Simulated.into());
+        }
+        Ok(())
+    }
+
+    /// Claim a port for an action, `what` it is: refused as [`hardware`](Self::hardware) is,
+    /// and while the gateway or another action holds the port (under any of its names: macOS's
+    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when.
+    fn claim(&self, port: &str, what: &str) -> Result<Claim<'_>, Error> {
+        self.hardware()?;
+        if self
+            .gateway_port()
+            .is_some_and(|gateway| same_port(&gateway, port))
+        {
             return Err(DeviceError::HeldByGateway.into());
         }
         self.state
             .ports
-            .claim(port)
-            .ok_or_else(|| DeviceError::Busy("the app is already working on this board".into()).into())
+            .claim(port, what)
+            .map_err(|held| DeviceError::Busy(format!("the app is already {held} on this board")).into())
     }
 
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
     pub fn list_devices(&self) -> Result<Vec<Device>, Error> {
-        self.running()?;
+        self.hardware()?;
         Ok(devices::list(self.gateway_port().as_deref())?)
     }
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).
     pub fn describe_device(&self, port: &str) -> Result<Described, Error> {
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, "describing it")?;
         Ok(devices::describe(port)?)
     }
 
     /// Reset a board into its application (the NRST pulse).
     pub fn reset_device(&self, port: &str) -> Result<(), Error> {
-        let _claim = self.claim(port)?;
+        let _claim = self.claim(port, "resetting it")?;
         Ok(devices::reset(port)?)
     }
 
@@ -320,14 +503,11 @@ impl ServiceHandle {
         image: &LoadedImage,
         progress: &mut dyn FnMut(FlashStep),
     ) -> Result<(), Error> {
-        self.running()?;
-        if devices::list(None)?
-            .iter()
-            .any(|d| d.port == port && d.board == BoardKind::CoreModuleR1)
-        {
-            return Err(DeviceError::Unsupported.into());
-        }
-        let _claim = self.claim(port)?;
+        self.hardware()?;
+        let boards = devices::list(None)?;
+        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
+        devices::check_board(image, port, on_port)?;
+        let _claim = self.claim(port, &format!("flashing {}", image.name()))?;
         let target = devices::open_for_flash(port)?;
         let result = target.flash(image.data(), progress);
         // A refused dongle may now run the gateway: the supervisor looks again.
@@ -342,8 +522,11 @@ impl ServiceHandle {
     /// the gateway again. `name` is the node's name as typed (empty: the gateway names the node).
     /// Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
-        let _claim = self.claim(port)?;
-        // 1. The node.
+        let _claim = self.claim(port, "pairing it by cable")?;
+        // 1. The node, on a board that can be one.
+        let boards = devices::list(None)?;
+        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
+        devices::check_node_board(port, on_port)?;
         let node = devices::probe_node(port)?;
         let addr = node.addr.clone();
         // 2. The gateway's network.

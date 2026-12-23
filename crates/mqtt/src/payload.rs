@@ -99,13 +99,13 @@ pub struct Node {
     pub sleeping: bool,
     /// No operator/auto name assigned yet.
     pub unnamed: bool,
-    /// Seconds since the last uplink as the dongle reported it at the last registry refresh, or
-    /// 0 when published for an uplink the bridge just saw; not aged in between (for liveness use
-    /// the events' `ts` or a fresh `node_list`). `null` = never (since gateway boot).
+    /// Seconds since the last uplink when the bridge published this: the dongle's count at the
+    /// last registry refresh, or 0 at an uplink the bridge saw since, aged until the publish (a
+    /// retained copy is as old as its publish). `null` = never (since gateway boot).
     pub last_seen: Option<u32>,
     pub rssi: Option<i8>,
     pub uplinks: u32,
-    /// Downlink items currently queued on the gateway.
+    /// Commands for the node not yet delivered: on the gateway, and sets waiting in the bridge.
     pub queued: u8,
 }
 

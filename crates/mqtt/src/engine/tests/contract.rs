@@ -1846,9 +1846,9 @@ fn a_set_takes_the_documented_payload_forms() {
             .and_then(|rest| rest.split_whitespace().next())
             .expect("a set example");
         assert!(
-            props::KINDS.iter().any(|k| k
-                .prop_named(prop)
-                .is_some_and(|p| matches!(p.access, props::Access::Control | props::Access::Param))),
+            props::KINDS
+                .iter()
+                .any(|k| k.prop_named(prop).is_some_and(|p| p.access.settable_over_radio())),
             "{prop} is not a settable property of any kind"
         );
     }
@@ -1891,7 +1891,10 @@ fn the_numbers_in_the_prose_are_the_constants() {
         format!("The answer lapses after {TIME_TTL_S} s"),
         format!("Friendly name, at most {} bytes", mgmt::MAX_NODE_NAME),
         format!("1 to {} bytes of UTF-8", mgmt::MAX_NODE_NAME),
-        format!("(`name must be 1..={} bytes`)", mgmt::MAX_NODE_NAME),
+        format!(
+            "at most {} (a letter such as č or ů takes 2)`",
+            mgmt::MAX_NODE_NAME
+        ),
         format!("caps packets at {} KiB", crate::mqtt::MAX_PAYLOAD / 1024),
         format!("one and a half keep-alive periods; the bridge uses {keep_alive} s"),
     ];
@@ -1973,14 +1976,17 @@ fn the_name_rules_are_worded_as_documented() {
         b.rpc("n1", "node_rename", &params);
         b.response("n1")["error"].as_str().expect("refused").to_string()
     };
-    for name in ["", "seventeen-bytes-x", "bell\u{7}", "0x0000ab12", "hall"] {
+    for name in ["", "seventeen-bytes-x", "bell\u{7}", "0x0000ab12", "hall", "Hall"] {
         let error = refused(name);
-        let quoted = if name == "hall" {
-            error
+        let quoted = match name {
+            "hall" => error
                 .replace("hall", "<name>")
-                .replace(&topics::node_hex(B), "<addr>")
-        } else {
-            error.clone()
+                .replace(&topics::node_hex(B), "<addr>"),
+            "Hall" => error
+                .replace("Hall", "<name>")
+                .replace("hall", "<other>")
+                .replace(&topics::node_hex(B), "<addr>"),
+            _ => error.replace(&format!("is {} bytes", name.len()), "is <n> bytes"),
         };
         assert!(
             own.contains(&format!("`{quoted}`")),

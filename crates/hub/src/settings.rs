@@ -145,8 +145,6 @@ impl Default for RemoteSettings {
 pub struct ApiSettings {
     pub enabled: bool,
     pub port: u16,
-    /// Listen on every interface (the token is required then).
-    pub allow_lan: bool,
     /// Let API clients set properties and run commands.
     pub allow_control: bool,
     /// 48 hex characters, generated at the first run.
@@ -158,7 +156,6 @@ impl Default for ApiSettings {
         Self {
             enabled: false,
             port: API_PORT,
-            allow_lan: false,
             allow_control: false,
             token: String::new(),
         }
@@ -264,7 +261,7 @@ impl Loaded {
 #[serde(rename_all = "snake_case")]
 pub enum Applied {
     Now,
-    /// They change what the gateway runs with: at the next start of the service.
+    /// They change what a started gateway runs with: at the next start of the service.
     AtNextStart,
 }
 

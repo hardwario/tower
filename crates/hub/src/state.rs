@@ -4,6 +4,7 @@
 //! [`Snapshot`]. Every type here is plain data with serde, as the app's IPC carries it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -15,7 +16,7 @@ use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::ports::Ports;
 use crate::settings::Settings;
 
-/// The gateway log lines kept (the Nodes page's "Gateway log").
+/// The gateway log lines kept (the Nodes page's "Gateway log", MCP's `get_gateway_log`).
 pub const GATEWAY_LOG_LINES: usize = 200;
 
 /// The local gateway.
@@ -28,6 +29,8 @@ pub enum GatewayState {
     /// between): looking again every few seconds.
     Searching {
         reason: String,
+        /// The Radio Dongles found when there are several (empty otherwise).
+        dongles: Vec<SeenDongle>,
     },
     Starting {
         port: String,
@@ -54,6 +57,14 @@ pub enum GatewayState {
     Lost {
         error: String,
     },
+}
+
+/// A Radio Dongle on USB, one the settings could name as the gateway's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeenDongle {
+    pub port: String,
+    /// The USB bridge's serial number (`bc-usb-dongle-...`).
+    pub usb_serial: Option<String>,
 }
 
 /// The MQTT link the service reads the network through.
@@ -91,6 +102,20 @@ pub enum BrokerState {
     Error { message: String },
 }
 
+/// The local HTTP server of the MCP endpoint (`settings.api`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ApiState {
+    Off,
+    Listening {
+        addr: String,
+    },
+    /// It could not listen (the port is taken); tried again when its port or its switch change.
+    Error {
+        message: String,
+    },
+}
+
 /// One node: its registry row, its pending remote-shell queue, its properties' latest values.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NodeState {
@@ -100,9 +125,9 @@ pub struct NodeState {
     pub pending: Vec<payload::PendingEntry>,
     /// Retained `state/{prop}` values by property name.
     pub states: BTreeMap<String, payload::State>,
-    /// When the node was last heard (Unix seconds): the newest `ts` of its states and events.
-    /// The registry's `last_seen` is not aged between refreshes (docs/cli/mqtt-api.md), so it
-    /// cannot say this.
+    /// When the node was last heard (Unix seconds): the newest of its states' and events' `ts`
+    /// and of what a live registry row's `last_seen` (aged by the bridge) dates; a node heard
+    /// before the app started has it from its first row.
     pub heard_ts: Option<u64>,
 }
 
@@ -135,6 +160,11 @@ pub struct Snapshot {
     pub gateway: GatewayState,
     pub link: LinkState,
     pub broker: BrokerState,
+    pub api: ApiState,
+    /// The topic prefix the service reads and publishes under, normalized (`""` or ending in
+    /// `/`). A new one in the settings applies at once in remote mode, at the next start in
+    /// local mode (the gateway publishes under it).
+    pub prefix: String,
     /// The retained `gateway/status`, `gateway/stats`, `gateway/pairing`.
     pub status: Option<payload::Status>,
     pub stats: Option<payload::Stats>,
@@ -151,6 +181,8 @@ pub struct ServiceState {
     /// The program that runs the service (`tower-gui`), and its version.
     pub program: String,
     pub version: String,
+    /// The matched firmware set ([`ServiceConfig::firmware_dir`](crate::ServiceConfig)).
+    pub firmware_dir: Option<PathBuf>,
     pub(crate) inner: RwLock<Snapshot>,
     /// The MQTT explorer's feed, apart from the snapshot (it is large and read by sequence).
     pub(crate) mqtt: Mutex<MqttLog>,
@@ -169,6 +201,7 @@ impl ServiceState {
         simulated: bool,
         program: String,
         version: String,
+        firmware_dir: Option<PathBuf>,
         settings: Settings,
         first_run: bool,
     ) -> Self {
@@ -178,16 +211,19 @@ impl ServiceState {
             simulated,
             program,
             version,
+            firmware_dir,
             mqtt,
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             ports: Arc::default(),
             stopped: Arc::default(),
             inner: RwLock::new(Snapshot {
+                prefix: tower_mqtt::topics::normalize_prefix(&settings.prefix),
                 settings: Arc::new(settings),
                 first_run,
                 gateway: GatewayState::Off,
                 link: LinkState::Disconnected,
                 broker: BrokerState::Off,
+                api: ApiState::Off,
                 status: None,
                 stats: None,
                 pairing: None,
@@ -252,7 +288,7 @@ impl ServiceState {
         self.mqtt.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
+    pub(crate) fn read(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
         // A writer that panicked left the data as it was: still the best there is.
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }

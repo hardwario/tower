@@ -43,7 +43,7 @@ const PORT = "/dev/cu.usbmodem14101";
 function gateway(): GatewayState {
   switch (params.get("gateway")) {
     case "searching":
-      return { state: "searching", reason: "No Radio Dongle among 2 serial ports." };
+      return { state: "searching", reason: "no Radio Dongle on USB: plug one in", dongles: [] };
     case "busy":
       return { state: "busy", port: PORT, error: "Resource busy" };
     case "refused":
@@ -120,7 +120,7 @@ const settings: Settings = {
   },
   remote: { host: "", port: 1883, tls: false, ca: "", client_identity: "", username: "", password: "" },
   prefix: "tower",
-  api: { enabled: false, port: 8686, allow_lan: false, allow_control: false, token: "" },
+  api: { enabled: false, port: 8686, allow_control: false, token: "" },
   retention_days: 30,
   mqtt_log_size: 1000,
   notifications: { node_lost: true, gateway_lost: true, pairing: true },

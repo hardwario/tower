@@ -44,14 +44,16 @@ the hub thread (`HubMsg`); the MCP tool comes last, once the MCP server (T51) is
 ### T51. MCP server in the hub
 
 Status: in progress (2026-12-17), two PRs: the hub's groundwork (the service handle, the
-gateway log, the gateway's requests), then the MCP server on it; due 2026-12-21. The app
+gateway log, the gateway's requests; merged as #40, 2026-12-21), then the MCP server on it (in
+progress); due 2026-12-21. The app
 can be driven over MCP, read and control, as a thin layer over `tower-hub` with the UI's checks.
 **Done when** pair a node, read its temperature, switch a relay, rename, remove all go through
 MCP, in the simulation and on hardware. The app's CI tests build on it and need the tool list
 early.
 
-Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 only (token required with
-`allow_lan`), no stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
+Scope (the maintainer): MCP now (D32); HTTP `POST /mcp` on 127.0.0.1 only, the token on every
+request (2026-12-22, after the review: it was required only with `allow_lan`, which is gone until
+the server has HTTPS, T46), no stdio forwarder for Claude Desktop yet; two tool groups, read (always listed)
 and control (listed and callable only with `api.allow_control`; a hidden tool answers like an
 unknown one); the app's settings over MCP, every one but access (`api`, the broker, the remote
 broker's login and TLS); no simulation tools and no `SimHandle` seam; no battery firmware yet;
@@ -160,28 +162,65 @@ turned on through `settings.json` and `docs/mcp.md`, no Settings UI.
   whether `node_add` replaces a node the gateway already knows, as a rollback would then remove
   it). Found while reviewing and left as it was: a request waiting for the gateway when the link
   is replaced (new remote settings) is not answered `link_lost`; it gets the answer if the
-  gateway's reaches the new link, its timeout otherwise. Found on the bench, in the bridge: it
+  gateway's reaches the new link, its timeout otherwise (answered `link_lost` since the MCP
+  server's commit 1). Found on the bench, in the bridge: it
   publishes `gateway/status` and answers requests about 0.1 s before it has read its registry
   from the dongle, so a rename asked at once after the start is refused `unknown node`
   (a front end, an MCP tool too, should wait for the registry, or the bridge for the dongle).
-- [ ] What the tools need of the service beyond the gateway's requests: the remote shell with a
-  typed answer, the firmware set
-- [ ] The MCP protocol and its tools, read and control: a property set checks the property table
-  and waits for the report that confirms it; the pairing tools say what comes later (the name, a
-  listening node's values)
-- [ ] The server and its access policy in the hub, started, restarted and stopped as the settings
-  change; its state in the snapshot
-- [ ] The settings tools: secrets hidden on reading, an allowlist on writing (a request naming
-  anything else is refused whole)
-- [ ] Tests over HTTP against the simulation: the scenario with a shell line, the control switch,
-  the settings tools, the access policy
-- [ ] The documentation: the MCP guide and its row in the index, the security model, the hub's
-  rule for agents
-- [ ] `just check` in full
-- [ ] By hand in the simulation: an MCP inspector's tool list, Claude Code as the client, the
+- [ ] The MCP server on the hub, three commits. A review of the first round (2026-12-21) found
+  the hub thread taking on too much: the waits of a shell line and a set now run on the caller's
+  thread, so the hub thread owes nothing new (no generic pending answers), and the fixes below
+  go in with them:
+  - [x] 1. The service's new calls: the remote shell (`node_shell`, `ShellAnswer`, `ShellResult`)
+    and a property set (`set_property`, `SetOutcome`, `settable`) as calls of the handle, which
+    publish through it and then watch the MQTT feed on the caller's thread for the answer (the
+    `shell/rsp` chunks with the line's id) or the node's live report of the value; the set
+    checked against the property table with the protocol's own parser (`Type::parse`: hex too,
+    the range after rounding), refused while the serial link is down; what can be set, one rule
+    on `props::Access` for the bridge and the hub; a wait clamped in the handle (an unbounded one
+    would have panicked the hub thread); the running prefix in the snapshot; the firmware folder
+    in the service's config (`list_firmware` needs the service); a save of the settings over a
+    base that changed meanwhile refused (`settings_changed`); a request to the gateway answered
+    `link_lost` when the link is replaced
+  - [x] 2. The MCP server: `api/` (the server, the access policy, `api::Host` following the
+    settings, owned by the hub thread), `mcp/` (both protocol eras), `mcp/tools/` (10 read
+    tools, 12 control tools listed only with `allow_control`); `update_settings` without
+    `remote.host` and `remote.port` (with them a client could send the stored remote login to a
+    host of its choosing), over a fresh base; `tests/mcp.rs`
+  - [x] 3. The docs: `docs/mcp.md` and its row in the index, `docs/security-model.md` (4.4.1,
+    residual risk 13), the hub's rules for agents, the crate's docs, `docs/test-strategy.md`, the
+    hub's row in the layout
+- [x] `just check` in full (2026-12-21, on commit 3)
+- [x] After the review of the MCP server (2026-12-22), which found that a request on loopback
+  needed no token, so any local process could call every tool:
+  - [x] 1. The token on every request (`Authorization: Bearer`, a 401 with `WWW-Authenticate`
+    without it), on loopback too. The `Host` and `Origin` rules stay beside it, now on every
+    request and before the token, so a leaked token is not enough for a web page (a request
+    across origins, DNS rebinding). `docs/mcp.md` (the client's header, replacing the token),
+    `docs/security-model.md` 4.4.1; the tests of `api::security` and `tests/mcp.rs` (a changed
+    token applies at the next request)
+  - [x] 2. Loopback only: `allow_lan` removed until the server has HTTPS (T46), as plain HTTP on
+    a network lets the token and every answer be read and changed on the path (residual risk
+    13); from another computer, an SSH tunnel to the loopback port
+- [ ] By hand in the simulation (`TOWER_SIMULATE=1`, `api.enabled` and `allow_control` in
+  `simulated/settings.json`): an MCP inspector's tool list, Claude Code as the client, the
   scenario
-- [ ] On hardware: a Radio Dongle and a node with a relay, the scenario through Claude Code
-  (2026-12-18: radio pairing tried, the joined node's name came)
+- [ ] On hardware: a Radio Dongle with `radio_gateway`, a Core Module with `radio_control` (a
+  Power Module to hear the relay), the scenario through Claude Code (2026-12-18, with the
+  earlier round's build: radio pairing tried, the joined node's name came; every read tool, then
+  the control tools with the gateway's serial link down: they refuse cleanly, except as below)
+  - [x] `set_property` answers "Queued" while the gateway's serial link is down, and the bridge
+    refuses the set (gateway log: "refusing set led ...: gateway serial link is down"); it should
+    refuse like `node_shell` and the gateway's requests do (commit 1: refused with `serial_down`
+    while `gateway/status` says `serial_up` false; not tried on the bench yet)
+  - [ ] `flash_firmware` outlives Claude Code's request timeout (the call failed with "The
+    operation timed out", the flash went on and succeeded); options: progress notifications, or
+    an answer at once and the board's state read with `describe_device`
+  - [x] A dongle re-enumerated on another port is not followed with `gateway.port` "auto" (the
+    serial thread reopens the old name only); `get_app_status` says gateway `running` while its
+    status says `degraded`, `serial_up` false (2026-12-22: the serial thread follows the dongle by
+    its USB serial number and never takes another device under the old name; the app's state
+    names the new port; not tried on the bench yet)
 
 Open: identify (the maintainer asks; options: a common settable property `identify`, a wire
 change, or a shell command; firmware either way, flash headroom T32). To agree on, what the
@@ -443,6 +482,8 @@ Status: open (after T45)
 - [ ] The REST API (`crates/hub/src/api/`, beside the MCP endpoint on the server and access
       policy T51 brought: the `ROUTES` table, OpenAPI, `/metrics`; the server tests and the
       contract test over `docs/rest-api.md`)
+- [ ] HTTPS for the API server, and with it the switch to listen on the network (`allow_lan`,
+      removed in T51 while the server spoke plain HTTP; residual risk 13)
 - [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
       `docs/security-model.md`
 - [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, the

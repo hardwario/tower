@@ -268,8 +268,9 @@ contract below.
   console`.
 - **Page head**: Refresh (the list is also polled), "Boards on USB".
 - **Cards, one per board**: the product (Core Module, Radio Dongle, Core Module r1, STM32 DFU),
-  the port (mono, copy), the serial, what it runs (`Describe` when the port is free; "in use by
-  the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
+  the port (mono, copy), the serial, what it runs (`Describe` when the port is free, asked again
+  every 10 s while the answer is not TOWER firmware or an error, so a board out of its bootloader
+  shows without Refresh; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
   "built from another version" on a schema tag mismatch.
 - **`FlashWizard`**: (1) firmware from the bundled matched set (the images CI builds from the
   same commit: radio_button, radio_climate, radio_motion, radio_control, radio_thermostat,
@@ -289,7 +290,9 @@ contract below.
   the console takes the port (the gateway is paused if it is the dongle).
 - **States**: empty: "No TOWER boards on USB" with per-OS hints; non-TOWER ports are never
   listed; a board held by the gateway shows "in use by the gateway" and offers Flash (with the
-  pause) but not Console.
+  pause) but not Console. The simulated mode leaves the boards on USB alone (a real node paired
+  to the simulated gateway would lose its real pairing): the page shows its refusal
+  (`errors.simulated`) instead of a list.
 - **Uses**: `list_devices`, `list_bundled_firmware`, `flash_firmware`, `cancel_flash`,
   `reset_device`, `open_console`, `close_console`, `console_send`, `console_complete`; the
   events `flash-progress`, `devices-changed`, `console-line`, `console-state`;
@@ -336,7 +339,8 @@ refused value (the `broker_access` policy) shows the CLI's own error text under 
   text off loopback" with a warning, a status line. External: Host, Port, TLS, User, Password,
   CA (`pem`), Client identity (`p12`).
 - **History**: Retention (7 d to 5 y), Data folder with Open, Database size.
-- **API**: Enabled, Port, Allow access from the network (the LAN warning), Token with show /
+- **API**: Enabled, Port, Allow access from the network (with HTTPS, T46: the server has no
+  network listener before it), Token with show /
   copy / regenerate, Allow changes.
 - **MQTT explorer**: Messages kept (1 000 to 100 000).
 - **Notifications**: Gateway lost or back; A node falls silent "longer than 3 x its heartbeat";
@@ -643,7 +647,7 @@ the release line) come before phase 1.
 | 3. Firmware | **Devices**: USB list, flash from the bundled matched set or a file, reset, cable pairing; the `wrong_firmware` / `schema_mismatch` banner actions; the first-run card | `tower-flasher` in the app (UART and DFU), the matched images bundled at build time, port discovery with `Describe`, the gateway pause around flashing its dongle, cable pairing | console | M |
 | 4. Dashboard and history | **Dashboard** (generated `NodeCard`s, sparklines, a chart per card, maximize, drag, the stored layout); **History** (series picker, charts, table, events, CSV / XLSX, data range); sidebar node lines with health | SQLite history, `get_history` bucketing, `get_events`, export, `dashboard.json` | property cards, pages, hidden props, °F | L |
 | 5. Rules | **Rules** (list, inline editor, examples, test actions, log, OS notifications, webhooks); the "node silent" notification | `tower-rules` and its runner (timers, notify, webhooks), `rules.json`, the rule log, the fuzz target | thresholds drawn in charts | M |
-| 6. Connect | **Connect** (broker, REST API with token, Home Assistant generator, Node-RED probe and example flows); Settings Broker (network, login, TLS, external), API, retention, explorer size; "Reveal key" | the REST API (`/api/v1`, OpenAPI, token, loopback rule), `/metrics`, the broker modes, retention, `docs/rest-api.md`, the security-model additions | MQTT discovery, `/mcp` | M |
+| 6. Connect | **Connect** (broker, REST API with token, Home Assistant generator, Node-RED probe and example flows); Settings Broker (network, login, TLS, external), API, retention, explorer size; "Reveal key" | the REST API (`/api/v1`, OpenAPI, the token on every request, the loopback rules), `/metrics`, the broker modes, retention, `docs/rest-api.md`, the security-model additions | MQTT discovery, `/mcp` | M |
 | 7. Finish | **Manual** (`docs/gui/manual/`, screenshots), `sk` / `de` / `pl`, the **Console**, the radio sparkline, dashboard customisation, open at login, notices, release packaging and the signing dry run | console framing in the app, radio samples, the notices script, `release.yml` | a phone dashboard, Rust-written rules, `/mcp` | L |
 
 Phases 1 and 2 prove the architecture; phase 3 is early because a fresh user cannot reach phase

@@ -21,6 +21,7 @@ use tower_mqtt::payload::{self, RpcRequest, RpcResponse};
 use tower_mqtt::tls::{self, ClientTlsFlags, Target};
 use tower_mqtt::topics::{self, Published};
 
+use crate::api;
 use crate::error::Error;
 use crate::gateway_op::GatewayOp;
 use crate::link::{self, Link};
@@ -29,6 +30,7 @@ use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
 use crate::scenario::Scenario;
+use crate::service::ServiceHandle;
 use crate::settings::{Applied, GatewayMode, Settings, login};
 use crate::simulate::SimRequest;
 use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
@@ -110,6 +112,8 @@ pub(crate) struct Hub {
     /// The simulated gateway's scenario, for the supervisor (local mode).
     simulated: Option<Scenario>,
     sim: Option<Sender<SimRequest>>,
+    /// The supervisor's hand-over of newer settings, while it runs (local mode).
+    supervisor: Option<Arc<supervisor::Retune>>,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -131,6 +135,9 @@ pub(crate) struct Hub {
     warned: HashSet<String>,
     /// What we published lately, to know the broker's echo (topic, payload, when).
     sent: VecDeque<(String, Vec<u8>, Instant)>,
+    /// The API server (MCP), dropped after the answers still owed (`rpcs`), so a tool call
+    /// waiting for one gets its `Stopped` out before the server stops.
+    api: api::Host,
     /// The data folder's lock, held exactly as long as this thread may write into the folder
     /// (the settings): released when the thread ends, last of all it owns.
     _lock: InstanceLock,
@@ -175,6 +182,7 @@ impl Hub {
             tx,
             simulated,
             sim: None,
+            supervisor: None,
             link: None,
             generation: 0,
             connected: false,
@@ -187,6 +195,7 @@ impl Hub {
             next_rpc: 0,
             warned: HashSet::new(),
             sent: VecDeque::new(),
+            api: api::Host::default(),
             _lock: lock,
         };
         spawn(Box::new(move || hub.run(rx)))
@@ -211,42 +220,50 @@ impl Hub {
                 self.observer.refresh(&self.state);
             }
         }
-        // The end, in this order. The stop is known. Then the requests still queued are dropped
-        // with the channel, and no new one can be sent. Then the hub itself: its link stops, the
-        // answers still owed are dropped, and the data folder is released last, when nothing can
-        // write into it any more. Every reply dropped here reads as `Error::Stopped` to its
-        // caller.
+        // The end, in this order. The stop is known (a call that waits for a node sees it and
+        // answers `Stopped`). Then the requests still queued are dropped with the channel, and
+        // no new one can be sent. Then the hub itself, its fields in their order: its link stops,
+        // the answers still owed are dropped, the API server stops (it gives the answers in flight
+        // a moment to leave), and the data folder is released last, when nothing can write into
+        // it any more. Every reply dropped here reads as `Error::Stopped` to its caller.
         drop(stopped);
         drop(rx);
         drop(self);
     }
 
     /// What the service runs with, started by the thread that ends it: the supervisor (local
-    /// mode) or the link to the remote broker.
+    /// mode) or the link to the remote broker, and the API server when the settings turn it on.
     fn start(&mut self) {
+        self.sync_api();
         let settings = self.state.settings();
         match settings.gateway.mode {
-            GatewayMode::Local => {
-                let spawned = supervisor::spawn(
-                    settings.clone(),
-                    self.simulated.clone(),
-                    self.tx.clone(),
-                    self.state.stopped.clone(),
-                    self.state.ports.clone(),
-                );
-                if let Err(e) = spawned {
-                    self.set_gateway(GatewayState::Lost {
-                        error: format!("starting the gateway's supervisor: {e}"),
-                    });
-                }
-            }
+            GatewayMode::Local => self.supervise(settings),
             GatewayMode::Remote => self.connect_remote(&settings),
+        }
+    }
+
+    /// Local mode: start the supervisor, which finds the dongle and starts the gateway.
+    fn supervise(&mut self, settings: Arc<Settings>) {
+        let spawned = supervisor::spawn(
+            settings,
+            self.simulated.clone(),
+            self.tx.clone(),
+            self.state.stopped.clone(),
+            self.state.ports.clone(),
+        );
+        match spawned {
+            Ok(retune) => self.supervisor = Some(retune),
+            Err(e) => self.set_gateway(GatewayState::Lost {
+                error: format!("starting the gateway's supervisor: {e}"),
+            }),
         }
     }
 
     fn handle(&mut self, msg: HubMsg) {
         match msg {
-            HubMsg::Gateway(gateway) => self.set_gateway(gateway),
+            // A supervisor the hub left for remote mode may still have said something.
+            HubMsg::Gateway(gateway) if self.supervisor.is_some() => self.set_gateway(gateway),
+            HubMsg::Gateway(_) => {}
             HubMsg::Broker(broker) => {
                 self.state.write().broker = broker.clone();
                 self.observer.broker(&self.state, &broker);
@@ -255,8 +272,12 @@ impl Hub {
                 self.state.push_gateway_log(&line);
                 self.observer.gateway_log(&self.state, &line);
             }
-            HubMsg::BrokerReady(addr) => {
-                let settings = self.state.settings();
+            HubMsg::BrokerReady { addr, started } => {
+                // The gateway publishes under the prefix it started with, and its broker takes
+                // the login it started with: newer settings saved during its start wait for the
+                // app's next start.
+                self.set_prefix(&started.prefix);
+                let settings = started;
                 let target = Target {
                     host: addr.ip().to_string(),
                     port: addr.port(),
@@ -274,8 +295,18 @@ impl Hub {
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
             HubMsg::Link { .. } => {}
             HubMsg::AskGateway { op, reply } => self.ask_gateway(&op, reply),
-            HubMsg::SaveSettings { settings, reply } => {
-                let _ = reply.send(self.save_settings(*settings));
+            HubMsg::SaveSettings {
+                settings,
+                base,
+                reply,
+            } => {
+                // A save made over settings that changed meanwhile would put back what changed.
+                let stale = base.is_some_and(|base| !Arc::ptr_eq(&base, &self.state.settings()));
+                let _ = reply.send(if stale {
+                    Err(Error::SettingsChanged)
+                } else {
+                    self.save_settings(*settings)
+                });
             }
             HubMsg::Publish {
                 topic,
@@ -308,7 +339,13 @@ impl Hub {
     }
 
     fn set_gateway(&mut self, gateway: GatewayState) {
-        self.state.write().gateway = gateway.clone();
+        let before = std::mem::replace(&mut self.state.write().gateway, gateway.clone());
+        // The log says why the app has no gateway once per reason, not at every try (3 s, 10 s).
+        if let Some(why) = no_gateway(&gateway)
+            && no_gateway(&before) != Some(why.clone())
+        {
+            tracing::warn!("no gateway: {why}");
+        }
         self.observer.gateway(&self.state, &gateway);
     }
 
@@ -317,13 +354,39 @@ impl Hub {
         self.observer.link(&self.state, &link);
     }
 
-    /// Replace the link with one to `target`, reading `filter`.
-    fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
-        // The old link first (dropped, it stops).
+    /// Stop the link (dropped, it stops), and what was asked through it: its answers would come
+    /// through the old link, whose events are no longer read. The network it showed goes too.
+    fn disconnect(&mut self) {
         self.link = None;
         self.connected = false;
         self.generation += 1;
         self.sent.clear();
+        self.rpcs.fail_all(&Error::LinkLost);
+        self.forget_network();
+    }
+
+    /// Start from no nodes and no gateway status, as a new link's retained topics replay them.
+    fn forget_network(&mut self) {
+        let had_nodes = !self.registry.is_empty();
+        self.registry.clear();
+        self.states.clear();
+        self.pending.clear();
+        self.heard.clear();
+        {
+            let mut s = self.state.write();
+            s.nodes.clear();
+            s.status = None;
+            s.stats = None;
+            s.pairing = None;
+        }
+        if had_nodes {
+            self.observer.registry(&self.state, &[]);
+        }
+    }
+
+    /// Replace the link with one to `target`, reading `filter`.
+    fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
+        self.disconnect();
         match link::start(self.generation, target, creds, filter, self.tx.clone()) {
             Ok(link) => {
                 let target = link.target.clone();
@@ -377,22 +440,8 @@ impl Hub {
                 self.connected = true;
                 // The retained topics are replayed now: start from nothing, so a node removed
                 // while the link was down does not linger.
-                let had_nodes = !self.registry.is_empty();
-                self.registry.clear();
-                self.states.clear();
-                self.pending.clear();
-                self.heard.clear();
-                {
-                    let mut s = self.state.write();
-                    s.nodes.clear();
-                    s.status = None;
-                    s.stats = None;
-                    s.pairing = None;
-                }
+                self.forget_network();
                 self.set_link(LinkState::Connected { target });
-                if had_nodes {
-                    self.observer.registry(&self.state, &[]);
-                }
             }
             LinkEvent::Down(error) => {
                 self.connected = false;
@@ -412,7 +461,7 @@ impl Hub {
                 if !self.is_echo(&topic, &payload) {
                     self.log_mqtt(&topic, &payload, retained, qos, false);
                 }
-                self.on_message(&topic, &payload);
+                self.on_message(&topic, &payload, retained);
             }
         }
     }
@@ -430,7 +479,9 @@ impl Hub {
         }
     }
 
-    fn on_message(&mut self, topic: &str, payload: &[u8]) {
+    /// A message of the MQTT API; `retained`: the broker's stored copy (sent at the subscription),
+    /// as old as its publish.
+    fn on_message(&mut self, topic: &str, payload: &[u8], retained: bool) {
         let cleared = payload.is_empty();
         match topics::classify_published(&self.prefix, topic) {
             Published::Status => {
@@ -484,6 +535,12 @@ impl Hub {
                     let Some(node) = self.parse::<payload::Node>(topic, payload) else {
                         return;
                     };
+                    // A live row's `last_seen` is the node's age as the bridge published it (it
+                    // ages it), so it dates a node heard before the app started, which no `ts`
+                    // of this run does. A retained copy is as old as its publish: not that.
+                    if !retained && let Some(age) = node.last_seen {
+                        self.heard_at(addr, unix_now().saturating_sub(u64::from(age)));
+                    }
                     self.registry.insert(addr, node);
                 }
                 self.rebuild(addr);
@@ -716,8 +773,10 @@ impl Hub {
     }
 
     /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
-    /// the broker, the prefix in local mode) takes effect at the next start: a started gateway
-    /// cannot be stopped. In remote mode a new broker or prefix reconnects the link at once.
+    /// the broker, the prefix in local mode) takes effect at once while no local gateway has
+    /// started (searching, refused, busy), and at the next start once one has: a started
+    /// gateway cannot be stopped. In remote mode a new broker or prefix reconnects the link at
+    /// once, and the local mode starts the supervisor.
     fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.
         new.check().map_err(Error::Invalid)?;
@@ -733,18 +792,56 @@ impl Hub {
             self.state.mqtt_ring().set_capacity(new.mqtt_log_size as usize);
         }
         self.observer.settings_changed(&self.state, &old, &new);
-        let remote = old.gateway.mode == GatewayMode::Remote && new.gateway.mode == GatewayMode::Remote;
-        if remote && (old.remote != new.remote || old.prefix != new.prefix) {
-            self.prefix = topics::normalize_prefix(&new.prefix);
-            self.connect_remote(&new);
-            return Ok(Applied::Now);
+        self.sync_api();
+        let gateway = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
+        let new = self.state.settings();
+        match &self.supervisor {
+            // Local mode, nothing of the gateway changed.
+            Some(_) if !gateway => Ok(Applied::Now),
+            Some(retune) => {
+                if !retune.offer(new.clone()) {
+                    return Ok(Applied::AtNextStart);
+                }
+                self.set_prefix(&new.prefix);
+                if new.gateway.mode == GatewayMode::Remote {
+                    // The supervisor ends at its next look; nothing of it ran.
+                    self.supervisor = None;
+                    self.set_gateway(GatewayState::Off);
+                    self.connect_remote(&new);
+                }
+                Ok(Applied::Now)
+            }
+            // Remote mode.
+            None if new.gateway.mode == GatewayMode::Local => {
+                self.disconnect();
+                self.set_link(LinkState::Disconnected);
+                self.set_prefix(&new.prefix);
+                self.supervise(new);
+                Ok(Applied::Now)
+            }
+            None if old.remote != new.remote || old.prefix != new.prefix => {
+                self.set_prefix(&new.prefix);
+                self.connect_remote(&new);
+                Ok(Applied::Now)
+            }
+            None => Ok(Applied::Now),
         }
-        let restart = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
-        Ok(if restart {
-            Applied::AtNextStart
-        } else {
-            Applied::Now
-        })
+    }
+
+    fn set_prefix(&mut self, prefix: &str) {
+        self.prefix = topics::normalize_prefix(prefix);
+        self.state.write().prefix = self.prefix.clone();
+    }
+
+    /// Start, restart or stop the API server as the settings say. Its handle is made here, on
+    /// the hub thread, the way `Service::start` makes one.
+    fn sync_api(&mut self) {
+        let (state, tx) = (self.state.clone(), self.tx.clone());
+        let handle = move || ServiceHandle::new(state, tx, std::thread::current().id());
+        if let Some(api) = self.api.sync(&self.state.settings().api, handle) {
+            self.state.write().api = api;
+            self.observer.refresh(&self.state);
+        }
     }
 }
 
@@ -758,6 +855,27 @@ fn log_pairing(before: Option<&payload::Pairing>, now: &payload::Pairing) {
     }
 }
 
+/// Now, in Unix seconds (the `ts` of the MQTT API).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Why the app has no gateway, in the log's words; `None` while one starts or runs.
+fn no_gateway(gateway: &GatewayState) -> Option<String> {
+    match gateway {
+        GatewayState::Off | GatewayState::Starting { .. } | GatewayState::Running { .. } => None,
+        GatewayState::Searching { reason, .. } => Some(reason.clone()),
+        GatewayState::Refused { reason, .. } => Some(reason.clone()),
+        GatewayState::Busy { port, error } => Some(match port {
+            Some(port) => format!("{port} is busy: {error}"),
+            None => error.clone(),
+        }),
+        GatewayState::Lost { error } => Some(error.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -765,6 +883,34 @@ mod tests {
     use super::*;
     use crate::Paths;
     use crate::observer::Silent;
+
+    #[test]
+    fn the_log_says_why_there_is_no_gateway() {
+        let port = Some("/dev/ttyUSB0".to_string());
+        let refused = GatewayState::Refused {
+            port: port.clone(),
+            reason: "a Core Module".into(),
+        };
+        assert_eq!(no_gateway(&refused).as_deref(), Some("a Core Module"));
+        let busy = GatewayState::Busy {
+            port,
+            error: "the app is using the Radio Dongle: describing it since 15:54:54".into(),
+        };
+        assert_eq!(
+            no_gateway(&busy).as_deref(),
+            Some("/dev/ttyUSB0 is busy: the app is using the Radio Dongle: describing it since 15:54:54")
+        );
+        let lost = GatewayState::Lost {
+            error: "opening /dev/x: No such file or directory".into(),
+        };
+        assert!(no_gateway(&lost).unwrap().contains("No such file"));
+        let running = GatewayState::Running {
+            port: "/dev/ttyUSB0".into(),
+            addr: "0x00000001".into(),
+            serial_up: false,
+        };
+        assert_eq!(no_gateway(&running), None);
+    }
 
     #[test]
     fn a_pending_request_is_answered_once_however_it_ends() {
@@ -827,6 +973,7 @@ mod tests {
             true,
             "test".into(),
             "0".into(),
+            None,
             Settings::default(),
             false,
         ));

@@ -9,7 +9,7 @@ export type DecimalSeparator = "auto" | "point" | "comma";
 /** The local gateway (`tower_hub::state::GatewayState`). */
 export type GatewayState =
   | { state: "off" }
-  | { state: "searching"; reason: string }
+  | { state: "searching"; reason: string; dongles: { port: string; usb_serial: string | null }[] }
   | { state: "starting"; port: string }
   | { state: "running"; port: string; addr: string; serial_up: boolean }
   | { state: "refused"; port: string | null; reason: string }
@@ -137,7 +137,7 @@ export interface Settings {
     password: string;
   };
   prefix: string;
-  api: { enabled: boolean; port: number; allow_lan: boolean; allow_control: boolean; token: string };
+  api: { enabled: boolean; port: number; allow_control: boolean; token: string };
   retention_days: number;
   mqtt_log_size: number;
   notifications: { node_lost: boolean; gateway_lost: boolean; pairing: boolean };

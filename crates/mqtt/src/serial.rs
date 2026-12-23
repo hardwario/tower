@@ -5,6 +5,11 @@
 //! console commands' 800 ms throttle. The first open already happened in `mod.rs`
 //! (startup verification), so this thread never invents the "first open is fatal"
 //! policy: it inherits an open, verified handle.
+//!
+//! A reconnect follows the dongle, not its port name: a name follows the USB socket (macOS
+//! names `/dev/cu.usbserial-<location>`), so a dongle plugged back into another socket comes
+//! back under another name, and another device can come back under the old one. The thread
+//! reopens the port that has the dongle's USB serial number, and never another device.
 
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -14,7 +19,7 @@ use tower_protocol::msg::{Hello, Log, MgmtResponse, Print, RadioStat, Uplink};
 use tower_protocol::{Error, FrameDecoder, MsgType, decode_frame};
 
 use super::engine::{Input, SerialMsg};
-use tower_host::port::open_console_responsive;
+use tower_host::port::{Port, enumerate, open_console_responsive};
 use tower_host::session::Mismatch;
 
 /// What the engine hands the serial thread.
@@ -126,11 +131,27 @@ fn level_tag(l: tower_protocol::msg::Level) -> &'static str {
     }
 }
 
+/// Where to reopen the dongle (pure): the port that has its USB serial number now, wherever it
+/// was plugged back in; `None` while none has it, even when the old name exists again (another
+/// device swapped into the socket would be driven as this dongle, with the other's registry and
+/// keys). A dongle whose USB bridge reports no serial number is reopened by its name.
+pub(crate) fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<String> {
+    match usb_serial {
+        None => Some(old.to_string()),
+        Some(serial) => ports
+            .iter()
+            .find(|p| p.usb_serial.as_deref() == Some(serial))
+            .map(|p| p.name.clone()),
+    }
+}
+
 /// Run the serial loop until the input channel's receiver hangs up. `sp` is the
-/// already-open, already-verified handle from startup.
+/// already-open, already-verified handle from startup on `port`; `usb_serial` is the dongle's
+/// USB serial number there, which a reconnect looks for (`None`: the name is reopened).
 pub fn run(
     mut sp: Box<dyn serialport::SerialPort>,
-    port: String,
+    mut port: String,
+    usb_serial: Option<String>,
     input: Sender<Input>,
     frames: Receiver<Outbound>,
 ) {
@@ -172,11 +193,24 @@ pub fn run(
 
         if !up {
             std::thread::sleep(Duration::from_millis(800));
-            match open_console_responsive(&port, false) {
+            let ports = match usb_serial {
+                Some(_) => enumerate("listing serial ports").unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let Some(at) = reopen_at(&port, usb_serial.as_deref(), &ports) else {
+                continue;
+            };
+            match open_console_responsive(&at, false) {
                 Ok(reopened) => {
                     sp = reopened;
                     dec.reset();
                     up = true;
+                    if at != port {
+                        port = at;
+                        if input.send(Input::SerialMoved { port: port.clone() }).is_err() {
+                            return;
+                        }
+                    }
                     if input.send(Input::SerialUp).is_err() {
                         return;
                     }
@@ -213,6 +247,38 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn port(name: &str, usb_serial: Option<&str>) -> Port {
+        Port {
+            name: name.into(),
+            usb: true,
+            usb_serial: usb_serial.map(Into::into),
+            usb_id: None,
+        }
+    }
+
+    #[test]
+    fn a_reconnect_follows_the_dongle_not_its_port_name() {
+        let ours = Some("bc-usb-dongle-r1.0-0e4951c19b97");
+        let other = Some("bc-usb-dongle-r1.0-8cf56936bcb1");
+        let old = "/dev/cu.usbserial-14310";
+        // Back in the same socket, or in another one: wherever it is.
+        let same = [port(old, ours)];
+        assert_eq!(reopen_at(old, ours, &same).as_deref(), Some(old));
+        let moved = [
+            port("/dev/cu.usbserial-14130", Some("hio-core-module-1")),
+            port("/dev/cu.usbserial-14320", ours),
+        ];
+        assert_eq!(
+            reopen_at(old, ours, &moved).as_deref(),
+            Some("/dev/cu.usbserial-14320")
+        );
+        // Another dongle under the old name is not ours, and neither is nothing.
+        assert_eq!(reopen_at(old, ours, &[port(old, other)]), None);
+        assert_eq!(reopen_at(old, ours, &[]), None);
+        // A bridge without a serial number: by its name, as before.
+        assert_eq!(reopen_at(old, None, &[]).as_deref(), Some(old));
+    }
     use tower_protocol::mgmt::MGMT_OK;
     use tower_protocol::msg::{Dropped, Level, ShellResponse};
     use tower_protocol::{MAX_WIRE, encode_frame};

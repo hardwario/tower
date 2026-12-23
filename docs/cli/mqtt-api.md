@@ -155,7 +155,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | `firmware_version` | string | Its version string, e.g. `v0.1.0` |
 | `session_id` | number | The dongle's console session id from the last boot announcement this bridge saw; `0` until one is seen (the one at attach is consumed by the startup probe). A change means the dongle rebooted and its RAM downlink queue was lost |
 | `wire` | string | The bridge's serial and radio schema tags, `console 0xXXXX radio 0xXXXX` (diagnostic; firmware and `tower` from the same checkout show the same tags) |
-| `serial_port` | string | Serial port the bridge uses |
+| `serial_port` | string | Serial port the bridge uses; after a reconnect, the port the dongle came back on (the bridge follows it by its USB serial number, never another device under the old name) |
 | `serial_up` | bool | The serial link to the dongle is up |
 
 ```json
@@ -229,10 +229,10 @@ queued for it, and on every broker (re)connect. The same object is an element of
 | `kind` | string | Device kind from the node's firmware name (`radio_button` is `button`). The bridge keeps a standard app's kind in the gateway's registry, so after a bridge restart (also on another host or with another broker) it is known from the start; `""` until the bridge first hears the node's `NodeInfo`, and after a restart for a node that is not a standard app |
 | `sleeping` | bool | The node sleeps between uplinks (downlinks wait for its next uplink) |
 | `unnamed` | bool | No name assigned yet; the bridge auto-names the node `<kind>:<n>` (e.g. `button:0`; the kind clipped so the name fits 16 bytes, e.g. `greenhouse-mon:0` for a `radio_greenhouse_monitor`) on its first heartbeat |
-| `last_seen` | number or `null` | Seconds since the node's last uplink as the dongle reported it at the last registry refresh, or `0` after an uplink the bridge has seen since; not aged between refreshes, so for liveness use the `ts` of the node's events or a fresh `node_list`. `null` = not heard since the dongle booted |
+| `last_seen` | number or `null` | Seconds since the node's last uplink when the bridge published the object: the dongle's count at the last registry refresh, or `0` at an uplink the bridge has seen since, aged by the bridge until it publishes. A retained copy is as old as its publish, so for liveness take a live one, the `ts` of the node's events or a fresh `node_list`. `null` = not heard since the dongle booted |
 | `rssi` | number or `null` | RSSI of the last uplink, dBm; `null` = none yet |
 | `uplinks` | number | Uplinks since the dongle booted |
-| `queued` | number | Downlink items queued on the gateway for this node (at least the remote commands this bridge has pending) |
+| `queued` | number | Commands for this node not yet delivered: the items queued on the gateway (at least the commands this bridge queued there and the node has not taken; kept current by the bridge as it queues them and the node takes them, so the object is published again then) and the sets waiting in the bridge for room |
 
 ```json
 {"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1}
@@ -388,10 +388,11 @@ settable is grouped); the payload is the value as JSON (`true`,
 number may be written in hex, `0xff8000`). The bridge checks it against the node's kind (the
 property exists, is settable, the value is in range) and queues it on the gateway; a refused set
 is logged by the bridge and goes no further. The gateway holds two commands per node (four in
-all), which a sleeping node takes after its next uplink: further sets wait in the bridge (one per
-property, the newest value; logged as waiting, and counted in the node's `queued`) and follow in
-the order they were sent as the node takes the queued ones. A bridge restart loses the ones still
-waiting there. There is no response topic: the node's report on
+all), which a sleeping node takes after its next uplink. A set of a property already queued
+there replaces it (the older one is dropped from the gateway's queue, also when the newer one
+has to wait). Further sets wait in the bridge (one per property, the newest value; logged as
+waiting, and counted in the node's `queued`) and follow in the order they were sent as the node
+takes the queued ones. A bridge restart loses the ones still waiting there. There is no response topic: the node's report on
 `state/{prop}` confirms it (also when the value did not change), when the node takes it (see
 *Classes*). Until the bridge knows the node's kind, it cannot check a set and refuses it. A bridge
 restart does not lose it (the kind is kept in the gateway's registry); a node the bridge has never
@@ -706,11 +707,13 @@ open window.
 | `addr` | string | The node (address or current name) |
 | `name` | string | The new name |
 
-Name rules (also for `node_add`): 1 to 16 bytes of UTF-8 (`name must be 1..=16 bytes`),
-printable, without control or bidirectional override characters
+Name rules (also for `node_add`): stored in Unicode NFC; 1 to 16 bytes of UTF-8 (`name is
+empty`, `name is <n> bytes, at most 16 (a letter such as č or ů takes 2)`), printable, without
+control or bidirectional override characters
 (`name must be printable text (no control characters)`), not shaped like an address
 (`name must not look like a node address (0xHHHHHHHH)`), and unique
-(`name "<name>" is already used by <addr>`). Other errors: `unknown node` (also for a node the
+(`name "<name>" is already used by <addr>`), also when only case or Unicode form would differ
+(`name "<name>" is too close to "<other>" of <addr> (only case or Unicode form differs)`). Other errors: `unknown node` (also for a node the
 bridge has not listed yet, e.g. before its startup listing landed), `missing name`, and the
 dongle's `not found`. Renaming clears `unnamed`.
 

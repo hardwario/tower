@@ -28,7 +28,7 @@ describe("overall", () => {
   it("names the gateway's trouble before the link's", () => {
     const busy: GatewayState = { state: "busy", port: "p", error: "busy" };
     expect(overall(busy, CONNECTED, null, false)).toEqual({ tone: "bad", key: "attention" });
-    expect(overall({ state: "searching", reason: "" }, CONNECTED, null, false).key).toBe("searching");
+    expect(overall({ state: "searching", reason: "", dongles: [] }, CONNECTED, null, false).key).toBe("searching");
   });
 
   it("follows the link and the retained status", () => {

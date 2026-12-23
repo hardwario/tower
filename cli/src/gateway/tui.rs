@@ -263,6 +263,8 @@ impl App {
                 self.serial_up = serial_up;
                 self.mqtt_up = mqtt_up;
             }
+            // The status bar names it, and the cable pickers leave it out.
+            Event::SerialPort(port) => self.port = port,
             Event::Registry(nodes) => {
                 // Keep selection/dialog anchored to the same node across refreshes.
                 let sel_id = self.selected_node().map(|n| n.addr);

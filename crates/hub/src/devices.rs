@@ -35,6 +35,17 @@ pub enum BoardKind {
     RadioDongle,
 }
 
+impl BoardKind {
+    /// The board in a sentence: "a Radio Dongle".
+    fn a(&self) -> &'static str {
+        match self {
+            Self::CoreModule => "a Core Module",
+            Self::CoreModuleR1 => "a Core Module r1",
+            Self::RadioDongle => "a Radio Dongle",
+        }
+    }
+}
+
 /// One TOWER board among the serial ports (nothing is opened to list it).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Device {
@@ -143,6 +154,9 @@ pub enum DeviceError {
     UnknownChip(u16),
     /// The image does not fit the chip, or is not a raw image.
     BadImage(String),
+    /// The board is the wrong kind: an image made for another board (the gateway's firmware on a
+    /// Core Module, a node's on a Radio Dongle), or a Radio Dongle to pair as a node.
+    WrongBoard(String),
     /// Cable pairing: the board is not a node (the gateway, or another role).
     NotANode(String),
     /// The board does not answer (other firmware, or none).
@@ -153,6 +167,8 @@ pub enum DeviceError {
     Gateway(String),
     /// A Core Module r1 (USB DFU), which the app cannot flash yet.
     Unsupported,
+    /// The simulated mode, which works without hardware: it leaves the boards on USB alone.
+    Simulated,
     Failed(String),
 }
 
@@ -167,11 +183,13 @@ impl DeviceError {
             Self::ReadoutProtected => "readout_protected",
             Self::UnknownChip(_) => "unknown_chip",
             Self::BadImage(_) => "bad_image",
+            Self::WrongBoard(_) => "wrong_board",
             Self::NotANode(_) => "not_a_node",
             Self::NoAnswer => "no_answer",
             Self::Mismatch(_) => "mismatch",
             Self::Gateway(_) => "gateway",
             Self::Unsupported => "unsupported",
+            Self::Simulated => "simulated",
             Self::Failed(_) => "failed",
         }
     }
@@ -184,9 +202,17 @@ impl std::fmt::Display for DeviceError {
             Self::Busy(e) | Self::Unplugged(e) | Self::NoBootloader(e) | Self::BadImage(e) => f.write_str(e),
             Self::ReadoutProtected => write!(f, "the chip is readout protected"),
             Self::UnknownChip(id) => write!(f, "unknown chip 0x{id:03x}"),
-            Self::NotANode(e) | Self::Mismatch(e) | Self::Gateway(e) | Self::Failed(e) => f.write_str(e),
+            Self::WrongBoard(e)
+            | Self::NotANode(e)
+            | Self::Mismatch(e)
+            | Self::Gateway(e)
+            | Self::Failed(e) => f.write_str(e),
             Self::NoAnswer => write!(f, "the board does not answer; does it run TOWER firmware?"),
             Self::Unsupported => write!(f, "a Core Module r1 is flashed over USB DFU (`tower flash`)"),
+            Self::Simulated => write!(
+                f,
+                "the simulated mode works without hardware and leaves the boards on USB alone"
+            ),
         }
     }
 }
@@ -305,11 +331,7 @@ pub fn images(dir: &Path) -> Vec<Image> {
                 return None;
             }
             Some(Image {
-                board: if name == "radio_gateway" {
-                    BoardKind::RadioDongle
-                } else {
-                    BoardKind::CoreModule
-                },
+                board: board_for(&name),
                 size: e.metadata().ok()?.len(),
                 modified_ms: modified_ms(&path),
                 name,
@@ -318,6 +340,47 @@ pub fn images(dir: &Path) -> Vec<Image> {
         .collect();
     images.sort_by(|a, b| a.name.cmp(&b.name));
     images
+}
+
+/// The board an image of the set is for: the gateway's runs on a Radio Dongle, every other on a
+/// Core Module.
+fn board_for(image: &str) -> BoardKind {
+    if image == "radio_gateway" {
+        BoardKind::RadioDongle
+    } else {
+        BoardKind::CoreModule
+    }
+}
+
+/// Whether `image` may be flashed onto `port`, whose board is `on_port` (`None`: not a TOWER
+/// board by its USB bridge, so nothing to hold it against). A Core Module r1 is flashed over USB
+/// DFU, which the app does not do; any other board takes only the images made for it.
+pub(crate) fn check_board(
+    image: &LoadedImage,
+    port: &str,
+    on_port: Option<&BoardKind>,
+) -> Result<(), DeviceError> {
+    match on_port {
+        Some(BoardKind::CoreModuleR1) => Err(DeviceError::Unsupported),
+        Some(board) if *board != image.board => Err(DeviceError::WrongBoard(format!(
+            "{} is for {}; {port} is {}",
+            image.name,
+            image.board.a(),
+            board.a()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the board on `port` (`on_port`, as for [`check_board`]) can be paired by its cable: a
+/// Radio Dongle never, even one that runs a node's firmware and would pass the probe.
+pub(crate) fn check_node_board(port: &str, on_port: Option<&BoardKind>) -> Result<(), DeviceError> {
+    match on_port {
+        Some(BoardKind::RadioDongle) => Err(DeviceError::WrongBoard(format!(
+            "{port} is a Radio Dongle; a node is a Core Module"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// An image name is a plain file name: letters, digits and `_` (never a path).
@@ -330,6 +393,7 @@ fn valid_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedImage {
     name: String,
+    board: BoardKind,
     data: Vec<u8>,
 }
 
@@ -337,6 +401,11 @@ impl LoadedImage {
     /// The image's name in its set: `radio_climate`.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The board it is for.
+    pub fn board(&self) -> &BoardKind {
+        &self.board
     }
 
     /// Its bytes, as they go into the flash.
@@ -351,11 +420,21 @@ pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
         return Err(DeviceError::BadImage(format!("no image named {name:?}")));
     }
     let path = dir.join(format!("{name}.bin"));
-    let data = std::fs::read(&path)
-        .map_err(|e| DeviceError::BadImage(format!("reading {}: {e}", path.display())))?;
+    let data = std::fs::read(&path).map_err(|e| {
+        DeviceError::BadImage(if e.kind() == std::io::ErrorKind::NotFound {
+            let names: Vec<String> = images(dir).into_iter().map(|i| i.name).collect();
+            match names.as_slice() {
+                [] => format!("no image named {name:?}: the firmware set is empty"),
+                names => format!("no image named {name:?}; the set has {}", names.join(", ")),
+            }
+        } else {
+            format!("reading {}: {e}", path.display())
+        })
+    })?;
     tower_flasher::firmware::validate(&data).map_err(|e| DeviceError::BadImage(e.to_string()))?;
     Ok(LoadedImage {
         name: name.to_string(),
+        board: board_for(name),
         data,
     })
 }
@@ -541,8 +620,61 @@ mod tests {
         let loaded = load_image(dir.path(), "radio_climate").unwrap();
         assert_eq!((loaded.name(), loaded.data().len()), ("radio_climate", 64));
         assert_eq!(load_image(dir.path(), "../etc").unwrap_err().code(), "bad_image");
-        assert_eq!(load_image(dir.path(), "missing").unwrap_err().code(), "bad_image");
+        // A missing image names the set's.
+        assert_eq!(
+            load_image(dir.path(), "missing").unwrap_err(),
+            DeviceError::BadImage(
+                "no image named \"missing\"; the set has radio_climate, radio_gateway".into()
+            )
+        );
+        assert_eq!(
+            load_image(&dir.path().join("none"), "missing")
+                .unwrap_err()
+                .to_string(),
+            "no image named \"missing\": the firmware set is empty"
+        );
         assert!(images(&dir.path().join("none")).is_empty());
+
+        // Each image goes only onto its board.
+        let gateway = load_image(dir.path(), "radio_gateway").unwrap();
+        assert_eq!(gateway.board(), &BoardKind::RadioDongle);
+        let port = "/dev/cu.usbserial-14130";
+        assert_eq!(
+            check_board(&gateway, port, Some(&BoardKind::CoreModule)).unwrap_err(),
+            DeviceError::WrongBoard(
+                "radio_gateway is for a Radio Dongle; /dev/cu.usbserial-14130 is a Core Module".into()
+            )
+        );
+        assert_eq!(
+            check_board(&loaded, port, Some(&BoardKind::RadioDongle))
+                .unwrap_err()
+                .code(),
+            "wrong_board"
+        );
+        assert_eq!(
+            check_board(&loaded, port, Some(&BoardKind::CoreModuleR1)),
+            Err(DeviceError::Unsupported)
+        );
+        assert_eq!(check_board(&loaded, port, Some(&BoardKind::CoreModule)), Ok(()));
+        assert_eq!(check_board(&gateway, port, Some(&BoardKind::RadioDongle)), Ok(()));
+        assert_eq!(
+            check_board(&gateway, port, None),
+            Ok(()),
+            "not a TOWER board by its USB bridge"
+        );
+    }
+
+    #[test]
+    fn a_radio_dongle_is_never_paired_as_a_node() {
+        let port = "/dev/cu.usbserial-14120";
+        let refused = check_node_board(port, Some(&BoardKind::RadioDongle)).unwrap_err();
+        assert_eq!(refused.code(), "wrong_board");
+        assert_eq!(
+            refused.to_string(),
+            "/dev/cu.usbserial-14120 is a Radio Dongle; a node is a Core Module"
+        );
+        assert_eq!(check_node_board(port, Some(&BoardKind::CoreModule)), Ok(()));
+        assert_eq!(check_node_board(port, None), Ok(()));
     }
 
     #[test]

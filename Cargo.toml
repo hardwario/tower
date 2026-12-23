@@ -46,6 +46,13 @@ serialport = "4.10"
 # Third-party crates of the host members (the CLI, the host libraries, the harness); std crates,
 # which the firmware never builds. A member adds its own features.
 anyhow = "1"
+# The hub's local HTTP server (MCP, `crates/hub/src/api`). The versions rumqttd already brings in
+# (it serves its console with axum 0.7), so the server adds no crate to the build.
+axum = { version = "0.7", default-features = false }
+# The newest of the three base64 versions the lockfile holds (the two older ones are rumqttd's
+# metrics and config crates, and ratatui's unused termwiz backend); axum's hyper-util builds
+# this one already.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { version = "0.4", features = ["std"] }
 # MQTT over TLS uses the platform's TLS stack (`use-native-tls`). Default features OFF: they are
@@ -54,8 +61,12 @@ getrandom = { version = "0.4", features = ["std"] }
 rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
 serde_json = "1"
 serde-saphyr = "3"
+tokio = { version = "1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+# Node names compared and stored in one Unicode form (NFC): macOS types `ň` as `n` and a
+# combining caron, which renders the same and would otherwise be another name.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 # Every host release binary (the `tower` CLI, the desktop app) is built small (D25): fat LTO, one

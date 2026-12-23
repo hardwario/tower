@@ -13,8 +13,9 @@ use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
 use tower_hub::{
-    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, Observer, PairingWindow, Paths, Service,
-    ServiceConfig, ServiceHandle, ServiceState, Settings, Silent, StartError,
+    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, NotSettable, Observer, PairingWindow, Paths,
+    Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer, ShellLine,
+    ShellResult, Silent, StartError,
 };
 use tower_protocol::props;
 
@@ -48,6 +49,7 @@ fn start(
         simulated: scenario,
         program: "tower-hub-test".into(),
         version: "0".into(),
+        firmware_dir: None,
         observer,
     })
 }
@@ -131,6 +133,35 @@ fn a_simulated_network_shows_up_and_answers() {
         Err(Error::Refused("unknown node".into()))
     );
 
+    // A shell line on a listening node: its output, joined from its chunks. A line for a node the
+    // gateway does not know is refused in the bridge's words.
+    let listening = hub
+        .state()
+        .nodes()
+        .into_iter()
+        .find(|n| !n.node.sleeping)
+        .unwrap();
+    assert_eq!(
+        hub.node_shell(listening.addr_num, "node status", Duration::from_secs(10)),
+        Ok(ShellLine::Answered(ShellAnswer {
+            text: "node status: ok (simulated)".into(),
+            result: ShellResult::Ok,
+            truncated: false,
+        }))
+    );
+    // The feed keeps it, joined, for a caller that stopped waiting.
+    let recent = hub.recent_shell(listening.addr_num, 5);
+    let last = recent.last().expect("the line just answered");
+    assert_eq!(last.line.as_deref(), Some("node status"));
+    assert_eq!(
+        last.answer.as_ref().map(|a| a.text.as_str()),
+        Some("node status: ok (simulated)")
+    );
+    assert_eq!(
+        hub.node_shell(0x0badc0de, "node status", Duration::from_secs(10)),
+        Err(Error::Refused("unknown node".into()))
+    );
+
     // Pairing over the air: the window's answer is delayed until a node joins.
     let joined = hub
         .ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(10)))
@@ -210,6 +241,9 @@ fn simulation_commands_change_the_app_state() {
     });
 
     // The gateway's queue for an offline node fills; the host holds the newest set until it is back.
+    // A newer set of a property replaces the queued one, so two more properties (led, hysteresis)
+    // go beside the setpoint: three of them pass a node's two places on the gateway whatever else
+    // is queued for it (the time sync may already be gone).
     sim(json!({"do": "offline", "node": "0x51570201"})).unwrap();
     let full = |s: &ServiceState| {
         s.gateway_log(200)
@@ -224,13 +258,19 @@ fn simulation_commands_change_the_app_state() {
             hub.state().gateway_log(200)
         );
         setpoint += 1;
-        hub.publish(
-            "tower/nodes/0x51570201/set/setpoint",
-            setpoint.to_string().into_bytes(),
-            1,
-            false,
-        )
-        .unwrap();
+        for (prop, value) in [
+            ("setpoint", setpoint.to_string()),
+            ("led", (setpoint % 2 == 0).to_string()),
+            ("hysteresis", "0.5".to_string()),
+        ] {
+            hub.publish(
+                &format!("tower/nodes/0x51570201/set/{prop}"),
+                value.into_bytes(),
+                1,
+                false,
+            )
+            .unwrap();
+        }
         std::thread::sleep(Duration::from_millis(300));
     }
     sim(json!({"do": "online", "node": "0x51570201"})).unwrap();
@@ -279,6 +319,18 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     });
     let nodes = hub.state().nodes();
     let (renamed, removed) = (nodes[0].node.addr.clone(), nodes[1].node.addr.clone());
+
+    // The simulated mode leaves the boards on USB alone: a real board paired to the simulated
+    // gateway would lose its real pairing.
+    let simulated = Some(Error::Device(devices::DeviceError::Simulated));
+    assert_eq!(hub.list_devices().err(), simulated);
+    assert_eq!(hub.describe_device("/dev/tower-none").err(), simulated);
+    assert_eq!(hub.reset_device("/dev/tower-none").err(), simulated);
+    assert_eq!(
+        hub.flash_device("/dev/tower-none", &image(), &mut |_| {}).err(),
+        simulated
+    );
+    assert_eq!(hub.pair_by_cable("/dev/tower-none", "real").err(), simulated);
 
     // A rename, sent trimmed.
     let rename = GatewayOp::Rename {
@@ -424,6 +476,120 @@ fn the_mqtt_feed_holds_both_directions_once() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+#[test]
+fn a_property_set_is_confirmed_by_the_nodes_report() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 15, "the relay of the control node and a button", |s| {
+        let nodes = s.nodes();
+        nodes
+            .iter()
+            .any(|n| n.node.kind == "control" && n.states.contains_key("power-relay"))
+            && nodes.iter().any(|n| n.node.kind == "button")
+    });
+    let of_kind = |kind: &str| {
+        hub.state()
+            .nodes()
+            .into_iter()
+            .find(|n| n.node.kind == kind)
+            .unwrap()
+            .addr_num
+    };
+    let control = of_kind("control");
+    let relay = |value: Value| hub.set_property(control, "power-relay", value, Some(Duration::from_secs(10)));
+    let reported = || {
+        hub.state().snapshot().nodes[&control].states["power-relay"]
+            .value
+            .clone()
+    };
+
+    // A wait of any length: the handle bounds it (an unbounded deadline would overflow).
+    assert_eq!(
+        hub.set_property(control, "power-relay", json!(true), Some(Duration::MAX)),
+        Ok(SetOutcome {
+            value: json!(true),
+            confirmed: true
+        })
+    );
+    // A whole number also in hex, as the protocol reads it (a colour reads best that way).
+    assert_eq!(
+        hub.set_property(control, "color", json!("0x00ff00"), Some(Duration::from_secs(10))),
+        Ok(SetOutcome {
+            value: json!(0x00ff00),
+            confirmed: true
+        })
+    );
+
+    // A listening node takes the set at once; its report confirms it, and the state has it.
+    for on in [true, false] {
+        let outcome = relay(json!(on));
+        assert_eq!(
+            outcome,
+            Ok(SetOutcome {
+                value: json!(on),
+                confirmed: true
+            })
+        );
+        assert_eq!(reported(), json!(on));
+    }
+    // The value it already has, given as text: confirmed by the report this set brings (the
+    // node reports a set it took even when the value did not change), not by the one before.
+    assert_eq!(
+        relay(json!("off")),
+        Ok(SetOutcome {
+            value: json!(false),
+            confirmed: true
+        })
+    );
+
+    // What the property table refuses never leaves.
+    let sets = || {
+        hub.state()
+            .mqtt_log(None)
+            .iter()
+            .filter(|m| m.topic.contains("/set/"))
+            .count()
+    };
+    let sent = sets();
+    assert!(matches!(relay(json!("maybe")), Err(Error::BadValue(_))));
+    assert_eq!(
+        hub.set_property(control, "temperature/system", json!(20), None),
+        Err(Error::NotSettable {
+            property: "temperature/system",
+            why: NotSettable::Measured
+        })
+    );
+    assert_eq!(
+        hub.set_property(control, "colour", json!(1), None),
+        Err(Error::NoSuchProperty {
+            kind: "control",
+            property: "colour".into()
+        })
+    );
+    assert_eq!(
+        hub.set_property(0x0badc0de, "led", json!(true), None),
+        Err(Error::UnknownNode(0x0badc0de))
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sets(), sent);
+
+    // A sleeping node takes it after its next uplink: sent, and answered at once unconfirmed.
+    let asked = Instant::now();
+    assert_eq!(
+        hub.set_property(of_kind("button"), "heartbeat", json!(600), None),
+        Ok(SetOutcome {
+            value: json!(600),
+            confirmed: false
+        })
+    );
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sets(), sent + 1);
+
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
 /// A data folder for a service in remote mode at a closed port: no gateway, no broker, no link.
 /// For the tests of the service's own life.
 fn offline_folder() -> (tempfile::TempDir, Paths) {
@@ -452,6 +618,11 @@ fn assert_stopped(hub: &ServiceHandle) {
     let asked = Instant::now();
     assert!(hub.state().stopped());
     assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::Stopped));
+    assert_eq!(
+        hub.node_shell(1, "node status", Duration::from_secs(10)),
+        Err(Error::Stopped)
+    );
+    assert_eq!(hub.set_property(1, "led", json!(true), None), Err(Error::Stopped));
     assert_eq!(
         hub.publish("elsewhere/test", b"late".to_vec(), 0, false),
         Err(Error::Stopped)
@@ -723,8 +894,14 @@ fn settings_are_saved_and_say_when_they_apply() {
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
     assert_eq!(Settings::load(&paths.settings()).settings.retention_days, 30);
 
-    settings.gateway.mode = GatewayMode::Local;
-    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
+    // Settings made from a base that changed meanwhile are refused, so the change is kept.
+    let base = hub.state().settings();
+    let mut theirs = (*base).clone();
+    theirs.retention_days = 40;
+    assert_eq!(hub.save_settings_over(&base, theirs.clone()), Ok(Applied::Now));
+    theirs.retention_days = 50;
+    assert_eq!(hub.save_settings_over(&base, theirs), Err(Error::SettingsChanged));
+    assert_eq!(hub.state().settings().retention_days, 40);
 
     settings.prefix = "bad#prefix/".into();
     assert!(matches!(hub.save_settings(settings), Err(Error::Invalid(_))));
@@ -733,5 +910,68 @@ fn settings_are_saved_and_say_when_they_apply() {
         "tower/",
         "a refused change is not taken on"
     );
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn the_gateway_settings_apply_at_once_until_a_gateway_started() {
+    // A port that is not there: the supervisor's start fails at once and it waits to try again,
+    // so no hardware on this computer is touched.
+    let missing = |n: u8| format!("/dev/tower-test-missing-{n}");
+    let (_dir, paths) = folder(|s| s.gateway.port = missing(1));
+    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let lost_on = |port: String| move |s: &ServiceState| matches!(s.gateway(), GatewayState::Lost { error } if error.contains(&port));
+    wait_for(
+        &hub,
+        10,
+        "the start on the missing port to fail",
+        lost_on(missing(1)),
+    );
+
+    // Another port: tried at once, without a restart.
+    let mut settings = (*hub.state().settings()).clone();
+    settings.gateway.port = missing(2);
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    wait_for(&hub, 5, "a try on the new port", lost_on(missing(2)));
+
+    // Remote mode: the link goes to the remote broker, the local gateway is off.
+    let remote = free_port();
+    settings.gateway.mode = GatewayMode::Remote;
+    settings.remote.host = "127.0.0.1".into();
+    settings.remote.port = remote;
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    assert_eq!(hub.state().gateway(), GatewayState::Off);
+    wait_for(
+        &hub,
+        10,
+        "the link to the remote broker",
+        |s| matches!(s.link(), LinkState::Connecting { target, error: Some(_) } if target.contains(&remote.to_string())),
+    );
+
+    // And back: the link stops and the supervisor looks again.
+    settings.gateway.mode = GatewayMode::Local;
+    settings.gateway.port = missing(3);
+    assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
+    assert_eq!(hub.state().link(), LinkState::Disconnected);
+    wait_for(&hub, 5, "a try on the third port", lost_on(missing(3)));
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_started_gateway_keeps_its_settings_until_the_next_start() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 10, "the gateway to run", |s| {
+        matches!(s.gateway(), GatewayState::Running { .. })
+    });
+    let mut settings = (*hub.state().settings()).clone();
+    settings.gateway.port = "/dev/tower-test-missing".into();
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
+    settings.gateway.mode = GatewayMode::Remote;
+    settings.remote.host = "127.0.0.1".into();
+    assert_eq!(hub.save_settings(settings), Ok(Applied::AtNextStart));
+    assert!(matches!(hub.state().gateway(), GatewayState::Running { .. }));
     assert!(service.shutdown(Duration::from_secs(5)));
 }

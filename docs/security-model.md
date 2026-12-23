@@ -218,6 +218,54 @@ registered address by design (an authenticated host action: the re-provision pat
   duplicate requests (QoS 1 redelivery) are dropped; node names are printable and unique; keys
   are redacted in the TUI's MQTT mirror.
 
+### 4.4.1 The app's local API: MCP (`crates/hub/src/api`, `crates/hub/src/mcp`)
+
+TOWER Playground can serve MCP (docs/mcp.md) on `POST /mcp`. Its tools can do what the app's
+pages do, writes included: pair, set properties, remove nodes, reboot the dongle, flash boards,
+run node shell lines, publish on the broker.
+
+- **Off by default** (`settings.api.enabled`), and the tools that change anything are not listed
+  or callable until `settings.api.allow_control` is on as well. A hidden tool answers like an
+  unknown name. `update_settings` changes only an allowlist of the app's settings (theme,
+  language, the gateway's mode and port, the prefix, retention, the MQTT log, notifications,
+  updates, autostart): never the API's (`api.*`), the embedded broker's (its address, login and
+  TLS) or the remote broker's (its host and port too: the app logs in to whatever host they
+  name, so a client that could change them could send itself the stored login), so a client
+  cannot widen its own access. `get_settings` hides the token and the passwords, all outside the
+  allowlist. It saves over the settings it read and is refused when they changed meanwhile, so
+  it cannot put back a change of the user's (the API's switches included).
+- **The token on every request:** `Authorization: Bearer` with the token (48 hex characters from
+  the OS random source, compared in constant time), on loopback too. Any local process of any
+  user can reach a loopback port, and the read tools alone show the network, its MQTT traffic and
+  the gateway's log, so no request is let in for where it comes from. (The embedded broker's
+  loopback listener stays anonymous by design, 4.4: a local process can still drive the gateway
+  over MQTT. What the token keeps from it is what MQTT does not carry: flashing and resetting
+  boards, the app's settings, its logs.)
+- **Loopback only:** it binds 127.0.0.1, and a request's `Host` must be a loopback name. Its `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on
+  every request and before the token: a web page of another site reaches a loopback port through
+  the user's browser (a request across origins, or DNS rebinding: a name that resolves to
+  127.0.0.1), and a leaked token must not be enough for it, nor the server a way to try tokens.
+- **No network listener:** the server speaks plain HTTP, where the token and every answer
+  could be read and changed on the way (an answer an AI assistant then acts on), so it has no
+  switch to listen on the network until it has HTTPS (T46). A client on another computer
+  tunnels the port over SSH (residual risk 13).
+- The token lives in `settings.json` in plain text (mode 0600 on Unix, the user profile's
+  permissions on Windows; like the broker's passwords), and each client keeps a copy in its own
+  configuration. A process of the same user can read it, and could as well open the dongle's
+  port or edit the settings: the token is no defence against it. A copy of the file given away
+  gives the token away (`docs/mcp.md` says how to replace it). It is generated at the first start
+  and saved, and is read at every request: one the app saves applies at once, one written into
+  the file by hand at the next start.
+- The tools reach the service only through its handle, the calls the app's pages make, so they
+  pass the same checks: a set against the property table, a board's port claimed by one action
+  at a time, the gateway's own refusals.
+- Bodies are limited to 256 KiB and batches to 32 calls. A tool call runs off the server's
+  runtime (`spawn_blocking`), so a long one (a flash, a pairing window) holds no connection's
+  task, and the server stops with the app within 500 ms however long a call runs. There is no
+  per-client connection limit yet (tower-bridge has one), nor a bound on the calls running at
+  once or on a request's time (a batch runs its calls in turn, each up to its own wait, a shell
+  line's 300 s): only a client with the token on this computer can use that.
+
 ### 4.5 Storage (`crates/kv`, `firmware/src/storage.rs`)
 
 - Append-only key-value log in two EEPROM halves with a compaction flip; every record is
@@ -360,6 +408,11 @@ registered address by design (an authenticated host action: the re-provision pat
     that carries one listens for uplinks 125 ms instead of 250 ms (uplinks start right after the
     beacon). A publisher can still choose when its commands go out, and so which hop channel
     carries them (`docs/firmware/radio.md`, *A listening node on the schedule*).
+13. **The app's API is plain HTTP on loopback.** The server listens on 127.0.0.1 only, so its
+    traffic stays on this computer; the token that opens every tool `allow_control` allows is in
+    plain text in `settings.json` and in each client's configuration, readable by the user's own
+    processes (4.4.1). Reaching it from the network (a phone, another computer without an SSH
+    tunnel) waits for HTTPS, as tower-bridge has, in the REST API's phase (T46).
 
 ## 6. Questions for the reviewer
 
@@ -389,5 +442,6 @@ registered address by design (an authenticated host action: the re-provision pat
 | Console framing and schema tags | `crates/protocol` | `docs/protocol.md` |
 | Storage | `crates/kv`, `firmware/src/storage.rs` | `docs/firmware/storage.md` |
 | Readout protection | `crates/flasher/src/rdp.rs`, `cli/` | `docs/flasher.md`, `docs/cli/cli.md` |
+| The app's local API (MCP) | `crates/hub/src/api`, `crates/hub/src/mcp` | `docs/mcp.md` |
 | MQTT gateway | `crates/mqtt` (the bridge, the broker, TLS, the RPC client), `cli/src/gateway`, `cli/src/client` (their flags and front ends) | `docs/cli/cli.md` |
 | Fuzzing | `fuzz/` | `docs/fuzzing.md` |

@@ -2,6 +2,7 @@
 //! requests of the service's handle, each with the channel its answer goes back on.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use crate::error::Error;
@@ -18,8 +19,12 @@ pub(crate) enum HubMsg {
     Gateway(GatewayState),
     Broker(BrokerState),
     GatewayLog(String),
-    /// The embedded broker listens there: connect the link.
-    BrokerReady(SocketAddr),
+    /// The embedded broker listens at `addr`: connect the link, with the broker login and the
+    /// prefix the gateway `started` with (newer settings may have come during its start).
+    BrokerReady {
+        addr: SocketAddr,
+        started: Arc<Settings>,
+    },
     Link {
         generation: u64,
         event: LinkEvent,
@@ -29,8 +34,10 @@ pub(crate) enum HubMsg {
         op: GatewayOp,
         reply: Reply<serde_json::Value>,
     },
+    /// New settings; with a `base`, only while the settings are still that one.
     SaveSettings {
         settings: Box<Settings>,
+        base: Option<Arc<Settings>>,
         reply: Reply<Applied>,
     },
     /// A message from the MQTT explorer's publish form.
