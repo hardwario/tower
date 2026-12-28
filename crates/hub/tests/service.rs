@@ -302,6 +302,65 @@ fn simulation_commands_change_the_app_state() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+#[test]
+fn what_changed_while_a_node_was_away_shows_once_it_is_back() {
+    let (_dir, paths) = folder(|_| {});
+    let scenario = json!({"pace": "fast", "nodes": [{"kind": "control", "addr": "0x51570301"}]});
+    let scenario = Some(serde_json::from_value(scenario).unwrap());
+    let service = start(&paths, scenario, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let sim = |cmd: Value| hub.simulate(serde_json::from_value(cmd).unwrap()).unwrap();
+    let brightness = |s: &ServiceState| {
+        let nodes = s.nodes();
+        nodes.first()?.states.get("brightness")?.value.as_f64()
+    };
+    let set = |value: u8| {
+        sim(json!({"do": "set", "node": "0x51570301", "prop": "brightness", "value": value}));
+    };
+    wait_for(&hub, 15, "the node's brightness", |s| brightness(s).is_some());
+
+    sim(json!({"do": "offline", "node": "0x51570301"}));
+    set(33);
+    sim(json!({"do": "online", "node": "0x51570301"}));
+    wait_for(&hub, 5, "the value set while the node was offline", |s| {
+        brightness(s) == Some(33.0)
+    });
+
+    sim(json!({"do": "disconnect"}));
+    set(44);
+    sim(json!({"do": "reconnect"}));
+    wait_for(&hub, 5, "the value set while the dongle was unplugged", |s| {
+        brightness(s) == Some(44.0)
+    });
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_loaded_scenario_takes_over_addresses_already_used() {
+    let (_dir, paths) = folder(|_| {});
+    let pace = json!({"listening_period_ms": 100, "stagger_ms": 50});
+    let one = |kind: &str| json!({"pace": pace, "nodes": [{"kind": kind, "addr": "0x51570101"}]});
+    let scenario = Some(serde_json::from_value(one("control")).unwrap());
+    let service = start(&paths, scenario, Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    // Several uplinks first: a node starting over would be a replay until it passed them.
+    wait_for(&hub, 20, "a few uplinks", |s| {
+        s.mqtt_log(None)
+            .iter()
+            .filter(|m| m.topic.ends_with("/uplink"))
+            .count()
+            >= 8
+    });
+    let load = json!({"do": "load", "scenario": one("thermostat")});
+    hub.simulate(serde_json::from_value(load).unwrap()).unwrap();
+    wait_for(&hub, 3, "the node's new kind and values", |s| {
+        s.nodes()
+            .iter()
+            .any(|n| n.node.kind == "thermostat" && n.states.contains_key("setpoint"))
+    });
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
 /// The tests' pace, but a pairing window never joins: it ends by its time or a cancel.
 const NO_JOIN: Pace = Pace {
     join_after: Duration::from_secs(3600),

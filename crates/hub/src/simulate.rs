@@ -8,7 +8,9 @@
 //! each sends its `NodeInfo` and a full report first, then a report of drifting values on its
 //! period, and the button and motion nodes an event now and then. A node offline sends nothing
 //! and takes no downlink. A [`SimCmd`], from the scenario's schedule or the service's handle,
-//! changes the network while it runs, drops the serial link or loads another scenario. A downlink
+//! changes the network while it runs, drops the serial link or loads another scenario. A node back
+//! online, and every node once the serial link is back, introduces itself again, so what changed
+//! meanwhile shows. A downlink
 //! goes to a listening node within a second and to a sleeping one right after its next uplink; a
 //! `set` comes back as a report of the new value, a shell line as a one-chunk answer. A pairing
 //! window "joins" a new node after a few seconds, with a SAS. A `reboot` (the reset line) is a
@@ -17,6 +19,7 @@
 //! Nothing here is the firmware: it is just enough of it for the app's pages, the rules and the
 //! tests to see a lively network.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -115,7 +118,6 @@ struct Node {
     kind: Option<&'static Kind>,
     values: Vec<(u8, i32)>,
     event_counts: Vec<(u8, u32)>,
-    counter: u32,
     uplinks: u32,
     session_id: u32,
     /// Its next uplink, and whether it has introduced itself (`NodeInfo` + a full report).
@@ -130,6 +132,12 @@ struct Node {
 impl Node {
     fn sleeping(&self) -> bool {
         self.flags & mgmt::NODE_FLAG_SLEEPING != 0
+    }
+
+    /// Its next uplink comes at `at` and is its introduction: the `NodeInfo` and every value.
+    fn introduce(&mut self, at: Instant) {
+        self.introduced = false;
+        self.next = at;
     }
 }
 
@@ -154,6 +162,9 @@ struct Window {
 /// The simulated dongle. [`FakeDongle::new`] it, then hand it to `Gateway::start_on`.
 pub struct FakeDongle {
     nodes: Vec<Node>,
+    /// Each address's last uplink counter. It outlives the node: a counter that starts over is a
+    /// replay to the bridge, which would drop the uplinks of a node loaded onto a used address.
+    counters: BTreeMap<u32, u32>,
     queue: Vec<Item>,
     next_item: u16,
     window: Option<Window>,
@@ -176,6 +187,7 @@ impl FakeDongle {
             .unwrap_or(1);
         let mut dongle = Self {
             nodes: Vec::new(),
+            counters: BTreeMap::new(),
             queue: Vec::new(),
             next_item: 1,
             window: None,
@@ -201,7 +213,7 @@ impl FakeDongle {
             self.add_setup(setup, now + self.pace.stagger * (i as u32 + 1));
         }
         self.schedule = (scenario.schedule.iter())
-            .map(|t| (now + Duration::from_secs(t.at_s), t.cmd.clone()))
+            .map(|t| (now + t.at_s.duration(), t.cmd.clone()))
             .collect();
     }
 
@@ -246,7 +258,6 @@ impl FakeDongle {
             kind,
             values: kind.map(initial_values).unwrap_or_default(),
             event_counts: Vec::new(),
-            counter: 0,
             uplinks: 0,
             session_id,
             next: first,
@@ -281,6 +292,12 @@ impl FakeDongle {
     ) -> Result<serde_json::Value, String> {
         match cmd {
             SimCmd::Load { scenario } => {
+                // Nothing of the network before stays: the link is up, and an open pairing window
+                // is answered, or the bridge would refuse the next one until the request times out.
+                self.reconnect(now, link);
+                if let Some(w) = self.window.take() {
+                    out.push(mgmt_reply(w.req_id, mgmt::MGMT_TIMEOUT, Vec::new()));
+                }
                 self.play(&scenario);
                 self.reboot(out);
             }
@@ -322,9 +339,15 @@ impl FakeDongle {
                 let i = self.index(node)?;
                 self.nodes[i].rssi = rssi;
             }
-            SimCmd::Offline { node } | SimCmd::Online { node } => {
+            SimCmd::Offline { node } => {
                 let i = self.index(node)?;
-                self.nodes[i].offline = matches!(cmd, SimCmd::Offline { .. });
+                self.nodes[i].offline = true;
+            }
+            SimCmd::Online { node } => {
+                let i = self.index(node)?;
+                if std::mem::take(&mut self.nodes[i].offline) {
+                    self.nodes[i].introduce(now);
+                }
             }
             SimCmd::Disconnect { for_s } => {
                 if !self.down {
@@ -333,9 +356,9 @@ impl FakeDongle {
                         error: "disconnected (simulated)".into(),
                     });
                 }
-                self.up_at = for_s.map(|s| now + Duration::from_secs(s));
+                self.up_at = for_s.map(|s| now + s.duration());
             }
-            SimCmd::Reconnect => self.reconnect(link),
+            SimCmd::Reconnect => self.reconnect(now, link),
             SimCmd::Pace { pace } => self.pace = pace.pace()?,
         }
         Ok(serde_json::Value::Null)
@@ -351,11 +374,14 @@ impl FakeDongle {
         }
     }
 
-    fn reconnect(&mut self, link: &mut Vec<Input>) {
+    fn reconnect(&mut self, now: Instant, link: &mut Vec<Input>) {
         self.up_at = None;
         if self.down {
             self.down = false;
             link.push(Input::SerialUp);
+            for (n, turn) in self.nodes.iter_mut().zip(1..) {
+                n.introduce(now + self.pace.stagger * turn);
+            }
         }
     }
 
@@ -370,7 +396,7 @@ impl FakeDongle {
             }
         }
         if self.up_at.is_some_and(|t| t <= now) {
-            self.reconnect(link);
+            self.reconnect(now, link);
         }
     }
 
@@ -468,7 +494,7 @@ impl FakeDongle {
                     addr,
                     key: n.key,
                     tx_floor: 1,
-                    rx_floor: n.counter,
+                    rx_floor: self.counters.get(&addr).copied().unwrap_or(0),
                 })),
                 None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
             },
@@ -671,12 +697,13 @@ impl FakeDongle {
     fn send(&mut self, i: usize, data: Vec<u8>, out: &mut Vec<SerialMsg>) {
         let jitter = (self.random() % 7) as i8 - 3;
         let n = &mut self.nodes[i];
-        n.counter += 1;
+        let counter = self.counters.entry(n.addr).or_default();
+        *counter += 1;
         n.uplinks += 1;
         n.heard = Some(Instant::now());
         out.push(SerialMsg::Uplink {
             src: n.addr,
-            counter: n.counter,
+            counter: *counter,
             rssi: i16::from(n.rssi.saturating_add(jitter)),
             lqi: 30,
             data,
@@ -983,6 +1010,39 @@ mod tests {
         let dongle = FakeDongle::new(&Scenario::default(), mpsc::channel().1);
         std::thread::spawn(move || Box::new(dongle).run(in_tx, out_rx));
         (out_tx, in_rx)
+    }
+
+    #[test]
+    fn a_load_answers_the_open_pairing_window_and_brings_the_link_up() {
+        let mut dongle = FakeDongle::new(&Scenario::default(), mpsc::channel().1);
+        let now = Instant::now();
+        let (mut out, mut link) = (Vec::new(), Vec::new());
+        dongle.on_request(7, MgmtOp::PairingOpen { window: 30 }, &mut out);
+        assert!(out.is_empty(), "answered when the window ends");
+        for cmd in [
+            SimCmd::Disconnect { for_s: None },
+            SimCmd::Load {
+                scenario: Box::default(),
+            },
+        ] {
+            dongle.command(cmd, now, &mut out, &mut link).unwrap();
+        }
+        assert!(matches!(link[..], [Input::SerialDown { .. }, Input::SerialUp]));
+        assert!(!dongle.down && dongle.window.is_none());
+        assert!(
+            matches!(
+                out[..],
+                [
+                    SerialMsg::Mgmt {
+                        req_id: 7,
+                        result: mgmt::MGMT_TIMEOUT,
+                        ..
+                    },
+                    SerialMsg::Hello { .. }
+                ]
+            ),
+            "the window's answer comes before the reboot"
+        );
     }
 
     #[test]

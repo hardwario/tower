@@ -64,7 +64,7 @@ pub enum SimCmd {
     },
     /// The serial link drops, until `reconnect` or `for_s` seconds.
     Disconnect {
-        for_s: Option<u64>,
+        for_s: Option<Seconds>,
     },
     Reconnect,
     Pace {
@@ -74,7 +74,7 @@ pub enum SimCmd {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Timed {
-    pub at_s: u64,
+    pub at_s: Seconds,
     #[serde(flatten)]
     pub cmd: SimCmd,
 }
@@ -91,6 +91,30 @@ impl TryFrom<String> for Addr {
         topics::parse_node_hex(&text)
             .map(Self)
             .ok_or_else(|| format!("{text:?} is not an address like 0x51570101"))
+    }
+}
+
+/// A time of the simulation, in seconds: a day at most, so no clock overflows on it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(try_from = "u64")]
+pub struct Seconds(u64);
+
+impl Seconds {
+    const MAX: u64 = 24 * 3600;
+
+    pub(crate) fn duration(self) -> Duration {
+        Duration::from_secs(self.0)
+    }
+}
+
+impl TryFrom<u64> for Seconds {
+    type Error = String;
+
+    fn try_from(s: u64) -> Result<Self, String> {
+        if s > Self::MAX {
+            return Err(format!("{s} s is more than a day ({} s)", Self::MAX));
+        }
+        Ok(Self(s))
     }
 }
 
@@ -335,5 +359,23 @@ mod tests {
             loaded += 1;
         }
         assert_eq!(loaded, 3);
+    }
+
+    #[test]
+    fn a_time_beyond_a_day_is_refused() {
+        let disconnect =
+            |s: u64| serde_json::from_value::<SimCmd>(serde_json::json!({ "do": "disconnect", "for_s": s }));
+        let scheduled = |s: u64| {
+            serde_json::from_value::<Scenario>(serde_json::json!({
+                "nodes": [], "schedule": [{ "at_s": s, "do": "reconnect" }],
+            }))
+        };
+        assert!(disconnect(86_400).is_ok() && scheduled(86_400).is_ok());
+        for s in [86_401, u64::MAX] {
+            let refused = [disconnect(s).unwrap_err(), scheduled(s).unwrap_err()];
+            for e in refused {
+                assert!(e.to_string().contains("more than a day"), "{e}");
+            }
+        }
     }
 }

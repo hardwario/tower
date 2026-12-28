@@ -37,7 +37,7 @@ nodes:
     period_s: 30           # default: the pace's period for the kind's class
     values: {setpoint: 21.5, mode: auto}
     offline: false
-schedule:                  # seconds from the start (or from a `load`)
+schedule:                  # seconds from the start (or from a `load`), a day at most
   - {at_s: 20, do: offline, node: "0x51570201"}
   - {at_s: 40, do: disconnect, for_s: 5}
 ```
@@ -59,13 +59,13 @@ unless the table says otherwise.
 
 | `do` | Fields | What it does |
 |---|---|---|
-| `load` | `scenario` (a scenario object, not a path) | Replaces the nodes, the pace and the schedule; the dongle reboots. Not in a schedule. |
+| `load` | `scenario` (a scenario object, not a path) | Replaces the nodes, the pace and the schedule; the dongle reboots, its serial link comes back up and an open pairing window ends. Not in a schedule. |
 | `add_node` | as an entry of `nodes` | Adds the nodes; answers `{"nodes": ["0x51570101", ...]}` |
 | `remove_node` | `node` | Removes the node from the dongle's registry |
 | `set` | `node`, `prop`, `value` | A new value, reported at once; for an event (`button`, `motion`), the event |
 | `rssi` | `node`, `rssi` | The node's signal from now on |
 | `offline`, `online` | `node` | An offline node sends nothing and takes no downlink |
-| `disconnect` | `for_s` (optional) | The serial link drops, until `reconnect` or `for_s` seconds |
+| `disconnect` | `for_s` (optional) | The serial link drops, until `reconnect` or `for_s` seconds (a day at most) |
 | `reconnect` | | The serial link is back |
 | `pace` | `pace` | Another pace from now on |
 
@@ -78,10 +78,12 @@ not simulate answers `invalid` to every command.
 - **A node offline.** No uplinks, so the app sees it age. A downlink to a listening node is
   reported not delivered; one to a sleeping node waits on the dongle until its time to live
   ends. Further `set`s fill the dongle's queue and wait on the host, as with a node out of
-  range; `online` delivers them.
+  range; `online` delivers them. A value the simulation `set`s meanwhile shows once the node is
+  back: it introduces itself again, with every value. An event meanwhile is lost.
 - **A weak signal.** `rssi` with a low value.
 - **The dongle unplugged.** `disconnect`: the gateway shows its serial link down and the bridge
-  waits; frames sent meanwhile are lost. After `reconnect` the bridge reads the dongle again.
+  waits; frames sent meanwhile are lost. After `reconnect` the bridge reads the dongle again and
+  every node introduces itself again.
 - **A full queue.** Not a command of its own: it comes of a sleeping node offline, as on the real
   dongle.
 

@@ -39,6 +39,10 @@ the hub thread (`HubMsg`); the MCP tool comes last, once the MCP server (T51) is
   the app's `--simulate=<file>` and `TOWER_SIMULATE=<file>`, exit 2 on a bad file; the banner
 - [x] The commands at run time, the faults and the schedule (`ServiceHandle::simulate`)
 - [x] Examples in `gui/simulate/` and the guide `docs/gui/simulate.md`
+- [x] The simulation after a review over MCP (2026-12-28): a `load` over used addresses (the uplink
+  counters go on), with the serial link down or a pairing window open; a value set while a node or
+  the dongle is away shows once it is back; `for_s` and `at_s` a day at most (a huge one ended the
+  dongle's thread)
 - [ ] The MCP tool `simulate` (after the MCP server is in `main`)
 
 ### T51. MCP server in the hub

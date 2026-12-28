@@ -276,7 +276,8 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   stop, and a hub thread that panicked counts as stopped. Also the simulation's scenarios (T53):
   a scenario file sets the nodes, and its commands change what the app shows (a value, the
   serial link down and up, a node offline whose sets wait and arrive once it is back, nodes added
-  and removed); every example in `gui/simulate/` loads. Since 2026-12-21 also the MCP server
+  and removed, a value changed while its node or the dongle was away, a scenario loaded over
+  addresses already used); every example in `gui/simulate/` loads. Since 2026-12-21 also the MCP server
   (T51): `crates/hub/tests/mcp.rs` drives the service over HTTP as an AI assistant does (pair a
   node over the radio, read its temperature, switch a relay confirmed by its report, run a shell
   line, rename and remove the node), with the control tools hidden until allowed, the settings a
