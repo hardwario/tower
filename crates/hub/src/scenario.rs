@@ -72,6 +72,14 @@ pub enum SimCmd {
     },
 }
 
+/// What a [`SimCmd`] that took effect answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SimAnswer {
+    Done,
+    /// `add_node`'s new nodes.
+    Added(Vec<Addr>),
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Timed {
     pub at_s: Seconds,
@@ -80,9 +88,15 @@ pub(crate) struct Timed {
 }
 
 /// A node's address as the MQTT API writes it (`0x51570101`).
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Addr(pub(crate) u32);
+
+impl std::fmt::Display for Addr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&topics::node_hex(self.0))
+    }
+}
 
 impl TryFrom<String> for Addr {
     type Error = String;

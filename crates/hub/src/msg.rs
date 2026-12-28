@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use crate::error::Error;
 use crate::gateway_op::GatewayOp;
-use crate::scenario::SimCmd;
+use crate::scenario::{SimAnswer, SimCmd};
 use crate::settings::{Applied, Settings};
 use crate::simulate::SimRequest;
 use crate::state::{BrokerState, GatewayState};
@@ -51,7 +51,7 @@ pub(crate) enum HubMsg {
     SimReady(Sender<SimRequest>),
     Simulate {
         cmd: SimCmd,
-        reply: Reply<serde_json::Value>,
+        reply: Reply<SimAnswer>,
     },
     /// Empty the MQTT explorer's feed; answered when it is empty.
     ClearMqttLog {

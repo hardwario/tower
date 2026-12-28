@@ -40,9 +40,9 @@ use tower_protocol::{FrameDecoder, MsgType, decode_frame};
 
 use crate::error::Error;
 use crate::msg::Reply;
-use crate::scenario::{Addr, NodeSetup, Scenario, SimCmd, free_addr, parse_value};
+use crate::scenario::{Addr, NodeSetup, Scenario, SimAnswer, SimCmd, free_addr, parse_value};
 
-pub(crate) type SimRequest = (SimCmd, Reply<serde_json::Value>);
+pub(crate) type SimRequest = (SimCmd, Reply<SimAnswer>);
 
 /// The simulated gateway's radio address.
 pub const GATEWAY_ADDR: u32 = 0x5157_0000;
@@ -289,7 +289,7 @@ impl FakeDongle {
         now: Instant,
         out: &mut Vec<SerialMsg>,
         link: &mut Vec<Input>,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<SimAnswer, String> {
         match cmd {
             SimCmd::Load { scenario } => {
                 // Nothing of the network before stays: the link is up, and an open pairing window
@@ -307,8 +307,7 @@ impl FakeDongle {
                     self.add_setup(setup, now + self.pace.stagger * (i as u32 + 1));
                 }
                 self.relink(link);
-                let addrs: Vec<String> = added.iter().map(|s| topics::node_hex(s.addr)).collect();
-                return Ok(serde_json::json!({ "nodes": addrs }));
+                return Ok(SimAnswer::Added(added.iter().map(|s| Addr(s.addr)).collect()));
             }
             SimCmd::RemoveNode { node } => {
                 let i = self.index(node)?;
@@ -361,7 +360,7 @@ impl FakeDongle {
             SimCmd::Reconnect => self.reconnect(now, link),
             SimCmd::Pace { pace } => self.pace = pace.pace()?,
         }
-        Ok(serde_json::Value::Null)
+        Ok(SimAnswer::Done)
     }
 
     // The engine reads the registry again after a drop of the serial link.

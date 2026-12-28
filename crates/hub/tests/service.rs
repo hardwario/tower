@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tower_hub::devices::{self, LoadedImage};
-use tower_hub::scenario::Scenario;
+use tower_hub::scenario::{Scenario, SimAnswer};
 use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
@@ -279,7 +279,11 @@ fn simulation_commands_change_the_app_state() {
     });
 
     let added = sim(json!({"do": "add_node", "kind": "climate", "count": 2})).unwrap();
-    assert_eq!(added, json!({"nodes": ["0x51570101", "0x51570102"]}));
+    let SimAnswer::Added(added) = added else {
+        panic!("{added:?}");
+    };
+    let added: Vec<String> = added.iter().map(ToString::to_string).collect();
+    assert_eq!(added, ["0x51570101", "0x51570102"]);
     sim(json!({"do": "remove_node", "node": "0x51570301"})).unwrap();
     wait_for(&hub, 10, "the registry after the change", |s| {
         let addrs: BTreeSet<String> = s.nodes().into_iter().map(|n| n.node.addr).collect();

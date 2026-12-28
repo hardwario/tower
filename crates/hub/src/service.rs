@@ -23,7 +23,7 @@ use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
 use crate::ports::{Claim, same_port};
 use crate::property::{self, SetOutcome};
-use crate::scenario::{Scenario, SimCmd};
+use crate::scenario::{Scenario, SimAnswer, SimCmd};
 use crate::settings::{Applied, Found, Settings};
 use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
 use crate::state::{GatewayState, ServiceState};
@@ -375,10 +375,9 @@ impl ServiceHandle {
         })
     }
 
-    /// A command to the simulated gateway (docs/gui/simulate.md): `Ok` is its answer (the new
-    /// addresses of an `add_node`, else `null`). [`Error::Invalid`] when the service does not
-    /// simulate or the command does not apply.
-    pub fn simulate(&self, cmd: SimCmd) -> Result<serde_json::Value, Error> {
+    /// A command to the simulated gateway (docs/gui/simulate.md). [`Error::Invalid`] when the
+    /// service does not simulate or the command does not apply.
+    pub fn simulate(&self, cmd: SimCmd) -> Result<SimAnswer, Error> {
         self.ask(|reply| HubMsg::Simulate { cmd, reply })
     }
 

@@ -54,13 +54,13 @@ follows from its kind.
 ## The commands
 
 A command changes the network while it runs. The same object is an entry of a scenario's
-`schedule` (with its `at_s`) and the argument of `ServiceHandle::simulate`; the answer is `null`
-unless the table says otherwise.
+`schedule` (with its `at_s`) and the argument of `ServiceHandle::simulate`, which answers
+`SimAnswer::Done` unless the table says otherwise.
 
 | `do` | Fields | What it does |
 |---|---|---|
 | `load` | `scenario` (a scenario object, not a path) | Replaces the nodes, the pace and the schedule; the dongle reboots, its serial link comes back up and an open pairing window ends. Not in a schedule. |
-| `add_node` | as an entry of `nodes` | Adds the nodes; answers `{"nodes": ["0x51570101", ...]}` |
+| `add_node` | as an entry of `nodes` | Adds the nodes; answers their addresses (`SimAnswer::Added`) |
 | `remove_node` | `node` | Removes the node from the dongle's registry |
 | `set` | `node`, `prop`, `value` | A new value, reported at once; for an event (`button`, `motion`), the event |
 | `rssi` | `node`, `rssi` | The node's signal from now on |
