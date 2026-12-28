@@ -35,9 +35,11 @@ show). Integrating the AppImage itself at its first start, the issue's other opt
 - [x] `release.yml`: the .deb among the expected files, attested, a row in the release's notes
 - [x] `AGENTS.md` and `README.md`: the release's files
 - [ ] The pull request's `build-gui.yml` run green, the `linux` artifact holds the .deb
-- [ ] By hand on Ubuntu 24.04 (GNOME, Wayland): `sudo apt install ./tower-gui-*.deb`, the app in
-      the menu, the TOWER icon in the dock, the Radio Dongle found; removing the package with
-      `apt remove` removes the menu entry
+- [x] By hand on Ubuntu (GNOME, in a virtual machine), the build of 24aca6a, 2026-12-28:
+      `sudo apt install ./tower-gui-*.deb`, the TOWER icon in the dock, the Radio Dongle found and
+      a Core Module paired with it
+- [x] By hand on the same Ubuntu: the session is Wayland (`echo $XDG_SESSION_TYPE`), and
+      `sudo apt remove tower-playground` removes the menu entry
 
 ### T53. A simulation set by a scenario file and driven at run time
 
