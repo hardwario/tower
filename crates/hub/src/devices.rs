@@ -12,7 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::Serialize;
 use tower_flasher::flash::{FlashOptions, Progress};
 use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, mgmt_roundtrip};
-use tower_host::port::{Board, Port, enumerate, open_console};
+use tower_host::port::{Board, Port, carriers, enumerate, open_console};
 use tower_host::session::Transport;
 use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
@@ -305,13 +305,11 @@ pub(crate) fn dongle_to_check<'a>(
     let target = match new.port_choice() {
         Some(configured) => ports.iter().find(|p| same_port(configured, &p.name))?,
         None => {
-            let serial = new.dongle_choice()?;
-            let mut carriers = ports.iter().filter(|p| p.usb_serial.as_deref() == Some(serial));
-            let one = carriers.next()?;
-            if carriers.next().is_some() {
-                return None;
+            // Twins: the serial number does not tell which one the gateway would take.
+            match carriers(new.dongle_choice()?, ports)[..] {
+                [one] => one,
+                _ => return None,
             }
-            one
         }
     };
     let own = gateway

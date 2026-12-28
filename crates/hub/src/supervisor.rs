@@ -183,8 +183,11 @@ fn searching(none: &NoDongle) -> GatewayState {
 fn to_remember(remembered: &str, chosen: Option<Chosen>, usb_serial: Option<&str>) -> Option<String> {
     let serial = usb_serial.filter(|s| !s.is_empty() && s.trim() == *s)?;
     let chosen = chosen?;
-    let first = remembered.is_empty();
-    (serial != remembered && (first || chosen == Chosen::Configured)).then(|| serial.to_string())
+    let named = match chosen {
+        Chosen::Configured => true,
+        Chosen::Remembered | Chosen::Substitute | Chosen::Only => false,
+    };
+    (serial != remembered && (remembered.is_empty() || named)).then(|| serial.to_string())
 }
 
 /// The log's line for a dongle the settings did not name.

@@ -14,7 +14,7 @@ use tower_mqtt::payload;
 
 use crate::Paths;
 use crate::mqtt_log::{MqttLog, MqttMessage};
-use crate::ports::Ports;
+use crate::ports::{GatewayDongle, Ports};
 use crate::settings::Settings;
 
 /// The gateway log lines kept (the Nodes page's "Gateway log", MCP's `get_gateway_log`).
@@ -58,6 +58,26 @@ pub enum GatewayState {
     Busy { port: Option<String>, error: String },
     /// It could not start, or stopped (the configuration, the broker, the engine).
     Lost { error: String },
+}
+
+impl GatewayState {
+    /// The dongle the local gateway holds, starting or running: its port and its USB serial
+    /// number.
+    pub(crate) fn dongle(&self) -> Option<GatewayDongle> {
+        match self {
+            Self::Starting { port, usb_serial, .. } | Self::Running { port, usb_serial, .. } => {
+                Some(GatewayDongle {
+                    port: port.clone(),
+                    usb_serial: usb_serial.clone(),
+                })
+            }
+            Self::Off
+            | Self::Searching { .. }
+            | Self::Refused { .. }
+            | Self::Busy { .. }
+            | Self::Lost { .. } => None,
+        }
+    }
 }
 
 /// A Radio Dongle on USB, one the settings could name as the gateway's.

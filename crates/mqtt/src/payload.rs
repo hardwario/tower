@@ -83,6 +83,13 @@ pub struct Pairing {
     pub sas: Option<String>,
 }
 
+impl Pairing {
+    /// Whether the pairing window is open (`state` is `open`).
+    pub fn is_open(&self) -> bool {
+        self.state == "open"
+    }
+}
+
 /// A pairing SAS as both ends log it: 6 digits, zero-padded (`net: pairing: SAS 012345`).
 pub fn sas_str(sas: u32) -> String {
     format!("{sas:06}")

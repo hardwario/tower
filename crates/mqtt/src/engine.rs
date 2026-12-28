@@ -146,8 +146,9 @@ pub enum Input {
     SerialDown {
         error: String,
     },
-    /// While down: the serial thread waits for the dongle, and another device sits under its old
-    /// port name (sent once per change). Logged.
+    /// While down: the serial thread waits for the dongle and can say why (another device sits
+    /// under its old port name, or twins carry its serial number and none has the old name; sent
+    /// once per change). Logged.
     SerialWaiting(Waiting),
     SerialFrame(SerialMsg),
     MqttUp,

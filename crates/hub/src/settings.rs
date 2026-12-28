@@ -86,10 +86,15 @@ impl GatewaySettings {
         (!port.is_empty() && !port.eq_ignore_ascii_case("auto")).then_some(port)
     }
 
-    /// Whether `other` chooses the dongle as these do (`port` and `dongle`): a dongle is
-    /// remembered only while the settings its gateway started with still choose it so.
+    /// Whether `other` chooses the dongle as these do (`port` and `dongle`, as the supervisor
+    /// reads them: "auto" in any case or none, either name of a port): a dongle is remembered
+    /// only while the settings its gateway started with still choose it so.
     pub(crate) fn same_dongle_choice(&self, other: &Self) -> bool {
-        self.port == other.port && self.dongle == other.dongle
+        let same_port = match (self.port_choice(), other.port_choice()) {
+            (Some(a), Some(b)) => crate::ports::same_port(a, b),
+            (a, b) => a == b,
+        };
+        same_port && self.dongle_choice() == other.dongle_choice()
     }
 
     /// The remembered dongle's USB serial number; `None` = none.
@@ -739,6 +744,15 @@ mod tests {
         let mut now = started.clone();
         now.port = "/dev/ttyUSB0".into();
         assert!(!now.same_dongle_choice(&started), "the user chose a port since");
+        // As the supervisor reads them: "auto" in any case or none, either name of a port.
+        now.port = " AUTO ".into();
+        assert!(now.same_dongle_choice(&started));
+        now.port = String::new();
+        assert!(now.same_dongle_choice(&started));
+        let (mut cu, mut tty) = (started.clone(), started.clone());
+        cu.port = "/dev/cu.usbserial-14330".into();
+        tty.port = "/dev/tty.usbserial-14330".into();
+        assert!(cu.same_dongle_choice(&tty));
     }
 
     #[test]

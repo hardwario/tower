@@ -164,13 +164,24 @@ pub fn same_port(a: &str, b: &str) -> bool {
 /// were never programmed apart), the one of them named `old`; none while no port carries it, so
 /// another device put into the old socket is never taken for the dongle.
 pub fn dongle_port<'a>(serial: &str, old: &str, ports: &'a [Port]) -> Option<&'a Port> {
-    let carriers: Vec<&Port> = ports
+    dongle_among(&carriers(serial, ports), old)
+}
+
+/// The ports among `ports` that carry the USB serial number `serial`, in their order: one for a
+/// dongle, several for twins (bridges whose serial numbers were never programmed apart).
+pub fn carriers<'a>(serial: &str, ports: &'a [Port]) -> Vec<&'a Port> {
+    ports
         .iter()
         .filter(|p| p.usb_serial.as_deref() == Some(serial))
-        .collect();
-    match carriers[..] {
+        .collect()
+}
+
+/// [`dongle_port`] among the ports that carry its serial number ([`carriers`]): the only one,
+/// else the one of them named `old`.
+pub fn dongle_among<'a>(carriers: &[&'a Port], old: &str) -> Option<&'a Port> {
+    match carriers {
         [only] => Some(only),
-        _ => carriers.into_iter().find(|p| same_port(&p.name, old)),
+        _ => carriers.iter().copied().find(|p| same_port(&p.name, old)),
     }
 }
 
@@ -253,7 +264,7 @@ pub struct Picked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoDongle {
     /// No Radio Dongle, nor a lone USB serial port of no known board.
-    None { core_modules: usize },
+    Absent { core_modules: usize },
     /// Several Radio Dongles, none of them the one used last (`remembered`, if any).
     Several {
         remembered: Option<String>,
@@ -271,7 +282,7 @@ impl NoDongle {
     pub fn candidates(&self) -> &[Port] {
         match self {
             Self::Several { dongles: ports, .. } | Self::Duplicate { ports, .. } => ports,
-            Self::None { .. } | Self::Enumerate(_) => &[],
+            Self::Absent { .. } | Self::Enumerate(_) => &[],
         }
     }
 }
@@ -286,12 +297,12 @@ impl std::fmt::Display for NoDongle {
                 .join(", ")
         };
         match self {
-            Self::None { core_modules: 0 } => write!(f, "no Radio Dongle on USB: plug one in"),
-            Self::None { core_modules: 1 } => write!(
+            Self::Absent { core_modules: 0 } => write!(f, "no Radio Dongle on USB: plug one in"),
+            Self::Absent { core_modules: 1 } => write!(
                 f,
                 "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
             ),
-            Self::None { core_modules: n } => write!(
+            Self::Absent { core_modules: n } => write!(
                 f,
                 "no Radio Dongle on USB (only {n} Core Modules, which are each a node): plug one in"
             ),
@@ -356,7 +367,7 @@ pub fn pick_dongle(explicit: Option<&str>, remembered: Option<&str>) -> Result<P
 ///    several: [`NoDongle::Several`];
 /// 4. no Radio Dongle but one USB serial port of no known board (a dongle whose bridge predates
 ///    the serial numbers): that port, as in 3;
-/// 5. else [`NoDongle::None`]. A Core Module is never chosen: it is a node.
+/// 5. else [`NoDongle::Absent`]. A Core Module is never chosen: it is a node.
 ///
 /// An empty `remembered` is none.
 pub fn choose_dongle(
@@ -381,10 +392,7 @@ pub fn choose_dongle(
     }
     let remembered = remembered.filter(|r| !r.is_empty());
     if let Some(serial) = remembered {
-        let at: Vec<&Port> = ports
-            .iter()
-            .filter(|p| p.usb_serial.as_deref() == Some(serial))
-            .collect();
+        let at = carriers(serial, ports);
         match at[..] {
             [] => {}
             [port] => return Ok(picked(port, Chosen::Remembered)),
@@ -422,7 +430,7 @@ pub fn choose_dongle(
     if let [only] = unknown[..] {
         return Ok(picked(only, lone));
     }
-    Err(NoDongle::None {
+    Err(NoDongle::Absent {
         core_modules: ports
             .iter()
             .filter(|p| p.board() == Some(Board::CoreModule))
@@ -690,7 +698,7 @@ mod tests {
         // 7. Nothing to try: a Core Module alone is not the gateway; two unknown ports are no
         // choice either.
         let e = choose_dongle(std::slice::from_ref(&core), None, None).unwrap_err();
-        assert_eq!(e, NoDongle::None { core_modules: 1 });
+        assert_eq!(e, NoDongle::Absent { core_modules: 1 });
         assert_eq!(
             e.to_string(),
             "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
@@ -700,7 +708,7 @@ mod tests {
         assert_eq!(e.to_string(), "no Radio Dongle on USB: plug one in");
         assert_eq!(
             choose_dongle(&[], None, None),
-            Err(NoDongle::None { core_modules: 0 })
+            Err(NoDongle::Absent { core_modules: 0 })
         );
         let two_cores = [core.clone(), port("/dev/ttyUSB5", Some("hio-core-module-1"))];
         assert_eq!(

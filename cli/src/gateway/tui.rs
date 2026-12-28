@@ -373,7 +373,7 @@ impl App {
                 }
             }
             Event::Pairing(p) => {
-                if p.state == "idle" && self.pairing.as_ref().is_some_and(|o| o.state == "open") {
+                if p.state == "idle" && self.pairing.as_ref().is_some_and(|o| o.is_open()) {
                     // (The engine's log line next to it says what to do with the SAS.)
                     match (&p.joined, &p.sas) {
                         (Some(j), Some(sas)) => self.push_log(format!("paired {j} (SAS {sas})")),
@@ -599,7 +599,7 @@ fn tick_pairing(app: &mut App) {
     // OTA popup lifecycle: close once the window resolved (join/timeout/cancel
     // publish the idle state), or if it never opened (RPC refused) within 5 s.
     if let Some(Modal::PairOta { opened_at, seen_open }) = &mut app.modal {
-        let open = app.pairing.as_ref().is_some_and(|p| p.state == "open");
+        let open = app.pairing.as_ref().is_some_and(|p| p.is_open());
         if open {
             *seen_open = true;
         }
@@ -1167,7 +1167,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!(" mqtt  prefix {}", app.prefix), bar),
     ];
     if let Some(p) = &app.pairing
-        && p.state == "open"
+        && p.is_open()
     {
         spans.push(Span::styled(
             format!("  PAIRING {}s ", p.remaining.unwrap_or(0)),
@@ -1188,7 +1188,7 @@ fn render_footer(f: &mut Frame, app: &mut App, area: Rect) {
         ("[Shift-]F1 Focus", false, KeyCode::F(1)),
         (
             "F2 Pair",
-            app.pairing.as_ref().is_some_and(|p| p.state == "open"),
+            app.pairing.as_ref().is_some_and(|p| p.is_open()),
             KeyCode::F(2),
         ),
         ("F3 Zoom", app.zoom, KeyCode::F(3)),
@@ -1832,7 +1832,7 @@ fn render_modal(f: &mut Frame, app: &App, body: Rect) {
         Modal::PairOta { seen_open, .. } => {
             let mut lines = Vec::new();
             match &app.pairing {
-                Some(p) if p.state == "open" => {
+                Some(p) if p.is_open() => {
                     lines.push(Line::from(vec![
                         Span::raw("window open, "),
                         Span::styled(

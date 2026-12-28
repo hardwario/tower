@@ -111,10 +111,10 @@ but one USB port, that port (as now); nothing, none.
   check refuses only on a completed `Describe`, after the cheap checks; a restart closes the
   ports atomically, so a cable pairing cannot begin under it; "Keep as the gateway" only when
   the choice does not name the running dongle; the restart's two timeouts each with a code
-- [ ] Second review, refactors: one state for what the gateway ran with (`Ran`); exhaustive
-  matches on the hub's own enums; the bridge's reopen as one pure decision; one list of the
-  ports carrying a serial number; the claim's wait ends at the stop; `Pairing::is_open`; a
-  `Held` claim; ports normalized in `same_dongle_choice`; `NoDongle::Absent`
+- [x] Second review, refactors: one state for what the gateway ran with (`Ran`); exhaustive
+  matches on the hub's own enums (`GatewayState::dongle`); the bridge's reopen as one pure
+  decision; one list of the ports carrying a serial number (`carriers`); the claim's wait ends
+  at the stop; `Pairing::is_open`; ports normalized in `same_dongle_choice`; `NoDongle::Absent`
 - [ ] Twins (two dongles with one USB serial number, the gateway's chosen by `gateway.port`):
   the gateway's twin unplugged, the bridge may reopen the other one, which answers with another
   gateway address. Left for later; a fix would compare the gateway's address after the bridge

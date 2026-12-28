@@ -371,7 +371,7 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     let pairing =
         std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
     wait_for(&hub, 10, "the window open", |s| {
-        s.snapshot().pairing.is_some_and(|p| p.state == "open")
+        s.snapshot().pairing.is_some_and(|p| p.is_open())
     });
     assert_eq!(hub.ask_gateway(GatewayOp::CancelPairing), Ok(Value::Null));
     assert_eq!(pairing.join().unwrap(), Ok(json!({ "joined": null })));
@@ -718,7 +718,7 @@ fn a_stop_answers_the_request_that_waits_for_the_gateway() {
     let pairing =
         std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
     wait_for(&hub, 10, "the window open", |s| {
-        s.snapshot().pairing.is_some_and(|p| p.state == "open")
+        s.snapshot().pairing.is_some_and(|p| p.is_open())
     });
     assert!(service.shutdown(Duration::from_secs(5)));
     assert_eq!(pairing.join().unwrap(), Err(Error::Stopped));

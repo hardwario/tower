@@ -678,7 +678,7 @@ impl Call {
             },
             Self::StartPairing(args) => start_pairing(handle, args),
             Self::CancelPairing => {
-                let open = state.snapshot().pairing.is_some_and(|p| p.state == "open");
+                let open = state.snapshot().pairing.is_some_and(|p| p.is_open());
                 if !open {
                     return Ok(json!({ "cancelled": false, "note": "No pairing window was open." }));
                 }
@@ -797,7 +797,7 @@ fn update_settings(handle: &ServiceHandle, changes: &Map<String, Value>) -> Resu
 /// margin after it began, or at once with `Stopped` when the service stops.
 fn start_pairing(handle: &ServiceHandle, args: PairingArgs) -> Result<Value, ToolError> {
     if let Some(pairing) = handle.state().snapshot().pairing
-        && pairing.state == "open"
+        && pairing.is_open()
     {
         return Err(ToolError::PairingOpen {
             remaining_s: pairing.remaining.unwrap_or(0),
@@ -825,11 +825,7 @@ fn start_pairing(handle: &ServiceHandle, args: PairingArgs) -> Result<Value, Too
             Ok(answer) => return Ok(views::pairing_outcome(&answer?)),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Stopped.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let open = handle
-                    .state()
-                    .snapshot()
-                    .pairing
-                    .is_some_and(|p| p.state == "open");
+                let open = handle.state().snapshot().pairing.is_some_and(|p| p.is_open());
                 if open || Instant::now() >= deadline {
                     return Ok(views::pairing_open(window.as_secs(), handle.state().simulated));
                 }

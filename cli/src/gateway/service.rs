@@ -77,7 +77,7 @@ pub(crate) fn run(events: Receiver<Event>) {
             // watch the broker directly (`mosquitto_sub -t 'tower/#'`).
             Event::Mqtt(_) => {}
             Event::Pairing(p) => {
-                let open = p.state == "open";
+                let open = p.is_open();
                 if open && !pairing_open {
                     line(&format!("pairing window open ({}s)", p.remaining.unwrap_or(0)));
                 }

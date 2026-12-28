@@ -74,7 +74,7 @@ export const cs: Messages = {
     notFoundBody: "TOWER Playground ho najde sám. {reason}",
     restartTitle: "Některá nastavení platí až po novém spuštění",
     restartBody:
-      "Brána běží s dosavadním nastavením (stejný Radio Dongle, stejný broker), dokud se TOWER Playground nespustí znovu. Uzly spárované s jiným donglem jsou dosažitelné jen přes něj.",
+      "Brána běží s dosavadním nastavením (stejný Radio Dongle, stejný broker), dokud se TOWER Playground nespustí znovu. Uzly spárované s jiným Radio Donglem jsou dosažitelné jen přes něj.",
     busyTitle: "Radio Dongle drží jiný program",
     busyBody: "Zavřete ho (tower gateway, tower console, terminál); TOWER Playground to pak zkusí sám znovu. {error}",
     refusedTitle: "Radio Dongle teď nemůže být bránou",

@@ -26,7 +26,7 @@ use crate::property::{self, SetOutcome};
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Applied, Found, GatewayMode, Settings};
 use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
-use crate::state::{GatewayState, ServiceState};
+use crate::state::ServiceState;
 
 /// The longest a call waits for a node's answer: a longer wait is this one (an unbounded
 /// deadline would overflow).
@@ -438,12 +438,7 @@ impl ServiceHandle {
     /// ([`wait_for_boards`](Self::wait_for_boards)).
     pub fn close_boards(&self) -> Result<(), String> {
         self.state.ports.close()?;
-        let pairing = self
-            .state
-            .read()
-            .pairing
-            .as_ref()
-            .is_some_and(|p| p.state == "open");
+        let pairing = self.state.read().pairing.as_ref().is_some_and(|p| p.is_open());
         if pairing {
             self.state.ports.reopen();
             return Err("pairing a node (the pairing window is open)".into());
@@ -496,11 +491,7 @@ impl ServiceHandle {
 
     /// The dongle the local gateway holds (starting or running).
     fn gateway_dongle(&self) -> Option<GatewayDongle> {
-        match self.state.gateway() {
-            GatewayState::Starting { port, usb_serial, .. }
-            | GatewayState::Running { port, usb_serial, .. } => Some(GatewayDongle { port, usb_serial }),
-            _ => None,
-        }
+        self.state.gateway().dongle()
     }
 
     /// A device action, or a call that waits for a node, begins only while the service runs:
@@ -549,6 +540,8 @@ impl ServiceHandle {
                     action: Action::Probe,
                     ..
                 })) if Instant::now() < deadline => {
+                    // A stop ends the wait.
+                    self.running()?;
                     std::thread::sleep(WATCH_EVERY);
                 }
                 Err(Refused::Held(held)) => {
