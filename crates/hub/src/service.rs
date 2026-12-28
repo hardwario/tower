@@ -544,6 +544,10 @@ impl ServiceHandle {
                     self.running()?;
                     std::thread::sleep(WATCH_EVERY);
                 }
+                Err(Refused::Held(Held {
+                    action: Action::Gateway,
+                    ..
+                })) => return Err(DeviceError::HeldByGateway.into()),
                 Err(Refused::Held(held)) => {
                     let what = held.what;
                     return Err(DeviceError::Busy(format!("the app is already {what} on this board")).into());

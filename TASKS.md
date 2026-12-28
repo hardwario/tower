@@ -115,6 +115,9 @@ but one USB port, that port (as now); nothing, none.
   matches on the hub's own enums (`GatewayState::dongle`); the bridge's reopen as one pure
   decision; one list of the ports carrying a serial number (`carriers`); the claim's wait ends
   at the stop; `Pairing::is_open`; ports normalized in `same_dongle_choice`; `NoDongle::Absent`
+- [x] Issue #33: the supervisor claims the port for the gateway's start (an action of its own
+  kind) instead of checking it first, so a flash cannot open the port the gateway is opening;
+  an action on that port is refused as the gateway's, and a restart is not held up by it
 - [ ] Twins (two dongles with one USB serial number, the gateway's chosen by `gateway.port`):
   the gateway's twin unplugged, the bridge may reopen the other one, which answers with another
   gateway address. Left for later; a fix would compare the gateway's address after the bridge

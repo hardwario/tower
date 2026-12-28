@@ -2,7 +2,9 @@
 //!
 //! A port the app is working on is **claimed** for the time of the action, so the supervisor
 //! does not probe it meanwhile (a dongle being flashed would read as a mute device); the port
-//! the gateway holds is never touched (its engine cannot let it go yet, T43). After a flash the
+//! the gateway holds is never touched (its engine cannot let it go yet, T43). The supervisor
+//! claims the port it starts the gateway on too, until the start ends: a check and then the
+//! start would let an action open the port in between (issue #33). After a flash the
 //! supervisor is **nudged**: a dongle it refused (other firmware, another schema) waits for the
 //! USB ports to change, and a re-flashed dongle does not change them.
 
@@ -52,6 +54,9 @@ pub(crate) enum Action {
     Probe,
     /// Work a stop would cut short (a flash, a cable pairing).
     Work,
+    /// The gateway starting on the port (the supervisor's, until the start ends; then the
+    /// gateway's state marks the port as its own). The stop ends it as the gateway's.
+    Gateway,
 }
 
 impl Ports {
@@ -77,14 +82,6 @@ impl Ports {
         };
         claimed.held.insert(key.clone(), held);
         Ok(Claim { ports: self, key })
-    }
-
-    /// What the action holding `port` does and since when, if one holds it.
-    pub(crate) fn held(&self, port: &str) -> Option<String> {
-        self.lock()
-            .held
-            .get(&port_key(port))
-            .map(|held| held.what.clone())
     }
 
     /// Refuse every claim from now on, for the service's stop: unless work is under way on a port
@@ -210,12 +207,6 @@ mod tests {
     fn a_port_is_claimed_once_and_freed() {
         let ports = Ports::default();
         let claim = ports.claim("/dev/a", "flashing blinky", Action::Work).unwrap();
-        assert!(
-            ports
-                .held("/dev/a")
-                .unwrap()
-                .starts_with("flashing blinky since ")
-        );
         let Err(Refused::Held(held)) = ports.claim("/dev/a", "resetting", Action::Probe) else {
             panic!("a held port claimed again");
         };
@@ -225,7 +216,6 @@ mod tests {
         // Work under way: the ports stay open.
         assert!(ports.close().unwrap_err().starts_with("flashing blinky since "));
         drop(claim);
-        assert_eq!(ports.held("/dev/a"), None);
         // A probe is no work a stop would cut short, but a claim all the same.
         assert!(ports.any());
         assert_eq!(ports.close(), Ok(()));
@@ -236,6 +226,17 @@ mod tests {
         drop(probe);
         assert!(!ports.any());
         ports.reopen();
+        // The gateway's start holds its port, and does not hold up a stop.
+        let start = ports
+            .claim("/dev/a", "starting the gateway", Action::Gateway)
+            .unwrap();
+        let Err(Refused::Held(held)) = ports.claim("/dev/a", "flashing blinky", Action::Work) else {
+            panic!("a flash on the port the gateway starts on");
+        };
+        assert_eq!(held.action, Action::Gateway);
+        assert_eq!(ports.close(), Ok(()));
+        ports.reopen();
+        drop(start);
         assert!(ports.claim("/dev/a", "flashing blinky", Action::Work).is_ok());
         assert!(!ports.take_nudge());
         ports.nudge();
@@ -249,7 +250,6 @@ mod tests {
         let _claim = ports
             .claim("/dev/cu.usbserial-1", "flashing blinky", Action::Work)
             .unwrap();
-        assert!(ports.held("/dev/tty.usbserial-1").is_some());
         assert!(
             ports
                 .claim("/dev/tty.usbserial-1", "resetting", Action::Probe)

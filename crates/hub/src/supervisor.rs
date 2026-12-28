@@ -39,7 +39,7 @@ use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
 use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
-use crate::ports::Ports;
+use crate::ports::{Action, Ports, Refused};
 use crate::scenario::Scenario;
 use crate::settings::{GatewayMode, Settings};
 use crate::simulate::{self, FakeDongle};
@@ -235,7 +235,8 @@ pub(crate) fn gateway_config(settings: &Settings) -> GatewayConfig {
 struct Supervisor {
     hub: Sender<HubMsg>,
     stop: Arc<AtomicBool>,
-    /// The ports the app is flashing or pairing on (kept off), and the nudge after a flash.
+    /// The ports the app is working on (kept off), the claim of the one the gateway starts on,
+    /// and the nudge after a flash.
     ports: Arc<Ports>,
     retune: Arc<Retune>,
 }
@@ -279,6 +280,9 @@ impl Supervisor {
     /// to wait for before the next.
     fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
         let config = gateway_config(settings);
+        // The real dongle's port, claimed until the start ended (the gateway's state then
+        // marks it as its own).
+        let mut claim = None;
         // The port, the dongle as chosen (none in the simulation), the start.
         let (port, picked, started) = match simulated {
             Some(scenario) => {
@@ -304,14 +308,22 @@ impl Supervisor {
                     }
                 };
                 let port = picked.port.clone();
-                // What holds it: a flash, or only the Devices page asking what the board runs.
-                if let Some(held) = self.ports.held(&port) {
-                    self.gateway(GatewayState::Busy {
-                        port: Some(port),
-                        error: format!("the app is using the Radio Dongle: {held}"),
-                    });
-                    return Some(Next::After(BUSY_EVERY));
-                }
+                // Claimed for the start, not checked before it: an action that began in between
+                // would open the port with the gateway (issue #33). What holds it: a flash, or
+                // only the Devices page asking what the board runs.
+                claim = match self.ports.claim(&port, "starting the gateway", Action::Gateway) {
+                    Ok(claim) => Some(claim),
+                    Err(Refused::Held(held)) => {
+                        let held = held.what;
+                        self.gateway(GatewayState::Busy {
+                            port: Some(port),
+                            error: format!("the app is using the Radio Dongle: {held}"),
+                        });
+                        return Some(Next::After(BUSY_EVERY));
+                    }
+                    // The service is about to stop (a restart): no new start.
+                    Err(Refused::Closed) => return Some(Next::After(BUSY_EVERY)),
+                };
                 if let Some(line) = using(&picked) {
                     tracing::info!("{line}");
                 }
@@ -327,6 +339,7 @@ impl Supervisor {
                 (port, Some(picked), Gateway::start(config))
             }
         };
+        drop(claim);
         Some(match started {
             Ok(gateway) => {
                 if self.retune.started() {
