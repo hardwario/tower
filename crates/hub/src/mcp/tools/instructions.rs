@@ -53,7 +53,8 @@ rename_node, remove_node, reboot_gateway, reset_device, flash_firmware, node_she
 update_settings) are listed only while the app's settings allow control (api.allow_control in \
 settings.json, which no tool changes).\n\n\
 A simulated app (get_app_status: simulated) runs a simulated gateway and nodes and leaves the boards \
-on USB alone: the board tools refuse there."
+on USB alone: the board tools refuse there. Only such an app has the control tool simulate, which \
+changes the simulated network and causes faults in it (a node offline, the dongle unplugged)."
     )
 }
 

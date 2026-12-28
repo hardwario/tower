@@ -21,8 +21,8 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ### T53. A simulation set by a scenario file and driven at run time
 
-Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next
-once the MCP server (T51) is in `main`. The app's tests over MCP in CI start the app on a
+Status: in progress (2026-12-28), issue #36; the simulation merged as #41 (2026-12-21), the MCP
+tool, the last step, ready for its own PR. The app's tests over MCP in CI start the app on a
 scenario of their own and cause faults while it runs (a node offline above all). **Done when** the app starts on a scenario file (`--simulate=<file>`, `TOWER_SIMULATE`),
 JSON or YAML, and the simulation's commands (one `SimCmd` for the file's schedule, the
 `ServiceHandle` and the MCP tool) change what the app shows.
@@ -43,7 +43,8 @@ the hub thread (`HubMsg`); the MCP tool comes last, once the MCP server (T51) is
   counters go on), with the serial link down or a pairing window open; a value set while a node or
   the dongle is away shows once it is back; `for_s` and `at_s` a day at most (a huge one ended the
   dongle's thread)
-- [ ] The MCP tool `simulate` (after the MCP server is in `main`)
+- [x] The MCP tool `simulate` (2026-12-28): one argument `command`, a `SimCmd`; a control tool,
+  listed only while the app simulates
 
 ### T51. MCP server in the hub
 

@@ -54,13 +54,14 @@ follows from its kind.
 ## The commands
 
 A command changes the network while it runs. The same object is an entry of a scenario's
-`schedule` (with its `at_s`) and the argument of `ServiceHandle::simulate`, which answers
-`SimAnswer::Done` unless the table says otherwise.
+`schedule` (with its `at_s`), the argument of `ServiceHandle::simulate` and the `command` of the MCP
+tool `simulate` ([mcp.md](../mcp.md), listed only with `allow_control` in a simulated app). It
+answers `SimAnswer::Done` (over MCP `{"done": true}`) unless the table says otherwise.
 
 | `do` | Fields | What it does |
 |---|---|---|
 | `load` | `scenario` (a scenario object, not a path) | Replaces the nodes, the pace and the schedule; the dongle reboots, its serial link comes back up and an open pairing window ends. Not in a schedule. |
-| `add_node` | as an entry of `nodes` | Adds the nodes; answers their addresses (`SimAnswer::Added`) |
+| `add_node` | as an entry of `nodes` | Adds the nodes; answers their addresses (`SimAnswer::Added`; over MCP `{"nodes": ["0x51570101", ...]}`) |
 | `remove_node` | `node` | Removes the node from the dongle's registry |
 | `set` | `node`, `prop`, `value` | A new value, reported at once; for an event (`button`, `motion`), the event |
 | `rssi` | `node`, `rssi` | The node's signal from now on |
@@ -80,7 +81,8 @@ not simulate answers `invalid` to every command.
   ends. Further `set`s fill the dongle's queue and wait on the host, as with a node out of
   range; `online` delivers them. A value the simulation `set`s meanwhile shows once the node is
   back: it introduces itself again, with every value. An event meanwhile is lost.
-- **A weak signal.** `rssi` with a low value.
+- **A weak signal.** `rssi` with a low value. Every uplink from then on carries it; the node's row in
+  the app may keep the earlier one until the bridge publishes the node again.
 - **The dongle unplugged.** `disconnect`: the gateway shows its serial link down and the bridge
   waits; frames sent meanwhile are lost. After `reconnect` the bridge reads the dongle again and
   every node introduces itself again.

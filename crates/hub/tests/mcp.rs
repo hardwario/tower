@@ -2,8 +2,8 @@
 //! under the real bridge and the embedded broker): the access policy, the handshake of both
 //! protocol eras, the read tools, a person's work with the control tools (pair a node, read its
 //! temperature, switch a relay, run a shell line, rename the node, remove it), the control switch,
-//! the settings a client may change, and the server following the settings and the service's
-//! stop. Each test has a data folder and ports of its own.
+//! the settings a client may change, the simulation driven and its faults, and the server following
+//! the settings and the service's stop. Each test has a data folder and ports of its own.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -46,6 +46,11 @@ fn paced(pace: Pace) -> Option<Scenario> {
 }
 
 fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {
+    start_on(paced(pace), edit)
+}
+
+/// A service on this scenario, or one that does not simulate.
+fn start_on(simulated: Option<Scenario>, edit: impl FnOnce(&mut Settings)) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path().join("data"));
     let firmware = dir.path().join("firmware");
@@ -61,7 +66,7 @@ fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {
     settings.save(&paths.settings()).unwrap();
     let service = Service::start(ServiceConfig {
         paths,
-        simulated: paced(pace),
+        simulated,
         program: "tower-hub-test".into(),
         version: "0".into(),
         firmware_dir: Some(firmware),
@@ -629,6 +634,7 @@ fn control_tools_only_while_allowed() {
         "start_pairing",
         "update_settings",
         "reboot_gateway",
+        "simulate",
     ] {
         assert!(!tools.iter().any(|t| t == hidden), "{hidden}");
     }
@@ -645,6 +651,7 @@ fn control_tools_only_while_allowed() {
     let mut settings = (*hub.state().settings()).clone();
     settings.api.allow_control = true;
     hub.save_settings(settings).unwrap();
+    assert!(tool_names(port).contains(&"simulate".to_string()));
     let listed = rpc(port, "tools/list", json!({}))["result"]["tools"].clone();
     let remove = listed
         .as_array()
@@ -785,5 +792,118 @@ fn an_answer_says_when_the_network_is_not_seen() {
     );
     // A tool that does not read the network says nothing of it.
     assert!(call(port, "get_settings", json!({})).get("network").is_none());
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn the_simulation_is_driven_and_its_faults_show() {
+    let scenario = serde_json::from_value(json!({ "pace": "fast", "nodes": [
+        { "kind": "climate", "name": "Kitchen", "addr": "0x51570201" },
+        { "kind": "control", "name": "Hall", "addr": "0x51570301" },
+    ] }))
+    .unwrap();
+    let Running { service, port, .. } = start_on(Some(scenario), |s| s.api.allow_control = true);
+    let simulate = |command: Value| call(port, "simulate", json!({ "command": command }));
+    let refused = |command: Value| call_fails(port, "simulate", json!({ "command": command }));
+    let set_relay = |on: bool, wait_s: u64| {
+        let args = json!({ "node": "Hall", "property": "power-relay", "value": on, "wait_s": wait_s });
+        call(port, "set_property", args)["confirmed"].clone()
+    };
+    let addrs = || -> Vec<String> {
+        call(port, "list_nodes", json!({}))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["addr"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let wait_for_serial = |up: bool| {
+        wait_for(10, "the dongle's serial link", || {
+            call(port, "get_gateway", json!({}))["dongle"]["serial_up"] == up
+        });
+    };
+    wait_for(20, "the relay's first report", || {
+        try_call(port, "get_node", json!({ "node": "Hall" }))["structuredContent"]["values"]["power-relay"]
+            .is_object()
+    });
+
+    // A node offline takes no set; online again, it does.
+    assert_eq!(set_relay(false, 10), true);
+    let done = simulate(json!({ "do": "offline", "node": "0x51570301" }));
+    assert_eq!(done, json!({ "done": true }));
+    assert_eq!(set_relay(true, 2), false, "a node offline confirms nothing");
+    simulate(json!({ "do": "online", "node": "0x51570301" }));
+    assert_eq!(set_relay(true, 10), true);
+
+    // The dongle unplugged and back.
+    simulate(json!({ "do": "disconnect" }));
+    wait_for_serial(false);
+    simulate(json!({ "do": "reconnect" }));
+    wait_for_serial(true);
+
+    // A weak signal and an event show in the MQTT log.
+    let logged = |topic: &str, what: &str| {
+        wait_for(10, what, || {
+            call(port, "get_mqtt_log", json!({ "topic": topic }))["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m.to_string().contains(what))
+        });
+    };
+    simulate(json!({ "do": "rssi", "node": "0x51570301", "rssi": -115 }));
+    logged("0x51570301/uplink", r#"\"rssi\":-11"#);
+
+    // A node added, at the first free address, which the answer names; its event; and removed.
+    let added = simulate(json!({ "do": "add_node", "kind": "button" }));
+    assert_eq!(added, json!({ "nodes": ["0x51570101"] }));
+    wait_for(10, "the added node", || {
+        addrs().contains(&"0x51570101".to_string())
+    });
+    simulate(json!({ "do": "set", "node": "0x51570101", "prop": "button", "value": "hold" }));
+    logged("0x51570101/event/button", "hold");
+    simulate(json!({ "do": "remove_node", "node": "0x51570101" }));
+    wait_for(10, "the added node gone", || {
+        addrs() == ["0x51570201", "0x51570301"]
+    });
+
+    // Another scenario, over an address already used.
+    simulate(json!({ "do": "load", "scenario": { "pace": "fast", "nodes": [
+        { "kind": "motion", "addr": "0x51570301" },
+    ] } }));
+    wait_for(10, "the loaded scenario's node", || {
+        let nodes = call(port, "list_nodes", json!({}));
+        nodes["count"] == 1 && nodes["nodes"][0]["kind"] == "motion"
+    });
+
+    // Refused: no such command, a node by its name, a node that is not there.
+    let unknown = refused(json!({ "do": "explode" }));
+    assert!(unknown.contains("explode"), "{unknown}");
+    let named = refused(json!({ "do": "offline", "node": "Hall" }));
+    assert!(named.contains("is not an address"), "{named}");
+    let missing = refused(json!({ "do": "offline", "node": "0x51570999" }));
+    assert!(missing.contains("0x51570999"), "{missing}");
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn an_app_that_does_not_simulate_has_no_simulate_tool() {
+    // Remote mode at a closed port, so the service never looks for a dongle on this computer.
+    let closed = free_port();
+    let Running { service, port, .. } = start_on(None, |s| {
+        s.gateway.mode = tower_hub::settings::GatewayMode::Remote;
+        s.remote.host = "127.0.0.1".into();
+        s.remote.port = closed;
+        s.api.allow_control = true;
+    });
+    let tools = tool_names(port);
+    assert!(tools.contains(&"set_property".to_string()), "{tools:?}");
+    assert!(!tools.contains(&"simulate".to_string()), "{tools:?}");
+    let hidden = rpc(
+        port,
+        "tools/call",
+        json!({ "name": "simulate", "arguments": { "command": { "do": "reconnect" } } }),
+    );
+    assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
     assert!(service.shutdown(Duration::from_secs(5)));
 }

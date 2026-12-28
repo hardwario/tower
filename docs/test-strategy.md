@@ -282,8 +282,11 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   node over the radio, read its temperature, switch a relay confirmed by its report, run a shell
   line, rename and remove the node), with the control tools hidden until allowed, the settings a
   client may not change refused whole, and a call waiting for a sleeping node answered by the
-  stop; the server's own stop, which never waits for a tool call, is held by its unit tests. A
-  few seconds, no hardware. **Still to do:** a refused or busy dongle (the
+  stop; since 2026-12-28 also the simulation driven through the `simulate` tool (T53: a node
+  offline confirms no set, the serial link down and up, a weak signal and an event in the MQTT
+  log, a node added and removed, another scenario loaded), which an app that does not simulate
+  does not have; the server's own stop, which never waits for a tool call, is held by its unit
+  tests. A few seconds, no hardware. **Still to do:** a refused or busy dongle (the
   supervisor's retry policy is held only by its unit tests), and the window's side once the app
   has one (T41).
 - **USB plug cycling:** a power-switching hub cycling a node's and the dongle's USB while the

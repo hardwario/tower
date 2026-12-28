@@ -11,6 +11,7 @@ use tower_mqtt::topics;
 
 use super::error::ToolError;
 use crate::PairingWindow;
+use crate::scenario::SimCmd;
 use crate::state::NodeState;
 
 /// One parameter of a tool's input schema.
@@ -51,6 +52,46 @@ pub(super) fn port_param() -> Param {
     Param::required(
         "port",
         json!({ "type": "string", "description": "The board's serial port, as list_devices names it." }),
+    )
+}
+
+/// `simulate`'s command, a [`SimCmd`] as docs/gui/simulate.md writes it, with an example of each.
+pub(super) fn command_param() -> Param {
+    Param::required(
+        "command",
+        json!({
+            "type": "object",
+            "description": "The command: 'do' names it, the other fields are its own, as in the examples, \
+                which together show every field. Optional: disconnect's for_s (without it, until \
+                reconnect), all of add_node's but kind, each of a custom pace's (the others are demo's), \
+                a scenario's pace and schedule. A scenario's nodes are as add_node's.",
+            "properties": {
+                "do": {
+                    "type": "string",
+                    "enum": ["load", "add_node", "remove_node", "set", "rssi", "offline", "online",
+                        "disconnect", "reconnect", "pace"],
+                },
+            },
+            "required": ["do"],
+            "examples": [
+                { "do": "offline", "node": "0x51570101" },
+                { "do": "online", "node": "0x51570101" },
+                { "do": "disconnect", "for_s": 5 },
+                { "do": "reconnect" },
+                { "do": "rssi", "node": "0x51570101", "rssi": -105 },
+                { "do": "set", "node": "0x51570101", "prop": "setpoint", "value": 21.5 },
+                { "do": "add_node", "kind": "climate", "name": "Kitchen", "addr": "0x51570201" },
+                { "do": "remove_node", "node": "0x51570201" },
+                { "do": "pace", "pace": "fast" },
+                { "do": "add_node", "kind": "thermostat", "count": 2, "rssi": -80, "period_s": 30,
+                    "values": { "setpoint": 21.5 }, "offline": true },
+                { "do": "pace", "pace": { "sleeping_period_ms": 2000, "listening_period_ms": 1000,
+                    "join_after_ms": 500, "listening_delivery_ms": 100, "ambient_every_ms": 500,
+                    "stagger_ms": 100 } },
+                { "do": "load", "scenario": { "pace": "demo", "nodes": [{ "kind": "climate", "count": 3 }],
+                    "schedule": [{ "at_s": 20, "do": "offline", "node": "0x51570101" }] } },
+            ],
+        }),
     )
 }
 
@@ -306,6 +347,12 @@ pub(super) struct PublishArgs {
     pub retain: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SimulateArgs {
+    pub command: SimCmd,
+}
+
 /// The node `key` names: its address (`0x0000ab12`, or the 8 hex digits without `0x`), its name
 /// in either Unicode form (a name typed on macOS may come decomposed, `n` and a caron for `ň`),
 /// or, when no name matches exactly, the one node whose name matches when case is ignored.
@@ -400,6 +447,31 @@ mod tests {
             assert!(parse::<MqttLogArgs>(&refused).is_err(), "{refused}");
         }
         assert!(parse::<NodeArgs>(&json!({})).is_err(), "node is required");
+    }
+
+    #[test]
+    fn the_command_schema_names_every_simulation_command_with_an_example() {
+        let schema = command_param().schema;
+        let names: Vec<&str> = schema["properties"]["do"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        // Serde's refusal lists every command there is, in the enum's order. The wording is serde's:
+        // when it changes, fix this test, not the schema.
+        let refused = parse::<SimCmd>(&json!({ "do": "?" })).unwrap_err().to_string();
+        assert!(
+            refused.ends_with(&format!("`{}`", names.join("`, `"))),
+            "{refused}"
+        );
+        let examples = schema["examples"].as_array().unwrap();
+        for name in names {
+            assert!(examples.iter().any(|e| e["do"] == name), "no example of {name}");
+        }
+        for example in examples {
+            assert!(parse::<SimCmd>(example).is_ok(), "{example}");
+        }
     }
 
     #[test]

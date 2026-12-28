@@ -157,6 +157,7 @@ Listed only with `allow_control`:
 | `node_shell` | Runs one line in a node's shell (at most 56 bytes) and answers its output and result (`ok`, `not_found`, `bad_argument`, `storage`, `denied`); a sleeping node runs it at its next uplink, so a line unanswered within `wait_s` (30 s by default) is answered pending with its `id`, stays queued, and its output comes later, in `get_node`'s `recent_shell`; a full queue on the gateway (2 commands per node, 4 in all) is refused in those words |
 | `mqtt_publish` | Publishes a message on the app's broker, as the MQTT explorer's form |
 | `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed, what the app adjusted into range, and whether it applies now or at the next start (the gateway's settings apply at once while no gateway runs: a new `gateway.port` ends a search or a refusal) |
+| `simulate` | Listed only while the app runs a simulated network. Runs one of [the simulation's commands](gui/simulate.md#the-commands), given as `command` (`{"do": "offline", "node": "0x51570201"}`): a node offline or online, a weak signal, the dongle unplugged and back, a node's value or event, nodes added or removed, another pace, a new scenario. A node is its address only, never its name. `add_node` answers the new addresses (`nodes`), every other command `{"done": true}` |
 
 `update_settings` changes theme, language, `gateway.mode`, `gateway.port`,
 `gateway.reset_on_attach`, `prefix`, `retention_days`, `mqtt_log_size`, `notifications.*`,
@@ -167,9 +168,8 @@ is refused whole). It saves over the settings it read; when you saved yours mean
 its change into them, never puts yours back. The settings of a node (heartbeat, report period)
 are `set_property`'s.
 
-Not there yet: identifying a node (no such command in the MQTT API or the firmware), a node's
-battery (no property publishes it), and the tools that drive the simulation (its scenario,
-faults).
+Not there yet: identifying a node (no such command in the MQTT API or the firmware) and a node's
+battery (no property publishes it).
 
 ## Protocol
 
@@ -179,8 +179,8 @@ faults).
 - `POST /mcp` only, one JSON answer per request (no event stream: `GET` answers 405); a
   notification answers 202. Batches of the older versions, up to 32 messages. Bodies up to
   256 KiB.
-- A tool that is not listed (control without `allow_control`) answers the same error as an
-  unknown name (`-32602`).
+- A tool that is not listed (control without `allow_control`, `simulate` in an app that does not
+  simulate) answers the same error as an unknown name (`-32602`).
 - When the app quits, a call still waiting for the service (a shell line, a set's confirmation)
   answers the tool error "the service stopped"; the server gives such answers at most 500 ms to
   reach their clients, then closes.
@@ -202,6 +202,7 @@ place that puts them together):
 
 `crates/hub/tests/mcp.rs` runs the whole path over HTTP against the simulated network: the
 handshake of both eras, every read tool, pair a node, read its temperature, switch the relay,
-run a shell line, rename, remove; the control switch; the settings tools and their allowlist;
-the server following the settings; the access policy; a waiting call answered by the app's
-stop. The server's own stop (it never waits for a tool call) is tested in `src/api/server.rs`.
+run a shell line, rename, remove; the simulation's commands and faults; the control switch;
+the settings tools and their allowlist; the server following the settings; the access policy; a
+waiting call answered by the app's stop. The server's own stop (it never waits for a tool call)
+is tested in `src/api/server.rs`.

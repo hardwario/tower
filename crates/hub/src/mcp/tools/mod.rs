@@ -10,6 +10,7 @@
 //! A tool that changes anything ([`Effect::Control`]) exists for a client only while the app's
 //! settings allow control (`api.allow_control`, which no tool changes): `tools/list` leaves it
 //! out and a call of it is a call of an unknown tool, so a client learns nothing from its name.
+//! `simulate` exists, besides, only in an app that runs a simulated network.
 
 mod args;
 mod error;
@@ -25,11 +26,13 @@ use serde_json::{Map, Value, json};
 use self::args::{
     CableArgs, FlashArgs, GATEWAY_LOG_LIMIT, GatewayLogArgs, MQTT_LOG_AFTER, MQTT_LOG_LIMIT, MqttLogArgs,
     NoArgs, NodeArgs, PAIRING_WINDOW, PairingArgs, Param, PortArgs, PublishArgs, QOS, RenameArgs, SET_WAIT,
-    SHELL_WAIT, SetArgs, ShellArgs, UpdateSettingsArgs, find_node, node_param, parse, port_param,
+    SHELL_WAIT, SetArgs, ShellArgs, SimulateArgs, UpdateSettingsArgs, command_param, find_node, node_param,
+    parse, port_param,
 };
 use self::error::ToolError;
 use super::{Called, ServerInfo, Tools};
 use crate::devices;
+use crate::scenario::SimAnswer;
 use crate::settings::GatewayMode;
 use crate::state::GatewayState;
 use crate::{Applied, Error, GatewayOp, PairingWindow, ServiceHandle, ShellLine};
@@ -60,6 +63,12 @@ impl HubTools {
     fn control_allowed(&self) -> bool {
         self.handle.state().settings().api.allow_control
     }
+
+    /// Whether `tool` exists for a client now: what `tools/list` gives, and what a call finds.
+    fn offers(&self, tool: Tool) -> bool {
+        (tool.def().effect == Effect::Read || self.control_allowed())
+            && (tool != Tool::Simulate || self.handle.state().simulated)
+    }
 }
 
 impl Tools for HubTools {
@@ -77,22 +86,17 @@ impl Tools for HubTools {
     }
 
     fn list(&self) -> Vec<Value> {
-        let control = self.control_allowed();
         Tool::ALL
             .iter()
-            .map(|t| t.def())
-            .filter(|d| control || d.effect == Effect::Read)
-            .map(|d| d.json())
+            .filter(|&&t| self.offers(t))
+            .map(|t| t.def().json())
             .collect()
     }
 
     fn call(&self, name: &str, args: &Value) -> Called {
-        let Some(tool) = Tool::named(name) else {
+        let Some(tool) = Tool::named(name).filter(|&t| self.offers(t)) else {
             return Called::Unknown;
         };
-        if tool.def().effect != Effect::Read && !self.control_allowed() {
-            return Called::Unknown;
-        }
         // The one place a tool's failure becomes the text the model reads, and an answer that
         // depends on the network says when the app does not see it.
         let result = tool.parse(args).and_then(|call| call.run(&self.handle));
@@ -153,6 +157,7 @@ tools![
     FlashFirmware,
     NodeShell,
     MqttPublish,
+    Simulate,
 ];
 
 /// What a tool does to the world, for its annotations and for whether a client sees it.
@@ -204,7 +209,8 @@ impl Def {
     }
 
     /// MCP's hints of what the tool does: a control tool reaches the radio, the boards or the
-    /// broker, and none is idempotent (a set or a shell line is sent again).
+    /// broker (`simulate` the simulated ones, where nothing is lost), and none is idempotent (a set
+    /// or a shell line is sent again).
     fn annotations(&self) -> Value {
         match self.effect {
             Effect::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
@@ -247,7 +253,8 @@ impl Tool {
             | Self::GetSettings
             | Self::UpdateSettings
             | Self::ResetDevice
-            | Self::FlashFirmware => false,
+            | Self::FlashFirmware
+            | Self::Simulate => false,
         }
     }
 
@@ -552,6 +559,22 @@ impl Tool {
                     ),
                 ],
             ),
+            Self::Simulate => def(
+                "simulate",
+                "Drive the simulated network",
+                CONTROL,
+                "Change the simulated network while it runs, or cause a fault in it: a node offline \
+                 (it sends nothing and takes no command) and online again, a weak signal (rssi), the \
+                 dongle's serial link down (disconnect, with for_s for that many seconds) and back \
+                 (reconnect), a node's new value or an event of it (set, as if the node measured it: \
+                 set_property is what sends a command to a node), nodes added or removed, another \
+                 pace, or a whole new scenario (load). A node here is its address only \
+                 (0x51570101), never its name. add_node answers the new nodes' addresses, every \
+                 other command done. A moment later get_node shows a value, list_nodes the nodes, get_gateway \
+                 the serial link; an event and a node's signal are in get_mqtt_log (topics event/ and \
+                 /uplink), as list_nodes may keep the earlier RSSI for a while.",
+                vec![command_param()],
+            ),
         }
     }
 
@@ -581,6 +604,7 @@ impl Tool {
             Self::FlashFirmware => parse(args).map(Call::FlashFirmware),
             Self::NodeShell => parse(args).map(Call::NodeShell),
             Self::MqttPublish => parse(args).map(Call::MqttPublish),
+            Self::Simulate => parse(args).map(Call::Simulate),
         }
     }
 }
@@ -610,6 +634,7 @@ enum Call {
     FlashFirmware(FlashArgs),
     NodeShell(ShellArgs),
     MqttPublish(PublishArgs),
+    Simulate(SimulateArgs),
 }
 
 impl Call {
@@ -774,6 +799,12 @@ impl Call {
                 handle.publish(&args.topic, args.payload.into_bytes(), qos, retain)?;
                 Ok(json!({ "published": args.topic }))
             }
+            Self::Simulate(args) => Ok(match handle.simulate(args.command)? {
+                SimAnswer::Done => json!({ "done": true }),
+                SimAnswer::Added(nodes) => {
+                    json!({ "nodes": nodes.iter().map(ToString::to_string).collect::<Vec<_>>() })
+                }
+            }),
         }
     }
 }
@@ -887,10 +918,12 @@ mod tests {
     #[test]
     fn the_instructions_name_every_control_tool() {
         let text = instructions::instructions();
+        // Whole words: "simulated" does not name `simulate`.
+        let words: BTreeSet<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
         for &tool in Tool::ALL {
             let def = tool.def();
             if def.effect != Effect::Read {
-                assert!(text.contains(def.name), "{}", def.name);
+                assert!(words.contains(def.name), "{}", def.name);
             }
         }
     }
@@ -906,8 +939,11 @@ mod tests {
         assert_eq!(Tool::named("no_such_tool"), None);
     }
 
-    /// A value of the type a parameter's schema names.
+    /// A parameter's first example, or a value of the type its schema names.
     fn sample(schema: &Value) -> Value {
+        if let Some(example) = schema["examples"].get(0) {
+            return example.clone();
+        }
         match schema["type"].as_str() {
             Some("string") => json!("x"),
             Some("integer") => schema["minimum"].clone(),
