@@ -69,16 +69,22 @@ const CHUNK_REPS: u8 = 5;
 /// Reps of an event or report uplink (the gesture events of the button app used 5; 3 is enough
 /// for the rest, and costs less airtime).
 const UPLINK_REPS: u8 = 3;
-/// The power-up gesture (docs/firmware/taf.md): the LED flashes once when the runtime is up, and
-/// a press within `GESTURE_START` of it starts the gesture, whose stages are `GESTURE_STAGE` long:
-/// held 5 s the LED blinks (released: nothing), at 10 s it goes off (released within 5 s: OTA
-/// pairing), at 15 s it blinks fast (released: nothing), at 20 s it goes off (released within 5 s:
-/// factory reset), at 25 s the button counts as stuck. It cannot start *during* power-up: the
-/// button is the BOOT button, and BOOT0 high at reset starts the ROM bootloader instead.
+/// The pairing hold (docs/firmware/taf.md, D35): on a node that is not paired, or whose gateway did
+/// not answer its last uplink, a press held this long starts OTA pairing, at any time and whenever
+/// it is released. (A node whose gateway answers ignores it: the button is the app's.)
+const PAIR_HOLD: Duration = Duration::from_secs(5);
+/// How long the LED stays on when a pairing succeeded.
+const PAIRED_FLASH_MS: u32 = 2000;
+/// The power-up gesture of a paired node (docs/firmware/taf.md): the LED flashes once when the
+/// runtime is up, and a press within `GESTURE_START` of it starts the gesture, whose stages are
+/// `GESTURE_STAGE` long: held 5 s the LED blinks (released within 10 s: OTA pairing), at 15 s it
+/// blinks fast (released: nothing), at 20 s it goes off (released within 5 s: factory reset), at
+/// 25 s the button counts as stuck. It cannot start *during* power-up: the button is the BOOT
+/// button, and BOOT0 high at reset starts the ROM bootloader instead.
 const GESTURE_START: Duration = Duration::from_secs(3);
 const GESTURE_STAGE: Duration = Duration::from_secs(5);
 const BOOT_FLASH_MS: u32 = 200;
-/// The gesture's first blink (pairing next) and its second (factory reset next).
+/// The gesture's first blink (released now: pairing) and its second (factory reset next).
 static GESTURE_PAIR: led::Pattern = &[led::Step::on(250), led::Step::off(250)];
 static GESTURE_RESET: led::Pattern = &[led::Step::on(50), led::Step::off(50)];
 /// An undelivered `Info` is retried this long after, doubling per `Info` lost in a row (never
@@ -108,6 +114,18 @@ const FHSS_RESYNC: Duration = Duration::from_secs(900);
 /// until the new one commits). The full table (16) is a gateway's: 448 B of RAM a node never uses.
 const NODE_PEERS: usize = 2;
 
+/// What a held button is on its way to.
+#[derive(Clone, Copy)]
+enum Held {
+    /// The pairing hold: an ordinary press (its events are the app's too) that pairs after
+    /// [`PAIR_HOLD`] if the node may.
+    Pair,
+    /// The power-up gesture, and the stage whose LED it shows (the next one is due a stage after
+    /// that: computing it from the elapsed time alone would move it past every wake that should act
+    /// on it).
+    PowerUp(u8),
+}
+
 /// Everything the loop carries.
 struct Node {
     net: Net<NODE_PEERS>,
@@ -131,10 +149,8 @@ struct Node {
     cue_until: Option<Instant>,
     /// The power-up gesture: a press may start it until then.
     gesture_open: Instant,
-    /// The press that started the power-up gesture, while it is held, and the stage whose LED
-    /// it shows (the next one is due a stage after that: computing it from the elapsed time
-    /// alone would move it past every wake that should act on it).
-    gesture: Option<(Instant, u8)>,
+    /// The press being held, since when, and what it is on its way to.
+    gesture: Option<(Instant, Held)>,
     /// Held through the whole gesture: stuck, ignored until it is released.
     stuck: bool,
     /// A short gesture press ended: the button driver's `Click` right after its `Release` is the
@@ -321,7 +337,7 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
     match node.provision {
         Some(p) => info!(target: "node", "0x{:08x} paired with gateway 0x{:08x}", addr, p.gw_addr),
         None => {
-            info!(target: "node", "0x{:08x} not paired: power up, hold the button 10 s (or `node pair`)", addr);
+            info!(target: "node", "0x{:08x} not paired: hold the button 5 s (or `node pair`)", addr);
             node.show_unpaired();
         }
     }
@@ -330,7 +346,7 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
     node.led.flash(BOOT_FLASH_MS);
     node.gesture_open = Instant::now() + GESTURE_START;
     if node.btn.is_some_and(|b| b.is_pressed()) {
-        node.start_gesture();
+        node.on_press();
     }
     node
 }
@@ -503,16 +519,19 @@ impl Node {
         if core::mem::take(&mut self.gesture_click) && ev == button::Event::Click {
             return;
         }
-        if self.gesture.is_some() {
+        if ev == button::Event::Press && !self.in_power_up_gesture() {
+            self.on_press();
+        }
+        if self.in_power_up_gesture() {
             // The gesture's own press, hold and release are not events.
             if ev == button::Event::Release {
                 self.end_gesture().await;
             }
             return;
         }
-        if ev == button::Event::Press && Instant::now() < self.gesture_open {
-            self.start_gesture();
-            return;
+        if ev == button::Event::Release {
+            // Let go before the pairing hold was over.
+            self.gesture = None;
         }
         if self.provision.is_none() {
             // Someone is at the node: show the unpaired cue again.
@@ -526,12 +545,31 @@ impl Node {
         let _ = super::BUTTON.try_send(ev);
     }
 
-    // ---- the power-up gesture -------------------------------------------------------------------
+    // ---- the pairing hold and the power-up gesture ----------------------------------------------
 
-    fn start_gesture(&mut self) {
-        self.gesture = Some((Instant::now(), 0));
-        self.cue_until = None;
-        self.led.set_background(None);
+    fn in_power_up_gesture(&self) -> bool {
+        matches!(self.gesture, Some((_, Held::PowerUp(_))))
+    }
+
+    /// A press begins: the power-up gesture on a paired node that just started, the pairing hold
+    /// otherwise (whether the node may pair is asked when the hold is over).
+    fn on_press(&mut self) {
+        let now = Instant::now();
+        if self.provision.is_some() && now < self.gesture_open {
+            self.gesture = Some((now, Held::PowerUp(0)));
+            self.cue_until = None;
+            self.led.set_background(None);
+        } else {
+            self.gesture = Some((now, Held::Pair));
+        }
+    }
+
+    /// Whether the pairing hold pairs: not paired, or the gateway did not answer the last uplink (it
+    /// forgot this node, or is gone; the `hold` event of the very press asks it, 1 s in), or, on
+    /// US 915, a listening node finds no hop schedule. The pairing in force stays unless a new one
+    /// commits, so a gateway that was only out of reach for a moment costs nothing.
+    fn may_pair(&self) -> bool {
+        self.provision.is_none() || UNACKED.load(Ordering::Relaxed) > 0 || !self.radio_ready()
     }
 
     /// The gesture's stage: whole `GESTURE_STAGE`s held so far.
@@ -542,26 +580,39 @@ impl Node {
 
     /// When the held gesture's next stage is due (after the one its LED shows).
     fn gesture_due(&self) -> Option<Instant> {
-        let (t, shown) = self.gesture?;
-        Some(t + GESTURE_STAGE * (u32::from(shown) + 1))
+        let (t, held) = self.gesture?;
+        Some(match held {
+            Held::Pair => t + PAIR_HOLD,
+            Held::PowerUp(shown) => t + GESTURE_STAGE * (u32::from(shown) + 1),
+        })
     }
 
-    /// The held gesture entered a stage: its LED, or the stuck verdict.
+    /// The pairing hold is over, or the held power-up gesture entered a stage: its LED, or the
+    /// stuck verdict.
     fn gesture_tick(&mut self) {
-        let (Some((t, _)), Some(stage)) = (self.gesture, self.gesture_stage()) else {
+        let (Some((t, held)), Some(stage)) = (self.gesture, self.gesture_stage()) else {
             return;
         };
         if !self.btn.is_some_and(|b| b.is_pressed()) {
-            // Released, but the Release was lost to a full queue: no gesture.
+            // Released, but the Release was lost to a full queue, or waits in it: no gesture.
             self.gesture = None;
             self.restore_cue();
             return;
         }
+        if matches!(held, Held::Pair) {
+            // Once per press: the next one starts another.
+            self.gesture = None;
+            if self.may_pair() {
+                info!(target: "node", "pairing (button held 5 s)");
+                self.pair_due = Some((PAIRING_WINDOW, None));
+            }
+            return;
+        }
         match stage {
-            0 => {}
+            0 | 2 => {}
             1 => self.led.set_background(Some(GESTURE_PAIR)),
             3 => self.led.set_background(Some(GESTURE_RESET)),
-            2 | 4 => self.led.set_background(None),
+            4 => self.led.set_background(None),
             _ => {
                 warn!(target: "button", "held over 25 s: stuck, ignored until released");
                 self.gesture = None;
@@ -570,19 +621,19 @@ impl Node {
                 return;
             }
         }
-        self.gesture = Some((t, stage as u8));
+        self.gesture = Some((t, Held::PowerUp(stage as u8)));
     }
 
-    /// The gesture's button came up: pairing after 10 to 15 s, the factory reset after 20 to 25 s,
-    /// nothing otherwise.
+    /// The power-up gesture's button came up: pairing after 5 to 15 s, the factory reset after 20 to
+    /// 25 s, nothing otherwise.
     async fn end_gesture(&mut self) {
         let stage = self.gesture_stage();
         self.gesture = None;
         self.gesture_click = true;
         self.led.set_background(None);
         match stage {
-            Some(2) => {
-                info!(target: "node", "pairing (button released after 10 s)");
+            Some(1 | 2) => {
+                info!(target: "node", "pairing (button released after 5 s)");
                 self.pair_due = Some((PAIRING_WINDOW, None));
             }
             Some(4) => {
@@ -1131,6 +1182,7 @@ impl Node {
             warn!(target: "node", "paired with gateway 0x{:08x} but not saved (lost at reboot)", rec.gw_addr);
         }
         self.led.set_background(None);
+        self.led.flash(PAIRED_FLASH_MS);
         Some((rec, sas, persisted))
     }
 

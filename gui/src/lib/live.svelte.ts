@@ -37,8 +37,11 @@ class Live {
   settings = $state<Settings | null>(null);
   /** Why the last settings save failed, until the next one works. */
   saveError = $state<string | null>(null);
-  /** The pairing join the user acknowledged, so the retained `gateway/pairing` stops showing it. */
-  seenJoin = $state<string | null>(null);
+  /**
+   * The pairing join the user acknowledged, so the retained `gateway/pairing` stops showing it. The
+   * join, not the node: the same node paired again has a new code, and shows again.
+   */
+  private seenJoin = $state<string | null>(null);
   /** Counts seconds, so relative times re-render. */
   tick = $state(0);
   private pendingSaves = 0;
@@ -153,7 +156,12 @@ class Live {
   /** A join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
   get join(): { addr: string; sas: string } | null {
     const p = this.pairing;
-    return p?.joined && p.joined !== this.seenJoin ? { addr: p.joined, sas: p.sas ?? "" } : null;
+    return p?.joined && joinKey(p) !== this.seenJoin ? { addr: p.joined, sas: p.sas ?? "" } : null;
+  }
+
+  /** The user has seen the join on `gateway/pairing`: stop showing it. */
+  acknowledgeJoin(): void {
+    if (this.pairing?.joined) this.seenJoin = joinKey(this.pairing);
   }
 
   /** Whether the network can be reached: the gateway's broker link is up and speaks our schema. */
@@ -165,6 +173,10 @@ class Live {
   get online(): boolean {
     return this.connected && this.status?.state === "online";
   }
+}
+
+function joinKey(p: PairingState): string {
+  return `${p.joined} ${p.sas ?? ""}`;
 }
 
 export function sortNodes(nodes: Node[]): Node[] {

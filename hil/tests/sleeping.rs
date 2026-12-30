@@ -4,7 +4,7 @@
 //! (they pair over the cable and wake the node with a simulated click):
 //!
 //! 1. **OTA pairing, without hands.** The gateway opens its window (`PairingOpen`, what `tower
-//!    nodes add --ota` sends) and the node runs its join (`JoinOpen`: the power-up gesture's
+//!    nodes add --ota` sends) and the node runs its join (`JoinOpen`: the 5 s button hold's
 //!    pairing, the commit round included). Both ends must name each other with one SAS, the
 //!    registry must hold the node as a sleeping one, and the node's `Info` must arrive under the
 //!    new key.
@@ -153,7 +153,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         .expect("gateway console read");
     assert!(open.is_some(), "the gateway opened its pairing window");
 
-    // The node's side, as its power-up gesture runs it: the handshake, then the commit round (an
+    // The node's side, as its 5 s button hold runs it: the handshake, then the commit round (an
     // `Info` under the new key that the gateway must acknowledge). Answered when both are done.
     let t0 = Instant::now();
     let (result, data) = node

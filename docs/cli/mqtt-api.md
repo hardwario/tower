@@ -932,11 +932,10 @@ checked by comparing a 6-digit short authentication string (SAS) shown at both e
 2. Send `node_add_ota` with the window you need (default 60 s, at most 600 s) and wait up to the
    window plus 20 s for the response. `gateway/pairing` turns to `{"state":"open","remaining":N}`
    and counts down every second.
-3. Put the node in join mode with the power-up gesture (docs/firmware/taf.md): power it up,
-   press the Core button within 3 s of the LED's flash and hold it; release it within 5 s of the
-   LED going off at 10 s. The same for a node that is paired already (moving to this gateway, or
-   one whose gateway forgot it); OTA pairing never re-keys an address the gateway still has
-   registered, so `node_remove` it here first.
+3. Put the node in join mode: hold its Core button for 5 s, until the LED blinks fast
+   (docs/firmware/taf.md). The same for a node whose gateway forgot it or is gone; one whose old
+   gateway still answers is removed there first, or paired with its power-up gesture. OTA pairing
+   never re-keys an address the gateway still has registered, so `node_remove` it here first.
 4. On a join, `gateway/pairing` becomes `{"state":"idle","joined":"0x0000cd34","sas":"004321"}`
    and the RPC answers `{"joined":"0x0000cd34","sas":"004321"}`. The node then appears on
    `nodes/{addr}` (`unnamed`), and the bridge names it `button:0` (or the next free index)

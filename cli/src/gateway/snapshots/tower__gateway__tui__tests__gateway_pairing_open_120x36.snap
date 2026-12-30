@@ -20,8 +20,8 @@ expression: "shot(&mut app, size)"
 ┌ Shell: kitchen ‹1/4› ─────┌ OTA pairing ─────────────────────────────────────────────────┐───────────────────────────┐
 │ uptime = 3600 s           │ window open, 45 s left                                       │                           │
 │ stack = 1840 of 2048 bytes│                                                              │e}                         │
-│ wire = console 0x1234 radi│ power the node up, hold its button 10 s,                     │/system ®                  │
-│ ✓                         │ release when the LED goes off;                               │                           │
+│ wire = console 0x1234 radi│ hold the node's button 5 s,                                  │/system ®                  │
+│ ✓                         │ let go when its LED flashes fast;                            │                           │
 │ > system eeprom wipe      │ the window closes itself on the first join                   │tui-5","line":"led on"}    │
 │ ✖ result 5                │                                                              │                           │
 │ > led blink               │ Esc = cancel now                                             │m settings set             │

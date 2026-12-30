@@ -5,8 +5,8 @@
 //! (press, release, click, hold) is a `button` event (`nodes/{addr}/event/button`, the value
 //! `press`/`release`/`click`/`hold` with its running count) when its setting is on (`press`,
 //! `release` off and `click`, `hold` on by default), answered on the LED when `led` is on; the
-//! temperature and the accelerometer's `tilt` events; the power-up gesture that pairs or resets
-//! the node; the cable, the remote shell, settings over the radio and the heartbeat. `button
+//! temperature and the accelerometer's `tilt` events; the 5 s hold that pairs the node and
+//! the power-up gesture; the cable, the remote shell, settings over the radio and the heartbeat. `button
 //! simulate <ms>` (console only) presses the button through the real recognition, for tests and
 //! the HIL bench.
 //!

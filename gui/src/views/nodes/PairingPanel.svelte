@@ -45,17 +45,28 @@
     }
   }
 
-  function keep() {
-    live.seenJoin = joined?.addr ?? null;
+  /** Keep and the X alike: an unacknowledged join would hold the panel open. */
+  function close() {
+    live.acknowledgeJoin();
     onclose();
   }
 </script>
+
+{#snippet steps()}
+  <ol class="steps">
+    <li>{t().pairing.stepHold}</li>
+    <li>{t().pairing.stepRelease}</li>
+    <li>{t().pairing.stepDone}</li>
+  </ol>
+  <p class="hint">{t().pairing.twoButtons}</p>
+  <p class="hint">{t().pairing.nothing}</p>
+{/snippet}
 
 <section class="card pairing" aria-labelledby="pairing-title">
   <header>
     <h2 id="pairing-title">{t().pairing.title}</h2>
     {#if !open && !running}
-      <button class="btn ghost icon" type="button" aria-label={t().common.close} onclick={onclose}>
+      <button class="btn ghost icon" type="button" aria-label={t().common.close} onclick={close}>
         <Icon name="close" size={14} />
       </button>
     {/if}
@@ -71,10 +82,10 @@
       </div>
     </div>
     <div class="row">
-      <button class="btn primary" type="button" onclick={keep}>{t().pairing.keep}</button>
+      <button class="btn primary" type="button" onclick={close}>{t().pairing.keep}</button>
     </div>
   {:else if open || running}
-    <p class="instructions">{t().pairing.instructions}</p>
+    {@render steps()}
     <div class="row">
       <Icon name="loader" size={16} />
       <span>{t().pairing.waiting}</span>
@@ -87,7 +98,7 @@
       <button class="btn" type="button" onclick={cancel}>{t().common.cancel}</button>
     </div>
   {:else}
-    <p class="instructions">{t().pairing.instructions}</p>
+    {@render steps()}
     {#if expired}<p class="muted">{t().pairing.expired}</p>{/if}
     {#if error}<p class="error" role="alert">{fill(t().pairing.failed, { error })}</p>{/if}
     {#if !live.online}<p class="muted">{t().pairing.needsGateway}</p>{/if}
@@ -126,7 +137,15 @@
   p {
     margin: 0;
   }
-  .instructions {
+  .steps {
+    margin: 0;
+    padding-left: 20px;
+    max-width: 70ch;
+  }
+  .steps li + li {
+    margin-top: 4px;
+  }
+  .hint {
     color: var(--text-2);
     max-width: 70ch;
   }

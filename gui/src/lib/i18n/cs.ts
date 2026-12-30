@@ -128,8 +128,12 @@ export const cs: Messages = {
     window: "Okno",
     open: "Otevřít okno",
     remaining: "zbývá {time}",
-    instructions:
-      "Zapněte uzel (vložte baterie nebo připojte USB kabel). Do 3 sekund od bliknutí LED stiskněte a držte tlačítko na Core Module; LED blikne po 5 sekundách a zhasne po 10; pak ho do 5 sekund pusťte.",
+    stepHold: "Stiskněte tlačítko na uzlu a držte ho 5 sekund.",
+    stepRelease: "Až LED začne rychle blikat, pusťte ho. Uzel hledá tuto bránu.",
+    stepDone: "Až LED zůstane 2 sekundy svítit, je uzel spárovaný.",
+    twoButtons: "Má uzel dvě tlačítka? Použijte BOOT, ne RESET. Má displej? Zvolte v jeho menu Pair.",
+    nothing:
+      "LED po 5 sekundách nebliká? Uzel je stále spárovaný. Pokud je zde v seznamu, odeberte ho a podržte tlačítko znovu. Pokud patří k jiné bráně, restartujte ho, do 3 sekund od krátkého bliknutí LED stiskněte tlačítko a pusťte ho, až LED začne blikat.",
     waiting: "Čekám na uzel…",
     joinedTitle: "Uzel {addr} se připojil",
     joinedBody:

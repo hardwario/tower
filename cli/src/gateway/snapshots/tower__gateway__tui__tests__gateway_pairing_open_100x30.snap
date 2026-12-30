@@ -17,8 +17,8 @@ expression: "shot(&mut app, size)"
 ┌ Shell: kitchen ‹┌ OTA pairing ─────────────────────────────────────────────────┐─────────────────┐
 │ > system eeprom │ window open, 45 s left                                       │                 │
 │ ✖ result 5      │                                                              │                 │
-│ > led blink     │ power the node up, hold its button 10 s,                     │em settings set  │
-│ ✖ queue TTL expi│ release when the LED goes off;                               │tui-5","line":"l │
+│ > led blink     │ hold the node's button 5 s,                                  │em settings set  │
+│ ✖ queue TTL expi│ let go when its LED flashes fast;                            │tui-5","line":"l │
 │ delivery        │ the window closes itself on the first join                   │                 │
 │ ⌛ system settin│                                                              │                 │
 │ (ref 9; p→Del de│ Esc = cancel now                                             │                 │

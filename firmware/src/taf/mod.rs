@@ -14,8 +14,8 @@
 //! - [`param`]`(id)`: a setting's current value (from EEPROM, the shell's `system settings`).
 //!
 //! The runtime ([`run`], which never returns) owns the radio and gives every app the same
-//! behaviour: the Core button's gestures as `button` events, OTA pairing and the factory reset by
-//! the power-up gesture (a hold started within 3 s of the boot flash), cable provisioning over USB, the unpaired LED cue, the heartbeat `Info` + full report, the remote
+//! behaviour: the Core button's gestures as `button` events, OTA pairing by a 5 s hold of it, the
+//! power-up gesture of a paired node (pairing, factory reset), cable provisioning over USB, the unpaired LED cue, the heartbeat `Info` + full report, the remote
 //! shell, settings over the radio, wall-clock time from the host ([`local_time`]), the watchdog,
 //! and the Core Module's sensors: the temperature (read it with [`temperature`]) and the
 //! accelerometer's `tilt` events.
@@ -455,7 +455,7 @@ pub enum Pairing {
     Failed,
 }
 
-/// The next step of an OTA pairing, whoever started it (the power-up gesture, [`request_pairing`],
+/// The next step of an OTA pairing, whoever started it (the button, [`request_pairing`],
 /// `node pair`, the host over the cable). Only the newest step is kept, and every pairing ends
 /// with [`Pairing::Paired`] or [`Pairing::Failed`]. One waiter.
 pub async fn pairing() -> Pairing {
@@ -533,7 +533,7 @@ fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
     shell::Outcome::ok()
 }
 
-/// `node pair`: start OTA pairing, as the button gesture does (console only: over the radio it
+/// `node pair`: start OTA pairing, as the 5 s button hold does (console only: over the radio it
 /// would let any MQTT publisher move a node to another gateway's window).
 fn cmd_pair(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
     request_pairing();
@@ -553,8 +553,8 @@ const SIM_MAX_MS: u32 = 30_000;
 static NO_BUTTON: AtomicBool = AtomicBool::new(false);
 
 /// `button simulate <ms>`: a synthetic press of `<ms>` through the real recognition (debounce,
-/// click, hold): the console "finger" for tests and the HIL bench. Within 3 s of the runtime's
-/// boot flash it is the power-up gesture's press. Console only: over the radio it would inject
+/// click, hold): the console "finger" for tests and the HIL bench. Like a finger's, a 5 s press may
+/// pair, and on a paired node within 3 s of the boot flash it is the power-up gesture's. Console only: over the radio it would inject
 /// events integrations act on, or pair or factory-reset nodes fleet-wide after a reboot.
 fn cmd_simulate(ctx: &mut shell::Ctx<'_>, args: &[&str]) -> shell::Outcome {
     if NO_BUTTON.load(Ordering::Relaxed) {

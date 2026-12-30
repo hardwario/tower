@@ -1842,8 +1842,8 @@ fn render_modal(f: &mut Frame, app: &App, body: Rect) {
                         Span::raw(" left"),
                     ]));
                     lines.push(Line::from(""));
-                    lines.push(Line::from("power the node up, hold its button 10 s,"));
-                    lines.push(Line::from("release when the LED goes off;"));
+                    lines.push(Line::from("hold the node's button 5 s,"));
+                    lines.push(Line::from("let go when its LED flashes fast;"));
                     lines.push(Line::from("the window closes itself on the first join"));
                 }
                 _ if !seen_open => {

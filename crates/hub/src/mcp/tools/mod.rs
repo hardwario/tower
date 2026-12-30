@@ -397,8 +397,11 @@ impl Tool {
                 "Pair a node over the radio",
                 CONTROL,
                 "Open the gateway's pairing window. Answers at once; then the user starts pairing on \
-                 the node (press its button within 3 s of the power-up flash, hold it until the LED \
-                 goes off after 10 s, release within 5 s). get_gateway shows the joined node's \
+                 the node: hold its button for 5 s and let go when the LED flashes fast (on a Core \
+                 Module with two buttons it is BOOT, not RESET; a node with a screen has Pair in \
+                 its menu); the LED stays on for 2 s when it is paired. If the LED does not flash \
+                 after 5 s, the node is still paired with a gateway that answers: remove it there \
+                 first. get_gateway shows the joined node's \
                  address and its 6-digit SAS code, the same the node logs on its USB console when \
                  the pairing is genuine; neither answer holds the node's name. The gateway names a \
                  new node after its kind with the first free number (e.g. 'button:0') when the node \

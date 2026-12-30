@@ -49,22 +49,31 @@ What every taf app does, so a user meets the same device whatever it measures:
   `click-timeout` tune the recognition), answered on the LED when `led` is on (a pulse, a double
   blink for a click, a long flash for a hold). An app that acts on the button itself
   (`radio_control`) gets every gesture too (`taf::next_button()`).
-- **Pairing and factory reset, the power-up gesture**: the LED flashes once when the
-  runtime is up, and a press within 3 s of it, held, runs the gesture: at 5 s the LED blinks
-  (released now: nothing), at 10 s it goes off (released within 5 s: over-the-air pairing), at
-  15 s it blinks fast (released now: nothing), at 20 s it goes off (released within 5 s: factory
-  reset), past 25 s the button counts as stuck and is ignored until released. Its own press,
-  hold and release are not events. Pairing works with the gateway whose window is open (`tower
-  nodes add --ota`), the SAS logged on both ends; a paired node keeps its pairing unless the new
-  one commits, and a gateway refuses a node it still has registered (`tower nodes remove` it
-  first). The factory reset erases every key and setting (`system eeprom wipe`) and reboots. The
-  gesture cannot start *during* power-up: the button is the BOOT button, and held while the power
-  comes on it starts the ROM bootloader. Unpaired, the node shows its LED cue for 180 s after
-  boot. Cable provisioning over USB (`tower nodes add --port`) and `node pair` (USB console) work
-  for every app.
+- **Pairing, the 5 s hold**: hold the Core button (BOOT on a Core Module r1) for 5 s, at any time.
+  The LED starts blinking fast: the node looks for a gateway whose window is open (`tower nodes
+  add --ota`), for up to a minute. When the button is released does not matter. The LED stays on
+  for 2 s when the node is paired, and the SAS is logged on both ends. The hold pairs a node that
+  is not paired, or whose gateway did not answer its last uplink (it forgot the node, or is
+  gone); on a node whose gateway answers, a 5 s hold is an ordinary hold. The press is reported
+  like any other (`press`, `hold`, `release`), and the uplink of its own `hold` event, 1 s in, is
+  what asks the gateway: with the `hold` setting off, a node whose gateway forgot it needs a
+  click first. On US 915 such a node first looks for the hop schedule, so it can take up to
+  about 30 s before the LED blinks fast. A paired node keeps its pairing unless the new one
+  commits, and a gateway refuses a node it still has registered (`tower nodes remove` it first).
+- **The power-up gesture of a paired node** (to move it from a gateway that still answers, or to
+  reset it): the LED flashes once when the runtime is up, and a press within 3 s of it, held,
+  runs the gesture: from 5 s the LED blinks (released now: over-the-air pairing), at 15 s it
+  blinks fast (released now: nothing), at 20 s it goes off (released within 5 s: factory reset),
+  past 25 s the button counts as stuck and is ignored until released. Its own press, hold and
+  release are not events. The factory reset erases every key and setting (`system eeprom wipe`)
+  and reboots; a node that is not paired has no such gesture, only the command. The gesture
+  cannot start *during* power-up: the button is the BOOT button, and held while the power comes
+  on it starts the ROM bootloader.
+- **Unpaired**, the node shows its LED cue for 180 s after boot. Cable provisioning over USB
+  (`tower nodes add --port`) and `node pair` (USB console) work for every app.
 - **An app whose LCD Module takes the Core button** (`radio_thermostat` with the module: the
   module's buttons share the Core button's line, so its driver reads all three): the Core button's
-  gestures are the screen's input, not `button` events, and the power-up gesture is the menu's
+  gestures are the screen's input, not `button` events, and pairing and the factory reset are the menu's
   *Pair* and *Reset* (`taf::request_pairing`, `taf::factory_reset`). The screen follows every
   pairing, whoever started it (`taf::pairing`): "pairing" while the node looks for a window, then
   the SAS to compare with the host's (for a minute, or until a press), or "pairing failed".

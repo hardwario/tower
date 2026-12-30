@@ -135,10 +135,11 @@ contract below.
 - **Page head**: "Pair a node" (primary), "Pair by cable" (shown when a Core Module is on USB),
   "N nodes, M online".
 - **Pairing panel** (`PairingPanel`). Open: a countdown with a bar; the window select 60 s /
-  2 min / 5 min / 10 min (`node_add_ota` clamps to 600 s); the instructions ("Power the node up
-  (insert the batteries or plug the USB cable). Within 3 seconds of the LED flash press the Core
-  button and hold it; the LED blinks at 5 seconds and goes off at 10; release it within 5
-  seconds of that."; the timing is checked against the firmware before the page ships); Cancel.
+  2 min / 5 min / 10 min (`node_add_ota` clamps to 600 s); the instructions as three
+  numbered steps (hold the node's button 5 s, let go when its LED flashes fast, the LED stays on
+  2 s when it is paired; the pairing hold of docs/firmware/taf.md, whose timing they follow), then
+  two hints: which button (BOOT on a Core Module r1, *Pair* in the menu of a node with a screen),
+  and what to do when the LED does not flash (the node is still paired); Cancel.
   Joined: "Node 0x0000cd34 joined. Its code is 004321." with the compare instructions from the
   MQTT API page; Keep / Remove; the new row gets a "Just paired" highlight and shows "naming..."
   until the first heartbeat names it, then the name field focuses. Expired or cancelled: "No

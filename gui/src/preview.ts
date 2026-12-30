@@ -167,6 +167,8 @@ function snapshot(): Snapshot {
 /** The pairing window the mock runs: a countdown, then a join after 4 s. */
 let pairingTimer: ReturnType<typeof setInterval> | undefined;
 let pairingDone: ((r: PairingResult) => void) | undefined;
+/** Each handshake has a code of its own, the same node's too. */
+let pairingSas = 4321;
 
 function setPairing(p: PairingState) {
   pairing = p;
@@ -191,7 +193,7 @@ function startPairing(windowS: number): Promise<PairingResult> {
     }
     nodes = [...nodes, node(0xcd34, "climate", "climate:0", true, 0)];
     void emit("nodes", nodes);
-    endPairing({ joined: "0x0000cd34", sas: "004321" });
+    endPairing({ joined: "0x0000cd34", sas: String(pairingSas++).padStart(6, "0") });
   }, 1000);
   return new Promise((resolve) => (pairingDone = resolve));
 }

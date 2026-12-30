@@ -126,7 +126,7 @@ fn gateway_bridges_push_button_end_to_end() {
         })
         .expect("node console read");
     assert!(ready.is_some(), "node app up and paired after provisioning");
-    // A press within 3 s of the runtime's start is the power-up gesture's (pairing, factory reset;
+    // A paired node takes a press within 3 s of its start as the power-up gesture's (pairing, reset;
     // docs/firmware/taf.md), not a click: let that window close first.
     std::thread::sleep(Duration::from_millis(3500));
 

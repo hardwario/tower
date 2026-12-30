@@ -25,8 +25,8 @@ expression: "shot(&mut app, size)"
 │ > system resource print             ┌ OTA pairing ─────────────────────────────────────────────────┐":"0x00000001","firmware":"radio_gat │
 │ uptime = 3600 s                     │ window open, 45 s left                                       │                                     │
 │ stack = 1840 of 2048 bytes          │                                                              │                                     │
-│ wire = console 0x1234 radio 0xabcd  │ power the node up, hold its button 10 s,                     │:1234,"ts":1700000000}               │
-│ ✓                                   │ release when the LED goes off;                               │                                     │
+│ wire = console 0x1234 radio 0xabcd  │ hold the node's button 5 s,                                  │:1234,"ts":1700000000}               │
+│ ✓                                   │ let go when its LED flashes fast;                            │                                     │
 │ > system eeprom wipe                │ the window closes itself on the first join                   │"addr":"0x0000cd34","key":"<redacted │
 │ ✖ result 5                          │                                                              │                                     │
 │ > led blink                         │ Esc = cancel now                                             │}                                    │

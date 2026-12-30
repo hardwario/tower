@@ -279,8 +279,8 @@ fn add_ota(s: &mut Session, window: u16, name: Option<&str>) -> Result<u8> {
     // Printed before the gateway answers (it answers only when the window ends, or at once with
     // a refusal such as a full registry), so it must not claim the window is open.
     eprintln!(
-        "[tower] opening a pairing window ({window}s): power the node up, hold its button 10 s, release when \
-         the LED goes off (a node with a screen: Pair in its menu)…"
+        "[tower] opening a pairing window ({window}s): hold the node's button 5 s, let go when its LED \
+         flashes fast (Core Module r1: the BOOT button; a node with a screen: Pair in its menu)…"
     );
     eprintln!(
         "[tower] to check the pairing's SAS, watch the node's screen, or its console meanwhile (USB \

@@ -281,7 +281,7 @@ the TLS flags and `--prefix`; `<node>` is a `0xHHHHHHHH` address or a friendly n
 ```sh
 tower nodes list                                   # the gateway's registered nodes
 tower nodes show <node> [--keys]                   # one node (--keys: its AES key + counter floors)
-tower nodes add --ota [--window 60] [--name N]     # pair over the air (the node's power-up gesture)
+tower nodes add --ota [--window 60] [--name N]     # pair over the air (hold the node's button 5 s)
 tower nodes add --port <SERIAL> [--name N]         # pair a node over its USB cable
 tower nodes rename <node> <name>
 tower nodes remove <node>
@@ -294,9 +294,10 @@ tower net reboot                                   # reboot the gateway, wait fo
 
 Role is enforced: `tower gateway` at a node, or `nodes add --port` at a gateway, exits `126`.
 
-**Pairing over the air.** `tower nodes add --ota` opens the gateway's window; run the node's
-power-up gesture to join (power it up, press the button within 3 s of the LED's flash, hold it
-until the LED goes off at 10 s, release within 5 s; docs/firmware/taf.md). On success
+**Pairing over the air.** `tower nodes add --ota` opens the gateway's window; then hold
+the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its
+menu): its LED blinks fast while it looks for the gateway, and stays on for 2 s when it is
+paired. On success
 it prints the node and the handshake's 6-digit short authentication string,
 `paired 0x0000ab12 (SAS 123456)` (also in the bridge's log and on `gateway/pairing` as
 `"sas":"123456"`). Compare it with the SAS the node logs, `net: pairing: SAS 123456` (watch it
@@ -304,13 +305,13 @@ with `tower -d <node port> logs` while the node is on USB and pairing; a node wi
 thermostat with its LCD Module, shows it for a minute once it is paired): equal values rule out a
 man in the middle (a 1 in 10⁶ chance for an attacker); different values mean one sat in between,
 so remove the node and pair again. The node keeps the new key only once the gateway acknowledges
-its first uplink under it, so a lost handshake frame leaves it unpaired (another gesture
-retries) rather than half-paired. A node joins with its **power-up gesture**: power it up, press
-the button within 3 s of the LED's flash, hold it until the LED goes off at 10 s and release it
-within 5 s (docs/firmware/taf.md). A paired node whose gateway forgot it (removed, wiped,
+its first uplink under it, so a lost handshake frame leaves it unpaired (another hold
+retries) rather than half-paired. A paired node whose gateway forgot it (removed, wiped,
 replaced), or one moving to another gateway, pairs again the same way: remove it on its gateway
 first (`tower nodes remove <node>`; OTA pairing never re-keys a registered address), open a
-window, then run the gesture. Its old pairing stays in force unless the new one commits. The RPC waits the window plus
+window, then hold the button. Its old pairing stays in force unless the new one commits. While
+its gateway still answers, the hold does nothing; the power-up gesture pairs it then
+(docs/firmware/taf.md). The RPC waits the window plus
 15 s; a join the gateway reports even later is logged as such and published, not dropped.
 
 **Moving a node key to another gateway** (a replacement dongle, or this one after a factory

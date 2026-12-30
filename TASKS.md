@@ -1258,6 +1258,11 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 ## Decided
 
+- **D35. How a node starts pairing (revises D12).** One hold of 5 s, at any time, on a node that is
+  not paired or whose gateway does not answer; pairing starts at 5 s, however long the button
+  is held after that. A node paired with a gateway that answers keeps the power-up gesture (D12),
+  so its button stays the app's. The options passed over were 3 s, and a window to release the
+  button in. The maintainer, 2026-12-30.
 - **D33. Dashboard cards per node or per property (GD5).** Options: (a) one card per node in
   phase 4 (pairing creates it; every kind works without configuration), property cards (several
   nodes in one chart) added by the user in phase 7; (b) per property only (the user composes
@@ -1401,6 +1406,16 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 (Highest number first; one line each.)
 
+- **T57. Pairing with one 5 s hold of the button** (D35): the maintainer could not pair the motion
+  node over the air from TOWER Playground with the power-up gesture of T20, which had been tested
+  with simulated presses only. A node that is not paired, or whose gateway does not answer, now
+  pairs on a 5 s hold at any time (the LED blinks fast, the release does not matter, a 2 s flash
+  when paired); a paired node's power-up gesture pairs when released from 5 s to 15 s, its factory
+  reset is unchanged. The app shows three steps and two hints (en, cs), `tower`, the MCP tool and
+  the docs say the same. On the way: the X of the app's pairing panel closes it after a join too,
+  and the same node paired again shows its new code. Simulated on an r2 and the r1, then the
+  maintainer paired the r1 by hand from the app's text (docs/firmware/results/2026-12-30.md).
+  2026-12-30.
 - **T55. A .deb package of TOWER Playground next to the AppImage** (issue #43): started directly,
   the AppImage installs nothing, so GNOME on Wayland finds no desktop file for the window's app id
   `tower-gui` and shows a gear in the dock. The Linux job of `build-gui.yml` now bundles a .deb

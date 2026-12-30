@@ -122,8 +122,12 @@ export const en = {
     window: "Window",
     open: "Open the window",
     remaining: "{time} left",
-    instructions:
-      "Power the node up (insert the batteries or plug the USB cable). Within 3 seconds of the LED flash press the Core button and hold it; the LED blinks at 5 seconds and goes off at 10; release it within 5 seconds of that.",
+    stepHold: "Press the button on the node and hold it for 5 seconds.",
+    stepRelease: "When its LED starts flashing fast, let go. The node is looking for this gateway.",
+    stepDone: "When the LED stays on for 2 seconds, the node is paired.",
+    twoButtons: "Two buttons on the node? Use BOOT, not RESET. A screen? Choose Pair in its menu.",
+    nothing:
+      "The LED does not flash after 5 seconds? The node is still paired. If it is in the list here, remove it and hold the button again. If it belongs to another gateway, restart it, press the button within 3 seconds of the short LED flash, and let go when the LED blinks.",
     waiting: "Waiting for a node…",
     joinedTitle: "Node {addr} joined",
     joinedBody:

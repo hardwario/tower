@@ -39,7 +39,14 @@ const CASES: Case[] = [
   { query: "link=failed", ready: "Cannot reach the MQTT broker" },
   { query: "simulated=1", ready: "Simulated mode" },
   { query: "pairing=open", ready: "Waiting for a node" },
-  { query: "pairing=joined", ready: "004321" },
+  {
+    query: "pairing=joined",
+    ready: "004321",
+    steps: async (page) => {
+      await page.locator(".pairing").getByRole("button", { name: "Close" }).click();
+      await page.locator(".pairing").waitFor({ state: "detached" });
+    },
+  },
   { query: "lang=cs", ready: "Spárovat uzel" },
   { query: "theme=dark&nodes=1", ready: "kitchen" },
   {
@@ -51,7 +58,15 @@ const CASES: Case[] = [
       await page.getByText("Waiting for a node").waitFor();
       await page.getByText("Node 0xcd34 joined").waitFor({ timeout: 8_000 });
       await page.getByRole("button", { name: "Keep" }).click();
-      await page.locator('tr[data-addr="0x0000cd34"]').waitFor();
+      const row = page.locator('tr[data-addr="0x0000cd34"]');
+      await row.waitFor();
+      // Removed and paired again, the same node shows its join again.
+      await row.getByRole("button", { name: "Remove" }).click();
+      await row.getByRole("button", { name: "Remove" }).click();
+      await row.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Pair a node" }).click();
+      await page.getByRole("button", { name: "Open the window" }).click();
+      await page.getByText("Node 0xcd34 joined").waitFor({ timeout: 8_000 });
     },
   },
   {

@@ -19,7 +19,7 @@
 //! button opens the menu (the mode, pairing, the node's address, the factory reset). The LCD driver
 //! runs in page mode (`tower::lcd::init_paged`): a frame would not fit next to the radio
 //! (`docs/firmware/taf.md`, "RAM"). The module's buttons share the Core button's line, so the
-//! driver takes the Core button too: the power-up gesture is the menu's pairing and reset then.
+//! driver takes the Core button too: pairing and the factory reset are in its menu then.
 //! Without the module, and always on the Core Module r1 (no room for the screen in its RAM), the
 //! thermostat runs headless: settings and state go over MQTT.
 //!
