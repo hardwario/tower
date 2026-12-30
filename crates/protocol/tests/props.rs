@@ -345,6 +345,18 @@ fn types_parse_validate_and_display() {
     assert_eq!(setpoint.parse("0x10"), None, "hex only for whole numbers");
 }
 
+/// What a host may set over the radio: a control and a setting, nothing else (a console-only
+/// setting such as the band could cut the link). The bridge refuses and the app offers by this.
+#[test]
+fn only_controls_and_settings_are_settable_over_radio() {
+    for access in [Access::Control, Access::Param] {
+        assert!(access.settable_over_radio(), "{access:?}");
+    }
+    for access in [Access::State, Access::Event, Access::LocalParam] {
+        assert!(!access.settable_over_radio(), "{access:?}");
+    }
+}
+
 /// The tables are part of the radio tag: the fingerprint is a pure function of them.
 #[test]
 fn the_tables_feed_the_radio_tag() {

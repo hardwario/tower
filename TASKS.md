@@ -1153,6 +1153,10 @@ contract tests, radio pre-compliance, environment, production test, release qual
       look-back, "strictly after", three accessors without a test). None surviving; the
       equivalent ones are listed with their reasons. `tower-net` again after T3 and the
       hop-clock rule: 279 mutants, none surviving.
+- [x] `Access::settable_over_radio` (T51's one rule for what may be set over the radio): both
+      mutants survived the weekly run of 2026-12-29, the first since it came, as only
+      `tower-mqtt` and `tower-hub` tested it; a test of its own in `tests/props.rs` catches both
+      (2026-12-30)
 - [x] `firmware/tools/hwtest/soak.py`: soak accounting from an MQTT recording (layer 2's first
       step).
 
