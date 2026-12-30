@@ -15,10 +15,11 @@
 //!   until they change;
 //! - anything else (the broker's port taken, a thread): `Lost`, try again every 10 s.
 //!
-//! A started gateway cannot be stopped (its threads end with the process, rumqttd has no
-//! shutdown), so the supervisor starts one at most: a crashed engine stays `Lost`. Until it has
-//! started one, newer settings reach it through its [`Retune`] and apply at its next try, at
-//! once when it waits (a new `gateway.port` ends a search or a refusal; remote mode ends it).
+//! The supervisor does not stop a started gateway (its threads end with the process; so does
+//! rumqttd, which has no shutdown), so it starts one at most: a crashed engine stays `Lost`.
+//! Until it has started one, newer settings reach it through its [`Retune`] and apply at its next
+//! try, at once when it waits (a new `gateway.port` ends a search or a refusal; remote mode ends
+//! it).
 //! Settings handed over during a try are kept for the next: a try on a board that is not a
 //! gateway (a Core Module named as `gateway.port`) must not swallow the port that corrects it.
 //!
@@ -35,6 +36,7 @@ use tower_host::port::{Board, Port, enumerate, usb_ports};
 use tower_host::term::sanitize_line;
 use tower_mqtt::engine::Event;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
+use tower_mqtt::mqtt::EmbeddedBroker;
 use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
@@ -73,7 +75,7 @@ pub(crate) fn spawn(
 
 /// Newer settings for a supervisor whose gateway has not started: it takes them on at its next
 /// try, at once if it is waiting, right after the one under way otherwise. A started gateway
-/// cannot be stopped, so from its start on the settings it runs with stay until the service's
+/// is not stopped, so from its start on the settings it runs with stay until the service's
 /// next start; a try under way that starts the gateway keeps its own too (it says so in the log).
 #[derive(Default)]
 pub(crate) struct Retune(Mutex<Slot>);
@@ -242,6 +244,8 @@ impl Supervisor {
     }
 
     fn run(self, mut settings: Arc<Settings>, simulated: Option<Scenario>) {
+        // Kept as long as the gateway runs: its TLS front end ends with it.
+        let mut broker = None;
         while !self.stopped() {
             if let Some(newer) = self.retune.begin() {
                 settings = newer;
@@ -250,7 +254,7 @@ impl Supervisor {
                 // The hub switched to remote mode before a gateway started here.
                 return;
             }
-            match self.attempt(&settings, simulated.as_ref()) {
+            match self.attempt(&settings, simulated.as_ref(), &mut broker) {
                 Some(next) => {
                     self.retune.end();
                     self.wait(next);
@@ -262,7 +266,12 @@ impl Supervisor {
 
     /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
     /// to wait for before the next.
-    fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
+    fn attempt(
+        &self,
+        settings: &Arc<Settings>,
+        simulated: Option<&Scenario>,
+        broker: &mut Option<EmbeddedBroker>,
+    ) -> Option<Next> {
         let config = gateway_config(settings);
         let (port, started) = match simulated {
             Some(scenario) => {
@@ -272,7 +281,7 @@ impl Supervisor {
                 let _ = self.hub.send(HubMsg::SimReady(sim));
                 let device = Box::new(FakeDongle::new(scenario, commands));
                 let info = simulate::device_info(scenario);
-                let started = Gateway::start_on(config.clone(), port.clone(), device, info);
+                let started = Gateway::start_on(config.clone(), port.clone(), device, info, broker);
                 (port, started)
             }
             None => {
@@ -306,7 +315,7 @@ impl Supervisor {
                     port: Some(port.clone()),
                     ..config
                 };
-                (port, Gateway::start(config))
+                (port, Gateway::start(config, broker))
             }
         };
         Some(match started {

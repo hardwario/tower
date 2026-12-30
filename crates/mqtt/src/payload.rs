@@ -20,7 +20,7 @@ pub const SCHEMA: u32 = 7;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct Status {
-    /// `online` (serial + mqtt up) | `degraded` (serial down) | `offline` (LWT).
+    /// `online` (serial + mqtt up) | `degraded` (serial down) | `offline` (LWT, a clean stop).
     pub state: String,
     pub schema: u32,
     pub gateway: String,

@@ -779,7 +779,7 @@ impl Hub {
     /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
     /// the broker, the prefix in local mode) takes effect at once while no local gateway has
     /// started (searching, refused, busy), and at the next start once one has: a started
-    /// gateway cannot be stopped. In remote mode a new broker or prefix reconnects the link at
+    /// gateway is not stopped. In remote mode a new broker or prefix reconnects the link at
     /// once, and the local mode starts the supervisor.
     fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.

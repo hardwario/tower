@@ -48,8 +48,18 @@ first and keeps state and events (the oldest held events are shed only after a l
 payload `{"state":"offline","schema":7}`. The broker publishes it when the bridge's connection
 drops (the process exits or is killed, or its link stays silent for one and a half keep-alive
 periods; the bridge uses 15 s), so a subscriber sees a dead gateway without timing anything
-itself. The embedded broker lives in the bridge process and goes away with it, so the last will
-matters on an external broker.
+itself. The embedded broker of `tower gateway` goes away with the process, so there the last will
+matters on an external broker only.
+
+**Clean stop.** The embedded broker can outlive one bridge: a program that embeds the bridge can
+stop it and start another on the same broker, for another dongle (`tower gateway` itself runs one
+bridge until its process ends). A bridge stopped this way publishes the last will's payload on
+`gateway/status` itself, clears its other retained topics with empty payloads (`gateway/stats`,
+`gateway/pairing` and every node's `nodes/{addr}`, `nodes/{addr}/state/...` and
+`nodes/{addr}/shell/pending`), ends the pending shell commands with the error `gateway stopped`,
+and disconnects. Clients stay connected and see the next bridge as `online`, perhaps with another
+`gateway` address and other nodes. Commands still queued on the dongle stay there until its next
+bridge drops them.
 
 **Schema version.** `gateway/status` carries `schema`, the version of this whole topic and
 payload tree, currently **7**. It is bumped with any change a subscriber would notice: a topic
@@ -120,11 +130,11 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | Topic | Published by | Retained | Payload |
 |-------|--------------|----------|---------|
 | `gateway/status` | gateway (+ last will) | yes | [Status](#gatewaystatus) |
-| `gateway/stats` | gateway | yes | [Stats](#gatewaystats) |
-| `gateway/pairing` | gateway | yes | [Pairing](#gatewaypairing) |
+| `gateway/stats` | gateway | yes (empty = stopped) | [Stats](#gatewaystats) |
+| `gateway/pairing` | gateway | yes (empty = stopped) | [Pairing](#gatewaypairing) |
 | `gateway/cmd` | client | **never** | [RPC request](#41-protocol) |
 | `gateway/rsp/{id}` | gateway | no | [RPC response](#41-protocol) |
-| `nodes/{addr}` | gateway | yes (empty = removed) | [Node](#nodesaddr) |
+| `nodes/{addr}` | gateway | yes (empty = removed or stopped) | [Node](#nodesaddr) |
 | `nodes/{addr}/state/{prop}` | gateway | yes (empty = gone) | [Property state](#nodesaddrstateprop) |
 | `nodes/{addr}/event/{prop}` | gateway | no | [Property event](#nodesaddreventprop) |
 | `nodes/{addr}/set/{prop}` | client | **never** | [Set a property](#nodesaddrsetprop) |
@@ -132,7 +142,7 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | `nodes/{addr}/key-renewed` | gateway | no | [Key renewed](#nodesaddrkey-renewed) |
 | `nodes/{addr}/shell/req` | client | **never** | [Shell request](#5-remote-shell) |
 | `nodes/{addr}/shell/rsp` | gateway | no | [Shell response chunk](#5-remote-shell) |
-| `nodes/{addr}/shell/pending` | gateway | yes | [Pending queue mirror](#nodesaddrshellpending) |
+| `nodes/{addr}/shell/pending` | gateway | yes (empty = gone) | [Pending queue mirror](#nodesaddrshellpending) |
 | `radio/rssi` | gateway | no | [Ambient RSSI](#radiorssi) (diagnostic) |
 | `radio/rx` | gateway | no | [Received packet](#radiorx) (diagnostic) |
 | `radio/tx` | gateway | no | [Transmit outcome](#radiotx) (diagnostic) |
@@ -149,7 +159,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `state` | string | `online` (the dongle's serial link is up), `degraded` (the bridge runs but has lost the dongle; nothing new arrives and requests fail at once), `offline` (the last will: the bridge is gone) |
+| `state` | string | `online` (the dongle's serial link is up), `degraded` (the bridge runs but has lost the dongle; nothing new arrives and requests fail at once), `offline` (the bridge is gone: the last will, or its clean stop) |
 | `schema` | number | Version of this API (section 1), currently `7` |
 | `gateway` | string | The dongle's radio address, `0x%08x` |
 | `firmware` | string | Firmware name the dongle reports (`radio_gateway`) |
@@ -163,7 +173,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 {"state":"online","schema":7,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
 ```
 
-The last will carries only two keys, so parse every other field as optional:
+`offline` carries only two keys, so parse every other field as optional:
 
 ```json
 {"state":"offline","schema":7}
@@ -944,7 +954,8 @@ all and 2 per node, in RAM, so a dongle reboot loses it.
 When `done` arrives the entry leaves `shell/pending`.
 
 Every accepted request ends with exactly one message carrying `done: true`, either the node's
-last chunk or one of these terminal errors:
+last chunk or one of these terminal errors (none comes if the bridge is killed, or stops before the
+dongle has confirmed the enqueue):
 
 | `error` | When |
 |---------|------|
@@ -959,6 +970,7 @@ last chunk or one of these terminal errors:
 | `no longer queued on the gateway (lost while the host link was down)` | Found missing after the serial link came back |
 | `dequeued` | Dropped with `queue_drop` |
 | `node removed` | The node was removed |
+| `gateway stopped` | The bridge stopped (section 1, *Clean stop*) |
 
 ```json
 {"id":"8b0f2c9a-1d2e-4c3b-9a8f-7e6d5c4b3a21","chunk":0,"text":"","done":true,"result":1,"truncated":false,"error":"queue TTL expired without a confirmed delivery"}

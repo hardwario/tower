@@ -75,10 +75,10 @@ First PR, the groundwork:
   from the parent USB entry; the text handling tested on every system with the measured strings
 - [ ] The same tried on Windows: `tower devices` names two dongles and two Core Modules with their
   numbers (the Windows calls were type-checked on macOS only, not built for Windows or run)
-- [ ] `tower-mqtt`: `Gateway::stop` (the status `offline`, the retained topics cleared, a clean
+- [x] `tower-mqtt`: `Gateway::stop` (the status `offline`, the retained topics cleared, a clean
   disconnect without the last will, the port closed; every wait bounded), the embedded broker in a
-  slot its caller keeps for the next bridge, `Gateway::usb_serial`; the MQTT API page
-- [ ] Tested with two fake dongles in turn on one broker and a client connected throughout; while
+  slot its caller keeps for the next bridge; the MQTT API page
+- [x] Tested with two fake dongles in turn on one broker and a client connected throughout; while
   the dongle is unplugged, with a full registry, before the bridge connected, after a crash
 
 Second PR, the switch:
@@ -404,8 +404,8 @@ change it. The images of a development build come from the checkout (`just gui f
       resources; a dev build downloads the release's `tower-firmware-v<version>.zip`)
   - [x] Development builds: `just gui firmware` builds the release's set into
         `gui/src-tauri/firmware/` (not committed), which a debug build reads
-- [ ] The gateway pause while its dongle is flashed (the started engine cannot stop: its serial
-      thread has to let the port go); the `wrong_firmware` / `schema_mismatch` banner actions
+- [ ] The gateway pause while its dongle is flashed (`Gateway::stop` lets the port go; the hub
+      does not use it yet, T54); the `wrong_firmware` / `schema_mismatch` banner actions
 - [ ] The first-run card's "flash `radio_gateway`" step wired to the wizard
 
 **Done when.** A fresh Core Module becomes a `radio_climate` node from the app alone and is

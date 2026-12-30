@@ -144,6 +144,8 @@ pub enum Input {
     Frontend(FrontendCmd),
     /// 1 Hz housekeeping (timeouts, stats refresh, pairing countdown).
     Tick,
+    /// The bridge stops (`Gateway::stop`): the last input the engine takes.
+    Stop,
 }
 
 /// What the TUI can ask for.
@@ -816,8 +818,40 @@ impl Engine {
                 self.on_take_back(node, &prop, &mut out);
             }
             Input::Tick => self.on_tick(&mut out),
+            Input::Stop => self.on_stop(&mut out),
         }
         out
+    }
+
+    /// The bridge stops while the broker may live on, for another dongle's bridge: say `offline`
+    /// as the last will would, and take back every other retained topic, so a client that
+    /// subscribes later finds nothing of this dongle. What is queued on the dongle stays there;
+    /// its next bridge drops it ([`Engine::start`]).
+    fn on_stop(&mut self, out: &mut Vec<Output>) {
+        out.push(Output::Publish {
+            topic: topics::gateway_status(&self.prefix),
+            payload: json(&payload::Status::offline()),
+            retain: true,
+        });
+        for topic in [
+            topics::gateway_stats(&self.prefix),
+            topics::gateway_pairing(&self.prefix),
+        ] {
+            out.push(Output::Publish {
+                topic,
+                payload: Vec::new(),
+                retain: true,
+            });
+        }
+        for n in std::mem::take(&mut self.nodes) {
+            self.node_gone(
+                out,
+                n.entry.addr,
+                &n.pending,
+                &n.props.retained,
+                "gateway stopped",
+            );
+        }
     }
 
     // ---- serial → engine ------------------------------------------------------
@@ -1803,7 +1837,7 @@ impl Engine {
                     }
                     None => (Vec::new(), Vec::new()),
                 };
-                self.node_gone(out, id, &pending, &retained);
+                self.node_gone(out, id, &pending, &retained, "node removed");
                 self.emit_registry(out);
                 self.rpc_ok(out, &p, serde_json::Value::Null);
             }
@@ -2944,12 +2978,20 @@ impl Engine {
         self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
     }
 
-    /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it:
-    /// end each of its pending shell dialogs (`pending`, taken out of its dropped mirror row)
-    /// with its one terminal `done`, and clear its retained topics (empty payloads).
-    fn node_gone(&self, out: &mut Vec<Output>, id: u32, pending: &[PendingShell], retained: &[String]) {
+    /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it, or
+    /// the bridge stops: end each of its pending shell dialogs (`pending`, taken out of its dropped
+    /// mirror row) with its one terminal `done` and `error`, and clear its retained topics (empty
+    /// payloads).
+    fn node_gone(
+        &self,
+        out: &mut Vec<Output>,
+        id: u32,
+        pending: &[PendingShell],
+        retained: &[String],
+        error: &str,
+    ) {
         for pd in pending {
-            self.shell_error(out, id, pd, "node removed");
+            self.shell_error(out, id, pd, error);
         }
         // Every state any kind has, not only those this run published (an external broker keeps
         // the retained topics of an earlier run).
@@ -3033,7 +3075,13 @@ impl Engine {
             .iter()
             .filter(|o| self.nodes.iter().all(|n| n.entry.addr != o.entry.addr))
         {
-            self.node_gone(out, gone.entry.addr, &gone.pending, &gone.props.retained);
+            self.node_gone(
+                out,
+                gone.entry.addr,
+                &gone.pending,
+                &gone.props.retained,
+                "node removed",
+            );
         }
         for i in 0..self.nodes.len() {
             self.publish_node(out, i);

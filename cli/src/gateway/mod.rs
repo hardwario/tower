@@ -13,6 +13,7 @@ use anyhow::Result;
 use clap::Args;
 use tower_host::port::Board;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
+use tower_mqtt::mqtt::EmbeddedBroker;
 
 use crate::render::warn_mismatch;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_PROTOCOL_MISMATCH, EXIT_WRONG_FIRMWARE};
@@ -134,8 +135,13 @@ impl GatewayOpts {
     }
 }
 
-/// Start the bridge: on the dongle at `port` (or the one found), or on a simulated one.
-fn start(port: Option<String>, opts: &GatewayOpts) -> Result<Gateway, StartError> {
+/// Start the bridge: on the dongle at `port` (or the one found), or on a simulated one. The
+/// embedded broker it starts goes to `broker`.
+fn start(
+    port: Option<String>,
+    opts: &GatewayOpts,
+    broker: &mut Option<EmbeddedBroker>,
+) -> Result<Gateway, StartError> {
     let config = opts.config(port);
     #[cfg(feature = "simulate")]
     if let Some(file) = &opts.simulate {
@@ -144,9 +150,9 @@ fn start(port: Option<String>, opts: &GatewayOpts) -> Result<Gateway, StartError
             Some(file) => Scenario::load(file).map_err(|e| StartError::Config(anyhow::anyhow!(e)))?,
             None => Scenario::default(),
         };
-        return simulate::gateway(config, &scenario);
+        return simulate::gateway(config, &scenario, broker);
     }
-    Gateway::start(config)
+    Gateway::start(config, broker)
 }
 
 /// The exit code of a refused attach (see the exit-code contract in `main`): a non-gateway
@@ -173,7 +179,10 @@ pub(crate) fn run(port: Option<String>, opts: GatewayOpts) -> Result<u8> {
     } else {
         port
     };
-    let gateway = match start(port, &opts) {
+    // Alive until this function ends, as long as the front end runs: dropping it would stop the
+    // embedded broker's TLS port.
+    let mut broker = None;
+    let gateway = match start(port, &opts, &mut broker) {
         Ok(gateway) => gateway,
         Err(StartError::Refused(r)) => {
             if let Refusal::ProtocolMismatch { mismatch, .. } = &r {

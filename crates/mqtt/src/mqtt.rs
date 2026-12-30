@@ -19,13 +19,14 @@ use std::collections::VecDeque;
 use std::collections::HashMap;
 #[cfg(any(feature = "embedded-broker", test))]
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rumqttc::{
-    Client, ConnectReturnCode, Connection, ConnectionError, Event as MqttEvent, Incoming, LastWill,
-    MqttOptions, QoS, TlsConfiguration, Transport,
+    Client, ConnectReturnCode, Connection, ConnectionError, Disconnect, Event as MqttEvent, Incoming,
+    LastWill, MqttOptions, Outgoing, QoS, Request, TlsConfiguration, Transport,
 };
 
 use super::engine::Input;
@@ -232,13 +233,28 @@ pub fn client(params: &MqttParams, prefix: &str) -> (Client, Connection) {
 /// rumqttc reconnects internally; we report link edges and, while the link is down
 /// (including *before the first connect*), each distinct connect error once, so a wrong
 /// password, an untrusted certificate or an unreachable broker is visible instead of failing
-/// silently forever. `host` is what the client dials (named in the TLS handshake hint). Runs
-/// until the engine hangs up.
-pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
+/// silently forever. `host` is what the client dials (named in the TLS handshake hint).
+///
+/// Runs until the engine hangs up; once `stopping` is set (`Gateway::stop`), until the client's
+/// Disconnect went out, whatever became of the engine, or the link is down. It never dials again
+/// then: a new connection would register the last will anew.
+pub fn run(mut connection: Connection, input: Sender<Input>, host: &str, stopping: &AtomicBool) {
     let mut was_up = false;
     let mut last_err: Option<String> = None;
-    for event in connection.iter() {
+    while let Ok(event) = connection.recv() {
+        let leaving = stopping.load(Ordering::Relaxed);
         let ok = match event {
+            Ok(MqttEvent::Outgoing(Outgoing::Disconnect)) => return await_hang_up(connection),
+            // Connected only now that the bridge stops: leave at once and cleanly, ahead of what
+            // is queued. By now it may be older than what the next bridge published.
+            Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) if leaving => {
+                connection
+                    .eventloop
+                    .pending
+                    .push_front(Request::Disconnect(Disconnect));
+                true
+            }
+            Err(_) if leaving => return,
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) => {
                 was_up = true;
                 last_err = None;
@@ -265,10 +281,10 @@ pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
                 };
                 // Don't spin on a refused broker: rumqttc retries on the next iteration.
                 std::thread::sleep(Duration::from_secs(1));
-                ok
+                ok && !stopping.load(Ordering::Relaxed)
             }
         };
-        if !ok {
+        if !ok && !leaving {
             return;
         }
     }
@@ -285,6 +301,19 @@ pub fn error_text(error: &ConnectionError, host: &str) -> String {
         }
         _ => error.to_string(),
     }
+}
+
+/// After the Disconnect: poll on until the broker hangs up (a broker that does not: a second),
+/// whatever else happens meanwhile: a command that still arrives is acknowledged, and what is sent
+/// after the Disconnect the broker ignores.
+/// Hanging up first loses to rumqttd twice: a socket closed with unread acks is reset, and the last
+/// publishes may go with it; and rumqttd then ends the connection a second time by its number,
+/// which by then can be the next client's.
+fn await_hang_up(mut connection: Connection) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while let Some(left) = until.checked_duration_since(Instant::now())
+        && let Ok(Ok(_)) = connection.recv_timeout(left)
+    {}
 }
 
 // ---- back-pressure-safe publishing ----------------------------------------------------
@@ -413,6 +442,20 @@ impl<S: Sink> Publisher<S> {
         }
     }
 
+    /// [`flush`](Self::flush) until nothing is held, at most until `deadline`: the bridge stops,
+    /// and clearing a full registry is more than the client queue takes at once. With the link down
+    /// nothing would take it, so one try is all.
+    pub fn drain(&mut self, deadline: Instant) {
+        loop {
+            self.flush();
+            let empty = self.subs.is_empty() && self.retained.is_empty() && self.backlog.is_empty();
+            if empty || !self.link_up || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Operator notes (queue-full / recovered edges) for the frontend log.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
@@ -520,9 +563,10 @@ fn free_loopback_pair() -> std::io::Result<(SocketAddr, SocketAddr)> {
     Ok((a.local_addr()?, b.local_addr()?))
 }
 
-/// The running embedded broker, as the gateway holds it. Dropping it stops the TLS front end
-/// (its port closes, and every connection through it). rumqttd itself has no way to stop: its
-/// threads and loopback listeners end with the process, which the gateway's end is.
+/// The running embedded broker, held by whoever starts the gateway, in the slot it hands to
+/// `Gateway::start`: it outlives one bridge, and the next one reuses it. Dropping it stops the TLS
+/// front end (its port closes, and every connection through it). rumqttd itself has no way to
+/// stop: its threads and listeners end with the process.
 #[cfg(feature = "embedded-broker")]
 #[must_use = "dropping it stops the TLS front end"]
 pub struct EmbeddedBroker {
@@ -531,8 +575,15 @@ pub struct EmbeddedBroker {
     pub own: SocketAddr,
     /// With TLS: the plain loopback listener the front end hands every connection to.
     pub upstream: Option<SocketAddr>,
+    /// The one login every listener takes, kept for the bridge's own client: the configuration of
+    /// a later bridge may name another, which this broker would refuse.
+    pub(crate) login: Option<Credentials>,
     _front: Option<TlsFront>,
 }
+
+/// Without the `embedded-broker` feature there is none: the slot of `Gateway::start` stays empty.
+#[cfg(not(feature = "embedded-broker"))]
+pub enum EmbeddedBroker {}
 
 /// Start the embedded rumqttd broker on `listen` under the access policy ([`broker_access`])
 /// and return once it is **confirmed listening**. rumqttd reports a failed bind only through
@@ -565,7 +616,6 @@ pub fn embedded_broker(
     limits: tls_front::Limits,
 ) -> Result<EmbeddedBroker> {
     use std::sync::mpsc;
-    use std::time::Instant;
 
     use anyhow::{Context, bail};
 
@@ -639,12 +689,14 @@ pub fn embedded_broker(
         return Ok(EmbeddedBroker {
             own: public,
             upstream: None,
+            login: creds.cloned(),
             _front: None,
         });
     };
     Ok(EmbeddedBroker {
         own,
         upstream: Some(upstream),
+        login: creds.cloned(),
         _front: Some(tls_front::start(listener, id.acceptor.clone(), upstream, limits)?),
     })
 }
@@ -664,6 +716,54 @@ mod tests {
             user: "ops".into(),
             password: "s3cret".into(),
         }
+    }
+
+    /// A command that arrives right after the Disconnect (its acknowledgement is an outgoing event)
+    /// does not end the wait for the broker to hang up.
+    #[test]
+    fn the_client_hangs_up_after_the_broker() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+
+        const CONNACK: [u8; 4] = [0x20, 2, 0, 0];
+        const DISCONNECT: [u8; 2] = [0xE0, 0];
+        /// QoS 1, topic `a`, packet id 1, no payload.
+        const PUBLISH: [u8; 7] = [0x32, 5, 0, 1, b'a', 0, 1];
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hung_up = Arc::new(AtomicBool::new(false));
+        let broker = {
+            let hung_up = hung_up.clone();
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                // The CONNECT comes in one piece; the Disconnect is all that follows it.
+                assert!(socket.read(&mut [0; 512]).unwrap() > 0);
+                socket.write_all(&CONNACK).unwrap();
+                let mut last = [0; 2];
+                socket.read_exact(&mut last).unwrap();
+                assert_eq!(last, DISCONNECT);
+                socket.write_all(&PUBLISH).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                hung_up.store(true, Ordering::Relaxed);
+            })
+        };
+        let params = MqttParams {
+            target: crate::tls::Target {
+                host: addr.ip().to_string(),
+                port: addr.port(),
+                tls: None,
+            },
+            credentials: None,
+            client_id: "leaving".into(),
+        };
+        let (client, connection) = client(&params, "tower/");
+        client.try_disconnect().unwrap();
+        let (input, _inputs) = std::sync::mpsc::channel();
+        run(connection, input, "", &AtomicBool::new(false));
+        assert!(hung_up.load(Ordering::Relaxed), "the broker hung up first");
+        broker.join().unwrap();
     }
 
     #[test]

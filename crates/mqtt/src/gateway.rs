@@ -15,12 +15,16 @@
 //! [`Refusal`]. The embedded broker is likewise confirmed listening before anything is
 //! announced. What the bridge has to say on the way (warnings, the attach, the broker's
 //! listeners) is a `tracing` event; the front end owns everything after `start` returns.
+//!
+//! The bridge ends with [`Gateway::stop`] (or the process); the embedded broker is the caller's
+//! and stays for the next bridge.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
@@ -31,7 +35,16 @@ use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::DeviceRole;
 
 use crate::engine::{Engine, Event, Input, MqttDir, MqttMsg, Output};
+use crate::mqtt::EmbeddedBroker;
 use crate::{mqtt, pair, payload, serial, tls, topics};
+
+/// How long [`Gateway::stop`] takes at most, all its waits together. They normally end within
+/// milliseconds; a device that is down takes about a second.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// The part of [`STOP_WAIT`] in which the last messages have to reach the client queue; the rest is
+/// for the Disconnect.
+const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 /// How a gateway is started: the dongle, the topic prefix, the login, the broker. Plain data;
 /// the CLI builds it from its flags.
@@ -145,8 +158,8 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// A running gateway. The front end reads `events` and drives it through `frontend`; dropping
-/// it stops the embedded broker's TLS front end (the threads end with the process).
+/// A running gateway. The front end reads `events` and drives it through `frontend`. It runs until
+/// [`stop`](Self::stop) or the end of the process: dropping it stops nothing.
 pub struct Gateway {
     /// Everything the bridge reports: node and radio state, logs, the MQTT traffic (secrets
     /// redacted), RPC answers.
@@ -160,14 +173,21 @@ pub struct Gateway {
     /// The gateway's network parameters, for cable pairing.
     pub gw_params: pair::GwParams,
     engine: JoinHandle<()>,
+    mqtt: JoinHandle<()>,
+    device: JoinHandle<()>,
+    /// For the Disconnect, which must go out even when the engine crashed.
+    client: rumqttc::Client,
+    /// Tells the MQTT thread not to reconnect (see [`mqtt::run`]).
+    stopping: Arc<AtomicBool>,
     #[cfg(feature = "embedded-broker")]
-    broker: Option<mqtt::EmbeddedBroker>,
+    broker_addr: Option<SocketAddr>,
 }
 
 /// The dongle side of a running gateway: in a real one the serial thread over the port
 /// ([`Gateway::start`]); in a simulated one a fake dongle ([`Gateway::start_on`]). It feeds the
 /// engine `Input::SerialUp` / `SerialDown` / `SerialFrame` through `input` and carries out the
-/// engine's frames and resets from `frames`, until `frames` hangs up (the engine is gone).
+/// engine's frames and resets from `frames`, until `frames` hangs up (the engine is gone). It must
+/// return soon after that: [`Gateway::stop`] waits for it, so that the port is closed.
 pub trait Device: Send + 'static {
     fn run(self: Box<Self>, input: mpsc::Sender<Input>, frames: mpsc::Receiver<serial::Outbound>);
 }
@@ -339,7 +359,13 @@ fn check(config: &GatewayConfig) -> anyhow::Result<Checked> {
 impl Gateway {
     /// Check the configuration, attach to the dongle, verify it is a gateway, start the broker
     /// (embedded) or its client, and the threads. Returns once the bridge runs.
-    pub fn start(config: GatewayConfig) -> Result<Self, StartError> {
+    ///
+    /// `broker` is the caller's slot for the embedded broker, kept as long as a gateway runs on it
+    /// (dropping it stops its TLS front end). An empty slot is filled with a broker started as
+    /// `config` says. A filled one is reused as it runs: `config.link` is still checked, but the
+    /// address, the TLS identity and the login stay those the broker started with (the bridge's
+    /// own client logs in with that login). An external broker leaves the slot alone.
+    pub fn start(config: GatewayConfig, broker: &mut Option<EmbeddedBroker>) -> Result<Self, StartError> {
         // Configuration errors first: they need no hardware and must not wait behind it.
         let checked = check(&config).map_err(StartError::Config)?;
         let port = pick_port_for(config.port.clone(), Some(Board::RadioDongle)).map_err(StartError::Io)?;
@@ -364,21 +390,22 @@ impl Gateway {
             port: port.clone(),
             usb_serial,
         });
-        Self::launch(&config, checked, port, device, info)
+        Self::launch(&config, checked, port, device, info, broker)
     }
 
     /// A gateway on another [`Device`] than a serial port: a simulated dongle. The configuration
     /// is checked as [`start`](Self::start) checks it; no port is picked or probed. `port` names
     /// the device where a port name would show (`gateway/status`, the logs); `info` is what its
-    /// `Describe` would answer (a gateway role).
+    /// `Describe` would answer (a gateway role); `broker` is the slot of [`start`](Self::start).
     pub fn start_on(
         config: GatewayConfig,
         port: String,
         device: Box<dyn Device>,
         info: DeviceInfoOwned,
+        broker: &mut Option<EmbeddedBroker>,
     ) -> Result<Self, StartError> {
         let checked = check(&config).map_err(StartError::Config)?;
-        Self::launch(&config, checked, port, device, info)
+        Self::launch(&config, checked, port, device, info, broker)
     }
 
     /// The broker (embedded or its client), the threads and the engine, over an attached device.
@@ -388,6 +415,7 @@ impl Gateway {
         port: String,
         device: Box<dyn Device>,
         info: DeviceInfoOwned,
+        slot: &mut Option<EmbeddedBroker>,
     ) -> Result<Self, StartError> {
         let Checked {
             prefix,
@@ -396,16 +424,18 @@ impl Gateway {
         } = checked;
 
         // ---- broker resolution ----
-        // The embedded broker, held by the `Gateway`: dropping it stops its TLS front end.
+        // Without the embedded broker the slot has no use.
+        #[cfg(not(feature = "embedded-broker"))]
+        let _ = slot;
         #[cfg(feature = "embedded-broker")]
-        let mut held = None;
+        let mut broker_addr = None;
         // Without the embedded broker, `External` is the only variant left.
         #[cfg_attr(
             not(feature = "embedded-broker"),
             allow(clippy::infallible_destructuring_match)
         )]
-        let target = match broker {
-            Broker::External(target) => target,
+        let (target, creds) = match broker {
+            Broker::External(target) => (target, creds),
             #[cfg(feature = "embedded-broker")]
             Broker::Embedded {
                 listen,
@@ -415,38 +445,46 @@ impl Gateway {
                 // A wildcard bind is not a destination, and the TLS port is not where the
                 // gateway's own client goes: `embedded_broker` says where it connects (plain
                 // MQTT on loopback either way; see its docs).
-                let broker = mqtt::embedded_broker(
-                    listen,
-                    creds.as_ref(),
-                    identity.as_ref(),
-                    allow_plaintext,
-                    crate::tls_front::Limits::DEFAULT,
-                )
-                .map_err(StartError::Io)?;
-                let own = broker.own;
-                tracing::info!(
-                    "embedded MQTT broker on {listen} ({}, {}){}",
-                    if identity.is_some() { "TLS" } else { "plain MQTT" },
-                    if creds.is_some() {
-                        "login required"
-                    } else {
-                        "anonymous, loopback only"
-                    },
-                    // Say where the extra listeners are, so they are no surprise in `ss -ltn`.
-                    match broker.upstream {
-                        Some(upstream) => format!(
-                            "; plain MQTT on loopback: {upstream} behind the TLS port, {own} for the \
-                             bridge's own client"
-                        ),
-                        None => String::new(),
+                let broker = match slot {
+                    Some(running) => running,
+                    None => {
+                        let broker = mqtt::embedded_broker(
+                            listen,
+                            creds.as_ref(),
+                            identity.as_ref(),
+                            allow_plaintext,
+                            crate::tls_front::Limits::DEFAULT,
+                        )
+                        .map_err(StartError::Io)?;
+                        tracing::info!(
+                            "embedded MQTT broker on {listen} ({}, {}){}",
+                            if identity.is_some() { "TLS" } else { "plain MQTT" },
+                            if creds.is_some() {
+                                "login required"
+                            } else {
+                                "anonymous, loopback only"
+                            },
+                            // Say where the extra listeners are, so they are no surprise in
+                            // `ss -ltn`.
+                            match broker.upstream {
+                                Some(upstream) => format!(
+                                    "; plain MQTT on loopback: {upstream} behind the TLS port, {} for the \
+                                     bridge's own client",
+                                    broker.own
+                                ),
+                                None => String::new(),
+                            }
+                        );
+                        slot.insert(broker)
                     }
-                );
-                held = Some(broker);
-                tls::Target {
-                    host: own.ip().to_string(),
-                    port: own.port(),
+                };
+                broker_addr = Some(broker.own);
+                let target = tls::Target {
+                    host: broker.own.ip().to_string(),
+                    port: broker.own.port(),
                     tls: None,
-                }
+                };
+                (target, broker.login.clone())
             }
         };
 
@@ -473,14 +511,18 @@ impl Gateway {
                 .map_err(StartError::Io)
         };
 
-        {
+        let device = {
             let input = input_tx.clone();
-            spawn("serial", Box::new(move || device.run(input, frame_rx)))?;
-        }
-        {
-            let input = input_tx.clone();
-            spawn("mqtt", Box::new(move || mqtt::run(connection, input, &hint_host)))?;
-        }
+            spawn("serial", Box::new(move || device.run(input, frame_rx)))?
+        };
+        let stopping = Arc::new(AtomicBool::new(false));
+        let mqtt = {
+            let (input, stopping) = (input_tx.clone(), stopping.clone());
+            spawn(
+                "mqtt",
+                Box::new(move || mqtt::run(connection, input, &hint_host, &stopping)),
+            )?
+        };
         {
             let input = input_tx.clone();
             spawn(
@@ -505,13 +547,13 @@ impl Gateway {
         // Random per-process dedup epoch + starting cmd_id: a fresh host must not be
         // mistaken for (or credited with) a previous one's commands. See the note.
         engine.randomize_shell_ids();
-        let mut publisher = mqtt::Publisher::new(client, prefix.clone());
+        let mut publisher = mqtt::Publisher::new(client.clone(), prefix.clone());
         let engine = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
                 execute(engine.start(), &mut publisher, &frame_tx, &event_tx);
                 while let Ok(input) = input_rx.recv() {
-                    match &input {
+                    let last = match &input {
                         // Mirror inbound broker traffic too (client shell/req + RPCs).
                         Input::MqttIn {
                             topic,
@@ -519,12 +561,29 @@ impl Gateway {
                             retain,
                         } => {
                             let _ = event_tx.send(mirror(MqttDir::In, topic, payload, *retain));
+                            false
                         }
-                        Input::MqttUp => publisher.set_link(true),
-                        Input::MqttDown { .. } => publisher.set_link(false),
-                        _ => {}
-                    }
+                        Input::MqttUp => {
+                            publisher.set_link(true);
+                            false
+                        }
+                        Input::MqttDown { .. } => {
+                            publisher.set_link(false);
+                            false
+                        }
+                        Input::SerialUp
+                        | Input::SerialDown { .. }
+                        | Input::SerialMoved { .. }
+                        | Input::SerialFrame(_)
+                        | Input::Frontend(_)
+                        | Input::Tick => false,
+                        Input::Stop => true,
+                    };
                     execute(engine.handle(input), &mut publisher, &frame_tx, &event_tx);
+                    if last {
+                        // Returning hangs up on the device, which then closes its port.
+                        return publisher.drain(Instant::now() + DRAIN_WAIT);
+                    }
                 }
             })
             .context("spawning the engine thread")
@@ -537,22 +596,78 @@ impl Gateway {
             port,
             gw_params,
             engine,
+            mqtt,
+            device,
+            client,
+            stopping,
             #[cfg(feature = "embedded-broker")]
-            broker: held,
+            broker_addr,
         })
+    }
+
+    /// Stop the bridge and leave the broker, so that another bridge can start on it: publish
+    /// `offline`, clear the dongle's retained topics, disconnect cleanly (the broker then drops the
+    /// last will, which would otherwise overwrite the next bridge's status), close the port.
+    ///
+    /// Blocks until that is done, normally well under a second and never longer than
+    /// [`STOP_WAIT`]; what did not end in time is left to end by itself, with a warning. A
+    /// link to the broker that is down is not waited for: the broker has published the last will,
+    /// and the other topics stay. After a crashed engine only the status is published.
+    ///
+    /// The next bridge needs another [`GatewayConfig::client_id`]: rumqttd looks a last will up by
+    /// client id shortly after a connection ended, and would fire the new connection's.
+    pub fn stop(self) {
+        // First of all, so that the MQTT thread outlives the engine until the Disconnect is out.
+        self.stopping.store(true, Ordering::Relaxed);
+        let _ = self.frontend.send(Input::Stop);
+        let deadline = Instant::now() + STOP_WAIT;
+        let engine_ended = ended_by(&self.engine, deadline);
+        if engine_ended && self.engine.join().is_err() {
+            // Lost if the client queue is full too: the status is then right again with the next
+            // bridge.
+            let offline = serde_json::to_vec(&payload::Status::offline()).unwrap_or_default();
+            let status = topics::gateway_status(&self.prefix);
+            let _ = self
+                .client
+                .try_publish(status, rumqttc::QoS::AtLeastOnce, true, offline);
+        }
+        // The client queue may be full; the MQTT thread that ended (the link is down) needs none.
+        while !self.mqtt.is_finished() && self.client.try_disconnect().is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = [
+            ("engine", engine_ended),
+            ("MQTT client", ended_by(&self.mqtt, deadline)),
+            ("serial port", ended_by(&self.device, deadline)),
+        ];
+        for (what, _) in ended.iter().filter(|(_, ended)| !ended) {
+            tracing::warn!("the gateway's {what} did not stop in time");
+        }
     }
 
     /// Where a local client reaches the embedded broker: plain MQTT on loopback, the address the
     /// gateway's own client uses (see [`mqtt::embedded_broker`]); `None` on an external broker.
     #[cfg(feature = "embedded-broker")]
     pub fn broker_addr(&self) -> Option<SocketAddr> {
-        self.broker.as_ref().map(|b| b.own)
+        self.broker_addr
     }
 
-    /// Whether the engine thread still runs (it ends only when it crashes).
+    /// Whether the engine thread still runs (before [`stop`](Self::stop) it ends only when it
+    /// crashes).
     pub fn is_alive(&self) -> bool {
         !self.engine.is_finished()
     }
+}
+
+/// Wait for `thread` to end, at most until `deadline`: whether it did.
+fn ended_by(thread: &JoinHandle<()>, deadline: Instant) -> bool {
+    while !thread.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 /// Execute one engine output batch: frames to the serial writer queue, publishes through
@@ -831,6 +946,78 @@ mod tests {
             GateDecision::Reject(Refusal::ProtocolMismatch { .. }) => {}
             _ => panic!("a gateway from another checkout must be refused"),
         }
+    }
+
+    /// The engine crashed: `stop` still says `offline`, disconnects and waits for the port. (A
+    /// running bridge's stop, over the real threads: `tests/switch.rs`.)
+    #[cfg(feature = "embedded-broker")]
+    #[test]
+    fn a_crashed_engine_is_stopped_too() {
+        let listen = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let limits = crate::tls_front::Limits::DEFAULT;
+        let broker = mqtt::embedded_broker(listen, None, None, false, limits).unwrap();
+        let params = |client_id: &str| mqtt::MqttParams {
+            target: tls::Target {
+                host: broker.own.ip().to_string(),
+                port: broker.own.port(),
+                tls: None,
+            },
+            credentials: None,
+            client_id: client_id.into(),
+        };
+        let (client, connection) = mqtt::client(&params("crashed"), "tower/");
+        let (input, inputs) = mpsc::channel();
+        let (frames_tx, frames) = mpsc::channel::<serial::Outbound>();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let gateway = Gateway {
+            events: mpsc::channel().1,
+            frontend: input.clone(),
+            prefix: "tower/".into(),
+            port: "fake".into(),
+            gw_params: pair::GwParams {
+                addr: 1,
+                band: 0,
+                channel: 0,
+            },
+            engine: std::thread::spawn(move || {
+                let _held = frames_tx;
+                assert!(matches!(inputs.recv(), Ok(Input::MqttUp)));
+                std::panic::resume_unwind(Box::new("the engine crashed"));
+            }),
+            mqtt: {
+                let stopping = stopping.clone();
+                std::thread::spawn(move || mqtt::run(connection, input, "", &stopping))
+            },
+            device: std::thread::spawn(move || while frames.recv().is_ok() {}),
+            client,
+            stopping,
+            broker_addr: Some(broker.own),
+        };
+        assert!(ended_by(
+            &gateway.engine,
+            Instant::now() + Duration::from_secs(10)
+        ));
+        assert!(!gateway.is_alive());
+        let begun = Instant::now();
+        gateway.stop();
+        assert!(begun.elapsed() < STOP_WAIT, "stopped in {:?}", begun.elapsed());
+
+        let (client, mut connection) = mqtt::client(&params("late"), "tower/");
+        client.subscribe("tower/#", rumqttc::QoS::AtLeastOnce).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match connection.recv_timeout(left).expect("the retained status") {
+                Ok(rumqttc::Event::Incoming(rumqttc::Incoming::Publish(p))) => break p,
+                other => drop(other.expect("connected")),
+            }
+        };
+        assert_eq!(status.topic, "tower/gateway/status");
+        let status: payload::Status = serde_json::from_slice(&status.payload).unwrap();
+        assert_eq!(status.state, "offline");
     }
 
     #[test]
