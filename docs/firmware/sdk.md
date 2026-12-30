@@ -32,7 +32,7 @@ Each subsystem has a guide: [`docs/firmware/console.md`](console.md),
 | EEPROM | 6 KB byte-addressable data EEPROM @ `0x0808_0000` (no erase, ~100k+ cycles) |
 | USB sense | VBUS on PA12; gates STOP (stay awake while plugged in). Rev 1.3 board: no VBUS line, a pulse of the USB D+ pull-up finds the host |
 | Radio | SPIRIT1 (SPSGRF), SPI1 on PB3/PB5/PB4, CS PA15, SDN PB7, nIRQ PA7 (EXTI); EU 868 / US 915 (runtime-switchable); see [`docs/firmware/radio.md`](radio.md) |
-| PIR Module | Excelitas PYQ 1648 DigiPyro: SERIN on P8 (PB0), DIRECT LINK on P9 (PB2, EXTI line 2); see [`docs/firmware/pir.md`](pir.md) |
+| PIR Module | Excelitas PYQ 1648 DigiPyro: SERIN on P8 (PB0), DIRECT LINK on P9 (PB2, EXTI line 2), swapped on the module's rev 1.1 (the driver tries both); see [`docs/firmware/pir.md`](pir.md) |
 | Header bus | SPI2 on P14/P13/P12/P15 (PB13 SCK, PB15 MOSI, PB14 MISO, PB12 CS; DMA1_CH7/CH6), `INT` on PC13 (EXTI); used by the LCD Module, see [`docs/firmware/hmi.md`](hmi.md) |
 
 ## Quick start

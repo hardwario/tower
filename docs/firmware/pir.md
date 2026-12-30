@@ -9,12 +9,16 @@ the **PYQ 1548-7659**, works the same way, and the driver keeps to the timing of
 | | |
 |---|---|
 | Detector | Excelitas PYQ 1648-7053: four pyroceramic elements in a TO-5 can, 14-bit sigma-delta ADC, 32 kHz internal clock, 2.5 to 3.6 V, 3 µA typ. |
-| SERIN | header **P8 = PB0**, through 470 Ω, 47 pF to ground at the detector |
-| DIRECT LINK | header **P9 = PB2** (EXTI line 2), through 470 Ω, 47 pF to ground at the detector |
+| SERIN | header **P8 = PB0**, through 470 Ω, 47 pF to ground at the detector (rev 1.1: P9) |
+| DIRECT LINK | header **P9 = PB2** (EXTI line 2), through 470 Ω, 47 pF to ground at the detector (rev 1.1: P8, EXTI line 0) |
 | Supply | header VDD through 10 Ω, 470 nF |
-| Schematic | PIR Module rev 1.5 (`bc-module-pir-rev-1-5-sch.pdf`) |
+| Schematic | PIR Module rev 1.5 (`bc-module-pir-rev-1-5-sch.pdf`); rev 1.3 and 1.4 are wired the same |
 
-[`Board::pir`](../../firmware/src/board.rs) hands out the two pins and the EXTI channel; nothing touches them
+**Rev 1.1 has the two lines swapped**: SERIN on P9 and DIRECT LINK on P8. Its schematic is not
+published; this was measured on 2026-12-30 (*Bench results*). The driver finds out by itself:
+`configure` tries the order of the table first and, when nothing answers, the other one.
+
+[`Board::pir`](../../firmware/src/board.rs) hands out the two pins and their EXTI channels; nothing touches them
 until an app builds a `Pir`.
 
 ## Using it
@@ -33,8 +37,9 @@ loop {
 - `Pir::new` drives SERIN low (the detector wants it low between writes) and makes DIRECT LINK an
   input with a pull-down. Keep the `Pir` alive.
 - `configure` writes the 25-bit configuration register and reads it back: `Err(NotDetected)`
-  when nothing answers on P9 (no module), `Err(Readback { .. })` when a different register comes
-  back. It also acknowledges a pending event. About 10 ms.
+  when nothing answers on P8 and P9 in either order (no module), `Err(Readback { .. })` when a
+  different register comes back. It also acknowledges a pending event. About 10 ms, 15 ms more
+  when it has to try the other order.
 - `wait_motion` sleeps on the EXTI interrupt until DIRECT LINK rises, acknowledges the event
   (which starts the detector's blind time) and returns. Cancel-safe: the detector holds the line
   high until acknowledged, so a `select` that drops it loses nothing.
@@ -152,6 +157,11 @@ Core Module r2 with PIR Module rev 1.5, 2026-11-08:
 - Leaving a long stretch of wake-up mode for band-pass readout swings the band pass the same way
   as the first write after a reset (2300 counts after a minute, nothing after 4 s), which shows
   in the first seconds of `pir_signal`.
+
+Core Module r1 with PIR Module rev 1.1, 2026-12-30
+([the run](results/2026-12-30.md#the-motion-node-and-the-pir-module-rev-11)): in the published
+order no readback ever matched (all ones: P9 is an input there and keeps the level it was last
+driven to); with the lines swapped two different registers came back bit for bit in every round.
 
 ## Power
 

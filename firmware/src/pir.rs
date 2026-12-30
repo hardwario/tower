@@ -18,10 +18,12 @@
 //!
 //! # Wiring
 //!
-//! PIR Module rev 1.5: the detector's SERIN input on header P8 (PB0) and its DIRECT LINK on P9
-//! (PB2, EXTI line 2), each through 470 Ω with 47 pF to ground at the detector; VDD through 10 Ω
-//! and 470 nF. The module has no other parts. [`Board::pir`](crate::board::Board::pir) hands out
-//! the two pins and the EXTI channel.
+//! PIR Module rev 1.3 to 1.5: the detector's SERIN input on header P8 (PB0) and its DIRECT LINK on
+//! P9 (PB2, EXTI line 2), each through 470 Ω with 47 pF to ground at the detector; VDD through 10 Ω
+//! and 470 nF. The module has no other parts. **Rev 1.1 has the two lines the other way round**
+//! (SERIN on P9, DIRECT LINK on P8, EXTI line 0; measured, its schematic is not published), so
+//! [`Pir::configure`] tries both orders and keeps the one the detector answers in.
+//! [`Board::pir`](crate::board::Board::pir) hands out the two pins and their EXTI channels.
 //!
 //! # The two interfaces
 //!
@@ -81,7 +83,7 @@
 use core::fmt;
 
 use embassy_stm32::exti::ExtiInput;
-use embassy_stm32::gpio::{Level, Output, Pull, Speed};
+use embassy_stm32::gpio::Pull;
 use embassy_stm32::mode::Async;
 use embassy_stm32::pac::GPIOB;
 use embassy_stm32::pac::gpio::vals::{Idr, Moder, Pupdr};
@@ -98,8 +100,38 @@ pub const WARM_UP: Duration = Duration::from_secs(30);
 /// following any reset (see the module docs).
 pub const SETTLE: Duration = Duration::from_secs(5);
 
-/// DIRECT LINK: PB2, header P9. (SERIN, PB0, is driven through its `Output`.)
-const DL: usize = 2;
+/// Header P8 and P9 as GPIOB pin numbers (PB0, PB2).
+const P8: usize = 0;
+const P9: usize = 2;
+
+/// Which header pin carries which of the detector's lines (see the module docs, "Wiring").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wiring {
+    /// SERIN on P8, DIRECT LINK on P9: the PIR Module from rev 1.3 on.
+    Standard,
+    /// SERIN on P9, DIRECT LINK on P8: rev 1.1.
+    Swapped,
+}
+
+impl Wiring {
+    const fn other(self) -> Self {
+        match self {
+            Wiring::Standard => Wiring::Swapped,
+            Wiring::Swapped => Wiring::Standard,
+        }
+    }
+
+    const fn serin(self) -> usize {
+        match self {
+            Wiring::Standard => P8,
+            Wiring::Swapped => P9,
+        }
+    }
+
+    const fn dl(self) -> usize {
+        self.other().serin()
+    }
+}
 
 /// Each level of a clock edge, SERIN and DIRECT LINK alike (200 ns to 2 µs): `asm::delay(2)` is
 /// 12 cycles (see [`delay_us`]), with the register write after it about 0.9 µs.
@@ -312,7 +344,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::NotDetected => f.write_str("no detector answers on P9"),
+            Error::NotDetected => f.write_str("no detector answers on P8 and P9"),
             Error::Readback { written, read } => {
                 write!(f, "register read back 0x{read:07x}, written 0x{written:07x}")
             }
@@ -323,8 +355,10 @@ impl fmt::Display for Error {
 /// The PIR Module's detector. Keep it alive: it holds SERIN low, as the detector wants between
 /// writes.
 pub struct Pir {
-    serin: Output<'static>,
-    dl: ExtiInput<'static, Async>,
+    p8: ExtiInput<'static, Async>,
+    p9: ExtiInput<'static, Async>,
+    /// The order the detector answered in last ([`Wiring::Standard`] until it answers).
+    wiring: Wiring,
     config: Option<Config>,
     /// Motion events count from here on (see [`WARM_UP`]).
     armed_at: Instant,
@@ -339,35 +373,80 @@ impl Pir {
     /// detector drives it both ways; the pull-down keeps an empty header quiet). Nothing is
     /// written to the detector until [`configure`](Self::configure).
     pub fn new(pins: PirPins) -> Self {
-        let serin = Output::new(pins.serin, Level::Low, Speed::Low);
-        let dl = ExtiInput::new(pins.dl, pins.exti, Pull::Down, crate::board::Irqs);
+        let p8 = ExtiInput::new(pins.p8, pins.exti_p8, Pull::Down, crate::board::Irqs);
+        let p9 = ExtiInput::new(pins.p9, pins.exti_p9, Pull::Down, crate::board::Irqs);
         let power_on = embassy_stm32::pac::rcc::regs::Csr(crate::board::preinit_csr()).porrstf();
         let boot = Instant::from_ticks(0);
-        Self {
-            serin,
-            dl,
+        let mut pir = Self {
+            p8,
+            p9,
+            wiring: Wiring::Standard,
             config: None,
             armed_at: if power_on { boot + WARM_UP } else { boot },
             next_frame: boot,
             fresh: true,
-        }
+        };
+        pir.wire(Wiring::Standard);
+        pir
+    }
+
+    /// Set the two pins up for `wiring`: DIRECT LINK a pulled-down input first (the pin may have
+    /// been the driven SERIN), then SERIN driven low.
+    fn wire(&mut self, wiring: Wiring) {
+        self.wiring = wiring;
+        critical_section::with(|_| {
+            GPIOB.moder().modify(|w| w.set_moder(wiring.dl(), Moder::INPUT));
+            GPIOB.pupdr().modify(|w| {
+                w.set_pupdr(wiring.dl(), Pupdr::PULL_DOWN);
+                w.set_pupdr(wiring.serin(), Pupdr::FLOATING);
+            });
+            pin_set(wiring.serin(), false);
+            GPIOB
+                .moder()
+                .modify(|w| w.set_moder(wiring.serin(), Moder::OUTPUT));
+        });
     }
 
     /// Write `config` to the detector and read it back. Takes about 10 ms; interrupts wait for
     /// 2.5 ms of it (the write) and 0.4 ms (the readback). Acknowledges any pending motion event.
+    ///
+    /// When nothing answers, it tries once more with the two lines swapped (PIR Module rev 1.1, see
+    /// the module docs), about 15 ms more; the order that answered is tried first from then on.
     pub async fn configure(&mut self, config: &Config) -> Result<(), Error> {
+        let known = self.wiring;
+        let mut result = self.write_and_verify(config).await;
+        if result == Err(Error::NotDetected) {
+            self.wire(known.other());
+            // The first try clocked this order's SERIN as DIRECT LINK: low long enough to latch, the
+            // detector drops those bits and takes the next 25 as a register of their own.
+            Timer::after(LATCH).await;
+            result = self.write_and_verify(config).await;
+            match result {
+                Err(Error::NotDetected) => self.wire(known),
+                _ if self.wiring == Wiring::Swapped => {
+                    log::info!(target: "pir", "SERIN on P9, DIRECT LINK on P8 (PIR Module rev 1.1)");
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    /// One [`configure`](Self::configure) attempt, in the current [`Wiring`].
+    async fn write_and_verify(&mut self, config: &Config) -> Result<(), Error> {
+        let (serin, dl) = (self.wiring.serin(), self.wiring.dl());
         let written = config.register();
         // Unknown until the readback says otherwise.
         self.config = None;
         Timer::at(self.next_frame).await;
         // DIRECT LINK low while SERIN is written (1548 note 2.1.1), acknowledging a pending event;
-        // SERIN has been low since `new`, longer than the 16 detector clocks a write wants first.
-        dl_drive_low();
+        // SERIN has been low since `wire`, longer than the 16 detector clocks a write wants first.
+        dl_drive_low(dl);
         Timer::after_millis(1).await;
-        critical_section::with(|_| self.write_register(written));
+        critical_section::with(|_| write_register(serin, written));
         // Latch, and both lines low for 2.4 ms before the one readout allowed in wake-up mode.
         Timer::after(LATCH).await;
-        let read = (read_frame(40) & u64::from(REGISTER_MASK)) as u32;
+        let read = (read_frame(dl, 40) & u64::from(REGISTER_MASK)) as u32;
         self.next_frame = Instant::now() + FRAME_INTERVAL;
         if read != written {
             return Err(if read & 0x1F != RESERVED {
@@ -401,15 +480,20 @@ impl Pir {
     /// [`Mode::Signal`] it never returns). Cancel-safe: dropped before it returns, it loses no
     /// event (the detector holds DIRECT LINK high until acknowledged).
     pub async fn wait_motion(&mut self) {
+        let dl = self.wiring.dl();
+        let line = match self.wiring {
+            Wiring::Standard => &mut self.p9,
+            Wiring::Swapped => &mut self.p8,
+        };
         // A cancelled readout or `configure` can leave DIRECT LINK driven low.
-        dl_release();
+        dl_release(dl);
         loop {
-            self.dl.wait_for_high().await;
+            line.wait_for_high().await;
             // The detector latches the line high, so an event is still there; a glitch is gone.
-            let event = self.dl.is_high();
-            dl_drive_low();
+            let event = line.is_high();
+            dl_drive_low(dl);
             delay_us(LOW_US);
-            dl_release();
+            dl_release(dl);
             if event && Instant::now() >= self.armed_at {
                 return;
             }
@@ -425,78 +509,85 @@ impl Pir {
             return None;
         };
         Timer::at(self.next_frame).await;
-        let raw = (read_frame(15) & 0x3FFF) as i16;
+        let raw = (read_frame(self.wiring.dl(), 15) & 0x3FFF) as i16;
         self.next_frame = Instant::now() + FRAME_INTERVAL;
         Some(match source {
             Source::BandPass => (raw << 2) >> 2,
             _ => raw,
         })
     }
+}
 
-    /// Clock `register` into SERIN, most significant bit first. Call in a critical section.
-    fn write_register(&mut self, register: u32) {
-        for bit in (0..25).rev() {
-            self.serin.set_low();
-            cortex_m::asm::delay(CLOCK_CYCLES);
-            self.serin.set_high();
-            cortex_m::asm::delay(CLOCK_CYCLES);
-            if (register >> bit) & 1 == 0 {
-                self.serin.set_low();
-            }
-            delay_us(BIT_US);
+/// Clock `register` into SERIN, most significant bit first. Call in a critical section.
+fn write_register(serin: usize, register: u32) {
+    for bit in (0..25).rev() {
+        pin_set(serin, false);
+        cortex_m::asm::delay(CLOCK_CYCLES);
+        pin_set(serin, true);
+        cortex_m::asm::delay(CLOCK_CYCLES);
+        if (register >> bit) & 1 == 0 {
+            pin_set(serin, false);
         }
-        self.serin.set_low();
+        delay_us(BIT_US);
     }
+    pin_set(serin, false);
 }
 
 /// Read the first `bits` bits of a DIRECT LINK frame (bit 39 first), into the low bits of the
 /// result, then end the readout (DIRECT LINK low for t_RA, then released).
-fn read_frame(bits: u32) -> u64 {
+fn read_frame(dl: usize, bits: u32) -> u64 {
     let frame = critical_section::with(|_| {
         // No pull while the detector drives the bits: its driver is weak.
-        GPIOB.pupdr().modify(|w| w.set_pupdr(DL, Pupdr::FLOATING));
-        dl_set(true);
-        GPIOB.moder().modify(|w| w.set_moder(DL, Moder::OUTPUT));
+        GPIOB.pupdr().modify(|w| w.set_pupdr(dl, Pupdr::FLOATING));
+        // Both values of the port's mode register up front (nothing else writes it in here): the
+        // clock's levels stay under 2 µs with a pin number known only at run time.
+        let mut output = GPIOB.moder().read();
+        let mut input = output;
+        output.set_moder(dl, Moder::OUTPUT);
+        input.set_moder(dl, Moder::INPUT);
+        pin_set(dl, true);
+        GPIOB.moder().write_value(output);
         delay_us(SETUP_US);
         let mut frame = 0u64;
         for _ in 0..bits {
-            dl_set(false);
-            GPIOB.moder().modify(|w| w.set_moder(DL, Moder::OUTPUT));
+            pin_set(dl, false);
+            GPIOB.moder().write_value(output);
             cortex_m::asm::delay(CLOCK_CYCLES);
-            dl_set(true);
+            pin_set(dl, true);
             cortex_m::asm::delay(CLOCK_CYCLES);
-            GPIOB.moder().modify(|w| w.set_moder(DL, Moder::INPUT));
+            GPIOB.moder().write_value(input);
             delay_us(SETTLE_US);
-            frame = (frame << 1) | u64::from(GPIOB.idr().read().idr(DL) == Idr::HIGH);
+            frame = (frame << 1) | u64::from(GPIOB.idr().read().idr(dl) == Idr::HIGH);
         }
-        dl_set(false);
-        GPIOB.moder().modify(|w| w.set_moder(DL, Moder::OUTPUT));
-        GPIOB.pupdr().modify(|w| w.set_pupdr(DL, Pupdr::PULL_DOWN));
+        pin_set(dl, false);
+        GPIOB.moder().write_value(output);
+        GPIOB.pupdr().modify(|w| w.set_pupdr(dl, Pupdr::PULL_DOWN));
         frame
     });
     delay_us(LOW_US);
-    dl_release();
+    dl_release(dl);
     frame
 }
 
-/// Set DIRECT LINK's output latch (it reaches the pin only while the pin is an output).
-fn dl_set(high: bool) {
+/// Set a line's output latch (it reaches the pin only while the pin is an output).
+#[inline(always)]
+fn pin_set(pin: usize, high: bool) {
     GPIOB.bsrr().write(|w| {
         if high {
-            w.set_bs(DL, true);
+            w.set_bs(pin, true);
         } else {
-            w.set_br(DL, true);
+            w.set_br(pin, true);
         }
     });
 }
 
 /// Drive DIRECT LINK low.
-fn dl_drive_low() {
-    dl_set(false);
-    critical_section::with(|_| GPIOB.moder().modify(|w| w.set_moder(DL, Moder::OUTPUT)));
+fn dl_drive_low(dl: usize) {
+    pin_set(dl, false);
+    critical_section::with(|_| GPIOB.moder().modify(|w| w.set_moder(dl, Moder::OUTPUT)));
 }
 
 /// Release DIRECT LINK back to the (pulled-down) input the EXTI watches.
-fn dl_release() {
-    critical_section::with(|_| GPIOB.moder().modify(|w| w.set_moder(DL, Moder::INPUT)));
+fn dl_release(dl: usize) {
+    critical_section::with(|_| GPIOB.moder().modify(|w| w.set_moder(dl, Moder::INPUT)));
 }

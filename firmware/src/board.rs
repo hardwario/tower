@@ -20,8 +20,8 @@ use embassy_stm32::gpio::{Flex, Level, Output, Pull, Speed};
 use embassy_stm32::i2c::{Config as I2cConfig, I2c, Master};
 use embassy_stm32::mode::{Async, Blocking};
 use embassy_stm32::peripherals::{
-    DMA1_CH3, DMA1_CH6, DMA1_CH7, EXTI2, EXTI13, IWDG, PA0, PA1, PA15, PB0, PB2, PB3, PB4, PB5, PB7, PB10,
-    PB11, PB12, PB13, PB14, PB15, PC13, PH1, SPI1, SPI2, TIM2,
+    DMA1_CH3, DMA1_CH6, DMA1_CH7, EXTI0, EXTI2, EXTI13, IWDG, PA0, PA1, PA15, PB0, PB2, PB3, PB4, PB5, PB7,
+    PB10, PB11, PB12, PB13, PB14, PB15, PC13, PH1, SPI1, SPI2, TIM2,
 };
 use embassy_stm32::rcc::{LsConfig, Sysclk};
 use embassy_stm32::time::Hertz;
@@ -35,8 +35,10 @@ use crate::tmp112::{self, Tmp112};
 
 // PA8 (button), PA12 (VBUS_SENSE, r2 board only) and PA7 (SPIRIT1 nIRQ) are EXTI lines 8/12/7,
 // all on EXTI4_15, no line collision (PB6 accel INT1 is line 6, PC13 header INT line 13, also
-// here). PB2 (header P9, the PIR Module's DIRECT LINK) is line 2, on EXTI2_3.
+// here). The PIR Module's DIRECT LINK is PB2 (header P9), line 2, on EXTI2_3; on the module's rev
+// 1.1 PB0 (P8), line 0, on EXTI0_1.
 bind_interrupts!(pub(crate) struct Irqs {
+    EXTI0_1 => InterruptHandler<interrupt::typelevel::EXTI0_1>;
     EXTI2_3 => InterruptHandler<interrupt::typelevel::EXTI2_3>;
     EXTI4_15 => InterruptHandler<interrupt::typelevel::EXTI4_15>;
 });
@@ -176,14 +178,16 @@ impl HeaderInt {
     }
 }
 
-/// The PIR Module's lines on the TOWER header: P8 (PB0) to the detector's SERIN input, P9 (PB2) to
-/// its DIRECT LINK output, and EXTI line 2 for DIRECT LINK's motion interrupt. Pass to
+/// The PIR Module's lines on the TOWER header: P8 (PB0) to the detector's SERIN input and P9 (PB2)
+/// to its DIRECT LINK output, or the other way round on the module's rev 1.1, so both come with
+/// their EXTI line for DIRECT LINK's motion interrupt. Pass to
 /// [`pir::Pir::new`](crate::pir::Pir::new). Not configured at boot: an app that doesn't use them
 /// leaves both pins in their reset (analog) state.
 pub struct PirPins {
-    pub serin: Peri<'static, PB0>,
-    pub dl: Peri<'static, PB2>,
-    pub exti: Peri<'static, EXTI2>,
+    pub p8: Peri<'static, PB0>,
+    pub p9: Peri<'static, PB2>,
+    pub exti_p8: Peri<'static, EXTI0>,
+    pub exti_p9: Peri<'static, EXTI2>,
 }
 
 /// Boot indicator timings: the common HARDWARIO TOWER power-on signature every
@@ -332,9 +336,10 @@ impl Board {
                 exti: p.EXTI13,
             },
             pir: PirPins {
-                serin: p.PB0,
-                dl: p.PB2,
-                exti: p.EXTI2,
+                p8: p.PB0,
+                p9: p.PB2,
+                exti_p8: p.EXTI0,
+                exti_p9: p.EXTI2,
             },
             header_p0: p.PA0,
         }

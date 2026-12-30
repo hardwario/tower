@@ -19,6 +19,21 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T56. The PIR Module rev 1.1 has P8 and P9 swapped
+
+Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR Module rev 1.1 `radio_motion`
+logged `no detector answers on P9` (first seen 2026-11-10, taken for a missing module). The
+module works, but its SERIN is on P9 and its DIRECT LINK on P8; every published schematic
+(rev 1.3 on) has them the other way round.
+
+- [x] The cause measured on the board (docs/firmware/results/2026-12-30.md)
+- [x] `tower::pir` tries both orders and keeps the one that answers (DIRECT LINK on P8 is EXTI
+      line 0); the docs
+- [x] `just fw ci`'s gates green
+- [x] On the bench: rev 1.1 is found, the detector configured
+- [x] Motion events of rev 1.1 on MQTT
+- [ ] A module from rev 1.3 on, with the new driver (none on the bench)
+
 ### T53. A simulation set by a scenario file and driven at run time
 
 Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next
