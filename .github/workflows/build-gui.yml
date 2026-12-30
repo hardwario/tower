@@ -6,8 +6,9 @@
 # not here: the three installers are CI's slowest build.
 #
 # The artifacts: `unsigned-macos` (the universal app zipped for release.yml's sign-macos, and an
-# unsigned dmg to try), `linux` (the AppImage with its checksum, final: ubuntu-22.04 sets its
-# glibc floor) and `unsigned-windows` (the portable exe, which release.yml's sign job signs).
+# unsigned dmg to try), `linux` (the AppImage and the .deb package, each with its checksum, final:
+# ubuntu-22.04 sets their glibc floor; the .deb installs the desktop file and the icons, so the
+# desktop shows the app's icon, #43) and `unsigned-windows` (the portable exe, which release.yml's sign job signs).
 # The files carry the tag in a release (`v1.3.0`), the version and the commit otherwise
 # (`1.2.0-c4eb3a7`), so a file found in Downloads says which build it is.
 #
@@ -60,7 +61,7 @@ jobs:
           - name: linux
             os: ubuntu-22.04
             rust-targets: ""
-            args: --bundles appimage
+            args: --bundles appimage,deb
           - name: windows
             os: windows-latest
             rust-targets: ""
@@ -140,7 +141,10 @@ jobs:
                      ln -s /Applications work/dmg/Applications
                      hdiutil create -volname "TOWER Playground" -srcfolder work/dmg -fs HFS+ -format UDZO -ov "out/tower-gui-$v-macos-universal-unsigned.dmg" ;;
             linux)   cp target/release/bundle/appimage/*.AppImage "out/tower-gui-$v-linux-x86_64.AppImage"
-                     (cd out && sha256sum "tower-gui-$v-linux-x86_64.AppImage" > "tower-gui-$v-linux-x86_64.AppImage.sha256") ;;
+                     cp target/release/bundle/deb/*.deb "out/tower-gui-$v-linux-amd64.deb"
+                     (cd out && for f in "tower-gui-$v-linux-x86_64.AppImage" "tower-gui-$v-linux-amd64.deb"; do
+                        sha256sum "$f" > "$f.sha256"
+                      done) ;;
             windows) cp target/release/tower-gui.exe "out/tower-gui-$v-windows-x64-portable.exe" ;;
           esac
           ls -la out

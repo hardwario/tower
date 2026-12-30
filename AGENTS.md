@@ -180,7 +180,7 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
   tag matches the workspace version (`[workspace.package]` in the root `Cargo.toml`) and
   `gui/package.json`'s, the commit is on `main` and CI is green for it, then builds TOWER
   Playground (`tower-gui-vX.Y.Z-macos-universal.dmg`, `-linux-x86_64.AppImage`,
-  `-windows-x64-portable.exe`), the `tower` archives (`tower-cli-vX.Y.Z-<target>`, every Linux
+  `-linux-amd64.deb`, `-windows-x64-portable.exe`), the `tower` archives (`tower-cli-vX.Y.Z-<target>`, every Linux
   target in a cross image so the binary needs glibc 2.28 at most, macOS one universal binary) and
   `tower-firmware-vX.Y.Z.zip` (the product firmware of the same commit, the matched set for both
   programs; the app downloads it by that name), with checksums and signed build-provenance

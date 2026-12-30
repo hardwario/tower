@@ -68,7 +68,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # TOWER Playground: the artifacts `linux` (the AppImage), `unsigned-macos` (the dmg, and the
+  # TOWER Playground: the artifacts `linux` (the AppImage and the .deb), `unsigned-macos` (the dmg, and the
   # zipped app release.yml signs) and `unsigned-windows` (the portable exe). Unsigned: macOS asks
   # before it opens the app (System Settings, Privacy & Security, Open Anyway), Windows
   # SmartScreen shows "More info", then "Run anyway".

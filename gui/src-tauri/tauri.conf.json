@@ -17,7 +17,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "appimage"],
+    "targets": ["app", "dmg", "appimage", "deb"],
     "publisher": "HARDWARIO a.s.",
     "copyright": "© 2026 HARDWARIO a.s.",
     "category": "Utility",
@@ -37,6 +37,9 @@
     "linux": {
       "appimage": {
         "bundleMediaFramework": false
+      },
+      "deb": {
+        "depends": ["libudev1"]
       }
     }
   }
