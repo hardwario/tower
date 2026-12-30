@@ -309,8 +309,8 @@ jobs:
           retention-days: 7
 
   # TOWER Playground: the macOS app (universal; signed, notarized and put in a dmg by sign-macos),
-  # the Linux AppImage (final here) and the Windows portable exe (signed by sign). The build is
-  # build-gui.yml, which nightly.yml runs every night too.
+  # the Linux AppImage and .deb package (final here) and the Windows portable exe (signed by sign).
+  # The build is build-gui.yml, which nightly.yml runs every night too.
   build-gui:
     name: App
     needs: [verify, checks]
