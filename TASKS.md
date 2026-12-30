@@ -434,7 +434,7 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ### T35. Every thermometer of a climate node on MQTT
 
-Status: waiting (a Climate and a CO2 Module on a connected Core Module). Written and reworked
+Status: waiting (a CO2 and a Relay Module on the bench). Written and reworked
 2026-11-10 and 2026-11-11 with no board connected, pushed 2026-11-14; the bench begun 2026-12-30
 
 **What.** D17 as finally answered (2026-11-10): the thermometers are a group of their own on
@@ -493,10 +493,11 @@ groundwork stays:**
 - [x] The bench without the modules, 2026-12-30 (docs/firmware/results/2026-12-30.md): the CLI
       reinstalled, the Dongle and two Core Modules reflashed (radio tag 0x0e89);
       `temperature/system` on MQTT from a `climate` and a `button` node, no plain `temperature`
-- [ ] The bench with the modules: the HIL modules group; every thermometer on MQTT through a
-      gateway (`mosquitto_sub -t 'tower/nodes/+/state/temperature/+'`); the SHT20's two
-      conversions in a row and the TMP112's one-shot on the module; one uplink per round and per
-      heartbeat (nine values in one report)
+- [x] The bench with the Climate Module, the same evening: its three thermometers on MQTT, the
+      SHT20's two conversions and the TMP112's one-shot in every round, one uplink per round, the
+      heartbeat's seven states in one uplink
+- [ ] The bench with the CO2 Module: `temperature/co2` on MQTT, the nine states in one report; the
+      HIL modules group (it needs the Relay Module too)
 
 ## Decisions
 
