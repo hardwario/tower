@@ -195,7 +195,7 @@ struct Places {
 
 struct App {
     port_name: String,
-    sp: Option<Box<dyn serialport::SerialPort>>,
+    sp: Option<tower_host::port::Console>,
     dec: FrameDecoder,
     /// The firmware and its session number, from its last `Hello`; `None` until one is heard (a
     /// board that was running already does not say it again).
@@ -491,7 +491,7 @@ const POLL_IDLE: Duration = Duration::from_millis(33);
 const READ_TIMEOUT: Duration = Duration::from_millis(1);
 
 /// Open the console port for the TUI (see [`READ_TIMEOUT`]).
-fn open_port(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
+fn open_port(port: &str, reset: bool) -> Result<tower_host::port::Console> {
     let mut sp = tower_host::port::open_console_responsive(port, reset)?;
     let _ = sp.set_timeout(READ_TIMEOUT);
     Ok(sp)

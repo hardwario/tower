@@ -44,7 +44,7 @@ use devices::{devices, pick_port};
 use history::History;
 use render::{ColorMode, OutputMode, Renderer, View, device_text, hexline, read_loop, warn_mismatch};
 use target::Target;
-use tower_host::port::{self, open_console};
+use tower_host::port::{self, Console, open_console};
 #[cfg(test)]
 use tower_host::session::await_ready;
 use tower_host::session::{
@@ -637,7 +637,7 @@ fn stream(
 
 /// Shared serial connection: the TAB completer and the command loop both use it.
 struct Conn {
-    sp: Box<dyn serialport::SerialPort>,
+    sp: Console,
     dec: FrameDecoder,
     /// Shared by every command and TAB request of the session, so the evidence of a device built
     /// from another checkout (frames refused for their schema tag, the firmware its `Hello`

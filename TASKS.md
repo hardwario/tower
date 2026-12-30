@@ -34,6 +34,70 @@ published schematic (rev 1.3 on) has them the other way round.
 - [x] Motion events of rev 1.1 on MQTT
 - [ ] A module from rev 1.3 on, with the new driver (none on the bench)
 
+### T54. Switch the gateway's Radio Dongle while the app runs
+
+Status: in progress (2026-12-30), issues #32, #33 and #35; two PRs, the second stacked on the
+first: the groundwork (the Windows serial numbers, a bridge that can stop), then the switch (the
+hub, the window, the docs). An earlier attempt, PR #44, applied a chosen dongle only after a
+restart of the app; this replaces it. **Done when** a dongle chosen in the app takes the gateway
+over at once and the previous one has no effect any more, on macOS, Linux and Windows, tried with
+two dongles.
+
+The maintainer's wish: simple and appropriately robust. The app is for classrooms and hobbyists: a
+state machine that is easy to describe, no safety-critical machinery, and no crashes. A part that
+turns out to need a complex design is a question first, not a decision.
+
+One rule: one saved choice, `gateway.dongle` (a USB serial number), which only the user changes.
+The gateway runs on that dongle whenever it is plugged in, in any socket.
+
+| State | When | Leaves it |
+|---|---|---|
+| Asking | nothing is chosen, or the chosen dongle is not plugged in | the user chooses one, or the chosen one is plugged in |
+| Starting | the gateway starts on the chosen dongle | it runs, or Refused / Busy / Lost |
+| Running | the gateway runs on the chosen dongle | unplugged: Asking (the bridge is kept, so the nodes stay visible); another chosen: stop, then Starting |
+
+`Refused`, `Busy` and `Lost` stay as they are, with their retries, and a new choice ends them;
+`Off` stays for remote mode. A choice is checked first (plugged in, answers as this build's
+gateway), and refused with a reason during a pairing or a flash of that dongle. If the new dongle
+fails after the old one stopped, it stays chosen: there is no return to the old one. Two dongles
+with one number are not guessed between.
+
+Measured on Windows (2026-12-30): a dongle's port entry has no serial number. It is
+`FTDIBUS\VID_0403+PID_6015+\0000`, the same for two dongles plugged in one at a time; the second of
+two plugged in together gets `FTDIBUS\VID_0403+PID_6015+\6&17CD4C6&0&0000`, an id made from the
+socket. Its parent USB entry has the number in full, distinct and the same in every socket:
+`USB\VID_0403&PID_6015\bc-usb-dongle-r1.0-8cf56936bcb1`. A Core Module's port entry has it, but in
+capitals, so the board was not recognised.
+
+First PR, the groundwork:
+
+- [x] `tower-host`: on Windows `enumerate` gives a board's serial number whole and in lower case,
+  from the parent USB entry; the text handling tested on every system with the measured strings
+- [ ] The same tried on Windows: `tower devices` names two dongles and two Core Modules with their
+  numbers (the Windows calls were type-checked on macOS only, not built for Windows or run)
+- [ ] `tower-mqtt`: `Gateway::stop` (the status `offline`, the retained topics cleared, a clean
+  disconnect without the last will, the port closed; every wait bounded), the embedded broker in a
+  slot its caller keeps for the next bridge, `Gateway::usb_serial`; the MQTT API page
+- [ ] Tested with two fake dongles in turn on one broker and a client connected throughout; while
+  the dongle is unplugged, with a full registry, before the bridge connected, after a crash
+
+Second PR, the switch:
+
+- [ ] `tower-hub`, settings: `gateway.dongle` replaces `gateway.port`; the choice is checked in the
+  settings save, so MCP passes the same check; `choose_dongle` for the window
+- [ ] `tower-hub`, supervisor: one loop for the life of the service, which starts, stops and
+  starts again on new settings; a crashed engine again after 10 s (#32); the start claims the
+  dongle's port (#33); a fresh MQTT client id per start; the prefix, the mode and the reset on
+  attach apply at once, the embedded broker's own settings at the app's next start (#35)
+- [ ] `tower-hub`, state: `Asking` replaces `Searching`; `Starting` and `Running` carry the serial
+  number; the wait after `Refused` compares numbers as well as port names (two dongles can share a
+  COM name)
+- [ ] The app: "Use as the gateway" on the Devices page and in the asking banner, with one inline
+  question while a gateway runs; the texts in both languages
+- [ ] `docs/mcp.md`, `docs/gui/design.md`
+- [ ] Tried on hardware: the switch and back, unplugging, another socket, a dongle with other
+  firmware, a choice during pairing, an MQTT client watching; `tower gateway` unchanged; Windows
+
 ### T53. A simulation set by a scenario file and driven at run time
 
 Status: in progress (2026-12-21), issue #36; the simulation in one PR, the MCP tool in the next

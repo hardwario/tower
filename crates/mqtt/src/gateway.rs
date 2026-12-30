@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
-use tower_host::port::{Board, enumerate, open_console_responsive, pick_port_for};
+use tower_host::port::{Board, Console, enumerate, open_console_responsive, pick_port_for};
 use tower_host::session::Mismatch;
 use tower_host::term::sanitize_line;
 use tower_protocol::FrameDecoder;
@@ -175,7 +175,7 @@ pub trait Device: Send + 'static {
 /// The real dongle: its open, verified port, run by [`serial::run`], and its USB serial number,
 /// by which a reconnect finds it again.
 struct SerialDevice {
-    sp: Box<dyn serialport::SerialPort>,
+    sp: Console,
     port: String,
     usb_serial: Option<String>,
 }
@@ -222,7 +222,7 @@ fn gate_describe(port: &str, outcome: DescribeOutcome) -> GateDecision {
 }
 
 /// A verified, open gateway attach, or the refusal.
-type Verified = Result<(Box<dyn serialport::SerialPort>, DeviceInfoOwned), Refusal>;
+type Verified = Result<(Console, DeviceInfoOwned), Refusal>;
 
 /// The verified gateway attach: open + `Describe` + role gate.
 pub fn verify(port: &str, reset: bool) -> anyhow::Result<Verified> {

@@ -582,7 +582,7 @@ fn the_header_tells_what_is_wrong() {
         text.contains("mock reconnecting") && text.contains("Device or resource busy"),
         "{text}"
     );
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     app.decode_failures = 37;
     app.mismatch = Some(Mismatch {
         tag: 0x1234,
@@ -633,7 +633,7 @@ fn a_command_that_cannot_be_sent_stays_in_the_line() {
 #[test]
 fn a_command_and_its_ends() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     for (line, text, result) in [("led on", "", 0), ("version", "1.2.0", 0), ("nonsense", "", 1)] {
         type_in(&mut app, line);
         press(&mut app, KeyCode::Enter);
@@ -722,7 +722,7 @@ fn a_single_completion_is_put_in_with_what_follows_it() {
 fn several_completions_are_a_list_tab_walks_through() {
     let kinds = [("radio", CandidateKind::Menu), ("reboot", CandidateKind::Command)];
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     type_in(&mut app, "system r");
     apply_completion(&mut app, &completions(7, "r", &kinds), false);
     let text = render(&mut app);
@@ -755,7 +755,7 @@ fn several_completions_are_a_list_tab_walks_through() {
 #[test]
 fn a_late_completion_does_not_touch_the_line() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     type_in(&mut app, "sy");
     press(&mut app, KeyCode::Tab);
     type_in(&mut app, "s");
@@ -856,7 +856,7 @@ fn ctrl_c_ends_one_thing_at_a_time() {
 #[test]
 fn a_second_tab_is_not_lost() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     type_in(&mut app, "sys");
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
@@ -874,7 +874,7 @@ fn a_second_tab_is_not_lost() {
 #[test]
 fn restarting_asks_first() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     press(&mut app, KeyCode::F(4));
     assert!(render(&mut app).contains("Its settings and its pairing stay"));
     press(&mut app, KeyCode::Esc);
@@ -888,7 +888,7 @@ fn restarting_asks_first() {
 #[test]
 fn a_word_does_not_restart_the_board() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     app.set_focus(Pane::Logs);
     for look in [false, true] {
         for c in "reboot".chars() {
@@ -1222,7 +1222,7 @@ fn check(name: &str, app: &mut App, sizes: &[(u16, u16)]) {
 fn session() -> App {
     let mut app = test_app();
     app.port_name = "/dev/cu.usbserial-2130".into();
-    app.sp = Some(Box::new(IdlePort));
+    app.sp = Some(tower_host::port::Console(Box::new(IdlePort)));
     app.device = Some(("radio_climate v1.2.0".into(), 7));
     app.push_log(LogLine::Note(
         Tone::Info,

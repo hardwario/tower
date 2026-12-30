@@ -19,7 +19,7 @@ use tower_protocol::msg::{Hello, Log, MgmtResponse, Print, RadioStat, Uplink};
 use tower_protocol::{Error, FrameDecoder, MsgType, decode_frame};
 
 use super::engine::{Input, SerialMsg};
-use tower_host::port::{Port, enumerate, open_console_responsive};
+use tower_host::port::{Console, Port, enumerate, open_console_responsive};
 use tower_host::session::Mismatch;
 
 /// What the engine hands the serial thread.
@@ -149,7 +149,7 @@ pub(crate) fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> 
 /// already-open, already-verified handle from startup on `port`; `usb_serial` is the dongle's
 /// USB serial number there, which a reconnect looks for (`None`: the name is reopened).
 pub fn run(
-    mut sp: Box<dyn serialport::SerialPort>,
+    mut sp: Console,
     mut port: String,
     usb_serial: Option<String>,
     input: Sender<Input>,
