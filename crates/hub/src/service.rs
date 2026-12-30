@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use tower_host::mgmt::BOOT_ANSWER;
 use tower_mqtt::{payload, topics};
 
 use crate::Paths;
@@ -411,6 +412,10 @@ impl ServiceHandle {
     }
 }
 
+/// How long an action the user asked for waits for its port: the Devices page may just be asking the
+/// board what it runs.
+const WAIT_FOR_PORT: Duration = BOOT_ANSWER.saturating_add(Duration::from_secs(1));
+
 /// The device actions: the boards on USB (`devices`), each on a port the handle claims for the
 /// time of the action. They run on the caller's thread and block it (a flash for a minute): call
 /// them off the UI thread. They begin only while the service runs.
@@ -445,8 +450,9 @@ impl ServiceHandle {
 
     /// Claim a port for an action, `what` it is: refused as [`hardware`](Self::hardware) is,
     /// and while the gateway or another action holds the port (under any of its names: macOS's
-    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when.
-    fn claim(&self, port: &str, what: &str) -> Result<Claim<'_>, Error> {
+    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when. Another action
+    /// gets `wait` to end first.
+    fn claim(&self, port: &str, what: &str, wait: Duration) -> Result<Claim<'_>, Error> {
         self.hardware()?;
         if self
             .gateway_port()
@@ -456,7 +462,7 @@ impl ServiceHandle {
         }
         self.state
             .ports
-            .claim(port, what)
+            .claim_within(port, what, wait)
             .map_err(|held| DeviceError::Busy(format!("the app is already {held} on this board")).into())
     }
 
@@ -468,13 +474,13 @@ impl ServiceHandle {
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).
     pub fn describe_device(&self, port: &str) -> Result<Described, Error> {
-        let _claim = self.claim(port, "describing it")?;
+        let _claim = self.claim(port, "describing it", Duration::ZERO)?;
         Ok(devices::describe(port)?)
     }
 
     /// Reset a board into its application (the NRST pulse).
     pub fn reset_device(&self, port: &str) -> Result<(), Error> {
-        let _claim = self.claim(port, "resetting it")?;
+        let _claim = self.claim(port, "resetting it", WAIT_FOR_PORT)?;
         Ok(devices::reset(port)?)
     }
 
@@ -507,7 +513,7 @@ impl ServiceHandle {
         let boards = devices::list(None)?;
         let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
         devices::check_board(image, port, on_port)?;
-        let _claim = self.claim(port, &format!("flashing {}", image.name()))?;
+        let _claim = self.claim(port, &format!("flashing {}", image.name()), WAIT_FOR_PORT)?;
         let target = devices::open_for_flash(port)?;
         let result = target.flash(image.data(), progress);
         // A refused dongle may now run the gateway: the supervisor looks again.
@@ -522,7 +528,7 @@ impl ServiceHandle {
     /// the gateway again. `name` is the node's name as typed (empty: the gateway names the node).
     /// Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
-        let _claim = self.claim(port, "pairing it by cable")?;
+        let _claim = self.claim(port, "pairing it by cable", WAIT_FOR_PORT)?;
         // 1. The node, on a board that can be one.
         let boards = devices::list(None)?;
         let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);

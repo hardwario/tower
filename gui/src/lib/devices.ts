@@ -121,16 +121,15 @@ export interface LastAnswer {
   described: Described | null;
   error: unknown;
   checking: boolean;
-  /** The port was busy: ask at the next poll. */
-  retry: boolean;
   /** When the last answer came (ms, the caller's clock), 0 before the first. */
   at: number;
 }
 
 /**
  * Whether the page asks a board what it runs (`Describe`) at this poll: a board it has not asked
- * yet, another board under the same port name, a busy port; and, every `RECHECK_EVERY_MS`, a board
- * whose last answer was not TOWER firmware or was an error. A board stays silent while it is held
+ * yet, another board under the same port name, a board it could not ask (its port was busy or did
+ * not open yet, which is known at once); and, every `RECHECK_EVERY_MS`, a board whose last answer
+ * was not TOWER firmware. A board stays silent while it is held
  * in its bootloader or boots, and a board from another checkout is reflashed, so such an answer
  * says nothing about the next minute; only a TOWER answer holds until the board changes.
  */
@@ -138,9 +137,8 @@ export function describeDue(known: LastAnswer | undefined, usb: string | null, n
   if (!known) return true;
   if (known.usb !== usb) return true;
   if (known.checking) return false;
-  if (known.retry) return true;
-  const settled = !known.error && known.described?.state === "tower";
-  return !settled && now - known.at >= RECHECK_EVERY_MS;
+  if (known.error) return true;
+  return known.described?.state !== "tower" && now - known.at >= RECHECK_EVERY_MS;
 }
 
 /** What a board offers: flash (not the gateway's port, not an r1), pair (a node), reset. */

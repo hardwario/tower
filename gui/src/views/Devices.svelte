@@ -5,7 +5,7 @@
   // action changed it, and every few seconds while its answer is not TOWER firmware
   // (`describeDue`): a board that leaves its bootloader shows what it runs without a Refresh.
   import { onDestroy, onMount } from "svelte";
-  import { api, errorCode } from "../lib/api";
+  import { api } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
   import { describeDue } from "../lib/devices";
   import { explain } from "../lib/format";
@@ -13,7 +13,7 @@
   import type { Device } from "../lib/types";
   import DeviceCard, { type BoardInfo } from "./devices/DeviceCard.svelte";
 
-  const POLL_EVERY_MS = 2000;
+  const POLL_EVERY_MS = 1000;
 
   let devices = $state<Device[]>([]);
   let loaded = $state(false);
@@ -22,8 +22,6 @@
   /** Ports an action is under way on: not described meanwhile. */
   let busy = $state<Record<string, boolean>>({});
   let timer: ReturnType<typeof setInterval> | undefined;
-  let describing = false;
-  let again = false;
 
   onMount(() => {
     void refresh();
@@ -45,52 +43,39 @@
     const now = Date.now();
     for (const d of devices) {
       const known = info[d.port];
-      const blank = { usb: d.usb_serial, described: null, error: null, retry: false, at: 0 };
+      const blank = { usb: d.usb_serial, described: null, error: null, at: 0 };
       if (d.gateway) info[d.port] = { ...blank, checking: false };
-      else if ((force || describeDue(known, d.usb_serial, now)) && !busy[d.port]) {
+      else if (((force && !known?.checking) || describeDue(known, d.usb_serial, now)) && !busy[d.port]) {
         // The same board keeps its answer on screen while it is asked again; another one does not.
-        const same = known?.usb === d.usb_serial;
-        info[d.port] = { ...blank, described: same ? (known?.described ?? null) : null, checking: true };
+        info[d.port] = { ...(known?.usb === d.usb_serial ? known : blank), checking: true };
+        void describe(d.port);
       }
     }
-    void describeQueued();
   }
 
-  /** Describe the boards waiting for it, one at a time (each may take two seconds). */
-  async function describeQueued() {
-    if (describing) {
-      again = true;
-      return;
-    }
-    describing = true;
+  /**
+   * Ask the board on `port` what it runs, all boards at once: one that just started answers after
+   * three to four seconds. An answer that comes when the entry is another one by then (the board
+   * was unplugged, the gateway took it) belongs to nobody.
+   */
+  async function describe(port: string) {
+    const asked = info[port];
+    let answer: Pick<BoardInfo, "described" | "error">;
     try {
-      do {
-        again = false;
-        for (const [port, entry] of Object.entries(info)) {
-          if (!entry.checking || busy[port]) continue;
-          try {
-            const described = await api.describeDevice(port);
-            if (info[port]) info[port] = { ...info[port], described, checking: false, error: null, at: Date.now() };
-          } catch (e) {
-            // The error replaces the earlier answer, which no longer holds. Busy (a terminal, the
-            // supervisor's probe): asked again at the next poll.
-            if (info[port]) {
-              const retry = errorCode(e) === "busy";
-              info[port] = { ...info[port], described: null, checking: false, error: e, retry, at: Date.now() };
-            }
-          }
-        }
-      } while (again);
-    } finally {
-      describing = false;
+      answer = { described: await api.describeDevice(port), error: null };
+    } catch (error) {
+      // The error replaces the earlier answer, which no longer holds.
+      answer = { described: null, error };
     }
+    if (asked && info[port] === asked) info[port] = { ...asked, ...answer, checking: false, at: Date.now() };
   }
 
   /** A board changed (flashed, paired, reset): ask it again once it has booted. */
   function changed(port: string, afterMs: number) {
     setTimeout(() => {
-      if (info[port]) info[port] = { ...info[port], checking: true, error: null };
-      void describeQueued();
+      if (!info[port]) return;
+      info[port] = { ...info[port], checking: true, error: null };
+      void describe(port);
     }, afterMs);
   }
 </script>

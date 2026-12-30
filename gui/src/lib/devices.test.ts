@@ -116,7 +116,6 @@ describe("describeDue", () => {
     described: TOWER,
     error: null,
     checking: false,
-    retry: false,
     at,
     ...part,
   });
@@ -138,11 +137,8 @@ describe("describeDue", () => {
     }
   });
 
-  it("asks again after an error, at once when the port was busy", () => {
-    const failed = answer({ described: null, error: new Error("gone") });
-    expect(describeDue(failed, "A", at + 1)).toBe(false);
-    expect(describeDue(failed, "A", at + RECHECK_EVERY_MS)).toBe(true);
-    expect(describeDue({ ...failed, retry: true }, "A", at + 1)).toBe(true);
+  it("asks a board it could not ask again at the next poll", () => {
+    expect(describeDue(answer({ described: null, error: new Error("busy") }), "A", at + 1)).toBe(true);
   });
 
   it("does not ask a board that is being asked", () => {

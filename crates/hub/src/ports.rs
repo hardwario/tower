@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The ports the app is working on (by [`port_key`], with what it does there and since when), and
 /// the supervisor's nudge.
@@ -30,6 +31,17 @@ impl Ports {
         let since = chrono::Local::now().format("%H:%M:%S");
         claimed.insert(key.clone(), format!("{what} since {since}"));
         Ok(Claim { ports: self, key })
+    }
+
+    /// [`claim`](Self::claim), giving another action on `port` up to `wait` to end.
+    pub(crate) fn claim_within(&self, port: &str, what: &str, wait: Duration) -> Result<Claim<'_>, String> {
+        let until = Instant::now() + wait;
+        loop {
+            match self.claim(port, what) {
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                claimed => return claimed,
+            }
+        }
     }
 
     /// What the action holding `port` does and since when, if one holds it.
@@ -90,6 +102,27 @@ pub(crate) fn same_port(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_waits_for_the_one_before_it() {
+        let ports = Ports::default();
+        let describing = ports.claim("/dev/a", "describing it").unwrap();
+        let short = Duration::from_millis(100);
+        let held = ports
+            .claim_within("/dev/a", "flashing blinky", short)
+            .err()
+            .unwrap();
+        assert!(held.starts_with("describing it since"), "{held}");
+        std::thread::scope(|s| {
+            let flash = s.spawn(|| {
+                let wait = Duration::from_secs(10);
+                ports.claim_within("/dev/a", "flashing blinky", wait).is_ok()
+            });
+            std::thread::sleep(short);
+            drop(describing);
+            assert!(flash.join().unwrap());
+        });
+    }
 
     #[test]
     fn a_port_is_claimed_once_and_freed() {

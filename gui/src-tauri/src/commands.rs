@@ -225,7 +225,7 @@ pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<Device>> 
     blocking(state, |handle| handle.list_devices()).await
 }
 
-/// What a free port runs (its answer to `Describe`, up to 2 s).
+/// What a free port runs (its answer to `Describe`, up to 5 s: it may just boot).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn describe_device(state: State<'_, AppState>, port: String) -> CmdResult<Described> {
     blocking(state, move |handle| handle.describe_device(&port)).await

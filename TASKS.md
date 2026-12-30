@@ -73,8 +73,16 @@ First PR, the groundwork:
 
 - [x] `tower-host`: on Windows `enumerate` gives a board's serial number whole and in lower case,
   from the parent USB entry; the text handling tested on every system with the measured strings
-- [ ] The same tried on Windows: `tower devices` names two dongles and two Core Modules with their
-  numbers (the Windows calls were type-checked on macOS only, not built for Windows or run)
+- [x] The same tried on Windows: the app names two dongles and two Core Modules with their numbers
+- [x] On Windows a board also shows what it runs, and the gateway comes back on its dongle in another
+  socket (2026-12-31)
+- [x] On Windows a board does not reboot when its port is opened (DTR on before RTS) or closed (RTS
+  off before DTR); measured step by step on a Core Module (2026-12-31)
+- [x] The same seen in the app: a Core Module read by it and paired by cable started once, at the
+  plug-in (2026-12-31)
+- [x] A board just plugged in shows what it runs, not "No TOWER firmware": it answers only after its
+  3 s power-on LED signature (measured on two dongles: 3.4 to 3.5 s after the port appeared), so it
+  is given 5 s; tried on macOS
 - [x] `tower-mqtt`: `Gateway::stop` (the status `offline`, the retained topics cleared, a clean
   disconnect without the last will, the port closed; every wait bounded), the embedded broker in a
   slot its caller keeps for the next bridge; the MQTT API page

@@ -11,16 +11,13 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Serialize;
 use tower_flasher::flash::{FlashOptions, Progress};
-use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, mgmt_roundtrip};
+use tower_host::mgmt::{BOOT_ANSWER, DescribeOutcome, MgmtOutcome, describe_within, mgmt_roundtrip};
 use tower_host::port::{Board, enumerate, open_console};
 use tower_host::session::Transport;
 use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
 
-/// How long a free port has to answer `Describe` (a TOWER app answers within milliseconds; a
-/// board in the middle of its boot takes up to a second or two).
-const DESCRIBE_WITHIN: Duration = Duration::from_secs(2);
 /// The node's acknowledgement of `Provision` (it writes its EEPROM, then reboots).
 const PROVISION_WITHIN: Duration = Duration::from_secs(4);
 
@@ -442,12 +439,11 @@ pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
 /// What a free port runs (its answer to `Describe`; nothing is reset or written).
 pub(crate) fn describe(port: &str) -> Result<Described, DeviceError> {
     let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
-    let mut dec = FrameDecoder::new();
-    described(tower_host::mgmt::describe(
+    described(describe_within(
         &mut *sp,
-        &mut dec,
+        &mut FrameDecoder::new(),
         0x7200,
-        DESCRIBE_WITHIN,
+        BOOT_ANSWER,
     ))
 }
 
@@ -495,7 +491,7 @@ pub(crate) struct CabledNode {
 pub(crate) fn probe_node(port: &str) -> Result<CabledNode, DeviceError> {
     let mut sp = open_console(port, false).map_err(|e| open_error(format!("{e:#}")))?;
     let mut dec = FrameDecoder::new();
-    let info = match tower_host::mgmt::describe(&mut *sp, &mut dec, 0x7201, DESCRIBE_WITHIN) {
+    let info = match describe_within(&mut *sp, &mut dec, 0x7201, BOOT_ANSWER) {
         DescribeOutcome::Info(info) => info,
         DescribeOutcome::Mismatch(m) => return Err(DeviceError::Mismatch(m.what())),
         DescribeOutcome::Timeout => return Err(DeviceError::NoAnswer),

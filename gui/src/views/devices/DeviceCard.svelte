@@ -122,7 +122,7 @@
       {#if live.status?.firmware}
         <span class="muted">· {live.status.firmware} {live.status.firmware_version}</span>
       {/if}
-    {:else if info?.checking && !described}
+    {:else if info?.checking && !described && !info.error}
       <Icon name="loader" size={14} /><span class="muted">{t().devices.checking}</span>
     {:else if described}
       {const s = $derived(status(described))}

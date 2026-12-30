@@ -263,6 +263,32 @@ pub fn describe(
     }
 }
 
+/// How long a board that just started may take to answer: it plays its 3 s power-on LED signature
+/// (`Board::boot_indicator` in the firmware) before the app that answers runs. Two Radio Dongles
+/// answered 3.4 to 3.5 s after their port appeared (macOS, 2026-12-30); the rest is a margin.
+pub const BOOT_ANSWER: Duration = Duration::from_secs(5);
+
+/// [`describe`] for a board that may have just started: up to `within` ([`BOOT_ANSWER`]). While the
+/// board plays its LED signature, its console already keeps one question for the app; one sent even
+/// earlier is lost, so the question is repeated. Always under the same `req_id`, so that the answer
+/// to any of them counts.
+pub fn describe_within(
+    sp: &mut (impl Transport + ?Sized),
+    dec: &mut FrameDecoder,
+    req_id: u16,
+    within: Duration,
+) -> DescribeOutcome {
+    const ASK_EVERY: Duration = Duration::from_millis(500);
+    let until = Instant::now() + within;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match describe(sp, dec, req_id, left.min(ASK_EVERY)) {
+            DescribeOutcome::Timeout if left > ASK_EVERY => {}
+            outcome => return outcome,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read;
@@ -368,6 +394,59 @@ mod tests {
             MgmtOutcome::Reply(r) => assert!(r.truncated),
             _ => panic!("expected a reply"),
         }
+    }
+
+    /// A board that starts: it loses the first `deaf` questions, then answers.
+    struct Starting {
+        deaf: usize,
+        asked: usize,
+        board: Mock,
+    }
+
+    impl std::io::Write for Starting {
+        fn write(&mut self, frame: &[u8]) -> std::io::Result<usize> {
+            self.asked += 1;
+            if self.asked > self.deaf {
+                self.board.feed(&mgmt_response_frame(7, 3, 0, true, b""));
+            }
+            self.board.write(frame)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.board.flush()
+        }
+    }
+
+    impl Read for Starting {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.board.read(buf)
+        }
+    }
+
+    #[test]
+    fn a_board_that_starts_is_asked_until_it_answers() {
+        let ask = |deaf, within| {
+            let mut sp = Starting {
+                deaf,
+                asked: 0,
+                board: Mock::new(),
+            };
+            let outcome = describe_within(&mut sp, &mut FrameDecoder::new(), 7, within);
+            (outcome, sp.asked)
+        };
+        let (outcome, asked) = ask(2, BOOT_ANSWER);
+        assert!(
+            matches!(outcome, DescribeOutcome::Refused(3)),
+            "a refusal is an answer"
+        );
+        assert_eq!(asked, 3, "and it is not asked again");
+        let begun = Instant::now();
+        let (outcome, _) = ask(usize::MAX, Duration::from_millis(700));
+        assert!(matches!(outcome, DescribeOutcome::Timeout));
+        assert!(
+            begun.elapsed() >= Duration::from_millis(700),
+            "a silent board gets all its time"
+        );
     }
 
     #[test]

@@ -46,8 +46,8 @@ use crate::settings::{GatewayMode, Settings};
 use crate::simulate::{self, FakeDongle};
 use crate::state::{BrokerState, GatewayState, SeenDongle};
 
-const SEARCH_EVERY: Duration = Duration::from_secs(3);
-const BUSY_EVERY: Duration = Duration::from_secs(3);
+const SEARCH_EVERY: Duration = Duration::from_secs(1);
+const BUSY_EVERY: Duration = Duration::from_secs(1);
 const LOST_EVERY: Duration = Duration::from_secs(10);
 /// How often the USB ports are listed while a refusal stands.
 const PORTS_EVERY: Duration = Duration::from_secs(2);
