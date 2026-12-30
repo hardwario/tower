@@ -179,6 +179,15 @@ collide). An app's own records go in `NS_APP`, whose locals are allocated here:
 | `0x10`, `0x11` | `radio_thermostat` (the weekly program; the mode and the manual setpoint) |
 | `0x40` | `tower::strip_player` (the strip's state, `led_strip` and `radio_control`) |
 | `0x41`, `0x42` | `radio_control` (the last state of the Power Module's relay and of the Relay Module's, for `relay-boot last`) |
+| `0x50..=0x5E` | `lcd_games` (the best score of each game and control) |
+| `0x80` | `radio_gateway` (the registry's format marker) |
+| `0x81..=0x83` | `radio_gateway` (the node registry's buckets; `0x84..=0x86` reserved for more) |
+
+The data EEPROM outlives a reflash, so every product app takes locals of its own, the gateway
+included: a board that serves as a gateway for a while and is flashed back with its node app is
+still paired, and a gateway's registry outlives a node app the same way. The two share the
+board's TX counter, so both ask `storage::radio_keys_stored` whether the store holds a key of
+either firmware before a lost counter may start over.
 
 ## RAM
 

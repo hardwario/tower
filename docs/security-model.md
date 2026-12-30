@@ -69,8 +69,8 @@ STM32L0 AES engine, attacks requiring decapping the chip.
   caller seals or awaits anything, so a cancelled transfer can never leave a counter for reuse.
   The counter persists through a reserve-ahead watermark (RESERVE = 1024): boot resumes at the
   last durable watermark. Any network record without a readable watermark (a lost watermark),
-  stored keys without one (the app says so: a node's provisioning record, a gateway's non-empty
-  registry; keys are written once and early in the EEPROM log, the watermark often and late, so
+  stored keys without one (a node's provisioning record or a gateway's non-empty registry,
+  whichever firmware runs: a reflashed board keeps both; keys are written once and early in the EEPROM log, the watermark often and late, so
   a corrupt record can orphan every network record and leave only the keys), a failed or
   unverifiable watermark write, and a watermark at the `u32` ceiling all start TX **locked**
   (fail closed: receive still works, transmit refuses).
@@ -381,7 +381,9 @@ run node shell lines, publish on the broker.
    window than on EU 868. US 915 single-channel operation at full power stays bench-only.
 9. **Lane eviction**: after more distinct peers than the 16 lane slots have ever been registered,
    a removed peer's lane can be evicted; re-adding that peer under the same key restarts its
-   replay window. Re-add under a fresh key.
+   replay window. Re-add under a fresh key. A paired node board that serves as a gateway keeps
+   its pairing, but 16 nodes registered on it evict the lane of its own gateway: pair it again
+   before it goes back to being a node.
 10. **Counter floors are snapshots.** A key's export covers the counters its gateway had sent when
     it was read. Imported after that gateway kept transmitting (a key kept as a backup, restored
     onto a wiped gateway at the same address), the floor is too low and the counters sent in

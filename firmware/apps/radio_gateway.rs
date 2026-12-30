@@ -50,7 +50,9 @@ use tower::radio::net::{
     Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, SendResult,
     gateway_network_key, peer_addr_valid,
 };
-use tower::storage::{NS_APP, NS_SHELL, Nv, Scoped};
+use tower::storage::{
+    self, APP_GATEWAY_BUCKETS, APP_GATEWAY_BUCKETS_MAX, APP_GATEWAY_FORMAT, NS_APP, NS_SHELL, Nv, Scoped,
+};
 use tower::{app, board::Board, console, shell, watchdog};
 use tower_gateway::listen::ListenBackoff;
 use tower_gateway::queue::{PushError, Queue};
@@ -61,14 +63,17 @@ use tower_protocol::{MsgType, decode_frame, props};
 
 // --- persistence (NS_APP) --------------------------------------------------------
 
-/// Registry format marker (`tower_gateway::registry::FORMAT`).
-const KEY_FORMAT: u8 = 0x00;
-/// Registry buckets, locals `0x10..=0x12` (one `tower-gateway` bucket per KV value;
-/// `registry::BUCKETS` = 3). `0x13..=0x15` stay reserved for bucket growth. The gateway's
+/// Registry format marker (`tower_gateway::registry::FORMAT`). Its local and the buckets' are
+/// clear of every other product app's, so a node board that serves as a gateway for a while
+/// comes back paired, and a gateway's registry outlives a node app (docs/firmware/taf.md).
+const KEY_FORMAT: u8 = APP_GATEWAY_FORMAT;
+/// Registry buckets, locals `0x81..=0x83` (one `tower-gateway` bucket per KV value;
+/// `registry::BUCKETS` = 3). `0x84..=0x86` stay reserved for bucket growth. The gateway's
 /// own radio address is the `addr` base setting (`shell::radio_addr`).
-const KEY_BUCKET_BASE: u8 = 0x10;
+const KEY_BUCKET_BASE: u8 = APP_GATEWAY_BUCKETS;
+const _: () = assert!(registry::BUCKETS <= APP_GATEWAY_BUCKETS_MAX);
 
-/// The registry's bucket store: `NS_APP` locals `0x10..=0x15`.
+/// The registry's bucket store: `NS_APP` locals `0x81..=0x86`.
 #[derive(Clone, Copy)]
 struct EepromBuckets {
     kv: Scoped,
@@ -417,10 +422,9 @@ async fn run(b: Board) {
     // Registry format guard: buckets stamped with another marker were written with another
     // record layout (firmware from another checkout). Refuse them instead of mis-decoding them
     // as empty and stamping the marker back, which would silently discard every pairing. An
-    // unset marker (a fresh store), or a value of another size at that local (another app's
-    // record: a board re-flashed from the node app), is stamped, once: the marker is NOT
-    // rewritten on every boot when it is already there (tower-kv appends a record per write,
-    // identical value or not). Nothing is migrated.
+    // unset marker (a fresh store, or a board that was a node so far) is stamped, once: the
+    // marker is NOT rewritten on every boot when it is already there (tower-kv appends a record
+    // per write, identical value or not). Nothing is migrated.
     let mut fmt = [0u8; 1];
     let foreign_format = match app_kv.get_bytes(KEY_FORMAT, &mut fmt) {
         Ok(Some(1)) => fmt[0] != registry::FORMAT,
@@ -472,10 +476,11 @@ async fn run(b: Board) {
             key: gateway_network_key(addr),
             band,
             channel,
-            // Registered nodes mean this store held a TX watermark before: if it is gone now,
-            // fail closed rather than restart the counter under their keys. A registry in another
-            // format holds node keys too, even though it reads as empty here (`writable` off).
-            keys_stored: foreign_format || registry::count(&buckets) > 0,
+            // Registered nodes, or this board's own pairing from its time as a node, mean this
+            // store held a TX watermark before: if it is gone now, fail closed rather than
+            // restart the counter under their keys. A registry in another format holds node keys
+            // too, even though it reads as empty here (`writable` off).
+            keys_stored: foreign_format || storage::radio_keys_stored(kv),
         },
     )
     .await

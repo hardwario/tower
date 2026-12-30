@@ -432,6 +432,72 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 - [ ] T37 (done 2026-12-10), T38 (its build side), then T40 to T47: T40 done 2026-12-14 (the
       service, `crates/hub`), T41 to T43 in progress
 
+### T35. Every thermometer of a climate node on MQTT
+
+Status: waiting (a Climate and a CO2 Module on a connected Core Module). Written and reworked
+2026-11-10 and 2026-11-11 with no board connected, pushed 2026-11-14; the bench begun 2026-12-30
+
+**What.** D17 as finally answered (2026-11-10): the thermometers are a group of their own on
+MQTT, a level per source, and the plain `temperature` is gone.
+
+| Topic under `nodes/{addr}/state/` | What | When |
+|---|---|---|
+| `temperature/system` | The Core Module's TMP112: the common property of **every** kind (it was `temperature`) | Always |
+| `temperature/climate` | The Climate Module's thermometer (its TMP112; the SHT30 on the second revision) | While the module is fitted |
+| `temperature/hygrometer`, `temperature/barometer`, `temperature/co2` | The other sensors' own | While their sensor is fitted (no setting: D19) |
+
+**First version (flat names, `temperature` kept as the ambient one), superseded but its
+groundwork stays:**
+
+- [x] `tower-taf`: `Reporter` in 8 B instead of 12 (a "never sent" time in place of an
+      `Option`), so a report slot is 16 B. `just mutants taf`: no survivor
+- [x] `tower::climate_module`: the module's TMP112 converts once per round (shut down in
+      between) and is `Readings::temperature` (the SHT30's on the second revision); the
+      barometer's die temperature with every pressure; the SHT20's own with `measure(true)`
+- [x] `radio_climate`: the sources while the setting is on (they leave the reports when it
+      goes off or their sensor goes away), `climate print` with all
+
+**The rework (done 2026-11-10, hardware-free):**
+
+- [x] The name rule: a `State` property may be `group/member` (one `/`, each part of
+      lowercase letters, digits and `-`); a settable one or an event never; no property is
+      named as a group alone (a topic is a value or a parent, not both).
+      `crates/protocol/tests/props.rs` holds it
+- [x] The table: common id 0 is `temperature/system` (`common::TEMPERATURE_SYSTEM`); the
+      `climate` kind has `temperature/climate`, `temperature/hygrometer`,
+      `temperature/barometer`, `temperature/co2` (ids 25 to 28) and `temperature-sources` (29)
+- [x] The runtime: `taf::app_reports_temperature` removed (it reports the Core Module's in
+      every kind again); ten report slots (the most an app reports is nine)
+- [x] `radio_climate`: `temperature/climate` always (the TMP112's, else the SHT30's), the
+      three others with the setting; an SHT30 without a TMP112 is not reported twice
+      (`temperature/hygrometer` would be the same reading)
+- [x] The bridge: nothing but tests changed (a state topic is built from the name; a `set`
+      stays one level, `topics::classify` has a test for it); the engine and contract tests,
+      the TUI's demo feed and its snapshots; `payload::SCHEMA` 4 to 5 (topics renamed: this
+      and T34's relays); `soak.py` takes a two-level state; the HIL modules group
+- [x] Docs: mqtt-api.md (*Names*, `state/#`, the tables, the Home Assistant example),
+      taf.md, modules.md, the bench record
+- [x] `just check` green (the radio tag then: 0x5a6c)
+**D19 (2026-11-11): no `temperature-sources` setting, every thermometer always:**
+
+- [x] The `climate` kind without the setting (ids 25 to 28 stay); `radio_climate` reports
+      every thermometer it has with each round (`ClimateModule::measure(true)`: the SHT20's
+      second conversion every round); the HIL group and the docs follow
+- [x] A report of ten values (`MAX_REPORT`, 8 before), so the nine states of a full climate
+      node are one uplink with the heartbeat; ten of the widest values are 64 of the frame's
+      74 bytes (the capacity test holds it). It costs 16 B of RAM in every app, and the budget
+      passes: `radio_control` on the r2 is 32 B above the floor (48 before)
+- [x] `just check` green (the audit on a second run: the advisory database could not be
+      fetched during the first). The radio tag of this tree: 0x0e89. `radio_control` on the
+      r2: 1032 B of flash free; `radio_thermostat`: 2004 B (T32)
+- [x] The bench without the modules, 2026-12-30 (docs/firmware/results/2026-12-30.md): the CLI
+      reinstalled, the Dongle and two Core Modules reflashed (radio tag 0x0e89);
+      `temperature/system` on MQTT from a `climate` and a `button` node, no plain `temperature`
+- [ ] The bench with the modules: the HIL modules group; every thermometer on MQTT through a
+      gateway (`mosquitto_sub -t 'tower/nodes/+/state/temperature/+'`); the SHT20's two
+      conversions in a row and the TMP112's one-shot on the module; one uplink per round and per
+      heartbeat (nine values in one report)
+
 ## Decisions
 
 - **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
@@ -600,91 +666,6 @@ justfile.
       Node check (and `/build`'s `gui` part), `docs/README.md` (2026-12-11)
 - [ ] The maintainer: the `signing` environment with its secrets and variables (listed in the
       design), before the first `v*` tag (D27)
-
-### T35. Every thermometer of a climate node on MQTT
-
-Status: waiting (the bench: no board was connected when it was written and reworked,
-2026-11-10 and 2026-11-11). Committed and pushed 2026-11-14, hardware-free as it is
-
-**What.** D17 as finally answered (2026-11-10): the thermometers are a group of their own on
-MQTT, a level per source, and the plain `temperature` is gone.
-
-| Topic under `nodes/{addr}/state/` | What | When |
-|---|---|---|
-| `temperature/system` | The Core Module's TMP112: the common property of **every** kind (it was `temperature`) | Always |
-| `temperature/climate` | The Climate Module's thermometer (its TMP112; the SHT30 on the second revision) | While the module is fitted |
-| `temperature/hygrometer`, `temperature/barometer`, `temperature/co2` | The other sensors' own | While their sensor is fitted (no setting: D19) |
-
-**First version (flat names, `temperature` kept as the ambient one), superseded but its
-groundwork stays:**
-
-- [x] `tower-taf`: `Reporter` in 8 B instead of 12 (a "never sent" time in place of an
-      `Option`), so a report slot is 16 B. `just mutants taf`: no survivor
-- [x] `tower::climate_module`: the module's TMP112 converts once per round (shut down in
-      between) and is `Readings::temperature` (the SHT30's on the second revision); the
-      barometer's die temperature with every pressure; the SHT20's own with `measure(true)`
-- [x] `radio_climate`: the sources while the setting is on (they leave the reports when it
-      goes off or their sensor goes away), `climate print` with all
-
-**The rework (done 2026-11-10, hardware-free):**
-
-- [x] The name rule: a `State` property may be `group/member` (one `/`, each part of
-      lowercase letters, digits and `-`); a settable one or an event never; no property is
-      named as a group alone (a topic is a value or a parent, not both).
-      `crates/protocol/tests/props.rs` holds it
-- [x] The table: common id 0 is `temperature/system` (`common::TEMPERATURE_SYSTEM`); the
-      `climate` kind has `temperature/climate`, `temperature/hygrometer`,
-      `temperature/barometer`, `temperature/co2` (ids 25 to 28) and `temperature-sources` (29)
-- [x] The runtime: `taf::app_reports_temperature` removed (it reports the Core Module's in
-      every kind again); ten report slots (the most an app reports is nine)
-- [x] `radio_climate`: `temperature/climate` always (the TMP112's, else the SHT30's), the
-      three others with the setting; an SHT30 without a TMP112 is not reported twice
-      (`temperature/hygrometer` would be the same reading)
-- [x] The bridge: nothing but tests changed (a state topic is built from the name; a `set`
-      stays one level, `topics::classify` has a test for it); the engine and contract tests,
-      the TUI's demo feed and its snapshots; `payload::SCHEMA` 4 to 5 (topics renamed: this
-      and T34's relays); `soak.py` takes a two-level state; the HIL modules group
-- [x] Docs: mqtt-api.md (*Names*, `state/#`, the tables, the Home Assistant example),
-      taf.md, modules.md, the bench record
-- [x] `just check` green (the radio tag then: 0x5a6c)
-**D19 (2026-11-11): no `temperature-sources` setting, every thermometer always:**
-
-- [x] The `climate` kind without the setting (ids 25 to 28 stay); `radio_climate` reports
-      every thermometer it has with each round (`ClimateModule::measure(true)`: the SHT20's
-      second conversion every round); the HIL group and the docs follow
-- [x] A report of ten values (`MAX_REPORT`, 8 before), so the nine states of a full climate
-      node are one uplink with the heartbeat; ten of the widest values are 64 of the frame's
-      74 bytes (the capacity test holds it). It costs 16 B of RAM in every app, and the budget
-      passes: `radio_control` on the r2 is 32 B above the floor (48 before)
-- [x] `just check` green (the audit on a second run: the advisory database could not be
-      fetched during the first). The radio tag of this tree: 0x0e89. `radio_control` on the
-      r2: 1032 B of flash free; `radio_thermostat`: 2004 B (T32)
-- [ ] **The bench, none of it done**: the HIL modules group; the topics on MQTT through a
-      gateway; the SHT20's two conversions in a row and the TMP112's one-shot on the module;
-      one uplink per round and per heartbeat (nine values in one report);
-      `mosquitto_sub -t 'tower/nodes/+/state/temperature/+'` showing every
-      thermometer. Then the CLI reinstalled and the boards reflashed: the installed `tower`
-      and the boards as they were left are on the tag before T35 (0xbc0f)
-
-### T33. A board that was the gateway loses its node pairing
-
-Status: open (found 2026-11-10)
-
-**Why.** `radio_gateway` keeps its registry format marker at `NS_APP` local `0x00`, and a taf
-node keeps its provisioning (its gateway and key) at the same local. The gateway's boot stamps
-the marker over "another app's record" on purpose (`apps/radio_gateway.rs`), so a node board
-flashed with `radio_gateway` for an hour comes back as a node without its pairing. That cost
-the bench's r1 its pairing with the dongle on 2026-11-10 (it served as the gateway while the
-dongle was away). The registry buckets (`0x10..=0x15`) sit on the thermostat's records
-(`0x10`, `0x11`) in the same way.
-
-**What it takes.** Locals of its own for the gateway (the table of `NS_APP` locals in
-docs/firmware/taf.md gets its rows), or a namespace of its own; no migration (AGENTS.md,
-*Compatibility*): a gateway reflashed across the change reads an empty registry, and its nodes
-are added again (docs/cli/cli.md, *Moving a node key*).
-
-**Done when.** A Core Module flashed with `radio_gateway` and back with its node app is still
-paired, and the reverse (a gateway's registry survives an hour as a node).
 
 ### T32. Flash headroom of `radio_control`
 
@@ -1549,6 +1530,15 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   the docs follow; `relay-boot` keeps its name (it is for both). The radio tag moves (0x4cf2 to
   0xbc0f): the CLI reinstalled, both bench boards reflashed. `just check` green; bench: the
   modules HIL group passed with the new lines (315 s). 2026-11-10 (5bc0220).
+
+- **T33. A board that was the gateway loses its node pairing**: `radio_gateway` stamped its
+  registry marker on the local that holds a node's provisioning, and its buckets lay on the
+  thermostat's records. The gateway has locals of its own now (`0x80`, `0x81..=0x86`; the table
+  in docs/firmware/taf.md, with `lcd_games`' scores, which it did not list), and both firmwares ask
+  one rule, `storage::radio_keys_stored`, whether a lost TX watermark must lock TX: each looked
+  for its own keys only. On the bench both ways: a paired node came back paired and reporting, a
+  gateway kept its node (docs/firmware/results/2026-12-30.md). No migration: a gateway's registry
+  from before reads empty. Done 2026-12-30.
 
 - **T30. Sets beyond the gateway's queue were dropped without a word**: the gateway holds two
   commands per node (four in all); the bridge logged every `set` as queued and said nothing when

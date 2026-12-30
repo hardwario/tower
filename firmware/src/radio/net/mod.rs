@@ -258,8 +258,9 @@ pub struct NetConfig {
     pub key: [u8; 16],
     pub band: Band,
     pub channel: u8,
-    /// The app holds **persisted keys** from an earlier boot (a provisioning record, a
-    /// non-empty node registry). Then a store without a TX watermark is not a fresh device but
+    /// The store holds **persisted keys** from an earlier boot (a provisioning record, a
+    /// non-empty node registry; the products ask [`radio_keys_stored`](crate::storage::radio_keys_stored),
+    /// which finds the keys of either firmware). Then a store without a TX watermark is not a fresh device but
     /// a damaged one: the boot fails closed (TX locked) instead of starting the counter at 1
     /// under the old keys. Those records are written once and early in the EEPROM log, while
     /// the watermark and the lanes are rewritten often and sit late in it, so one corrupt

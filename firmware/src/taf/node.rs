@@ -30,12 +30,12 @@ use crate::radio::net::{
     peer_addr_valid,
 };
 use crate::shell::{self, Setting, ShellSink};
-use crate::storage::{NS_APP, NS_SHELL, Nv};
+use crate::storage::{self, APP_NODE_PROVISION, NS_APP, NS_SHELL, Nv};
 use crate::{button, console, led, watchdog};
 
 /// The provision record in `NS_APP` (postcard): the gateway, its link key, band and channel. The
 /// node's own address is the shell's `addr` setting.
-const KEY_PROVISION: u8 = 0x00;
+const KEY_PROVISION: u8 = APP_NODE_PROVISION;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 struct Provisioned {
@@ -239,8 +239,9 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
             key: [0u8; 16],
             band,
             channel,
-            // A provision record means this store held a TX watermark: fail closed if it is gone.
-            keys_stored: provision.is_some(),
+            // A stored key (this node's, or a registry from the board's time as a gateway) means
+            // this store held a TX watermark: fail closed if it is gone.
+            keys_stored: storage::radio_keys_stored(kv),
         },
     )
     .await;

@@ -319,8 +319,10 @@ unknown): a pairing or a `NodeAdd` stores `0`, the host stores the node's kind w
 when its `NodeInfo` names another one, and reads it back in `NodeEntry`, so a restarted host
 knows every node's kind at once; the gateway never interprets it. Written only on
 add/remove/rename/pairing-commit and such a kind change, never per-uplink (that would burn the
-part). Keys: `KEY_FORMAT = 0x00`, buckets from
-`KEY_BUCKET_BASE = 0x10`. The format marker is stamped once, on a fresh store (not rewritten
+part). Keys: `KEY_FORMAT = 0x80`, buckets from
+`KEY_BUCKET_BASE = 0x81`, clear of every node app's records ([taf.md](taf.md), *EEPROM keys*), so
+a board keeps its pairing as a node while it serves as a gateway, and the registry while it runs a
+node app. The format marker is stamped once, on a fresh store (not rewritten
 on every boot); a marker of another value (firmware from another checkout) leaves the registry
 untouched: it is not
 interpreted, `NodeAdd` and `PairingOpen` answer `MGMT_STORAGE`, and no bucket is written. A

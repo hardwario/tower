@@ -238,8 +238,32 @@ pub const NS_SYS: Ns = Ns(0x53);
 pub const NS_NET: Ns = Ns(0x52);
 /// Console/shell settings (one local per declared [`Setting`](crate::shell)).
 pub const NS_SHELL: Ns = Ns(0x55);
-/// Application-owned state: apps pick any locals here, clear of every SDK namespace.
+/// Application-owned state: apps pick any locals here, clear of every SDK namespace. The EEPROM
+/// outlives a reflash, so the product apps also keep clear of each other: their locals are
+/// allocated in docs/firmware/taf.md, "EEPROM keys".
 pub const NS_APP: Ns = Ns(0x60);
+
+/// `NS_APP` local of a taf node's provisioning record (its gateway and link key).
+pub(crate) const APP_NODE_PROVISION: u8 = 0x00;
+/// `NS_APP` local of the gateway's registry format marker.
+pub const APP_GATEWAY_FORMAT: u8 = 0x80;
+/// First `NS_APP` local of the gateway's registry buckets, [`APP_GATEWAY_BUCKETS_MAX`] at most.
+pub const APP_GATEWAY_BUCKETS: u8 = 0x81;
+/// The locals reserved for the registry's buckets (`0x81..=0x86`).
+pub const APP_GATEWAY_BUCKETS_MAX: usize = 6;
+
+/// Whether this store holds a radio key of any firmware: a node's provisioning record or a
+/// gateway's registry bucket ([`NetConfig::keys_stored`](crate::radio::net::NetConfig)). A board
+/// reflashed from a node to a gateway or back keeps both, and one TX counter serves both: with
+/// its watermark lost, a firmware that looked for its own keys only would restart the counter
+/// for the other's too, and repeat their nonces once it is flashed back. A record shorter than a
+/// key holds none (an emptied bucket, another app's small value at that local).
+#[must_use]
+pub fn radio_keys_stored(kv: Nv) -> bool {
+    let app = kv.scope(NS_APP);
+    let has = |local| matches!(app.get_bytes(local, &mut [0u8; 1]), Ok(Some(len)) if len >= 16);
+    has(APP_NODE_PROVISION) || (0..APP_GATEWAY_BUCKETS_MAX as u8).any(|i| has(APP_GATEWAY_BUCKETS + i))
+}
 
 /// Compose a full [`Kv`] key from a namespace + an 8-bit local key. Use it for `const` keys and at
 /// API boundaries that take a raw `u16`; for live get/set prefer a [`Scoped`] handle
