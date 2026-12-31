@@ -12,6 +12,10 @@ boards over the STM32 UART bootloader (USB DFU on the bridge-less Core Module r1
 the radio network to MQTT. Firmware is
 loaded over the wire (`tower flash`, or SWD); there is no over-the-air update path, by design.
 
+**You have a kit and want to use it?** [Getting started](docs/getting-started.md): the firmware into
+the boards, the first node paired, its values on the screen and in MQTT. The rest of this page is
+for those who build TOWER.
+
 ## Layout
 
 | Path | Package | Role |

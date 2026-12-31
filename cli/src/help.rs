@@ -68,7 +68,8 @@ fn command() -> Command {
     }
     let _ = write!(
         examples,
-        "\n{lit}tower <command> --help{lit:#} says more about a command."
+        "\n{lit}tower <command> --help{lit:#} says more about a command. New to TOWER? Start here:\n\
+         https://github.com/hardwario/tower/blob/main/docs/getting-started.md"
     );
     let template = format!(
         "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{{before-help}}{head}Options:{head:#}\n\

@@ -181,8 +181,9 @@ on that slot's channel, and the downlink window is the rest of that slot.
 
 - **Pairing.** Set `band=us915` while unpaired (the default is `eu868`). OTA pairing runs off the
   hop schedule, on the rendezvous carrier (915.0 MHz) at low power (about -6 dBm, under §15.249),
-  so hold the node near the gateway; the gateway parks there for its window and for 15 s after a
-  commit (the commit uplinks), then hops again on the same clock. Cable pairing is unchanged (the
+  so hold the node near the gateway; the gateway parks there for its window and, after a
+  commit, until 5 s after the node's last commit uplink (30 s at the most), then hops again on the
+  same clock. Cable pairing is unchanged (the
   `channel` it copies is not used on `us915`).
 - **The first uplink after pairing or a reboot** waits for the schedule: two passes over the
   rendezvous channel, 24 to 48 s of receive. One send scans for at most one 24 s cycle (the main

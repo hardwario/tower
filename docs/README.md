@@ -4,6 +4,9 @@ All of TOWER's documentation, by component, mirroring the code. The repository's
 [README](../README.md) has the quick start; [TASKS.md](../TASKS.md) holds the open work and the
 decisions.
 
+**New to TOWER?** [Getting started](getting-started.md) leads from a kit on the table to its values
+on your screen and in MQTT.
+
 ## Firmware (`firmware/`)
 
 | Guide | What it covers |

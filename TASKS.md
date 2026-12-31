@@ -19,6 +19,16 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T65. A page for somebody who just got a kit
+
+Status: in progress (2026-12-31, overnight). The README begins with building the repository and
+the radio guide with its architecture; nothing led from the boards on the table to the values on
+the screen.
+
+- [x] [docs/getting-started.md](docs/getting-started.md): install, flash, pair, look, use the values
+      elsewhere, and what to do when something does not work; linked from the README and the index
+- [ ] Followed step by step on real boards
+
 ### T64. A node's values from the command line
 
 Status: in progress (2026-12-31, overnight). `tower` could list, pair and rename nodes and run
