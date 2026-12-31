@@ -231,12 +231,16 @@ fn simulation_commands_change_the_app_state() {
     });
 
     sim(json!({"do": "disconnect"})).unwrap();
-    wait_for(&hub, 5, "the serial link down", |s| {
-        matches!(s.gateway(), GatewayState::Running { serial_up: false, .. })
-    });
+    wait_for(
+        &hub,
+        5,
+        "the dongle unplugged",
+        |s| matches!(s.gateway(), GatewayState::Asking { dongles } if dongles.is_empty()),
+    );
+    assert_eq!(hub.state().nodes().len(), 2, "its nodes stay in sight");
     sim(json!({"do": "reconnect"})).unwrap();
-    wait_for(&hub, 5, "the serial link up", |s| {
-        matches!(s.gateway(), GatewayState::Running { serial_up: true, .. })
+    wait_for(&hub, 5, "the gateway resumed", |s| {
+        matches!(s.gateway(), GatewayState::Running { .. })
     });
 
     // The gateway's queue for an offline node fills; the host holds the newest set until it is back.
@@ -912,65 +916,105 @@ fn settings_are_saved_and_say_when_they_apply() {
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
+/// Wait until the gateway runs and its network is shown, under `prefix`.
+fn wait_online(hub: &ServiceHandle, prefix: &str) {
+    wait_for(hub, 15, "the gateway online with its nodes", |s| {
+        matches!(s.gateway(), GatewayState::Running { .. })
+            && s.snapshot().prefix == prefix
+            && s.snapshot().status.is_some_and(|st| st.state == "online")
+            && s.nodes().len() == props::KINDS.len()
+    });
+}
+
 #[test]
-fn the_gateway_settings_apply_at_once_until_a_gateway_started() {
-    // A port that is not there: the supervisor's start fails at once and it waits to try again,
-    // so no hardware on this computer is touched.
-    let missing = |n: u8| format!("/dev/tower-test-missing-{n}");
-    let (_dir, paths) = folder(|s| s.gateway.port = missing(1));
-    let service = start(&paths, None, Arc::new(Silent)).unwrap();
+fn a_changed_prefix_restarts_the_gateway_at_once() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
     let hub = service.handle();
-    let lost_on = |port: String| move |s: &ServiceState| matches!(s.gateway(), GatewayState::Lost { error } if error.contains(&port));
-    wait_for(
-        &hub,
-        10,
-        "the start on the missing port to fail",
-        lost_on(missing(1)),
-    );
-
-    // Another port: tried at once, without a restart.
+    wait_online(&hub, "tower/");
     let mut settings = (*hub.state().settings()).clone();
-    settings.gateway.port = missing(2);
-    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
-    wait_for(&hub, 5, "a try on the new port", lost_on(missing(2)));
+    settings.prefix = "home/".into();
+    let before = hub.state().mqtt_log(None).last().map_or(0, |m| m.seq);
+    assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
+    wait_online(&hub, "home/");
+    assert!(hub.ask_gateway(GatewayOp::Describe).is_ok());
+    // The new link's replay of the retained topics: of the old prefix only the offline status.
+    let old: Vec<(String, bool)> = (hub.state().mqtt_log(Some(before)).into_iter())
+        .filter(|m| m.retained && m.topic.starts_with("tower/"))
+        .map(|m| (m.topic, m.payload.is_some_and(|p| p.contains("offline"))))
+        .collect();
+    assert_eq!(old, [("tower/gateway/status".to_string(), true)]);
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
 
-    // Remote mode: the link goes to the remote broker, the local gateway is off.
+#[test]
+fn the_mode_changes_to_remote_and_back_at_once() {
+    let (_dir, paths) = folder(|_| {});
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_online(&hub, "tower/");
+
+    // Remote: the link goes to the remote broker, the local gateway is off and says nothing more.
     let remote = free_port();
+    let mut settings = (*hub.state().settings()).clone();
     settings.gateway.mode = GatewayMode::Remote;
     settings.remote.host = "127.0.0.1".into();
     settings.remote.port = remote;
     assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
     assert_eq!(hub.state().gateway(), GatewayState::Off);
+    assert!(hub.state().nodes().is_empty());
     wait_for(
         &hub,
         10,
         "the link to the remote broker",
         |s| matches!(s.link(), LinkState::Connecting { target, error: Some(_) } if target.contains(&remote.to_string())),
     );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(hub.state().gateway(), GatewayState::Off);
 
-    // And back: the link stops and the supervisor looks again.
+    // And back, on the broker that kept running.
     settings.gateway.mode = GatewayMode::Local;
-    settings.gateway.port = missing(3);
     assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
-    assert_eq!(hub.state().link(), LinkState::Disconnected);
-    wait_for(&hub, 5, "a try on the third port", lost_on(missing(3)));
+    wait_online(&hub, "tower/");
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
 #[test]
-fn a_started_gateway_keeps_its_settings_until_the_next_start() {
+fn only_the_running_brokers_settings_wait_for_the_next_start() {
     let (_dir, paths) = folder(|_| {});
     let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
     let hub = service.handle();
-    wait_for(&hub, 10, "the gateway to run", |s| {
-        matches!(s.gateway(), GatewayState::Running { .. })
+    wait_online(&hub, "tower/");
+    let first = hub.state().settings();
+    let mut settings = (*first).clone();
+    settings.broker.username = "tower".into();
+    settings.broker.password = "secret".into();
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
+    // The gateway restarts on the broker as it runs, with the login it started with.
+    settings.gateway.reset_on_attach = true;
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    settings.prefix = "home/".into();
+    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::Now));
+    wait_online(&hub, "home/");
+    // Back to what the broker runs with: nothing waits.
+    settings.broker = first.broker.clone();
+    assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_broker_that_did_not_start_takes_new_settings_at_once() {
+    // Its port is taken.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_dir, paths) = folder(|s| s.broker.bind = taken.local_addr().unwrap().to_string());
+    let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    wait_for(&hub, 10, "the broker's error", |s| {
+        matches!(s.gateway(), GatewayState::Lost { .. })
     });
     let mut settings = (*hub.state().settings()).clone();
-    settings.gateway.port = "/dev/tower-test-missing".into();
-    assert_eq!(hub.save_settings(settings.clone()), Ok(Applied::AtNextStart));
-    settings.gateway.mode = GatewayMode::Remote;
-    settings.remote.host = "127.0.0.1".into();
-    assert_eq!(hub.save_settings(settings), Ok(Applied::AtNextStart));
-    assert!(matches!(hub.state().gateway(), GatewayState::Running { .. }));
+    settings.broker.bind = format!("127.0.0.1:{}", free_port());
+    assert_eq!(hub.save_settings(settings), Ok(Applied::Now));
+    wait_online(&hub, "tower/");
     assert!(service.shutdown(Duration::from_secs(5)));
 }

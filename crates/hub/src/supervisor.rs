@@ -1,38 +1,42 @@
-//! The local gateway's supervisor (local mode): finds the Radio Dongle, starts the bridge with
-//! the embedded broker (`tower_mqtt::Gateway`), and reports what the broker cannot carry: the
-//! search, the start, a refusal, the device's log lines, the serial link. Everything else the
+//! The local gateway's supervisor: one thread and one loop for the life of the service. It keeps
+//! the gateway running on the chosen Radio Dongle, `gateway.dongle` (a USB serial number), whenever
+//! that dongle is plugged in, in any socket; it never picks another one. It reports what the broker
+//! cannot carry: the state of the gateway, a refusal, the device's log lines. Everything else the
 //! service reads from the broker, as any client would.
 //!
-//! The policy, by outcome of a start:
+//! One round of the loop, with the newest settings:
 //!
-//! - no Radio Dongle (or several, and the settings name none): `Searching`, look again every
-//!   3 s (only a Radio Dongle is looked for: a Core Module is a node);
-//! - a refusal (other firmware, another schema, a mute device): `Refused`, try again only when
-//!   the USB serial ports change (a re-flashed dongle comes back as a new device), so a node on
-//!   the cable is not probed over and over;
-//! - the port is open elsewhere: `Busy`, try again every 3 s;
-//! - the settings are wrong (prefix, login, broker policy, TLS file): `Lost`, and no retry
-//!   until they change;
-//! - anything else (the broker's port taken, a thread): `Lost`, try again every 10 s.
+//! 1. The chosen dongle is not plugged in, or none is chosen: `Asking`, look again every second.
+//! 2. It is: `Starting`, claim its port, start the bridge (`tower_mqtt::Gateway`) on it.
+//! 3. It started: `Running`, relay its events. While the dongle is unplugged the bridge is kept
+//!    (its nodes stay visible, and it resumes by itself) and the state is `Asking` again.
+//! 4. Newer settings came, whichever they are: stop the bridge and begin the next round.
 //!
-//! The supervisor does not stop a started gateway (its threads end with the process; so does
-//! rumqttd, which has no shutdown), so it starts one at most: a crashed engine stays `Lost`.
-//! Until it has started one, newer settings reach it through its [`Retune`] and apply at its next
-//! try, at once when it waits (a new `gateway.port` ends a search or a refusal; remote mode ends
-//! it).
-//! Settings handed over during a try are kept for the next: a try on a board that is not a
-//! gateway (a Core Module named as `gateway.port`) must not swallow the port that corrects it.
+//! What to do after a start that failed, or a bridge that ended:
+//!
+//! - a refusal (other firmware, another schema, a mute device, two dongles with the chosen
+//!   number): `Refused`, try again when the USB ports change or after a flash;
+//! - the port is open elsewhere: `Busy`, try again every second;
+//! - the settings are wrong (prefix, login, broker policy, TLS file): `Lost`, try again when they
+//!   change;
+//! - anything else (the broker's port taken, a crashed engine): `Lost`, try again every 10 s.
+//!
+//! Newer settings end each of these waits. In remote mode the loop only waits for them.
+//!
+//! The embedded broker cannot stop (rumqttd has no shutdown). The first start fills its slot, the
+//! later bridges run on it, and MQTT clients stay connected to it. So its own settings are those
+//! it started with until the app's next start.
 //!
 //! The hub thread starts the supervisor and its end ends it: the supervisor holds a sender to
 //! the hub thread, the service's stop flag (set when the hub thread ends) and the ports the app
 //! claims, never the service's state.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use tower_host::port::{Board, Port, enumerate, usb_ports};
+use tower_host::port::Port;
 use tower_host::term::sanitize_line;
 use tower_mqtt::engine::Event;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
@@ -40,11 +44,11 @@ use tower_mqtt::mqtt::EmbeddedBroker;
 use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
-use crate::ports::Ports;
-use crate::scenario::Scenario;
-use crate::settings::{GatewayMode, Settings};
-use crate::simulate::{self, FakeDongle};
-use crate::state::{BrokerState, GatewayState, SeenDongle};
+use crate::ports::{Action, Ports, WAIT_FOR_PORT};
+use crate::settings::{BrokerSettings, GatewayMode, Settings};
+use crate::simulate;
+use crate::state::{BrokerState, GatewayState, SeenDongle, ServiceState};
+use crate::usb::{Found, Usb, find_dongle};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
 const BUSY_EVERY: Duration = Duration::from_secs(1);
@@ -52,157 +56,34 @@ const LOST_EVERY: Duration = Duration::from_secs(10);
 /// How often the USB ports are listed while a refusal stands.
 const PORTS_EVERY: Duration = Duration::from_secs(2);
 
-/// Start the supervisor thread. The hub hands it newer settings through the [`Retune`] returned.
-pub(crate) fn spawn(
-    settings: Arc<Settings>,
-    simulated: Option<Scenario>,
-    hub: Sender<HubMsg>,
-    stop: Arc<AtomicBool>,
-    ports: Arc<Ports>,
-) -> std::io::Result<Arc<Retune>> {
-    let retune = Arc::new(Retune::default());
+/// Start the supervisor thread on the service's settings. It takes on whatever settings the hub
+/// sends it later, starting the gateway again with them.
+pub(crate) fn spawn(state: &ServiceState, hub: Sender<HubMsg>) -> std::io::Result<Sender<Arc<Settings>>> {
+    let (tx, newer) = mpsc::channel();
     let supervisor = Supervisor {
         hub,
-        stop,
-        ports,
-        retune: retune.clone(),
+        stop: state.stopped.clone(),
+        ports: state.ports.clone(),
+        usb: state.usb.clone(),
+        newer,
+        settings: state.settings(),
+        broker: None,
+        broker_settings: None,
+        starts: 0,
+        busy: None,
     };
     std::thread::Builder::new()
         .name("hub-supervisor".into())
-        .spawn(move || supervisor.run(settings, simulated))?;
-    Ok(retune)
+        .spawn(move || supervisor.run())?;
+    Ok(tx)
 }
 
-/// Newer settings for a supervisor whose gateway has not started: it takes them on at its next
-/// try, at once if it is waiting, right after the one under way otherwise. A started gateway
-/// is not stopped, so from its start on the settings it runs with stay until the service's
-/// next start; a try under way that starts the gateway keeps its own too (it says so in the log).
-#[derive(Default)]
-pub(crate) struct Retune(Mutex<Slot>);
-
-#[derive(Default)]
-struct Slot {
-    next: Option<Arc<Settings>>,
-    trying: bool,
-    started: bool,
-}
-
-impl Retune {
-    /// Hand `settings` over: whether they are taken (no gateway started). Remote mode is refused
-    /// during a try, which may start a local gateway the hub could no longer stop.
-    pub(crate) fn offer(&self, settings: Arc<Settings>) -> bool {
-        let mut slot = self.slot();
-        if slot.started || (slot.trying && settings.gateway.mode != GatewayMode::Local) {
-            return false;
-        }
-        slot.next = Some(settings);
-        true
-    }
-
-    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// A try begins, with the settings handed over since the last, if any.
-    fn begin(&self) -> Option<Arc<Settings>> {
-        let mut slot = self.slot();
-        slot.trying = true;
-        slot.next.take()
-    }
-
-    /// The try did not start a gateway.
-    fn end(&self) {
-        self.slot().trying = false;
-    }
-
-    /// The gateway started: it keeps its settings. Whether newer ones came during the try that
-    /// started it (dropped: they apply at the service's next start).
-    fn started(&self) -> bool {
-        let mut slot = self.slot();
-        slot.started = true;
-        slot.next.take().is_some()
-    }
-
-    fn pending(&self) -> bool {
-        self.slot().next.is_some()
-    }
-}
-
-/// Where the local gateway runs, as [`find_dongle`] decides.
-#[derive(Debug, PartialEq)]
-enum Found {
-    Port(String),
-    /// No port to try: why, and the Radio Dongles there are (several, which the settings must
-    /// choose between).
-    Nothing {
-        reason: String,
-        dongles: Vec<SeenDongle>,
-    },
-}
-
-/// The gateway's port (pure): the one the settings name, else the one Radio Dongle among the
-/// ports; a single USB serial port of no known board is tried too (a dongle whose bridge
-/// predates the serial numbers). Never a Core Module: it is a node.
-fn find_dongle(named: Option<&str>, ports: &[Port]) -> Found {
-    if let Some(port) = named {
-        return Found::Port(port.to_string());
-    }
-    let dongles: Vec<&Port> = ports
-        .iter()
-        .filter(|p| p.board() == Some(Board::RadioDongle))
-        .collect();
-    match dongles[..] {
-        [only] => return Found::Port(only.name.clone()),
-        [] => {}
-        _ => {
-            let names: Vec<&str> = dongles.iter().map(|p| p.name.as_str()).collect();
-            return Found::Nothing {
-                reason: format!(
-                    "{} Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one \
-                     of them ({})",
-                    dongles.len(),
-                    names.join(", ")
-                ),
-                dongles: dongles
-                    .iter()
-                    .map(|p| SeenDongle {
-                        port: p.name.clone(),
-                        usb_serial: p.usb_serial.clone(),
-                    })
-                    .collect(),
-            };
-        }
-    }
-    let unknown: Vec<&Port> = ports
-        .iter()
-        .filter(|p| p.usb_like() && p.board().is_none())
-        .collect();
-    if let [only] = unknown[..] {
-        return Found::Port(only.name.clone());
-    }
-    let cores = ports
-        .iter()
-        .filter(|p| p.board() == Some(Board::CoreModule))
-        .count();
-    Found::Nothing {
-        reason: match cores {
-            0 => "no Radio Dongle on USB: plug one in".to_string(),
-            n => format!(
-                "no Radio Dongle on USB (only {n} Core Module{}, which {} a node): plug one in",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "is" } else { "are each" }
-            ),
-        },
-        dongles: Vec::new(),
-    }
-}
-
-/// The gateway's configuration from the settings (local mode).
-pub(crate) fn gateway_config(settings: &Settings) -> GatewayConfig {
+/// The gateway's configuration from the settings; the caller adds the port.
+fn gateway_config(settings: &Settings, client_id: String) -> GatewayConfig {
     let broker = &settings.broker;
     let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
     GatewayConfig {
-        port: settings.gateway.port_choice().map(str::to_string),
+        port: None,
         prefix: settings.prefix.clone(),
         user: some(broker.username.trim()),
         password: some(&broker.password),
@@ -215,214 +96,194 @@ pub(crate) fn gateway_config(settings: &Settings) -> GatewayConfig {
             allow_plaintext: broker.allow_plaintext,
         },
         reset: settings.gateway.reset_on_attach,
-        client_id: None,
+        client_id: Some(client_id),
     }
+}
+
+/// What ends the wait for the next round; newer settings and a nudge always do.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Now,
+    After(Duration),
+    /// The USB ports are no longer these.
+    PortsChange(Vec<Port>),
+    /// Nothing but newer settings.
+    Settings,
 }
 
 struct Supervisor {
     hub: Sender<HubMsg>,
     stop: Arc<AtomicBool>,
-    /// The ports the app is flashing or pairing on (kept off), and the nudge after a flash.
+    /// The ports the app works on, and the nudge after a flash.
     ports: Arc<Ports>,
-    retune: Arc<Retune>,
-}
-
-/// What to do after a failed start.
-enum Next {
-    After(Duration),
-    PortsChange,
-    Never,
+    usb: Arc<dyn Usb>,
+    newer: Receiver<Arc<Settings>>,
+    settings: Arc<Settings>,
+    /// The embedded broker once a gateway started it, for every later one: its TLS front end
+    /// lives as long as this.
+    broker: Option<EmbeddedBroker>,
+    /// What it started with.
+    broker_settings: Option<BrokerSettings>,
+    /// The starts so far, for an MQTT client id of its own for each ([`Gateway::stop`]).
+    starts: u32,
+    /// The dongle whose port the last round found busy.
+    busy: Option<SeenDongle>,
 }
 
 impl Supervisor {
+    fn run(mut self) {
+        while !self.stopped() {
+            let next = match self.settings.gateway.mode {
+                GatewayMode::Local => self.round(),
+                GatewayMode::Remote => Next::Settings,
+            };
+            self.wait(next);
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 
-    fn gateway(&self, state: GatewayState) {
-        let _ = self.hub.send(HubMsg::Gateway(state));
+    fn report(&self, gateway: GatewayState) {
+        let _ = self.hub.send(HubMsg::Gateway(gateway));
     }
 
-    fn run(self, mut settings: Arc<Settings>, simulated: Option<Scenario>) {
-        // Kept as long as the gateway runs: its TLS front end ends with it.
-        let mut broker = None;
-        while !self.stopped() {
-            if let Some(newer) = self.retune.begin() {
-                settings = newer;
-            }
-            if settings.gateway.mode != GatewayMode::Local {
-                // The hub switched to remote mode before a gateway started here.
-                return;
-            }
-            match self.attempt(&settings, simulated.as_ref(), &mut broker) {
-                Some(next) => {
-                    self.retune.end();
-                    self.wait(next);
-                }
-                None => return,
-            }
-        }
+    fn find(&self, ports: &[Port]) -> Found {
+        let chosen = if self.usb.simulated() {
+            Some(simulate::USB_SERIAL)
+        } else {
+            self.settings.gateway.choice()
+        };
+        find_dongle(chosen, ports)
     }
 
-    /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
-    /// to wait for before the next.
-    fn attempt(
-        &self,
-        settings: &Arc<Settings>,
-        simulated: Option<&Scenario>,
-        broker: &mut Option<EmbeddedBroker>,
-    ) -> Option<Next> {
-        let config = gateway_config(settings);
-        let (port, started) = match simulated {
-            Some(scenario) => {
-                let port = simulate::PORT.to_string();
-                self.gateway(GatewayState::Starting { port: port.clone() });
-                let (sim, commands) = std::sync::mpsc::channel();
-                let _ = self.hub.send(HubMsg::SimReady(sim));
-                let device = Box::new(FakeDongle::new(scenario, commands));
-                let info = simulate::device_info(scenario);
-                let started = Gateway::start_on(config.clone(), port.clone(), device, info, broker);
-                (port, started)
-            }
-            None => {
-                let found = match enumerate("listing serial ports") {
-                    Ok(ports) => find_dongle(config.port.as_deref(), &ports),
-                    Err(e) => Found::Nothing {
-                        reason: format!("{e:#}"),
-                        dongles: Vec::new(),
-                    },
-                };
-                let port = match found {
-                    Found::Port(port) => port,
-                    Found::Nothing { reason, dongles } => {
-                        self.gateway(GatewayState::Searching { reason, dongles });
-                        return Some(Next::After(SEARCH_EVERY));
-                    }
-                };
-                // What holds it: a flash, or only the Devices page asking what the board runs.
-                if let Some(held) = self.ports.held(&port) {
-                    self.gateway(GatewayState::Busy {
-                        port: Some(port),
-                        error: format!("the app is using the Radio Dongle: {held}"),
-                    });
-                    return Some(Next::After(BUSY_EVERY));
-                }
-                if config.port.is_none() {
-                    tracing::info!("using the Radio Dongle on {port} (gateway.port is \"auto\")");
-                }
-                self.gateway(GatewayState::Starting { port: port.clone() });
-                let config = GatewayConfig {
-                    port: Some(port.clone()),
-                    ..config
-                };
-                (port, Gateway::start(config, broker))
+    /// One round: look for the chosen dongle, start the gateway on it and relay its events until it
+    /// ends. What to wait for before the next one.
+    fn round(&mut self) -> Next {
+        let ports = match self.usb.ports() {
+            Ok(ports) => usb_like(ports),
+            Err(error) => {
+                self.report(GatewayState::Lost { error });
+                return Next::After(LOST_EVERY);
             }
         };
-        Some(match started {
+        let dongle = match self.find(&ports) {
+            Found::Plugged(dongle) => dongle,
+            Found::Absent(dongles) => {
+                self.busy = None;
+                self.report(GatewayState::Asking { dongles });
+                return Next::After(SEARCH_EVERY);
+            }
+            Found::Twins => {
+                self.report(twins());
+                return Next::PortsChange(ports);
+            }
+        };
+        match self.start(&dongle) {
             Ok(gateway) => {
-                if self.retune.started() {
-                    tracing::warn!(
-                        "the gateway settings changed while the gateway was starting on {port}: it \
-                         runs with the earlier ones until the app's next start"
-                    );
-                }
-                let _ = self.hub.send(HubMsg::Broker(BrokerState::Listening {
-                    addr: settings.broker.bind.clone(),
-                    tls: !settings.broker.tls_identity.is_empty(),
-                    login: !settings.broker.username.trim().is_empty(),
-                }));
-                if let Some(addr) = gateway.broker_addr() {
-                    let _ = self.hub.send(HubMsg::BrokerReady {
-                        addr,
-                        started: settings.clone(),
-                    });
-                }
-                self.pump(gateway);
-                return None;
+                self.busy = None;
+                self.relay(gateway, dongle)
             }
-            Err(StartError::Refused(refusal)) => {
-                let port = match &refusal {
-                    Refusal::WrongFirmware { port, .. }
-                    | Refusal::ProbeRefused { port, .. }
-                    | Refusal::ProtocolMismatch { port, .. }
-                    | Refusal::DeviceTimeout { port }
-                    | Refusal::LinkFailed { port, .. } => port.clone(),
-                };
-                let board = enumerate("listing serial ports")
-                    .ok()
-                    .and_then(|ports| ports.into_iter().find(|p| p.name == port))
-                    .and_then(|p| p.board());
-                self.gateway(GatewayState::Refused {
-                    port: Some(port),
-                    reason: refused_because(&refusal, board),
-                });
-                Next::PortsChange
-            }
-            Err(StartError::Config(e)) => {
-                self.gateway(GatewayState::Lost {
-                    error: format!("{e:#}"),
-                });
-                Next::Never
-            }
-            Err(StartError::Io(e)) => {
-                let error = format!("{e:#}");
-                if error.contains("embedded MQTT broker") {
-                    let _ = self.hub.send(HubMsg::Broker(BrokerState::Error {
-                        message: error.clone(),
-                    }));
-                    self.gateway(GatewayState::Lost { error });
-                    Next::After(LOST_EVERY)
-                } else if is_busy(&error) {
-                    self.gateway(GatewayState::Busy {
-                        port: Some(port),
-                        error,
-                    });
-                    Next::After(BUSY_EVERY)
-                } else {
-                    self.gateway(GatewayState::Lost { error });
-                    Next::After(LOST_EVERY)
-                }
-            }
-        })
-    }
-
-    /// Wait for the next attempt, or the stop.
-    fn wait(&self, next: Next) {
-        let ports = matches!(next, Next::PortsChange).then(|| usb_ports().unwrap_or_default());
-        let until = match next {
-            Next::After(d) => Some(Instant::now() + d),
-            Next::PortsChange | Next::Never => None,
-        };
-        let mut listed = Instant::now();
-        while !self.stopped() {
-            std::thread::sleep(Duration::from_millis(100));
-            if until.is_some_and(|t| Instant::now() >= t) || self.ports.take_nudge() || self.retune.pending()
-            {
-                return;
-            }
-            if let Some(before) = &ports
-                && listed.elapsed() >= PORTS_EVERY
-            {
-                listed = Instant::now();
-                if usb_ports().unwrap_or_default() != *before {
-                    return;
-                }
+            Err(why) => {
+                let (state, next) = not_started(why, &dongle, ports);
+                self.busy = matches!(state, GatewayState::Busy { .. }).then_some(dongle);
+                self.report(state);
+                next
             }
         }
     }
 
-    /// Relay the running gateway's log lines and serial link until the stop or its end.
-    fn pump(&self, gateway: Gateway) {
-        let mut port = gateway.port.clone();
-        let addr = topics::node_hex(gateway.gw_params.addr);
-        let running = |port: &str, serial_up| GatewayState::Running {
-            port: port.to_string(),
-            addr: addr.clone(),
-            serial_up,
+    /// Start the gateway on `dongle`, its port claimed meanwhile.
+    fn start(&mut self, dongle: &SeenDongle) -> Result<Gateway, NotStarted> {
+        let ports = self.ports.clone();
+        let claim = match ports.claim(&dongle.port, Action::StartGateway) {
+            // The Devices page is only asking what the board runs.
+            Err(held) if held.is_brief() => {
+                self.report_starting(dongle);
+                ports.claim_within(&dongle.port, Action::StartGateway, WAIT_FOR_PORT)
+            }
+            claim => claim,
         };
-        self.gateway(running(&port, true));
-        let mut serial_up = true;
+        let _claim =
+            claim.map_err(|held| NotStarted::Busy(format!("the app is using the Radio Dongle: {held}")))?;
+        self.report_starting(dongle);
+        let settings = self.settings_in_force();
+        self.starts += 1;
+        let config = gateway_config(&settings, format!("tower-gateway-{}", self.starts));
+        let started = self.usb.start(&dongle.port, config, &mut self.broker, &self.hub);
+        if self.broker.is_some() && self.broker_settings.is_none() {
+            self.broker_settings = Some(settings.broker.clone());
+        }
+        match started {
+            Ok(gateway) => {
+                self.report_broker(&gateway, settings);
+                Ok(gateway)
+            }
+            Err(e) => {
+                let why = NotStarted::from(e);
+                if let NotStarted::Broker(message) = &why {
+                    let message = message.clone();
+                    let _ = self.hub.send(HubMsg::Broker(BrokerState::Error { message }));
+                }
+                Err(why)
+            }
+        }
+    }
+
+    /// Not again at every try on a busy port, where the state would change twice a second.
+    fn report_starting(&self, dongle: &SeenDongle) {
+        if self.busy.as_ref() != Some(dongle) {
+            self.report(starting(dongle));
+        }
+    }
+
+    /// The settings the next bridge runs with: the newest, but the broker's as it started.
+    fn settings_in_force(&self) -> Arc<Settings> {
+        match &self.broker_settings {
+            Some(broker) if *broker != self.settings.broker => {
+                tracing::warn!(
+                    "the embedded MQTT broker keeps the settings it started with; the new ones apply \
+                     at the app's next start"
+                );
+                Arc::new(Settings {
+                    broker: broker.clone(),
+                    ..(*self.settings).clone()
+                })
+            }
+            Some(_) | None => self.settings.clone(),
+        }
+    }
+
+    /// Tell the hub that the broker listens and a bridge runs on it, `started` with these settings.
+    fn report_broker(&self, gateway: &Gateway, started: Arc<Settings>) {
+        let broker = &started.broker;
+        let _ = self.hub.send(HubMsg::Broker(BrokerState::Listening {
+            addr: broker.bind.clone(),
+            tls: !broker.tls_identity.is_empty(),
+            login: !broker.username.trim().is_empty(),
+        }));
+        if let Some(addr) = gateway.broker_addr() {
+            let _ = self.hub.send(HubMsg::BrokerReady { addr, started });
+        }
+    }
+
+    /// Relay the running gateway's log lines and serial link until it ends: newer settings or the
+    /// service's stop, or a crash of its engine.
+    fn relay(&mut self, gateway: Gateway, mut dongle: SeenDongle) -> Next {
+        let running = |dongle: &SeenDongle| GatewayState::Running {
+            port: dongle.port.clone(),
+            usb_serial: dongle.usb_serial.clone(),
+            addr: topics::node_hex(gateway.gw_params.addr),
+        };
+        self.report(running(&dongle));
+        // While the serial link is down: when the ports were last listed.
+        let mut down: Option<Instant> = None;
         while !self.stopped() {
+            if self.take_newer(Duration::ZERO) {
+                self.stop(gateway);
+                return Next::Now;
+            }
             match gateway.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(Event::Log(line)) => {
                     // The log file keeps them too: the dongle's view of a pairing that did not
@@ -430,51 +291,175 @@ impl Supervisor {
                     tracing::info!(target: "tower_hub::dongle", "{line}");
                     let _ = self.hub.send(HubMsg::GatewayLog(line));
                 }
-                Ok(Event::Link { serial_up: up, .. }) if up != serial_up => {
-                    serial_up = up;
-                    self.gateway(running(&port, up));
+                Ok(Event::Link { serial_up: true, .. }) => {
+                    if down.take().is_some() {
+                        self.report(running(&dongle));
+                    }
                 }
-                // The dongle came back in another USB socket: the app's state names its port, so
-                // the Devices page marks it and an action there is refused as the gateway's.
-                Ok(Event::SerialPort(moved)) => {
-                    port = moved;
-                    self.gateway(running(&port, serial_up));
+                Ok(Event::Link { serial_up: false, .. }) => {
+                    if down.is_none() {
+                        down = Some(Instant::now());
+                        self.report(self.link_down());
+                    }
                 }
-                // Node state, radio samples, the MQTT mirror: the service reads the broker.
-                Ok(_) => {}
+                // The dongle came back in another USB socket; its link comes up right after.
+                Ok(Event::SerialPort(port)) => dongle.port = port,
+                // The service reads these from the broker.
+                Ok(
+                    Event::Registry(_)
+                    | Event::Shell { .. }
+                    | Event::Radio(_)
+                    | Event::Pairing(_)
+                    | Event::Rpc(_)
+                    | Event::Mqtt(_),
+                ) => {}
                 Err(RecvTimeoutError::Timeout) if gateway.is_alive() => {}
-                Err(_) => {
-                    self.gateway(GatewayState::Lost {
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    self.stop(gateway);
+                    self.report(GatewayState::Lost {
                         error: "the gateway's engine stopped".into(),
                     });
-                    return;
+                    return Next::After(LOST_EVERY);
+                }
+            }
+            if down.is_some_and(|listed| listed.elapsed() >= SEARCH_EVERY) {
+                down = Some(Instant::now());
+                self.report(self.link_down());
+            }
+        }
+        Next::Now
+    }
+
+    /// The state while the bridge has lost its dongle. The bridge looks for it by itself.
+    fn link_down(&self) -> GatewayState {
+        match self.find(&self.usb.ports().unwrap_or_default()) {
+            Found::Plugged(dongle) => starting(&dongle),
+            Found::Absent(dongles) => GatewayState::Asking { dongles },
+            Found::Twins => twins(),
+        }
+    }
+
+    /// Stop the bridge. The hub hears it after the bridge's last messages.
+    fn stop(&self, gateway: Gateway) {
+        gateway.stop();
+        let _ = self.hub.send(HubMsg::GatewayStopped);
+    }
+
+    /// Take on the newest settings, waiting up to `wait` for some: whether any came.
+    fn take_newer(&mut self, wait: Duration) -> bool {
+        let Ok(settings) = self.newer.recv_timeout(wait) else {
+            return false;
+        };
+        self.settings = self.newer.try_iter().last().unwrap_or(settings);
+        true
+    }
+
+    /// Wait for the next round, or the stop.
+    fn wait(&mut self, next: Next) {
+        if next == Next::Now {
+            return;
+        }
+        let begun = Instant::now();
+        let mut listed = begun;
+        while !self.stopped() {
+            if self.take_newer(Duration::from_millis(100)) || self.ports.take_nudge() {
+                return;
+            }
+            match &next {
+                Next::After(wait) if begun.elapsed() >= *wait => return,
+                Next::PortsChange(before) if listed.elapsed() >= PORTS_EVERY => {
+                    listed = Instant::now();
+                    if self.usb.ports().is_ok_and(|now| usb_like(now) != *before) {
+                        return;
+                    }
+                }
+                Next::Now | Next::After(_) | Next::PortsChange(_) | Next::Settings => {}
+            }
+        }
+    }
+}
+
+/// Why the gateway did not start.
+enum NotStarted {
+    /// The device on the port is not a gateway this build can drive.
+    Refused(Refusal),
+    /// Another program, or an action of the app, has the port.
+    Busy(String),
+    /// A setting is wrong.
+    Settings(String),
+    /// The embedded broker could not start.
+    Broker(String),
+    Other(String),
+}
+
+impl From<StartError> for NotStarted {
+    fn from(e: StartError) -> Self {
+        match e {
+            StartError::Refused(refusal) => Self::Refused(refusal),
+            StartError::Config(e) => Self::Settings(format!("{e:#}")),
+            StartError::Io(e) => {
+                let error = format!("{e:#}");
+                if error.contains("embedded MQTT broker") {
+                    Self::Broker(error)
+                } else if is_busy(&error) {
+                    Self::Busy(error)
+                } else {
+                    Self::Other(error)
                 }
             }
         }
     }
 }
 
-/// A refusal in the app's words. Other firmware is told apart by the board: on a Core Module
-/// the remedy is another port, never the gateway's firmware on it (an agent following the
-/// CLI's "flash radio_gateway" would overwrite a node); only a Radio Dongle is flashed.
-fn refused_because(refusal: &Refusal, board: Option<Board>) -> String {
-    let Refusal::WrongFirmware { port, firmware, .. } = refusal else {
-        return refusal.to_string();
-    };
-    let firmware = sanitize_line(firmware);
-    match board {
-        Some(Board::RadioDongle) => format!(
-            "{port} is a Radio Dongle running \"{firmware}\", not the gateway firmware: flash \
-             radio_gateway onto it"
+/// The state after a start on `dongle` that failed, and when to try again (pure). `ports` are those
+/// the round saw.
+fn not_started(why: NotStarted, dongle: &SeenDongle, ports: Vec<Port>) -> (GatewayState, Next) {
+    let port = Some(dongle.port.clone());
+    match why {
+        NotStarted::Refused(refusal) => {
+            let reason = refused_because(&refusal);
+            (GatewayState::Refused { port, reason }, Next::PortsChange(ports))
+        }
+        NotStarted::Busy(error) => (GatewayState::Busy { port, error }, Next::After(BUSY_EVERY)),
+        NotStarted::Settings(error) => (GatewayState::Lost { error }, Next::Settings),
+        NotStarted::Broker(error) | NotStarted::Other(error) => {
+            (GatewayState::Lost { error }, Next::After(LOST_EVERY))
+        }
+    }
+}
+
+fn starting(dongle: &SeenDongle) -> GatewayState {
+    GatewayState::Starting {
+        port: dongle.port.clone(),
+        usb_serial: dongle.usb_serial.clone(),
+    }
+}
+
+/// Several dongles have the chosen number.
+fn twins() -> GatewayState {
+    GatewayState::Refused {
+        port: None,
+        reason: crate::devices::DeviceError::SameNumber.to_string(),
+    }
+}
+
+/// The ports a board can be on: the others (Bluetooth) come and go without meaning.
+fn usb_like(ports: Vec<Port>) -> Vec<Port> {
+    ports.into_iter().filter(Port::usb_like).collect()
+}
+
+/// A refusal in the app's words: other firmware on the dongle is replaced from the app.
+fn refused_because(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::WrongFirmware { port, firmware, .. } => format!(
+            "{port} is a Radio Dongle running \"{}\", not the gateway firmware: flash radio_gateway \
+             onto it",
+            sanitize_line(firmware)
         ),
-        Some(Board::CoreModule) => format!(
-            "{port} is a Core Module running \"{firmware}\", a node; the gateway runs on a Radio \
-             Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
-        ),
-        None => format!(
-            "{port} runs \"{firmware}\", not the gateway firmware; the gateway is radio_gateway on a \
-             Radio Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
-        ),
+        Refusal::ProbeRefused { .. }
+        | Refusal::ProtocolMismatch { .. }
+        | Refusal::DeviceTimeout { .. }
+        | Refusal::LinkFailed { .. } => refusal.to_string(),
     }
 }
 
@@ -486,166 +471,4 @@ fn is_busy(error: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_settings_make_the_gateway_config() {
-        let mut settings = Settings::default();
-        let config = gateway_config(&settings);
-        assert_eq!(config.port, None, "auto picks the dongle");
-        assert_eq!((config.user, config.password), (None, None));
-        let Link::Embedded { listen, identity, .. } = config.link else {
-            panic!("local mode hosts the broker");
-        };
-        assert_eq!(listen, Some("127.0.0.1:1883".parse().unwrap()));
-        assert_eq!(identity, None);
-
-        settings.gateway.port = "/dev/ttyUSB3".into();
-        settings.broker.username = "tower".into();
-        settings.broker.password = "secret".into();
-        let config = gateway_config(&settings);
-        assert_eq!(config.port.as_deref(), Some("/dev/ttyUSB3"));
-        assert_eq!(config.user.as_deref(), Some("tower"));
-        assert_eq!(config.password.as_deref(), Some("secret"));
-    }
-
-    #[test]
-    fn a_refusal_never_advises_the_gateway_firmware_on_a_core_module() {
-        let node = |port: &str| Refusal::WrongFirmware {
-            port: port.into(),
-            firmware: "radio_button".into(),
-            role: tower_protocol::mgmt::DeviceRole::Node,
-        };
-        let on_core = refused_because(&node("/dev/cu.usbserial-14130"), Some(Board::CoreModule));
-        assert_eq!(
-            on_core,
-            "/dev/cu.usbserial-14130 is a Core Module running \"radio_button\", a node; the gateway \
-             runs on a Radio Dongle: set gateway.port to a Radio Dongle's port or to \"auto\""
-        );
-        let on_dongle = refused_because(&node("/dev/cu.usbserial-14120"), Some(Board::RadioDongle));
-        assert_eq!(
-            on_dongle,
-            "/dev/cu.usbserial-14120 is a Radio Dongle running \"radio_button\", not the gateway \
-             firmware: flash radio_gateway onto it"
-        );
-        let unknown = refused_because(&node("/dev/ttyACM0"), None);
-        assert!(!unknown.contains("flash"), "{unknown}");
-        for reason in [on_core, on_dongle, unknown] {
-            assert!(
-                !reason.contains("apps/"),
-                "no repository path in the app: {reason}"
-            );
-        }
-        // The other refusals keep the bridge's words.
-        let mute = Refusal::DeviceTimeout {
-            port: "/dev/ttyACM0".into(),
-        };
-        assert_eq!(refused_because(&mute, None), mute.to_string());
-    }
-
-    fn usb(name: &str, serial: Option<&str>) -> Port {
-        Port {
-            name: name.into(),
-            usb: true,
-            usb_serial: serial.map(String::from),
-            usb_id: Some((0x0403, 0x6015)),
-        }
-    }
-
-    #[test]
-    fn the_gateway_is_only_ever_looked_for_on_a_radio_dongle() {
-        let core = usb("/dev/cu.usbserial-14130", Some("hio-core-module-2416969388"));
-        let dongle = usb("/dev/cu.usbserial-14330", Some("bc-usb-dongle-r1.0-8cf56936bcb1"));
-        let other_dongle = usb("/dev/cu.usbserial-14120", Some("bc-usb-dongle-r1.0-0e4951c19b97"));
-        let plain = usb("/dev/ttyUSB0", Some("A50285BI"));
-        let port = |p: &Port| Found::Port(p.name.clone());
-
-        // The settings' port, whatever is there.
-        assert_eq!(
-            find_dongle(Some("/dev/ttyS9"), &[]),
-            Found::Port("/dev/ttyS9".into())
-        );
-        // The one dongle, next to Core Modules and other ports.
-        assert_eq!(
-            find_dongle(None, &[core.clone(), dongle.clone(), plain.clone()]),
-            port(&dongle)
-        );
-        // A lone port of no known board may be an older dongle; a lone Core Module never is.
-        assert_eq!(find_dongle(None, &[plain.clone(), core.clone()]), port(&plain));
-        let Found::Nothing { reason, dongles } = find_dongle(None, std::slice::from_ref(&core)) else {
-            panic!("a Core Module is not the gateway");
-        };
-        assert_eq!(
-            reason,
-            "no Radio Dongle on USB (only 1 Core Module, which is a node): plug one in"
-        );
-        assert!(dongles.is_empty());
-        assert_eq!(
-            find_dongle(None, &[]),
-            Found::Nothing {
-                reason: "no Radio Dongle on USB: plug one in".into(),
-                dongles: Vec::new()
-            }
-        );
-
-        // Two dongles: the settings choose, and the answer lists only the dongles.
-        let Found::Nothing { reason, dongles } = find_dongle(None, &[core, dongle, other_dongle]) else {
-            panic!("two dongles are a choice for the settings");
-        };
-        assert_eq!(
-            reason,
-            "2 Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one of them \
-             (/dev/cu.usbserial-14330, /dev/cu.usbserial-14120)"
-        );
-        assert!(!reason.contains("-d/--device"), "no CLI advice in the app");
-        assert_eq!(
-            dongles,
-            [
-                SeenDongle {
-                    port: "/dev/cu.usbserial-14330".into(),
-                    usb_serial: Some("bc-usb-dongle-r1.0-8cf56936bcb1".into()),
-                },
-                SeenDongle {
-                    port: "/dev/cu.usbserial-14120".into(),
-                    usb_serial: Some("bc-usb-dongle-r1.0-0e4951c19b97".into()),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn newer_settings_reach_a_supervisor_only_before_its_gateway_started() {
-        let retune = Retune::default();
-        let settings = Arc::new(Settings::default());
-        // Waiting between tries: taken at the next.
-        assert!(retune.offer(settings.clone()));
-        assert!(retune.pending());
-        assert!(retune.begin().is_some());
-        // During a try (a Core Module named as the port, refused): kept for the next one.
-        assert!(retune.offer(settings.clone()));
-        retune.end();
-        assert!(retune.pending(), "the try that failed did not swallow them");
-        assert!(retune.begin().is_some());
-        // Remote mode during a try, which may start a local gateway: refused.
-        let mut remote = Settings::default();
-        remote.gateway.mode = GatewayMode::Remote;
-        assert!(!retune.offer(Arc::new(remote)));
-        // A try that starts the gateway keeps its own settings and says newer ones came.
-        assert!(retune.offer(settings.clone()));
-        assert!(retune.started(), "newer settings came during the try");
-        retune.end();
-        assert!(
-            !retune.offer(settings.clone()),
-            "a started gateway keeps its settings"
-        );
-        assert!(!Retune::default().started(), "none came");
-    }
-
-    #[test]
-    fn a_held_port_reads_as_busy() {
-        assert!(is_busy("opening /dev/ttyUSB0: Device or resource busy"));
-        assert!(is_busy("opening COM3: Access is denied."));
-        assert!(!is_busy("opening /dev/ttyUSB0: Permission denied"));
-    }
-}
+mod tests;

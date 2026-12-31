@@ -9,6 +9,7 @@
 //! a clean stop and on a panic alike ([`Hub::run`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -29,9 +30,8 @@ use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
-use crate::scenario::Scenario;
 use crate::service::ServiceHandle;
-use crate::settings::{Applied, GatewayMode, Settings, login};
+use crate::settings::{Applied, BrokerSettings, GatewayMode, Settings, login};
 use crate::simulate::SimRequest;
 use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
 use crate::supervisor;
@@ -109,11 +109,11 @@ pub(crate) struct Hub {
     observer: Arc<dyn Observer>,
     /// For the supervisor and the links this thread starts.
     tx: Sender<HubMsg>,
-    /// The simulated gateway's scenario, for the supervisor (local mode).
-    simulated: Option<Scenario>,
     sim: Option<Sender<SimRequest>>,
-    /// The supervisor's hand-over of newer settings, while it runs (local mode).
-    supervisor: Option<Arc<supervisor::Retune>>,
+    /// Newer settings for the supervisor; `None` when its thread could not start.
+    supervisor: Option<Sender<Arc<Settings>>>,
+    /// What the embedded broker runs with, once a gateway started it: until the service's end.
+    broker: Option<BrokerSettings>,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -156,9 +156,8 @@ impl Hub {
         lock: InstanceLock,
         tx: Sender<HubMsg>,
         rx: Receiver<HubMsg>,
-        simulated: Option<Scenario>,
     ) -> std::io::Result<JoinHandle<()>> {
-        Self::spawn_with(state, observer, lock, tx, rx, simulated, |run| {
+        Self::spawn_with(state, observer, lock, tx, rx, |run| {
             std::thread::Builder::new().name("hub".into()).spawn(run)
         })
     }
@@ -170,7 +169,6 @@ impl Hub {
         lock: InstanceLock,
         tx: Sender<HubMsg>,
         rx: Receiver<HubMsg>,
-        simulated: Option<Scenario>,
         spawn: impl FnOnce(Run) -> std::io::Result<JoinHandle<()>>,
     ) -> std::io::Result<JoinHandle<()>> {
         let mut session = [0u8; 3];
@@ -180,9 +178,9 @@ impl Hub {
             state,
             observer,
             tx,
-            simulated,
             sim: None,
             supervisor: None,
+            broker: None,
             link: None,
             generation: 0,
             connected: false,
@@ -231,39 +229,51 @@ impl Hub {
         drop(self);
     }
 
-    /// What the service runs with, started by the thread that ends it: the supervisor (local
-    /// mode) or the link to the remote broker, and the API server when the settings turn it on.
+    /// What the service runs with, started by the thread that ends it: the supervisor, which runs
+    /// the gateway in local mode, the link to the remote broker in remote mode, and the API server
+    /// when the settings turn it on.
     fn start(&mut self) {
         self.sync_api();
         let settings = self.state.settings();
+        match supervisor::spawn(&self.state, self.tx.clone()) {
+            Ok(newer) => self.supervisor = Some(newer),
+            Err(e) => {
+                tracing::warn!("starting the gateway's supervisor: {e}");
+                self.supervise(settings.clone());
+            }
+        }
         match settings.gateway.mode {
-            GatewayMode::Local => self.supervise(settings),
+            // The link follows the gateway (`BrokerReady`).
+            GatewayMode::Local => {}
             GatewayMode::Remote => self.connect_remote(&settings),
         }
     }
 
-    /// Local mode: start the supervisor, which finds the dongle and starts the gateway.
+    /// Hand newer settings to the supervisor: it starts the gateway again with them, or leaves it
+    /// stopped in remote mode.
     fn supervise(&mut self, settings: Arc<Settings>) {
-        let spawned = supervisor::spawn(
-            settings,
-            self.simulated.clone(),
-            self.tx.clone(),
-            self.state.stopped.clone(),
-            self.state.ports.clone(),
-        );
-        match spawned {
-            Ok(retune) => self.supervisor = Some(retune),
-            Err(e) => self.set_gateway(GatewayState::Lost {
-                error: format!("starting the gateway's supervisor: {e}"),
-            }),
+        let mode = settings.gateway.mode;
+        let taken = (self.supervisor.as_ref()).is_some_and(|newer| newer.send(settings).is_ok());
+        if !taken && mode == GatewayMode::Local {
+            self.set_gateway(GatewayState::Lost {
+                error: "the gateway's supervisor does not run: start the app again".into(),
+            });
         }
+    }
+
+    /// Whether the gateway runs here. In remote mode the supervisor may still say something of the
+    /// local gateway it is stopping, which no longer counts.
+    fn is_local(&self) -> bool {
+        self.state.settings().gateway.mode == GatewayMode::Local
     }
 
     fn handle(&mut self, msg: HubMsg) {
         match msg {
-            // A supervisor the hub left for remote mode may still have said something.
-            HubMsg::Gateway(gateway) if self.supervisor.is_some() => self.set_gateway(gateway),
-            HubMsg::Gateway(_) => {}
+            HubMsg::Gateway(gateway) => {
+                if self.is_local() {
+                    self.set_gateway(gateway);
+                }
+            }
             HubMsg::Broker(broker) => {
                 self.state.write().broker = broker.clone();
                 self.observer.broker(&self.state, &broker);
@@ -273,23 +283,14 @@ impl Hub {
                 self.observer.gateway_log(&self.state, &line);
             }
             HubMsg::BrokerReady { addr, started } => {
-                // The gateway publishes under the prefix it started with, and its broker takes
-                // the login it started with: newer settings saved during its start wait for the
-                // app's next start.
-                self.set_prefix(&started.prefix);
-                let settings = started;
-                let target = Target {
-                    host: addr.ip().to_string(),
-                    port: addr.port(),
-                    tls: None,
-                };
-                match login(&settings.broker.username, &settings.broker.password, "broker") {
-                    // The embedded broker is ours: the explorer sees everything on it.
-                    Ok(creds) => self.connect(&target, creds.as_ref(), "#".into()),
-                    Err(error) => self.set_link(LinkState::Failed {
-                        target: target.url(),
-                        error,
-                    }),
+                self.broker = Some(started.broker.clone());
+                if self.is_local() {
+                    self.connect_local(addr, &started);
+                }
+            }
+            HubMsg::GatewayStopped => {
+                if self.is_local() {
+                    self.disconnect();
                 }
             }
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
@@ -321,7 +322,7 @@ impl Hub {
             HubMsg::Simulate { cmd, reply } => {
                 let not = |why: &str| Err(Error::Invalid(why.into()));
                 match &self.sim {
-                    _ if self.simulated.is_none() => drop(reply.send(not("the service does not simulate"))),
+                    _ if !self.state.simulated => drop(reply.send(not("the service does not simulate"))),
                     None => drop(reply.send(not("the simulated gateway is not running yet"))),
                     Some(sim) => {
                         if let Err(std::sync::mpsc::SendError((_, reply))) = sim.send((cmd, reply)) {
@@ -340,7 +341,11 @@ impl Hub {
 
     fn set_gateway(&mut self, gateway: GatewayState) {
         let before = std::mem::replace(&mut self.state.write().gateway, gateway.clone());
-        // The log says why the app has no gateway once per reason, not at every try (3 s, 10 s).
+        // The supervisor says at every look (each second) what it sees.
+        if before == gateway {
+            return;
+        }
+        // The log says why the app has no gateway once per reason, not at every try.
         if let Some(why) = no_gateway(&gateway)
             && no_gateway(&before) != Some(why.clone())
         {
@@ -357,7 +362,9 @@ impl Hub {
     /// Stop the link (dropped, it stops), and what was asked through it: its answers would come
     /// through the old link, whose events are no longer read. The network it showed goes too.
     fn disconnect(&mut self) {
-        self.link = None;
+        if self.link.take().is_some() {
+            self.set_link(LinkState::Disconnected);
+        }
         self.connected = false;
         self.generation += 1;
         self.sent.clear();
@@ -400,6 +407,26 @@ impl Hub {
         }
     }
 
+    /// Local mode: connect to the embedded broker at `addr`, on which the gateway `started`: it
+    /// publishes under the prefix it started with, and its broker takes the login it started with
+    /// (newer settings may have been saved meanwhile).
+    fn connect_local(&mut self, addr: SocketAddr, started: &Settings) {
+        self.set_prefix(&started.prefix);
+        let target = Target {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            tls: None,
+        };
+        match login(&started.broker.username, &started.broker.password, "broker") {
+            // The embedded broker is ours: the explorer sees everything on it.
+            Ok(creds) => self.connect(&target, creds.as_ref(), "#".into()),
+            Err(error) => self.set_link(LinkState::Failed {
+                target: target.url(),
+                error,
+            }),
+        }
+    }
+
     /// Remote mode: connect to the broker the settings name.
     fn connect_remote(&mut self, settings: &Settings) {
         let remote = &settings.remote;
@@ -425,7 +452,7 @@ impl Hub {
                 self.connect(&target, creds.as_ref(), filter)
             }
             (Err(error), _) | (_, Err(error)) => {
-                self.link = None;
+                self.disconnect();
                 self.set_link(LinkState::Failed { target: spec, error })
             }
         }
@@ -776,60 +803,68 @@ impl Hub {
         self.observer.mqtt_message(&self.state, &message);
     }
 
-    /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
-    /// the broker, the prefix in local mode) takes effect at once while no local gateway has
-    /// started (searching, refused, busy), and at the next start once one has: a started
-    /// gateway is not stopped. In remote mode a new broker or prefix reconnects the link at
-    /// once, and the local mode starts the supervisor.
+    /// Check, save and take on new settings. They take effect at once: in local mode another
+    /// dongle, prefix or reset on attach stops the gateway and starts it again, in remote mode
+    /// another broker or prefix connects the link again, and another mode does the one or the other.
+    /// Only the embedded broker's own settings wait for the next start once it runs.
     fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.
         new.check().map_err(Error::Invalid)?;
         let new = new.validated();
+        let old = self.state.settings();
+        let restarts = old.gateway != new.gateway || old.prefix != new.prefix;
+        if restarts && self.pairing() {
+            return Err(Error::Pairing);
+        }
         new.save(&self.state.paths.settings())
             .map_err(|e| Error::Io(format!("saving {}: {e}", self.state.paths.settings().display())))?;
-        let old = {
+        let new = Arc::new(new);
+        {
             let mut s = self.state.write();
             s.first_run = false;
-            std::mem::replace(&mut s.settings, Arc::new(new.clone()))
-        };
+            s.settings = new.clone();
+        }
         if old.mqtt_log_size != new.mqtt_log_size {
             self.state.mqtt_ring().set_capacity(new.mqtt_log_size as usize);
         }
         self.observer.settings_changed(&self.state, &old, &new);
         self.sync_api();
-        let gateway = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
-        let new = self.state.settings();
-        match &self.supervisor {
-            // Local mode, nothing of the gateway changed.
-            Some(_) if !gateway => Ok(Applied::Now),
-            Some(retune) => {
-                if !retune.offer(new.clone()) {
-                    return Ok(Applied::AtNextStart);
+        let broker = old.broker != new.broker;
+        match (old.gateway.mode, new.gateway.mode) {
+            (GatewayMode::Local, GatewayMode::Local) => {
+                // A broker that has not started (its port was taken) starts with the new settings.
+                if restarts || (broker && self.broker.is_none()) {
+                    self.supervise(new.clone());
                 }
-                self.set_prefix(&new.prefix);
-                if new.gateway.mode == GatewayMode::Remote {
-                    // The supervisor ends at its next look; nothing of it ran.
-                    self.supervisor = None;
-                    self.set_gateway(GatewayState::Off);
-                    self.connect_remote(&new);
-                }
-                Ok(Applied::Now)
             }
-            // Remote mode.
-            None if new.gateway.mode == GatewayMode::Local => {
-                self.disconnect();
-                self.set_link(LinkState::Disconnected);
-                self.set_prefix(&new.prefix);
-                self.supervise(new);
-                Ok(Applied::Now)
-            }
-            None if old.remote != new.remote || old.prefix != new.prefix => {
+            (GatewayMode::Local, GatewayMode::Remote) => {
+                self.supervise(new.clone());
+                self.set_gateway(GatewayState::Off);
                 self.set_prefix(&new.prefix);
                 self.connect_remote(&new);
-                Ok(Applied::Now)
             }
-            None => Ok(Applied::Now),
+            (GatewayMode::Remote, GatewayMode::Local) => {
+                self.disconnect();
+                self.supervise(new.clone());
+            }
+            (GatewayMode::Remote, GatewayMode::Remote) => {
+                if old.remote != new.remote || old.prefix != new.prefix {
+                    self.set_prefix(&new.prefix);
+                    self.connect_remote(&new);
+                }
+            }
         }
+        let waits = broker && self.broker.as_ref().is_some_and(|runs| *runs != new.broker);
+        Ok(if waits { Applied::AtNextStart } else { Applied::Now })
+    }
+
+    /// Whether a node is being paired to the running local gateway: a pairing window is open, or
+    /// a cable pairing is under way.
+    fn pairing(&self) -> bool {
+        let s = self.state.read();
+        let running = matches!(s.gateway, GatewayState::Running { .. });
+        let window = s.pairing.as_ref().is_some_and(|p| p.state == "open");
+        running && (window || self.state.ports.pairing_by_cable())
     }
 
     fn set_prefix(&mut self, prefix: &str) {
@@ -869,7 +904,16 @@ fn unix_now() -> u64 {
 fn no_gateway(gateway: &GatewayState) -> Option<String> {
     match gateway {
         GatewayState::Off | GatewayState::Starting { .. } | GatewayState::Running { .. } => None,
-        GatewayState::Searching { reason, .. } => Some(reason.clone()),
+        GatewayState::Asking { dongles } if dongles.is_empty() => {
+            Some("the gateway waits for a Radio Dongle on USB".into())
+        }
+        GatewayState::Asking { dongles } => {
+            let ports: Vec<&str> = dongles.iter().map(|d| d.port.as_str()).collect();
+            Some(format!(
+                "the gateway waits for the user to choose a Radio Dongle ({})",
+                ports.join(", ")
+            ))
+        }
         GatewayState::Refused { reason, .. } => Some(reason.clone()),
         GatewayState::Busy { port, error } => Some(match port {
             Some(port) => format!("{port} is busy: {error}"),
@@ -886,6 +930,9 @@ mod tests {
     use super::*;
     use crate::Paths;
     use crate::observer::Silent;
+    use crate::scenario::Scenario;
+    use crate::simulate::Simulated;
+    use crate::state::SeenDongle;
 
     #[test]
     fn the_log_says_why_there_is_no_gateway() {
@@ -909,10 +956,17 @@ mod tests {
         assert!(no_gateway(&lost).unwrap().contains("No such file"));
         let running = GatewayState::Running {
             port: "/dev/ttyUSB0".into(),
+            usb_serial: "bc-usb-dongle-1".into(),
             addr: "0x00000001".into(),
-            serial_up: false,
         };
         assert_eq!(no_gateway(&running), None);
+        let asking = |dongles| no_gateway(&GatewayState::Asking { dongles }).unwrap();
+        assert!(asking(Vec::new()).ends_with("waits for a Radio Dongle on USB"));
+        let seen = SeenDongle {
+            port: "/dev/ttyUSB1".into(),
+            usb_serial: "bc-usb-dongle-2".into(),
+        };
+        assert!(asking(vec![seen]).ends_with("(/dev/ttyUSB1)"));
     }
 
     #[test]
@@ -973,7 +1027,7 @@ mod tests {
         let lock = InstanceLock::acquire(&paths.lock(), "test").unwrap().unwrap();
         let state = Arc::new(ServiceState::new(
             paths.clone(),
-            true,
+            Arc::new(Simulated::new(Scenario::default())),
             "test".into(),
             "0".into(),
             None,
@@ -981,15 +1035,9 @@ mod tests {
             false,
         ));
         let (tx, rx) = mpsc::channel();
-        let failed = Hub::spawn_with(
-            state.clone(),
-            Arc::new(Silent),
-            lock,
-            tx.clone(),
-            rx,
-            Some(Scenario::default()),
-            |_run| Err(std::io::Error::other("no thread to have")),
-        );
+        let failed = Hub::spawn_with(state.clone(), Arc::new(Silent), lock, tx.clone(), rx, |_run| {
+            Err(std::io::Error::other("no thread to have"))
+        });
         assert_eq!(failed.unwrap_err().to_string(), "no thread to have");
 
         // The hub went with the thread it never got: nothing reads the channel, and the folder is

@@ -43,6 +43,9 @@ pub enum Error {
     SerialDown,
     /// Settings made from a base that changed meanwhile; nothing was saved.
     SettingsChanged,
+    /// A node is being paired (an open window, or by cable), which the change would cut off: it
+    /// stops the gateway. Nothing was saved.
+    Pairing,
     /// The data folder could not be written (the settings file; what failed, for people).
     Io(String),
     /// An action on a board failed.
@@ -68,6 +71,7 @@ impl Error {
             Self::BadValue(_) => "bad_value",
             Self::SerialDown => "serial_down",
             Self::SettingsChanged => "settings_changed",
+            Self::Pairing => "pairing",
             Self::Io(_) => "io",
             Self::Device(e) => e.code(),
         }
@@ -95,6 +99,9 @@ impl std::fmt::Display for Error {
             Self::NotSettable { property, why } => write!(f, "'{property}' is {why}"),
             Self::SerialDown => f.write_str("the gateway's serial link to its dongle is down"),
             Self::SettingsChanged => f.write_str("the settings changed meanwhile; read them again"),
+            Self::Pairing => f.write_str(
+                "a node is being paired, and the change stops the gateway: finish or cancel the pairing first",
+            ),
             Self::Refused(text) | Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => {
                 f.write_str(text)
             }
@@ -145,10 +152,13 @@ mod tests {
             (Error::BadValue(text()), "bad_value"),
             (Error::SerialDown, "serial_down"),
             (Error::SettingsChanged, "settings_changed"),
+            (Error::Pairing, "pairing"),
             (Error::Io(text()), "io"),
             // A board's failure keeps its own code and its own words.
             (DeviceError::HeldByGateway.into(), "held_by_gateway"),
             (DeviceError::Gateway(text()).into(), "gateway"),
+            (DeviceError::NotAGateway(text()).into(), "not_a_gateway"),
+            (DeviceError::SameNumber.into(), "same_number"),
             (DeviceError::Failed(text()).into(), "failed"),
         ];
         for (error, code) in table {

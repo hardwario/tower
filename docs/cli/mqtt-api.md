@@ -52,8 +52,9 @@ itself. The embedded broker of `tower gateway` goes away with the process, so th
 matters on an external broker only.
 
 **Clean stop.** The embedded broker can outlive one bridge: a program that embeds the bridge can
-stop it and start another on the same broker, for another dongle (`tower gateway` itself runs one
-bridge until its process ends). A bridge stopped this way publishes the last will's payload on
+stop it and start another on the same broker, as TOWER Playground does when the user chooses another
+Radio Dongle or changes the prefix (`tower gateway` itself runs one bridge until its process ends).
+A bridge stopped this way publishes the last will's payload on
 `gateway/status` itself, clears its other retained topics with empty payloads (`gateway/stats`,
 `gateway/pairing` and every node's `nodes/{addr}`, `nodes/{addr}/state/...` and
 `nodes/{addr}/shell/pending`), ends the pending shell commands with the error `gateway stopped`,
@@ -73,8 +74,9 @@ the serial and radio schema tags shown in `wire`.
 **Conventions.** Every payload is UTF-8 JSON except the empty payload that clears a retained
 topic. `ts` is Unix time in seconds from the bridge host's clock at publish time. RSSI values
 are dBm. Key order inside an object is not significant (RPC `data` objects come with their keys
-sorted). Use a unique MQTT client id; the bridge connects as `tower-gateway-0x<addr>` and the
-`tower` CLI as `tower-cli-<pid>`.
+sorted). Use a unique MQTT client id; the bridge of `tower gateway` connects as
+`tower-gateway-0x<addr>`, that of TOWER Playground as `tower-gateway-<n>` (another number at every
+start of its gateway) and the `tower` CLI as `tower-cli-<pid>`.
 
 ### Access policy and connecting
 

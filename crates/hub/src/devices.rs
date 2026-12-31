@@ -12,8 +12,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::Serialize;
 use tower_flasher::flash::{FlashOptions, Progress};
 use tower_host::mgmt::{BOOT_ANSWER, DescribeOutcome, MgmtOutcome, describe_within, mgmt_roundtrip};
-use tower_host::port::{Board, enumerate, open_console};
+use tower_host::port::{Board, Port, open_console};
 use tower_host::session::Transport;
+use tower_host::term::sanitize_line;
 use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MGMT_OK, MgmtOp, Provision};
@@ -50,7 +51,7 @@ pub struct Device {
     pub board: BoardKind,
     /// The USB bridge's serial number (`hio-core-module-...`, `bc-usb-dongle-...`).
     pub usb_serial: Option<String>,
-    /// The local gateway holds this port.
+    /// The local gateway runs on this board, or starts on it.
     pub gateway: bool,
 }
 
@@ -156,6 +157,10 @@ pub enum DeviceError {
     WrongBoard(String),
     /// Cable pairing: the board is not a node (the gateway, or another role).
     NotANode(String),
+    /// The Radio Dongle to run the gateway on does not answer as one (other firmware, or none).
+    NotAGateway(String),
+    /// Two Radio Dongles with the chosen USB serial number are plugged in.
+    SameNumber,
     /// The board does not answer (other firmware, or none).
     NoAnswer,
     /// The board was built from another checkout.
@@ -182,6 +187,8 @@ impl DeviceError {
             Self::BadImage(_) => "bad_image",
             Self::WrongBoard(_) => "wrong_board",
             Self::NotANode(_) => "not_a_node",
+            Self::NotAGateway(_) => "not_a_gateway",
+            Self::SameNumber => "same_number",
             Self::NoAnswer => "no_answer",
             Self::Mismatch(_) => "mismatch",
             Self::Gateway(_) => "gateway",
@@ -201,9 +208,15 @@ impl std::fmt::Display for DeviceError {
             Self::UnknownChip(id) => write!(f, "unknown chip 0x{id:03x}"),
             Self::WrongBoard(e)
             | Self::NotANode(e)
+            | Self::NotAGateway(e)
             | Self::Mismatch(e)
             | Self::Gateway(e)
             | Self::Failed(e) => f.write_str(e),
+            Self::SameNumber => write!(
+                f,
+                "two Radio Dongles have the same USB serial number, so the chosen one cannot be told: \
+                 unplug one of them"
+            ),
             Self::NoAnswer => write!(f, "the board does not answer; does it run TOWER firmware?"),
             Self::Unsupported => write!(f, "a Core Module r1 is flashed over USB DFU (`tower flash`)"),
             Self::Simulated => write!(
@@ -242,11 +255,10 @@ fn is_busy(error: &str) -> bool {
     error.contains("busy") || error.contains("in use") || error.contains("access is denied")
 }
 
-/// The TOWER boards among the serial ports, `gateway_port` marked (nothing is opened to list
-/// them). A front end lists them through the service's handle, which knows the gateway's port.
-pub(crate) fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceError> {
-    let ports = enumerate("listing serial ports").map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
-    Ok(ports
+/// The TOWER boards among `ports`; the gateway's is marked by its USB serial number, `gateway`. A
+/// front end lists them through the service's handle, which knows it.
+pub(crate) fn boards(ports: Vec<Port>, gateway: Option<&str>) -> Vec<Device> {
+    ports
         .into_iter()
         .filter_map(|p| {
             let board = match p.board()? {
@@ -255,13 +267,38 @@ pub(crate) fn list(gateway_port: Option<&str>) -> Result<Vec<Device>, DeviceErro
                 Board::CoreModule => BoardKind::CoreModule,
             };
             Some(Device {
-                gateway: gateway_port == Some(p.name.as_str()),
+                gateway: gateway.is_some() && gateway == p.usb_serial.as_deref(),
                 port: p.name,
                 board,
                 usb_serial: p.usb_serial,
             })
         })
-        .collect())
+        .collect()
+}
+
+/// Whether a Radio Dongle that answered `described` can run the gateway: with this build's gateway
+/// firmware.
+pub(crate) fn check_gateway(described: Described) -> Result<(), DeviceError> {
+    let not = |what: String| {
+        Err(DeviceError::NotAGateway(format!(
+            "the Radio Dongle {what}, not the gateway firmware: flash radio_gateway onto it"
+        )))
+    };
+    match described {
+        Described::Tower {
+            role: Role::Gateway, ..
+        } => Ok(()),
+        Described::Tower {
+            role: Role::Node | Role::Other,
+            firmware,
+            ..
+        } => not(format!("runs \"{}\"", sanitize_line(&firmware))),
+        Described::Mismatch { what } => Err(DeviceError::Mismatch(what)),
+        Described::Silent => not("does not answer, so it runs other firmware or none".into()),
+        Described::Refused { code } => not(format!(
+            "refused the probe (code {code}), so it runs other firmware"
+        )),
+    }
 }
 
 /// What `Describe` answered, as the window shows it.
@@ -658,6 +695,54 @@ mod tests {
             Ok(()),
             "not a TOWER board by its USB bridge"
         );
+    }
+
+    #[test]
+    fn only_this_builds_gateway_firmware_can_be_the_gateway() {
+        let tower = |role| Described::Tower {
+            role,
+            firmware: "radio_button".into(),
+            version: "v1".into(),
+            addr: "0x00000001".into(),
+            provisioned: true,
+            paired_to: None,
+        };
+        assert_eq!(check_gateway(tower(Role::Gateway)), Ok(()));
+        let code = |described| check_gateway(described).unwrap_err().code();
+        assert_eq!(code(tower(Role::Node)), "not_a_gateway");
+        assert_eq!(code(tower(Role::Other)), "not_a_gateway");
+        assert_eq!(code(Described::Silent), "not_a_gateway");
+        assert_eq!(code(Described::Refused { code: 1 }), "not_a_gateway");
+        assert_eq!(code(Described::Mismatch { what: "old".into() }), "mismatch");
+        assert_eq!(
+            check_gateway(tower(Role::Node)).unwrap_err().to_string(),
+            "the Radio Dongle runs \"radio_button\", not the gateway firmware: flash radio_gateway onto it"
+        );
+    }
+
+    #[test]
+    fn the_gateways_board_is_marked_by_its_number() {
+        let port = |name: &str, serial: &str| Port {
+            name: name.into(),
+            usb: true,
+            usb_serial: Some(serial.into()),
+            usb_id: Some((0x0403, 0x6015)),
+        };
+        let ports = vec![
+            port("COM3", "bc-usb-dongle-1"),
+            port("COM4", "bc-usb-dongle-2"),
+            port("COM5", "hio-core-module-1"),
+            port("COM6", "A50285BI"),
+        ];
+        let marked = |gateway| -> Vec<(String, bool)> {
+            boards(ports.clone(), gateway)
+                .into_iter()
+                .map(|d| (d.port, d.gateway))
+                .collect()
+        };
+        let at = |b| vec![("COM3".into(), false), ("COM4".into(), b), ("COM5".into(), false)];
+        assert_eq!(marked(Some("bc-usb-dongle-2")), at(true));
+        assert_eq!(marked(None), at(false));
     }
 
     #[test]

@@ -17,8 +17,8 @@
 //!  │ three below                                                       │
 //!  └────────▲───────────────────────────────▲─────────────────┬────────┘
 //!           │ HubMsg                        │ HubMsg          │ a ServiceHandle
-//!  supervisor (local mode: the start,   link (the MQTT tree,  api: POST /mcp, the MCP
-//!  a refusal, the device's log)         read as any client)   tools as a front end
+//!  supervisor (the gateway's start,     link (the MQTT tree,  api: POST /mcp, the MCP
+//!  its stop, a refusal, its log)        read as any client)   tools as a front end
 //! ```
 //!
 //! # Two rules
@@ -43,7 +43,8 @@
 //!   the MQTT feed on the caller's thread, so the hub thread owes nothing for them; what can be
 //!   set, how a value is read, what confirms a set.
 //! - `devices`: the boards on USB and the firmware images (nothing of the service);
-//!   `ports`: the ports an action holds.
+//!   `ports`: the ports an action holds; `usb`: the seam between the service and the USB ports,
+//!   where the simulated dongle stands in for them.
 //! - `api`: the local HTTP server (`POST /mcp`, its access policy), which the hub thread owns;
 //!   `mcp`: the protocol without I/O, and its tools, which reach the service only through a
 //!   [`ServiceHandle`].
@@ -70,7 +71,10 @@
 //!   nothing: it publishes through it and reads the answer from the MQTT feed on the caller's
 //!   thread, until the answer, its bounded wait or the stop flag.
 //! - **The supervisor and the link** hold a sender to the hub thread and a stop flag, never the
-//!   state. The hub thread starts them, so a service that failed to start left none running.
+//!   state. The hub thread starts them, so a service that failed to start left none running. The
+//!   supervisor lives as long as the service and owns the gateway and the embedded broker: it stops
+//!   the gateway and starts it again when the hub thread sends it new settings. A link lives from
+//!   the gateway's start to its stop.
 //! - **One stop flag**, in the state ([`ServiceState::stopped`]), set by a guard when the hub
 //!   thread ends, however it ends. It ends the supervisor and makes a device action refuse; an
 //!   action already running finishes.
@@ -100,6 +104,7 @@ mod shell;
 pub mod simulate;
 pub mod state;
 mod supervisor;
+mod usb;
 
 pub use error::Error;
 pub use gateway_op::{GatewayOp, NodeKey, PairingWindow};

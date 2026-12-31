@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use tower_host::mgmt::BOOT_ANSWER;
+use tower_host::port::Port;
 use tower_mqtt::{payload, topics};
 
 use crate::Paths;
-use crate::devices::{self, Described, Device, DeviceError, FlashStep, LoadedImage};
+use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
 use crate::gateway_op::{GatewayOp, NodeKey};
 use crate::hub::Hub;
@@ -22,12 +22,14 @@ use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
 use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
-use crate::ports::{Claim, same_port};
+use crate::ports::{Action, Claim, WAIT_FOR_PORT, same_port};
 use crate::property::{self, SetOutcome};
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Applied, Found, Settings};
 use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
+use crate::simulate::Simulated;
 use crate::state::{GatewayState, ServiceState};
+use crate::usb::{Computer, Found as Dongle, Usb, find_dongle};
 
 /// The longest a call waits for a node's answer: a longer wait is this one (an unbounded
 /// deadline would overflow).
@@ -52,7 +54,8 @@ fn request_id() -> String {
 pub struct ServiceConfig {
     pub paths: Paths,
     /// Run a simulated gateway (`simulate::FakeDongle`) on this scenario instead of looking for a
-    /// Radio Dongle (local mode); use a data folder of its own (`Paths::resolve`'s `simulated`).
+    /// Radio Dongle on USB (local mode); use a data folder of its own (`Paths::resolve`'s
+    /// `simulated`).
     pub simulated: Option<Scenario>,
     /// The program that runs it (named in the lock file to the next one), and its version.
     pub program: String,
@@ -118,6 +121,15 @@ impl Service {
     /// in the background, started by the hub thread: the observer hears about each. A start that
     /// fails leaves no thread running and the folder free.
     pub fn start(config: ServiceConfig) -> Result<Self, StartError> {
+        let usb: Arc<dyn Usb> = match &config.simulated {
+            Some(scenario) => Arc::new(Simulated::new(scenario.clone())),
+            None => Arc::new(Computer),
+        };
+        Self::start_with(config, usb)
+    }
+
+    /// [`start`](Self::start) with the USB ports as a parameter (a test's are fakes).
+    pub(crate) fn start_with(config: ServiceConfig, usb: Arc<dyn Usb>) -> Result<Self, StartError> {
         let lock =
             match InstanceLock::acquire(&config.paths.lock(), &config.program).map_err(StartError::Io)? {
                 Ok(lock) => lock,
@@ -136,7 +148,7 @@ impl Service {
         let first_run = loaded.found == Found::FirstRun;
         let state = Arc::new(ServiceState::new(
             config.paths,
-            config.simulated.is_some(),
+            usb,
             config.program,
             config.version,
             config.firmware_dir,
@@ -144,15 +156,7 @@ impl Service {
             first_run,
         ));
         let (tx, rx) = mpsc::channel();
-        let hub = Hub::spawn(
-            state.clone(),
-            config.observer,
-            lock,
-            tx.clone(),
-            rx,
-            config.simulated,
-        )
-        .map_err(StartError::Io)?;
+        let hub = Hub::spawn(state.clone(), config.observer, lock, tx.clone(), rx).map_err(StartError::Io)?;
         let handle = ServiceHandle::new(state, tx, hub.thread().id());
         Ok(Self {
             handle,
@@ -392,40 +396,114 @@ impl ServiceHandle {
     /// Check and save new settings, and take them on (the observer hears `settings_changed`).
     /// [`Error::Invalid`] is what is wrong with them, [`Error::Io`] why they could not be
     /// written; nothing was saved then.
+    ///
+    /// Another `gateway.dongle` is checked first, on the caller's thread for up to some seconds: it
+    /// has to be plugged in and to answer as this build's gateway ([`Error::Device`]). A change that
+    /// stops the running gateway (its dongle, the prefix, the mode) is refused with
+    /// [`Error::Pairing`] while a node is being paired.
     pub fn save_settings(&self, settings: Settings) -> Result<Applied, Error> {
-        self.ask(|reply| HubMsg::SaveSettings {
-            settings: Box::new(settings),
-            base: None,
-            reply,
-        })
+        self.check_choice(&settings)?;
+        self.save(settings, None)
     }
 
     /// [`save_settings`](Self::save_settings) for settings made from `base` (read with
     /// [`ServiceState::settings`]): refused with [`Error::SettingsChanged`] when the settings
     /// changed since, so a change made meanwhile is not put back. Read them again and retry.
     pub fn save_settings_over(&self, base: &Arc<Settings>, settings: Settings) -> Result<Applied, Error> {
+        self.check_choice(&settings)?;
+        self.save(settings, Some(Arc::clone(base)))
+    }
+
+    fn save(&self, settings: Settings, base: Option<Arc<Settings>>) -> Result<Applied, Error> {
         self.ask(|reply| HubMsg::SaveSettings {
             settings: Box::new(settings),
-            base: Some(Arc::clone(base)),
+            base,
             reply,
         })
     }
-}
 
-/// How long an action the user asked for waits for its port: the Devices page may just be asking the
-/// board what it runs.
-const WAIT_FOR_PORT: Duration = BOOT_ANSWER.saturating_add(Duration::from_secs(1));
+    /// Run the gateway on the Radio Dongle with this USB serial number from now on: its check and
+    /// refusals are [`save_settings`](Self::save_settings)'s, and only this one setting changes. The
+    /// gateway changes over within seconds after this returns. Choosing the chosen one again makes a
+    /// gateway that does not run try at once.
+    pub fn choose_dongle(&self, usb_serial: &str) -> Result<(), Error> {
+        self.check_dongle(usb_serial)?;
+        loop {
+            let base = self.state.settings();
+            if base.gateway.choice() == Some(usb_serial) {
+                self.state.ports.nudge();
+                return Ok(());
+            }
+            let mut settings = (*base).clone();
+            settings.gateway.dongle = Some(usb_serial.to_string());
+            match self.save(settings, Some(base)) {
+                // Another setting was saved meanwhile: over that one.
+                Err(Error::SettingsChanged) => {}
+                saved => return saved.map(|_| ()),
+            }
+        }
+    }
+
+    /// Refuse a newly chosen dongle the gateway could not run on; anything else in `new` passes.
+    fn check_choice(&self, new: &Settings) -> Result<(), Error> {
+        match new.gateway.choice() {
+            Some(chosen) if self.state.settings().gateway.choice() != Some(chosen) => {
+                self.check_dongle(chosen)
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    fn check_dongle(&self, usb_serial: &str) -> Result<(), Error> {
+        self.hardware()?;
+        let dongle = match find_dongle(Some(usb_serial), &self.ports()?) {
+            Dongle::Plugged(dongle) => dongle,
+            Dongle::Absent(_) => {
+                let why = format!("no Radio Dongle {usb_serial} is plugged in");
+                return Err(DeviceError::Unplugged(why).into());
+            }
+            Dongle::Twins => return Err(DeviceError::SameNumber.into()),
+        };
+        if self.gateways_dongle().as_deref() == Some(usb_serial) {
+            // It is the gateway's: its start checks it, or did.
+            return Ok(());
+        }
+        let _claim = self.claim(&dongle.port, Action::CheckGateway, WAIT_FOR_PORT)?;
+        Ok(devices::check_gateway(self.state.usb.describe(&dongle.port)?)?)
+    }
+}
 
 /// The device actions: the boards on USB (`devices`), each on a port the handle claims for the
 /// time of the action. They run on the caller's thread and block it (a flash for a minute): call
 /// them off the UI thread. They begin only while the service runs.
 impl ServiceHandle {
-    /// The port the local gateway holds (starting or running).
-    fn gateway_port(&self) -> Option<String> {
+    fn ports(&self) -> Result<Vec<Port>, Error> {
+        Ok(self.state.usb.ports().map_err(DeviceError::Failed)?)
+    }
+
+    /// The USB serial number of the dongle that is the gateway's now: it runs on it or starts on it,
+    /// or waits for it to be plugged in, and then takes it at once. After a start that failed the
+    /// dongle is free, for the user to see what it runs and to flash it.
+    fn gateways_dongle(&self) -> Option<String> {
         match self.state.gateway() {
-            GatewayState::Starting { port } | GatewayState::Running { port, .. } => Some(port),
-            _ => None,
+            GatewayState::Starting { usb_serial, .. } | GatewayState::Running { usb_serial, .. } => {
+                Some(usb_serial)
+            }
+            GatewayState::Asking { .. } => self.state.settings().gateway.choice().map(str::to_string),
+            GatewayState::Off
+            | GatewayState::Refused { .. }
+            | GatewayState::Busy { .. }
+            | GatewayState::Lost { .. } => None,
         }
+    }
+
+    /// The board on `port`; `None` for no TOWER board by its USB bridge.
+    fn board_on(&self, port: &str) -> Result<Option<BoardKind>, Error> {
+        let boards = devices::boards(self.ports()?, None);
+        Ok(boards
+            .into_iter()
+            .find(|d| same_port(&d.port, port))
+            .map(|d| d.board))
     }
 
     /// A device action, or a call that waits for a node, begins only while the service runs:
@@ -448,39 +526,38 @@ impl ServiceHandle {
         Ok(())
     }
 
-    /// Claim a port for an action, `what` it is: refused as [`hardware`](Self::hardware) is,
-    /// and while the gateway or another action holds the port (under any of its names: macOS's
-    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when. Another action
+    /// Claim a port for an action: refused as [`hardware`](Self::hardware) is, on the gateway's
+    /// dongle, and while another action holds the port (under any of its names: macOS's
+    /// `/dev/tty.X` is its `/dev/cu.X`), saying what that action is and since when. A brief one
     /// gets `wait` to end first.
-    fn claim(&self, port: &str, what: &str, wait: Duration) -> Result<Claim<'_>, Error> {
+    fn claim(&self, port: &str, action: Action, wait: Duration) -> Result<Claim<'_>, Error> {
         self.hardware()?;
-        if self
-            .gateway_port()
-            .is_some_and(|gateway| same_port(&gateway, port))
-        {
+        let on_port = self.ports()?.into_iter().find(|p| same_port(&p.name, port));
+        let gateways = self.gateways_dongle();
+        if gateways.is_some() && gateways == on_port.and_then(|p| p.usb_serial) {
             return Err(DeviceError::HeldByGateway.into());
         }
         self.state
             .ports
-            .claim_within(port, what, wait)
+            .claim_within(port, action, wait)
             .map_err(|held| DeviceError::Busy(format!("the app is already {held} on this board")).into())
     }
 
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
     pub fn list_devices(&self) -> Result<Vec<Device>, Error> {
         self.hardware()?;
-        Ok(devices::list(self.gateway_port().as_deref())?)
+        Ok(devices::boards(self.ports()?, self.gateways_dongle().as_deref()))
     }
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).
     pub fn describe_device(&self, port: &str) -> Result<Described, Error> {
-        let _claim = self.claim(port, "describing it", Duration::ZERO)?;
-        Ok(devices::describe(port)?)
+        let _claim = self.claim(port, Action::Describe, Duration::ZERO)?;
+        Ok(self.state.usb.describe(port)?)
     }
 
     /// Reset a board into its application (the NRST pulse).
     pub fn reset_device(&self, port: &str) -> Result<(), Error> {
-        let _claim = self.claim(port, "resetting it", WAIT_FOR_PORT)?;
+        let _claim = self.claim(port, Action::Reset, WAIT_FOR_PORT)?;
         Ok(devices::reset(port)?)
     }
 
@@ -510,10 +587,8 @@ impl ServiceHandle {
         progress: &mut dyn FnMut(FlashStep),
     ) -> Result<(), Error> {
         self.hardware()?;
-        let boards = devices::list(None)?;
-        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
-        devices::check_board(image, port, on_port)?;
-        let _claim = self.claim(port, &format!("flashing {}", image.name()), WAIT_FOR_PORT)?;
+        devices::check_board(image, port, self.board_on(port)?.as_ref())?;
+        let _claim = self.claim(port, Action::Flash(image.name().to_string()), WAIT_FOR_PORT)?;
         let target = devices::open_for_flash(port)?;
         let result = target.flash(image.data(), progress);
         // A refused dongle may now run the gateway: the supervisor looks again.
@@ -528,11 +603,9 @@ impl ServiceHandle {
     /// the gateway again. `name` is the node's name as typed (empty: the gateway names the node).
     /// Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
-        let _claim = self.claim(port, "pairing it by cable", WAIT_FOR_PORT)?;
+        let _claim = self.claim(port, Action::PairByCable, WAIT_FOR_PORT)?;
         // 1. The node, on a board that can be one.
-        let boards = devices::list(None)?;
-        let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
-        devices::check_node_board(port, on_port)?;
+        devices::check_node_board(port, self.board_on(port)?.as_ref())?;
         let node = devices::probe_node(port)?;
         let addr = node.addr.clone();
         // 2. The gateway's network.

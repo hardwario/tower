@@ -17,7 +17,7 @@ pub(super) const CHANGEABLE: &[&str] = &[
     "theme",
     "language",
     "gateway.mode",
-    "gateway.port",
+    "gateway.dongle",
     "gateway.reset_on_attach",
     "prefix",
     "retention_days",
@@ -141,8 +141,7 @@ pub(super) fn updated(changed: &[String], wanted: &Settings, saved: &Settings, a
     }
     if applied == Applied::AtNextStart {
         out["note"] = json!(
-            "Saved; the gateway runs already, so the gateway, the broker and the prefix change at the \
-             app's next start."
+            "Saved; the app's MQTT broker runs already, so its settings change at the app's next start."
         );
     }
     out

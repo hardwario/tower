@@ -714,7 +714,7 @@ fn settings_change_but_not_access() {
         "nothing of it applied"
     );
 
-    // Once the gateway runs, its settings wait for the next start.
+    // A running gateway takes its settings at once: it starts again with them.
     wait_for(10, "the gateway", || {
         matches!(hub.state().snapshot().gateway, GatewayState::Running { .. })
     });
@@ -723,7 +723,7 @@ fn settings_change_but_not_access() {
         "update_settings",
         json!({ "changes": { "gateway": { "reset_on_attach": true } } }),
     );
-    assert_eq!(later["applied"], "at_next_start", "{later}");
+    assert_eq!(later["applied"], "now", "{later}");
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 
