@@ -22,7 +22,10 @@ pub enum Board {
 }
 
 impl Board {
+    /// In any case: Windows takes the serial number out of a device id, and those it may give in
+    /// capitals.
     fn from_usb_serial(serial: &str) -> Option<Self> {
+        let serial = serial.to_ascii_lowercase();
         if serial.contains("core-module") {
             Some(Self::CoreModule)
         } else if serial.contains("usb-dongle") {
@@ -213,11 +216,16 @@ fn choose(ports: Vec<Port>, board: Option<Board>) -> Result<(String, bool)> {
     )
 }
 
-/// `port` as the OS lists it: a link (`/dev/serial/by-id/...`) followed, and macOS's dial-in name
-/// for a port turned into the call-out one ([`prefer_callout`]). Never opens the port.
-fn listed_name(port: &str) -> String {
-    if !port.starts_with("/dev/") {
-        return port.to_string(); // Windows: COM ports have one name
+/// `port` as the OS lists it, however it was spelled: a link (`/dev/serial/by-id/...`) or a relative
+/// path followed, macOS's dial-in name for a port turned into the call-out one ([`prefer_callout`]),
+/// Windows's `com5` and `\\.\COM5` as `COM5`. Never opens the port.
+///
+/// Every spelling that opens the port must end up as the listed name: a Core Module r1 that is not
+/// recognised gets the reset sequence of a USB bridge, and its firmware answers that one by erasing
+/// the start of the application ([`is_native_usb_console`]'s callers keep `tower chip` from it).
+pub fn listed_name(port: &str) -> String {
+    if cfg!(windows) {
+        return windows_name(port);
     }
     let real = std::fs::canonicalize(port)
         .ok()
@@ -227,6 +235,14 @@ fn listed_name(port: &str) -> String {
         Some(name) => format!("/dev/cu.{name}"),
         None => real,
     }
+}
+
+/// [`listed_name`] on Windows, where port names have no case and a prefix for the numbers past 9.
+fn windows_name(port: &str) -> String {
+    port.strip_prefix(r"\\.\")
+        .or_else(|| port.strip_prefix("//./"))
+        .unwrap_or(port)
+        .to_ascii_uppercase()
 }
 
 /// Whether `name` is the USB CDC console of a Core Module r1.x (looked up among the ports the OS
@@ -481,6 +497,33 @@ mod tests {
         if let Ok(real) = stdin {
             assert_eq!(super::listed_name("/dev/stdin"), real.to_str().unwrap());
         }
+        // A link and a relative path outside `/dev`: both open the port, so both are its names.
+        let dir = std::env::temp_dir().join(format!("tower-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("board");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        assert_eq!(super::listed_name(link.to_str().unwrap()), "/dev/null");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let up = "../".repeat(cwd.components().count() - 1);
+        assert_eq!(super::listed_name(&format!("{up}dev/null")), "/dev/null");
+    }
+
+    #[test]
+    fn a_windows_port_has_one_name() {
+        for name in ["COM5", "com5", r"\\.\COM5", r"\\.\com5", "//./COM5"] {
+            assert_eq!(super::windows_name(name), "COM5", "{name}");
+        }
+        assert_eq!(super::windows_name("COM12"), "COM12");
+    }
+
+    #[test]
+    fn a_board_is_known_whatever_the_case_of_its_serial_number() {
+        let board = |s: &str| port("COM5", Some(s)).board();
+        assert_eq!(board("HIO-CORE-MODULE-2416969388"), Some(Board::CoreModule));
+        assert_eq!(board("BC-USB-DONGLE-R1.0-6435252593B5"), Some(Board::RadioDongle));
+        assert_eq!(board("A50285BI"), None);
     }
 
     #[test]

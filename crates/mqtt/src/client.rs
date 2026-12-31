@@ -287,11 +287,14 @@ impl Session {
     /// The retained messages come right after the subscription and nothing says which is the last
     /// one: the registry's answer, asked for after it, marks the end, plus a moment of silence for
     /// a broker that hands the two out side by side.
+    ///
+    /// QoS 0, as the embedded broker hands out a hundred retained messages at most for QoS 1 (its
+    /// `RETAINED_AT_ONCE`); on one TCP connection it loses nothing more than a clean session would.
     pub fn gather(&mut self, filters: &[String], mut take: impl FnMut(&Publish)) -> Result<Vec<Node>> {
         const SILENCE: Duration = Duration::from_millis(150);
         for filter in filters {
             self.client
-                .subscribe(filter, QoS::AtLeastOnce)
+                .subscribe(filter, QoS::AtMostOnce)
                 .with_context(|| format!("subscribing to {filter}"))?;
         }
         let nodes = granted(self.rpc_beside("node_list", serde_json::Value::Null, &mut take)?)?;

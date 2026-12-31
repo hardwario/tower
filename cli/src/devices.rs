@@ -118,7 +118,7 @@ fn rank(p: &Port) -> u8 {
 fn dfu_line(name: &str, serial: Option<&str>, width: usize) -> String {
     let line = format!("{name:width$}  {:<14}", "STM32 DFU");
     match serial {
-        Some(sn) => format!("{line}  {sn}"),
+        Some(sn) => format!("{line}  {}", sanitize_line(sn)),
         None => line.trim_end().to_string(),
     }
 }
@@ -127,7 +127,8 @@ fn device_line(p: &Port, width: usize) -> String {
     line(p, width, p.usb_serial.as_deref())
 }
 
-/// A port, what it is, and `more` about it.
+/// A port, what it is, and `more` about it: a serial number, or what the board says. Both come
+/// from the device.
 fn line(p: &Port, width: usize, more: Option<&str>) -> String {
     if !p.usb {
         return p.name.clone();
@@ -135,7 +136,7 @@ fn line(p: &Port, width: usize, more: Option<&str>) -> String {
     let what = p.board_name().unwrap_or("USB serial");
     let line = format!("{:width$}  {what:<14}", p.name);
     match more {
-        Some(more) => format!("{line}  {more}"),
+        Some(more) => format!("{line}  {}", sanitize_line(more)),
         None => line.trim_end().to_string(),
     }
 }

@@ -4,9 +4,13 @@ This document describes what the TOWER stack protects, against whom, how, and wh
 protect. It is written for an external security reviewer and for anyone changing
 security-relevant code. Reporting a vulnerability is covered by [SECURITY.md](../SECURITY.md).
 
-Status: 2026-10-17. Single-board behaviour is hardware-verified on a Core Module; the two-board
-radio paths (pairing, keyed join, end-to-end gateway traffic) are verified by host tests and
-reasoning, and still need an on-air run before a production claim.
+Status: 2026-12-31. Everything in section 4 runs on real boards. On the bench, on EU 868 and US 915:
+pairing over the air and over the cable, commands and reports, key renewals with either end restarted
+in the middle. On EU 868 also an attacker in range: a third board without a key, which replays, forges
+(swapped addresses included), sends noise and makes up acknowledgements
+([results](firmware/results/2026-12-31.md)). Not run on the air: an active attacker inside an open
+pairing window (residual risk 1), an attacker on US 915 (residual risk 8), and more than three boards
+at once.
 
 ## 1. System and trust boundaries
 
@@ -254,8 +258,9 @@ run node shell lines, publish on the broker.
   loopback listener stays anonymous by design, 4.4: a local process can still drive the gateway
   over MQTT. What the token keeps from it is what MQTT does not carry: flashing and resetting
   boards, the app's settings, its logs.)
-- **Loopback only:** it binds 127.0.0.1, and a request's `Host` must be a loopback name. Its `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on
-  every request and before the token: a web page of another site reaches a loopback port through
+- **Loopback only:** it binds 127.0.0.1, and a request's `Host` must be a loopback name. Its
+  `Origin`, if any, must be an http(s) page on a loopback name. Both are checked on every request
+  and before the token: a web page of another site reaches a loopback port through
   the user's browser (a request across origins, or DNS rebinding: a name that resolves to
   127.0.0.1), and a leaked token must not be enough for it, nor the server a way to try tokens.
 - **No network listener:** the server speaks plain HTTP, where the token and every answer
@@ -452,13 +457,18 @@ run node shell lines, publish on the broker.
    a path that reuses `(key, src, counter, bulk_index)`?
 2. Pairing v4 (section 4.2): is the key agreement in three frames (X25519, one SHA-256 hash of the
    transcript, HKDF for the key and both confirm tags) sound for what it claims, no protection
-   from an active attacker in the window? Is the transcript binding complete? Does the refusal logic leave a window for registry takeover?
-3. Keyed join: replay and reflection resistance across reboots of either side.
-4. The key-check value in lane records (AES_K(0^128) truncated): any interaction with CCM that
+   from an active attacker in the window? Is the transcript binding complete? Does the refusal logic
+   leave a window for registry takeover?
+3. Key renewal (section 4.2, [radio.md](firmware/radio.md), *Key renewal*): two ends that agree on a new
+   key while either may restart, with the gateway holding both keys until the node has proved the new
+   one. Is there an order of lost frames and restarts that leaves them without a common key, or a way
+   to keep the old one in use?
+4. Keyed join: replay and reflection resistance across reboots of either side.
+5. The key-check value in lane records (AES_K(0^128) truncated): any interaction with CCM that
    makes it a leak?
-5. The storage log's power-loss and corruption behaviour (section 4.5) with respect to the
+6. The storage log's power-loss and corruption behaviour (section 4.5) with respect to the
    counter watermark (residual risk 6).
-6. The MQTT access policy for a gateway host shared with other services, and the plain loopback
+7. The MQTT access policy for a gateway host shared with other services, and the plain loopback
    listeners behind a TLS embedded broker (the front end's upstream and the bridge's own client;
    section 4.4).
 

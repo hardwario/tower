@@ -17,7 +17,7 @@ use std::time::Duration;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::{self, DeviceRole, MgmtOp, Provision};
 
-use super::engine::{FrontendCmd, Input};
+use super::engine::{FrontendCmd, Input, NO_ANSWER, REBOOTED};
 use super::payload::{RpcRequest, RpcResponse};
 use super::topics;
 use crate::client::{key_hex, mint_key};
@@ -66,8 +66,11 @@ pub fn spawn(
         .ok();
 }
 
-/// One engine RPC round-trip (send via the frontend surface, await the forwarded
-/// response). The 5 s ceiling covers the engine's own device timeout.
+/// How long the engine may take to answer: longer than it waits for the dongle itself (8 s), so what
+/// is reported is how the request ended, not that it had not yet.
+const ANSWER_WITHIN: Duration = Duration::from_secs(12);
+
+/// One engine RPC round-trip (send via the frontend surface, await the forwarded response).
 fn rpc(
     input: &Sender<Input>,
     rpc_rx: &Receiver<RpcResponse>,
@@ -83,13 +86,13 @@ fn rpc(
         })))
         .map_err(|_| "engine gone".to_string())?;
     // Drain until OUR id answers (a stale reply from an abandoned worker is skipped).
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + ANSWER_WITHIN;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         match rpc_rx.recv_timeout(remaining) {
             Ok(rsp) if rsp.id == id => return Ok(rsp),
             Ok(_stale) => continue,
-            Err(_) => return Err(format!("gateway did not answer {op}")),
+            Err(_) => return Err(NO_ANSWER.into()),
         }
     }
 }
@@ -166,13 +169,15 @@ fn run(
             "name": "",
             "sleeping": true,
         }),
-    )?;
-    if !rsp.ok {
-        return Err(rsp.error.unwrap_or_else(|| "gateway refused node_add".into()));
-    }
+    )
+    .and_then(|rsp| match rsp.ok {
+        true => Ok(rsp),
+        false => Err(rsp.error.unwrap_or_else(|| "gateway refused node_add".into())),
+    })
+    .map_err(|e| format!("{}: {e}", registering(&e)))?;
 
     // 4. Install the credentials on the node; it acks and reboots. A failure
-    //    rolls the gateway registration back (no phantom peers).
+    //    rolls the gateway registration back ([`undo`]).
     say("provisioning the node…".into());
     let outcome = mgmt_roundtrip(
         &mut *sp,
@@ -190,24 +195,78 @@ fn run(
     match outcome {
         MgmtOutcome::Reply(r) if r.result == mgmt::MGMT_OK => Ok(node_addr),
         other => {
-            let _ = rpc(
-                input,
-                rpc_rx,
-                "node_remove",
-                serde_json::json!({ "addr": topics::node_hex(node_addr) }),
-            );
-            Err(match other {
-                MgmtOutcome::Reply(r) => format!(
-                    "node refused provisioning ({}); registration rolled back",
-                    super::payload::mgmt_error_str(r.result).unwrap_or("unknown")
-                ),
-                MgmtOutcome::Timeout { .. } => {
-                    "node did not ack provisioning; registration rolled back".into()
-                }
-                MgmtOutcome::Failed(e) => {
-                    format!("serial link to the node failed ({e}); registration rolled back")
-                }
-            })
+            let undone = undo(&rsp.data, || {
+                let addr = serde_json::json!({ "addr": topics::node_hex(node_addr) });
+                rpc(input, rpc_rx, "node_remove", addr).is_ok_and(|r| r.ok)
+            });
+            Err(format!("{}; {undone}", not_provisioned(&other)))
         }
+    }
+}
+
+/// What failed when `node_add` did, by its `error` (which follows it). One never answered may have
+/// been carried out all the same, and this side cannot tell: say what may be on the gateway.
+pub fn registering(error: &str) -> &'static str {
+    match error {
+        NO_ANSWER | REBOOTED => {
+            "registering the node on the gateway (which may have done it all the same: pair the node \
+             again, or remove it there if it was new)"
+        }
+        _ => "registering the node on the gateway",
+    }
+}
+
+/// After a node did not take its credentials: `remove` it from the gateway again, so no phantom
+/// peer stays there. Not a node that was registered before (`replaced` in `added`, the answer to
+/// `node_add`): removing it would take away its name and its place, and its key is gone either
+/// way. Says what the gateway has now.
+pub fn undo(added: &serde_json::Value, remove: impl FnOnce() -> bool) -> &'static str {
+    if added.get("replaced").and_then(|v| v.as_bool()) == Some(true) {
+        "the gateway already has the new key and the node may not: they do not talk until it is paired again"
+    } else if remove() {
+        "gateway registration rolled back"
+    } else {
+        "and the gateway did not take its registration back: remove the node there"
+    }
+}
+
+/// Why a node was not provisioned.
+pub fn not_provisioned(outcome: &MgmtOutcome) -> String {
+    match outcome {
+        MgmtOutcome::Reply(r) => format!(
+            "node refused provisioning ({})",
+            super::payload::mgmt_error_str(r.result).unwrap_or("unknown")
+        ),
+        MgmtOutcome::Timeout { .. } => "node did not ack provisioning".into(),
+        MgmtOutcome::Failed(e) => format!("serial link to the node failed ({e})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MgmtOutcome, NO_ANSWER, not_provisioned, registering, undo};
+
+    /// Only a node this pairing registered is removed again.
+    #[test]
+    fn a_node_that_was_there_before_stays() {
+        let new = serde_json::json!({ "replaced": false });
+        assert!(undo(&new, || true).contains("rolled back"));
+        assert!(undo(&new, || false).contains("remove the node there"));
+        let before = serde_json::json!({ "replaced": true });
+        assert!(undo(&before, || panic!("not removed")).contains("paired again"));
+    }
+
+    /// A gateway that refused has nothing to clean up; one that never answered may have.
+    #[test]
+    fn an_unanswered_registration_may_have_happened() {
+        assert!(registering(NO_ANSWER).contains("may have"));
+        assert!(!registering("capacity exhausted").contains("may have"));
+    }
+
+    /// The user reads why, whatever went wrong.
+    #[test]
+    fn a_failed_pairing_says_why() {
+        let lost = MgmtOutcome::Failed(std::io::Error::other("unplugged"));
+        assert!(not_provisioned(&lost).contains("unplugged"));
     }
 }

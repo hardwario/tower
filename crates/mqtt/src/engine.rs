@@ -12,7 +12,7 @@
 //! `gateway/cmd` RPC surface, stream radio diagnostics, and keep `gateway/status`
 //! truthful across serial/MQTT link changes and gateway reboots (session_id).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tower_protocol::mgmt::{self, MgmtOp, NodeEntry, NodeKey, Paired, QueueEntry, QueueId};
@@ -66,6 +66,12 @@ const WAITING_SETS: usize = 24;
 /// Ticks between two tries to push a node's waiting sets when no queue report came meanwhile:
 /// the backstop for a report lost to a serial drop.
 const WAITING_RETRY_TICKS: u64 = 15;
+/// What becomes of a request while the serial port is down.
+const SERIAL_DOWN: &str = "gateway serial link is down";
+/// What becomes of a request the gateway leaves unanswered.
+pub const NO_ANSWER: &str = "device did not answer (timeout)";
+/// What becomes of a request the gateway had taken when it restarted.
+pub(crate) const REBOOTED: &str = "the gateway restarted before it answered";
 /// Slack past a queued (undelivered) shell command's TTL before the host gives up on it
 /// without the gateway's `TX_EXPIRED` report: the backstop for a report lost to a missed
 /// gateway reboot or a serial drop, so a pending entry can never live forever.
@@ -265,6 +271,8 @@ enum OpKind {
     NodeAdd {
         id: u32,
         name: String,
+        /// The node was registered before (its key is replaced).
+        replaces: bool,
     },
     NodeRemove {
         id: u32,
@@ -297,6 +305,11 @@ enum OpKind {
     QueueSync,
     QueueDrop {
         node: u32,
+        /// The one item to drop (`None`: the node's whole queue).
+        item: Option<u16>,
+        /// Commands that never were in the gateway's queue went with it here: sets that waited in
+        /// the bridge, or a push on its way. A gateway with nothing queued is then no error.
+        dropped: bool,
     },
     /// Engine-internal best-effort drop of one item the device should not hold any more: a
     /// stale one found by [`OpKind::QueueSync`], or one whose reply proves it delivered
@@ -386,21 +399,19 @@ impl NodeMirror {
         })
     }
 
-    /// The commands for the node not yet delivered (its `queued`): the gateway's count (kept
-    /// current between listings), at least the shell lines this bridge knows are still on the
-    /// gateway, and the sets waiting in the bridge. A shell line delivered and awaiting its
-    /// reply is no longer queued.
+    /// The commands for the node not yet delivered (its `queued`): the shell lines and the taf
+    /// commands in the gateway's queue, and the sets waiting in the bridge. Not the gateway's own
+    /// count in its listings: what this bridge did not put there it drops
+    /// ([`Engine::reconcile_queue`]), and a listing may be older than the last change. A shell line
+    /// delivered and awaiting its reply is no longer queued.
     fn not_delivered(&self) -> u8 {
-        let shell = self.pending.iter().filter(|p| p.queued).count() as u8;
-        self.entry
-            .queued
-            .max(shell)
-            .saturating_add(self.props.waiting.len() as u8)
+        let shell = self.pending.iter().filter(|p| p.queued).count();
+        u8::try_from(shell + self.props.queued.len() + self.props.waiting.len()).unwrap_or(u8::MAX)
     }
 
-    /// Queue item `item` left the gateway (delivered, lapsed or dropped): forget it and lower
-    /// the gateway's count, once. Whether the item was one this bridge counted as queued (a
-    /// second report of the same item, or one no one tracked, changes nothing).
+    /// Queue item `item` left the gateway (delivered, lapsed or dropped): forget it. Whether the
+    /// item was one this bridge counted as queued (a second report of the same item, or one no one
+    /// tracked, changes nothing).
     fn left_queue(&mut self, item: u16) -> bool {
         let before = self.props.queued.len();
         self.props.queued.retain(|q| q.item != item);
@@ -409,9 +420,6 @@ impl NodeMirror {
             p.queued = false;
             left = true;
         }
-        if left {
-            self.entry.queued = self.entry.queued.saturating_sub(1);
-        }
         left
     }
 }
@@ -419,8 +427,9 @@ impl NodeMirror {
 /// The property side of a [`NodeMirror`].
 #[derive(Debug, Clone, Default)]
 struct PropMirror {
-    /// Retained `state/{prop}` topics published for the node, cleared when it leaves.
-    retained: Vec<String>,
+    /// The retained `state/{prop}` topics published for the node with their last payload: published
+    /// again on every connect to the broker, cleared when the node leaves.
+    retained: BTreeMap<String, Vec<u8>>,
     /// The gateway queue items of this node's taf commands (`Set`, `Time`, `Describe`) not yet
     /// delivered: kept by a queue resync (only an item no one queued is stale), and the one
     /// `Time` among them replaced by a newer one.
@@ -470,12 +479,18 @@ enum Queued {
 }
 
 /// A taf command waiting in the gateway's queue ([`PropMirror::queued`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct QueuedCmd {
     item: u16,
     time: bool,
+    cmd: TafCmd,
+}
+
+impl QueuedCmd {
     /// The property a `Set` sets: a newer set of it replaces this one.
-    set: Option<u8>,
+    fn set(&self) -> Option<u8> {
+        self.cmd.set
+    }
 }
 
 /// One property value held in [`PropMirror::stash`].
@@ -526,6 +541,9 @@ pub struct Engine {
     describe: DeviceInfoOwned,
     hello_session: Option<u32>,
     serial_up: bool,
+    /// The serial link broke, and no listing of the gateway's queue came since: it is asked for
+    /// until one does (what the queue still holds from before is dropped by it).
+    queue_in_doubt: bool,
     mqtt_up: bool,
     seq: u16,
     next_req: u16,
@@ -655,6 +673,7 @@ impl Engine {
             describe,
             hello_session: None,
             serial_up: true,
+            queue_in_doubt: false,
             mqtt_up: false,
             seq: 0,
             next_req: 1,
@@ -760,12 +779,17 @@ impl Engine {
             }
             Input::SerialDown { error } => {
                 self.serial_up = false;
+                self.queue_in_doubt = true;
                 self.publish_status(&mut out);
                 out.push(Output::Event(Event::Link {
                     serial_up: false,
                     mqtt_up: self.mqtt_up,
                 }));
                 out.push(Output::Event(Event::Log(format!("serial lost: {error}"))));
+                // A dongle plugged out and in is a new one, and its `Hello` came before the port was
+                // open again: nothing tells it from one that ran on. (The shell lines wait for the
+                // listing: a command must not run twice.)
+                self.requeue(&mut out, SERIAL_DOWN);
                 self.fail_unsent_mgmt(&mut out);
             }
             Input::SerialFrame(msg) => self.on_serial(msg, &mut out),
@@ -781,6 +805,15 @@ impl Engine {
                 for i in 0..self.nodes.len() {
                     self.publish_node(&mut out, i);
                     self.publish_pending(&mut out, i);
+                    // A broker that restarted may have lost them, and a value published while the
+                    // link was going down may never have arrived.
+                    for (topic, payload) in &self.nodes[i].props.retained {
+                        out.push(Output::Publish {
+                            topic: topic.clone(),
+                            payload: payload.clone(),
+                            retain: true,
+                        });
+                    }
                 }
                 out.push(Output::Event(Event::Link {
                     serial_up: self.serial_up,
@@ -841,7 +874,7 @@ impl Engine {
                 self.describe.firmware_name = firmware_name;
                 if rebooted {
                     out.push(Output::Event(Event::Log(format!(
-                        "gateway rebooted (session {session_id}): resyncing; queued downlinks were lost"
+                        "gateway rebooted (session {session_id}): resyncing; queued commands were lost, values to set are sent again"
                     ))));
                     // The RAM queue died with the old session: fail every pending
                     // command loudly, then resync the registry.
@@ -852,8 +885,14 @@ impl Engine {
                         }
                         self.publish_pending(out, i);
                     }
+                    self.requeue(out, "the gateway restarted");
+                    // What it was asked and had not answered died with it too (a pairing window
+                    // among them): say so now, not when each request's time is up.
+                    self.fail_after_restart(out);
                     self.issue(out, OpKind::Describe, MgmtOp::Describe, None);
                     self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
+                    // Its answer sends the sets that wait.
+                    self.issue(out, OpKind::QueueSync, MgmtOp::QueueList { node_addr: 0 }, None);
                 }
                 self.publish_status(out);
             }
@@ -1052,7 +1091,9 @@ impl Engine {
             // every state that is not one of this kind's (another app's, left retained by this
             // run or by an earlier one: on an external broker retained topics outlive this
             // process). The report after this `NodeInfo` publishes the kind's own.
-            let mut clear: BTreeSet<String> = self.nodes[i].props.retained.drain(..).collect();
+            let mut clear: BTreeSet<String> = std::mem::take(&mut self.nodes[i].props.retained)
+                .into_keys()
+                .collect();
             clear.extend(
                 foreign_states(props::kind(&kind)).map(|name| topics::node_state(&self.prefix, src, name)),
             );
@@ -1169,10 +1210,7 @@ impl Engine {
                     ts,
                 });
             }
-            if !m.describe_asked {
-                m.describe_asked = true;
-                self.queue_cmd(out, src, &NodeCmd::Describe, "describe".into());
-            }
+            self.ask_to_describe(out, src);
             return;
         };
         let Some(prop) = kind.prop(id) else {
@@ -1197,15 +1235,17 @@ impl Engine {
             }),
             None => {
                 let topic = topics::node_state(&self.prefix, src, prop.name);
-                if !self.nodes[i].props.retained.contains(&topic) {
-                    self.nodes[i].props.retained.push(topic.clone());
-                }
+                let payload = json(&payload::State {
+                    value: json_value,
+                    ts,
+                });
+                self.nodes[i]
+                    .props
+                    .retained
+                    .insert(topic.clone(), payload.clone());
                 out.push(Output::Publish {
                     topic,
-                    payload: json(&payload::State {
-                        value: json_value,
-                        ts,
-                    }),
+                    payload,
                     retain: true,
                 });
             }
@@ -1242,7 +1282,7 @@ impl Engine {
         if let Some(prop) = taf.set {
             // Only the last value matters: a set of the property still queued is not sent too,
             // and it would hold one of the node's two places (also when this one waits).
-            self.drop_queued(out, node, |q| q.set == Some(prop));
+            self.drop_queued(out, node, |q| q.set() == Some(prop));
         }
         let behind_waiting = taf.set.is_some()
             && self
@@ -1287,12 +1327,21 @@ impl Engine {
     }
 
     /// Keep a `Set` the gateway has no room for, in the order it was asked for. A set of the same
-    /// property still waiting is replaced by the newer of the two (only the last value matters).
+    /// property still waiting is replaced by the newer of the two (only the last value matters), and
+    /// one that a newer set has passed on its way to the gateway is not kept: it would arrive after
+    /// it, and the node would end on the old value.
     fn hold(&mut self, node: u32, taf: TafCmd) -> Queued {
         let tick = self.tick;
+        let newer = |c: &TafCmd| c.set.is_some() && c.set == taf.set && c.seq > taf.seq;
+        let passed = self.pending_mgmt.iter().any(
+            |p| matches!(&p.op, OpKind::QueuePush { node: n, cmd: Some(c), .. } if *n == node && !c.taken_back && newer(c)),
+        );
         let Some(m) = self.nodes.iter_mut().find(|m| m.entry.addr == node) else {
             return Queued::Refused("unknown node");
         };
+        if passed || m.props.queued.iter().any(|q| newer(&q.cmd)) {
+            return Queued::Refused("a newer value is on its way");
+        }
         let waiting = &mut m.props.waiting;
         if let Some(same) = waiting.iter_mut().find(|w| w.set == taf.set) {
             if taf.seq > same.seq {
@@ -1308,6 +1357,22 @@ impl Engine {
         waiting.insert(at, taf);
         m.props.waiting_tried = tick;
         Queued::Waiting
+    }
+
+    /// Forget what the gateway's queue holds, as it may have started over: its item numbers with it,
+    /// and one kept would name another command soon. The sets in it go to the gateway again after
+    /// the next listing (a value set twice is the same value); a node asks for the time and for a
+    /// `Describe` by itself.
+    fn requeue(&mut self, out: &mut Vec<Output>, why: &str) {
+        for i in 0..self.nodes.len() {
+            let node = self.nodes[i].entry.addr;
+            self.nodes[i].props.describe_asked = false;
+            for q in std::mem::take(&mut self.nodes[i].props.queued) {
+                if q.cmd.set.is_some() {
+                    self.on_taf_refused(out, node, q.cmd, mgmt::MGMT_FULL, why);
+                }
+            }
+        }
     }
 
     /// Push the oldest waiting set of every node that has one and no push under way: called when
@@ -1347,8 +1412,6 @@ impl Engine {
             return;
         }
         self.nodes[i].props.queued.retain(|q| !which(q));
-        let entry = &mut self.nodes[i].entry;
-        entry.queued = entry.queued.saturating_sub(old.len() as u8);
         for item in old {
             self.issue(
                 out,
@@ -1361,6 +1424,24 @@ impl Engine {
             );
         }
         self.node_changed(out, i);
+    }
+
+    /// Ask a node of an unknown kind for its `NodeInfo`, once: until it answers, or until the request
+    /// is lost.
+    fn ask_to_describe(&mut self, out: &mut Vec<Output>, node: u32) {
+        let mirror = |s: &mut Self| s.nodes.iter().position(|n| n.entry.addr == node);
+        let Some(i) = mirror(self).filter(|&i| !self.nodes[i].props.describe_asked) else {
+            return;
+        };
+        // Before the request: one that fails at once takes it back (`on_taf_refused`).
+        self.nodes[i].props.describe_asked = true;
+        if matches!(
+            self.queue_cmd(out, node, &NodeCmd::Describe, "describe".into()),
+            Queued::Refused(_)
+        ) && let Some(i) = mirror(self)
+        {
+            self.nodes[i].props.describe_asked = false;
+        }
     }
 
     /// Send `node` the wall-clock time (this host's clock and UTC offset), which it asked for in
@@ -1394,13 +1475,18 @@ impl Engine {
             return refuse(out, "unknown node");
         };
         let Some(kind) = props::kind(&self.nodes[i].kind) else {
-            if !self.nodes[i].props.describe_asked {
-                self.nodes[i].props.describe_asked = true;
-                self.queue_cmd(out, node, &NodeCmd::Describe, "describe".into());
-            }
+            self.ask_to_describe(out, node);
+            let asked = self
+                .nodes
+                .iter()
+                .any(|n| n.entry.addr == node && n.props.describe_asked);
             return refuse(
                 out,
-                "its kind is not known yet (it has been asked to describe itself)",
+                if asked {
+                    "its kind is not known yet (it has been asked to describe itself)"
+                } else {
+                    "its kind is not known yet, and it cannot be asked now"
+                },
             );
         };
         let Some(prop) = kind.prop_named(name) else {
@@ -1443,7 +1529,7 @@ impl Engine {
             return;
         };
         let of_prop = |set: Option<u8>| set == Some(prop.id);
-        let queued = self.nodes[i].props.queued.iter().any(|q| of_prop(q.set));
+        let queued = self.nodes[i].props.queued.iter().any(|q| of_prop(q.set()));
         let waiting = &mut self.nodes[i].props.waiting;
         let before = waiting.len();
         waiting.retain(|taf| !of_prop(taf.set));
@@ -1462,7 +1548,7 @@ impl Engine {
                 asked = true;
             }
         }
-        self.drop_queued(out, node, |q| of_prop(q.set));
+        self.drop_queued(out, node, |q| of_prop(q.set()));
         if held {
             self.node_changed(out, i);
         }
@@ -1498,8 +1584,13 @@ impl Engine {
                 )))),
                 _ if told => {}
                 _ => out.push(Output::Event(Event::Log(format!(
-                    "{label} waits for node {}: its queue on the gateway is full ({error})",
-                    topics::node_hex(node)
+                    "{label} waits for node {}: {}",
+                    topics::node_hex(node),
+                    if payload::mgmt_error_str(result) == Some(error) {
+                        "its queue on the gateway is full"
+                    } else {
+                        error
+                    }
                 )))),
             }
             return;
@@ -1776,7 +1867,7 @@ impl Engine {
                     }
                 }
             }
-            (OpKind::NodeAdd { id, name }, None) => {
+            (OpKind::NodeAdd { id, name, replaces }, None) => {
                 out.push(Output::Event(Event::Log(format!(
                     "node {} added ({name})",
                     topics::node_hex(*id)
@@ -1791,7 +1882,7 @@ impl Engine {
                 if let Some(n) = self.nodes.iter_mut().find(|n| n.entry.addr == *id) {
                     n.last_counter = None;
                 }
-                self.rpc_ok(out, &p, serde_json::Value::Null);
+                self.rpc_ok(out, &p, serde_json::json!({ "replaced": replaces }));
                 self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
             }
             (OpKind::NodeRemove { id }, None) => {
@@ -1801,7 +1892,7 @@ impl Engine {
                         let gone = self.nodes.remove(i);
                         (gone.pending, gone.props.retained)
                     }
-                    None => (Vec::new(), Vec::new()),
+                    None => (Vec::new(), BTreeMap::new()),
                 };
                 self.node_gone(out, id, &pending, &retained);
                 self.emit_registry(out);
@@ -1872,23 +1963,16 @@ impl Engine {
                 let node = *node;
                 match postcard::from_bytes::<QueueId>(&p.data) {
                     Ok(qid) => {
-                        if let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) {
-                            // The gateway's count, kept current until its next listing.
-                            let entry = &mut self.nodes[i].entry;
-                            entry.queued = entry.queued.saturating_add(1);
-                            if shell.is_none() {
-                                self.node_changed(out, i);
-                            }
-                        }
-                        if shell.is_none()
+                        if let Some(cmd) = cmd
                             && let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node)
                         {
                             self.nodes[i].props.queued.push(QueuedCmd {
                                 item: qid.item,
                                 time: *time,
-                                set: cmd.as_ref().and_then(|c| c.set),
+                                cmd: cmd.clone(),
                             });
-                            if cmd.as_ref().is_some_and(|c| c.taken_back) {
+                            self.node_changed(out, i);
+                            if cmd.taken_back {
                                 self.drop_queued(out, node, |q| q.item == qid.item);
                             }
                             // The gateway had room: the next waiting set may fit too.
@@ -1945,17 +2029,16 @@ impl Engine {
                     self.push_waiting(out);
                 }
             }
-            (OpKind::QueueDrop { node }, None) => {
-                let node = *node;
-                // The dequeue succeeded on the device; drop the mirror entry too. We
-                // don't know which item without echoing it; the caller's ref is in
-                // the RPC params, so re-list pending from the mirror by pruning the
-                // ref recorded at issue time (see rpc handling; the ref rides in op).
-                self.rpc_ok(out, &p, serde_json::Value::Null);
-                if let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) {
-                    self.publish_pending(out, i);
+            (OpKind::QueueDrop { node, item, .. }, None) => {
+                let (node, item) = (*node, *item);
+                // The mirror was pruned when the drop was asked for. A shell line that was on its
+                // way to the gateway then has come into the mirror since, and went with the queue.
+                if item.is_none() {
+                    self.drop_pending(out, node, None);
                 }
-                self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
+                self.rpc_ok(out, &p, serde_json::Value::Null);
+                // Room for the sets that were asked for since.
+                self.push_waiting(out);
             }
             // Best effort (the item's TTL is the backstop); one dropped makes room for a set
             // waiting in the bridge.
@@ -2003,9 +2086,22 @@ impl Engine {
             (OpKind::QueueSync, Some(e)) => out.push(Output::Event(Event::Log(format!(
                 "queue resync refused by the gateway: {e}"
             )))),
+            (OpKind::QueueDrop { dropped, .. }, Some(e)) => {
+                if *dropped && result == mgmt::MGMT_NOT_FOUND {
+                    self.rpc_ok(out, &p, serde_json::Value::Null);
+                } else {
+                    self.rpc_err(out, &p, e);
+                }
+            }
             (OpKind::NodeUpdate { .. }, Some(e)) => {
                 // The mirror took the new name when the update was sent: restore it from the
                 // device.
+                self.rpc_err(out, &p, e);
+                self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
+            }
+            (OpKind::NodeRemove { .. }, Some(e)) => {
+                // Not there: it left while this side did not hear of it (the answer to an earlier
+                // `node_remove` was lost), and its topics are still to be cleared.
                 self.rpc_err(out, &p, e);
                 self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
             }
@@ -2267,7 +2363,16 @@ impl Engine {
                         "node_add: tx_floor / rx_floor must be u32 numbers",
                     );
                 };
-                let name = nfc(params.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+                let mut name = nfc(params.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+                let known = id.and_then(|id| self.nodes.iter().find(|n| n.entry.addr == id));
+                let replaces = known.is_some();
+                if name.is_empty()
+                    && let Some(n) = known
+                    && n.entry.flags & mgmt::NODE_FLAG_UNNAMED == 0
+                {
+                    // Paired again without a word about the name: it keeps the one it has.
+                    name = n.entry.name.clone();
+                }
                 let sleeping = params.get("sleeping").and_then(|v| v.as_bool()).unwrap_or(true);
                 let (Some(id), Some(key)) = (id, key) else {
                     return self.rpc_err_direct(out, &me, "node_add needs addr + key (hex)");
@@ -2294,6 +2399,7 @@ impl Engine {
                     OpKind::NodeAdd {
                         id,
                         name: name.clone(),
+                        replaces,
                     },
                     op,
                     rpc,
@@ -2457,25 +2563,40 @@ impl Engine {
                 // ref the device drops the node's WHOLE queue, so the mirror drops every
                 // undelivered entry too: no phantom pendings. Delivered entries are no
                 // longer on the device; they stay, awaiting the node's reply.
+                self.drop_pending(out, node, item);
+                let mut dropped = false;
                 if let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) {
-                    let (gone, keep): (Vec<PendingShell>, Vec<PendingShell>) =
-                        std::mem::take(&mut self.nodes[i].pending)
-                            .into_iter()
-                            .partition(|pd| match item {
-                                Some(it) => pd.item == it,
-                                None => pd.delivered_tick.is_none(),
-                            });
-                    self.nodes[i].pending = keep;
-                    if !gone.is_empty() {
-                        for pd in &gone {
-                            self.shell_error(out, node, pd, "dequeued");
+                    // The taf commands go too: those in its queue, the sets that wait here, and
+                    // those on their way to it.
+                    let before = self.nodes[i].not_delivered();
+                    let props = &mut self.nodes[i].props;
+                    match item {
+                        Some(it) => props.queued.retain(|q| q.item != it),
+                        None => {
+                            props.queued.clear();
+                            dropped = !std::mem::take(&mut props.waiting).is_empty();
+                            props.describe_asked = false;
+                            for p in &mut self.pending_mgmt {
+                                if let OpKind::QueuePush {
+                                    node: n,
+                                    cmd: Some(taf),
+                                    ..
+                                } = &mut p.op
+                                    && *n == node
+                                {
+                                    taf.taken_back = true;
+                                    dropped = true;
+                                }
+                            }
                         }
-                        self.publish_pending(out, i);
+                    }
+                    if self.nodes[i].not_delivered() != before {
+                        self.node_changed(out, i);
                     }
                 }
                 self.issue(
                     out,
-                    OpKind::QueueDrop { node },
+                    OpKind::QueueDrop { node, item, dropped },
                     MgmtOp::QueueDrop {
                         node_addr: node,
                         item,
@@ -2527,19 +2648,14 @@ impl Engine {
             // nobody listening, which keeps the "not queued" answer below true. An unanswered
             // drop may never have landed: its dialogs already ended `dequeued`, so the item
             // left queued is just such an orphan.
-            resync_queue |= matches!(p.op, OpKind::QueuePush { .. } | OpKind::QueueDrop { .. });
+            resync_queue |= matches!(p.op, OpKind::QueuePush { .. } | OpKind::QueueDrop { .. })
+                || (matches!(p.op, OpKind::QueueSync) && self.queue_in_doubt);
             if matches!(p.op, OpKind::PairingOpen) {
                 // The window's answer may still come: a late `Paired` is a node the gateway did
                 // register, so it is reported when it lands (`on_late_pairing`), not dropped.
                 self.late_pairing = Some(p.req_id);
             }
-            self.fail_op(
-                out,
-                p.op,
-                Some(p.req_id),
-                p.rpc.as_ref(),
-                "device did not answer (timeout)",
-            );
+            self.fail_op(out, p.op, Some(p.req_id), p.rpc.as_ref(), NO_ANSWER);
         }
         if resync_queue {
             self.issue(out, OpKind::QueueSync, MgmtOp::QueueList { node_addr: 0 }, None);
@@ -2627,7 +2743,7 @@ impl Engine {
             // The serial thread drops frames while the port is down: fail now instead of
             // after a timeout (or, for a shell enqueue, never). Engine-internal ops need no
             // answer: the reconnect resync re-issues what matters.
-            self.fail_op(out, kind, None, rpc.as_ref(), "gateway serial link is down");
+            self.fail_op(out, kind, None, rpc.as_ref(), SERIAL_DOWN);
             return None;
         }
         let req_id = self.next_req;
@@ -2691,14 +2807,29 @@ impl Engine {
             .partition(|p| p.frame.is_some());
         self.pending_mgmt = sent;
         for p in unsent {
-            self.fail_op(
-                out,
-                p.op,
-                Some(p.req_id),
-                p.rpc.as_ref(),
-                "gateway serial link is down",
-            );
+            self.fail_op(out, p.op, Some(p.req_id), p.rpc.as_ref(), SERIAL_DOWN);
         }
+    }
+
+    /// The gateway restarted: the requests it had taken and not answered are gone. Those still
+    /// waiting for the slot go to it as it is now, but for two kinds. One that drops a single item
+    /// of its queue names it by a number of the old session, and would take a new command with that
+    /// number. And a set waits with those that were in the queue, so they keep their order.
+    fn fail_after_restart(&mut self, out: &mut Vec<Output>) {
+        let (gone, unsent): (Vec<PendingMgmt>, Vec<PendingMgmt>) =
+            std::mem::take(&mut self.pending_mgmt).into_iter().partition(|p| {
+                p.frame.is_none()
+                    || match &p.op {
+                        OpKind::QueueDropStale | OpKind::QueueDrop { item: Some(_), .. } => true,
+                        OpKind::QueuePush { cmd: Some(taf), .. } => taf.set.is_some(),
+                        _ => false,
+                    }
+            });
+        self.pending_mgmt = unsent;
+        for p in gone {
+            self.fail_op(out, p.op, Some(p.req_id), p.rpc.as_ref(), REBOOTED);
+        }
+        self.send_next_mgmt(out);
     }
 
     /// An op that will never be answered (timeout, serial down, encode failure): tell
@@ -2747,8 +2878,11 @@ impl Engine {
                 node, cmd: Some(taf), ..
             } => self.on_taf_refused(out, node, taf, mgmt::MGMT_FULL, error),
             // The mirror took the new name when the update was queued: restore it from the
-            // device (with the link down, the reconnect's listing does).
-            OpKind::NodeUpdate { .. } if self.serial_up => {
+            // device (with the link down, the reconnect's listing does). A node may have been added
+            // or removed although the answer was lost: the listing tells.
+            OpKind::NodeUpdate { .. } | OpKind::NodeAdd { .. } | OpKind::NodeRemove { .. }
+                if self.serial_up =>
+            {
                 self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
             }
             _ => {}
@@ -2868,6 +3002,27 @@ impl Engine {
         });
     }
 
+    /// End the shell dialogs of `node` whose commands a `queue_drop` took from the gateway's queue:
+    /// that of `item`, or (`None`) all not yet delivered.
+    fn drop_pending(&mut self, out: &mut Vec<Output>, node: u32, item: Option<u16>) {
+        let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) else {
+            return;
+        };
+        let (gone, keep): (Vec<PendingShell>, Vec<PendingShell>) = std::mem::take(&mut self.nodes[i].pending)
+            .into_iter()
+            .partition(|pd| match item {
+                Some(it) => pd.item == it,
+                None => pd.delivered_tick.is_none(),
+            });
+        self.nodes[i].pending = keep;
+        if !gone.is_empty() {
+            for pd in &gone {
+                self.shell_error(out, node, pd, "dequeued");
+            }
+            self.publish_pending(out, i);
+        }
+    }
+
     /// Reconcile the pending-shell mirror with the gateway's real queue (a `QueueSync`
     /// listing of `(node, item)`):
     ///
@@ -2899,28 +3054,23 @@ impl Engine {
                 self.publish_pending(out, i);
             }
         }
-        // A tracked taf command the gateway no longer holds was delivered or lapsed meanwhile,
-        // and the listing is the gateway's count.
+        self.queue_in_doubt = false;
+        let known = |n: &NodeMirror, item: u16| {
+            n.pending.iter().any(|p| p.item == item) || n.props.queued.iter().any(|q| q.item == item)
+        };
+        // A tracked taf command the gateway no longer holds was delivered or lapsed meanwhile.
         for i in 0..self.nodes.len() {
             let n = &mut self.nodes[i];
-            let addr = n.entry.addr;
+            let (addr, before) = (n.entry.addr, n.props.queued.len());
             n.props.queued.retain(|q| device.contains(&(addr, q.item)));
-            let held = device.iter().filter(|(a, _)| *a == addr).count() as u8;
-            if n.entry.queued != held {
-                n.entry.queued = held;
+            if n.props.queued.len() != before {
                 self.node_changed(out, i);
             }
         }
         let stale: Vec<(u32, u16)> = device
             .iter()
             .copied()
-            .filter(|&(node, item)| {
-                !self.nodes.iter().any(|n| {
-                    n.entry.addr == node
-                        && (n.pending.iter().any(|p| p.item == item)
-                            || n.props.queued.iter().any(|q| q.item == item))
-                })
-            })
+            .filter(|&(node, item)| !self.nodes.iter().any(|n| n.entry.addr == node && known(n, item)))
             .collect();
         if stale.is_empty() {
             return;
@@ -2940,21 +3090,25 @@ impl Engine {
                 None,
             );
         }
-        // Refresh the per-node `queued` counts (answered after the drops, in order).
-        self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
     }
 
     /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it:
     /// end each of its pending shell dialogs (`pending`, taken out of its dropped mirror row)
     /// with its one terminal `done`, and clear its retained topics (empty payloads).
-    fn node_gone(&self, out: &mut Vec<Output>, id: u32, pending: &[PendingShell], retained: &[String]) {
+    fn node_gone(
+        &self,
+        out: &mut Vec<Output>,
+        id: u32,
+        pending: &[PendingShell],
+        retained: &BTreeMap<String, Vec<u8>>,
+    ) {
         for pd in pending {
             self.shell_error(out, id, pd, "node removed");
         }
         // Every state any kind has, not only those this run published (an external broker keeps
         // the retained topics of an earlier run).
         let states: BTreeSet<String> = retained
-            .iter()
+            .keys()
             .cloned()
             .chain(foreign_states(None).map(|name| topics::node_state(&self.prefix, id, name)))
             .collect();
@@ -3177,6 +3331,10 @@ impl Engine {
     /// address as the RPC shows it.
     fn on_paired(&mut self, j: Paired, late: bool, out: &mut Vec<Output>) -> String {
         self.provisional_node(j.addr, "", mgmt::NODE_FLAG_UNNAMED);
+        // A new key, and a counter that may have started over (a node that was reset).
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.entry.addr == j.addr) {
+            n.last_counter = None;
+        }
         let hex = topics::node_hex(j.addr);
         out.push(Output::Event(Event::Log(if late {
             format!("node {hex} paired after the window's answer timed out: it is registered")
@@ -3241,7 +3399,9 @@ mod tests {
 
     /// The MQTT contract: docs/cli/mqtt-api.md held against this engine, with the helpers below
     /// (`engine/tests/contract.rs`).
+    mod chaos;
     mod contract;
+    mod lost;
 
     #[test]
     fn randomize_shell_ids_moves_off_the_defaults() {
@@ -4537,15 +4697,15 @@ mod tests {
         }));
         assert!(out.iter().find_map(sent_op).is_none(), "no resync");
         // …a new one is the next reboot.
-        let queued = queued_ops(&e).len();
-        let _ = e.handle(Input::SerialFrame(SerialMsg::Hello {
+        let out = e.handle(Input::SerialFrame(SerialMsg::Hello {
             firmware_name: "radio_gateway".into(),
             firmware_version: "v0.1.0".into(),
             session_id: 9,
         }));
-        let ops = queued_ops(&e);
+        let ops = all_ops(&e, &out);
         assert!(
-            ops.len() > queued && ops.last().unwrap().contains("NodeList"),
+            ops.iter().filter(|o| o.contains("Describe")).count() == 1
+                && ops.last().unwrap().contains("QueueList"),
             "{ops:?}"
         );
     }
@@ -5892,8 +6052,9 @@ mod tests {
             out.extend(e.handle(Input::Tick));
         }
         assert!(!rpc_rsp(&out, "u-rm").ok, "the removal's answer was lost");
-        let out = e.handle(mqtt_in("tower/gateway/cmd", br#"{"id":"u-l","op":"node_list"}"#));
-        let (list_id, _) = out.iter().find_map(sent_op).unwrap();
+        // The bridge asks for the listing by itself.
+        let (list_id, op) = out.iter().filter_map(sent_op).next_back().unwrap();
+        assert!(op.contains("NodeList"), "{op}");
         let out = reply(&mut e, list_id, MGMT_OK, &[]);
         assert!(e.nodes.is_empty());
         assert_eq!(publishes(&out, "tower/nodes/0x0000ab12/shell/rsp").len(), 1);

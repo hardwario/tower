@@ -349,7 +349,7 @@ fn the_gateway_ops_act_on_the_simulated_network() {
         key: NodeKey::new([7; 16]),
         name: " cabled ".into(),
     };
-    assert_eq!(hub.ask_gateway(add), Ok(Value::Null));
+    assert_eq!(hub.ask_gateway(add), Ok(json!({ "replaced": false })));
     wait_for(&hub, 10, "the added node", |s| {
         s.nodes()
             .iter()

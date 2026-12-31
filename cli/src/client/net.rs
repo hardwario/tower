@@ -29,10 +29,11 @@ pub(crate) enum NetCmd {
 const REBOOT_WAIT: Duration = Duration::from_secs(20);
 
 pub(crate) fn run(cmd: NetCmd, opts: MqttOpts) -> Result<u8> {
-    match cmd {
+    let done = match cmd {
         NetCmd::Status { json } => status(&opts, json),
         NetCmd::Reboot => reboot(&opts),
-    }
+    };
+    done.or_else(|e| Ok(super::report(&e)))
 }
 
 fn reboot(opts: &MqttOpts) -> Result<u8> {

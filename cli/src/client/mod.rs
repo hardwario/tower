@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Args;
+use tower_host::term::{error_line, sanitize_line};
 use tower_mqtt::client::ClientConfig;
 pub(crate) use tower_mqtt::client::{RpcTimeout, Session, key_hex, mint_key};
 
@@ -95,6 +96,22 @@ impl MqttOpts {
             prefix: self.prefix.clone(),
             timeout: Duration::from_millis(self.timeout),
         }
+    }
+}
+
+/// Say why a command failed and give its exit code: 124 when nobody answered, else 1. The gateway's
+/// error texts come over the broker, where anybody may have written them, so they are escaped before
+/// they reach the terminal.
+pub(crate) fn report(e: &anyhow::Error) -> u8 {
+    eprintln!("[tower] error: {}", sanitize_line(&error_line(e)));
+    exit_code(e)
+}
+
+fn exit_code(e: &anyhow::Error) -> u8 {
+    if e.downcast_ref::<RpcTimeout>().is_some() {
+        crate::EXIT_DEVICE_TIMEOUT
+    } else {
+        crate::EXIT_ERROR
     }
 }
 

@@ -11,7 +11,8 @@
 //!    the node acks and reboots into its new identity.
 //!
 //! A failure at step 5 rolls the gateway registration back (step 4′), so no phantom
-//! peer is left behind. Steps 1-3 touch nothing.
+//! peer is left behind; a node that was registered before stays, and the user is told that its key
+//! changed (`tower_mqtt::pair::undo`). Steps 1-3 touch nothing.
 
 use std::time::Duration;
 
@@ -24,9 +25,10 @@ use crate::{EXIT_DEVICE_TIMEOUT, EXIT_OK, EXIT_PROTOCOL_MISMATCH, EXIT_WRONG_FIR
 use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
 use tower_host::port::open_console;
 use tower_host::term::sanitize_line;
-use tower_mqtt::topics;
+use tower_mqtt::engine::NO_ANSWER;
+use tower_mqtt::{pair, topics};
 
-use super::{Session, key_hex, mint_key};
+use super::{RpcTimeout, Session, key_hex, mint_key};
 
 pub(crate) fn run(s: &mut Session, node_port: &str, name: Option<&str>) -> Result<u8> {
     // 1. Probe the node.
@@ -83,16 +85,21 @@ pub(crate) fn run(s: &mut Session, node_port: &str, name: Option<&str>) -> Resul
 
     // 4. Register on the gateway first (a node provisioned toward a gateway that
     //    doesn't know it would uplink into rejection).
-    s.rpc_ok(
-        "node_add",
-        serde_json::json!({
-            "addr": topics::node_hex(node_addr),
-            "key": key_hex(&key),
-            "name": name.unwrap_or(""),
-            "sleeping": true,
-        }),
-    )
-    .context("registering the node on the gateway")?;
+    let added = s
+        .rpc_ok(
+            "node_add",
+            serde_json::json!({
+                "addr": topics::node_hex(node_addr),
+                "key": key_hex(&key),
+                "name": name.unwrap_or(""),
+                "sleeping": true,
+            }),
+        )
+        .map_err(|e| {
+            let error = e.to_string();
+            let unanswered = e.is::<RpcTimeout>();
+            e.context(pair::registering(if unanswered { NO_ANSWER } else { &error }))
+        })?;
 
     // 5. Install the credentials on the node. It reboots on success.
     let outcome = mgmt_roundtrip(
@@ -120,25 +127,14 @@ pub(crate) fn run(s: &mut Session, node_port: &str, name: Option<&str>) -> Resul
             Ok(EXIT_OK)
         }
         other => {
-            // Roll the gateway registration back: no phantom peers.
-            let _ = s.rpc(
-                "node_remove",
-                serde_json::json!({ "addr": topics::node_hex(node_addr) }),
-            );
-            match other {
-                MgmtOutcome::Reply(r) => {
-                    bail!(
-                        "node refused provisioning ({}); gateway registration rolled back",
-                        tower_mqtt::payload::mgmt_error_str(r.result).unwrap_or("unknown")
-                    )
-                }
-                MgmtOutcome::Timeout { .. } => {
-                    bail!("node did not ack provisioning; gateway registration rolled back")
-                }
-                MgmtOutcome::Failed(e) => {
-                    bail!("serial link to the node failed ({e}); gateway registration rolled back")
-                }
-            }
+            let undone = pair::undo(&added, || {
+                s.rpc_ok(
+                    "node_remove",
+                    serde_json::json!({ "addr": topics::node_hex(node_addr) }),
+                )
+                .is_ok()
+            });
+            bail!("{}; {undone}", pair::not_provisioned(&other))
         }
     }
 }

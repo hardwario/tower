@@ -479,7 +479,11 @@ impl Gateway {
         }
         {
             let input = input_tx.clone();
-            spawn("mqtt", Box::new(move || mqtt::run(connection, input, &hint_host)))?;
+            let prefix = prefix.clone();
+            spawn(
+                "mqtt",
+                Box::new(move || mqtt::run(connection, input, &hint_host, &prefix)),
+            )?;
         }
         {
             let input = input_tx.clone();

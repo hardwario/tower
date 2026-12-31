@@ -96,7 +96,7 @@ Operating notes:
   Windows it is a setting of FTDI's driver that only an administrator can change (Device Manager,
   the port's Advanced settings, *Latency Timer*); the library leaves it alone. It is put back
   when the flash ends, also after an error. A flash stopped with Ctrl-C leaves it short until the
-  next flash or until the board is unplugged, which is harmless.
+  board is unplugged (on macOS also until the end of the next flash), which is harmless.
 
   | On macOS, written and read back | 16 ms (before) | 2 ms (now) | 1 ms |
   |---|---|---|---|

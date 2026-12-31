@@ -13,12 +13,12 @@ use rumqttc::{Event as MqttEvent, Incoming, QoS};
 
 use crate::render::device_text;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
-use tower_host::term::{error_line, sanitize_line};
+use tower_host::term::sanitize_line;
 use tower_mqtt::engine::PAIRING_SLACK_S;
 use tower_mqtt::payload::{Node, PendingEntry, ShellReq, ShellRsp};
 use tower_mqtt::topics;
 
-use super::{MqttOpts, RESPONSE_TIMEOUT_MS, RpcTimeout, Session, connect};
+use super::{MqttOpts, RESPONSE_TIMEOUT_MS, Session, connect};
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum NodesCmd {
@@ -113,8 +113,9 @@ pub(crate) enum NodesCmd {
         /// Queue TTL in seconds (0 = gateway default, 1 h).
         #[arg(long, value_name = "S", default_value_t = 0)]
         ttl: u16,
-        /// Idle wait for the node's reply in ms (sleeping nodes answer on their
-        /// next wake; size this to the node's heartbeat if it rarely stirs).
+        /// How long the node may be silent, in ms: until its reply starts, and between two parts of
+        /// it (a sleeping node answers on its next wake; size this to its heartbeat if it rarely
+        /// stirs).
         #[arg(long, value_name = "MS", default_value_t = 120_000)]
         timeout: u64,
         /// Enqueue and exit without waiting for the reply.
@@ -132,24 +133,8 @@ pub(crate) enum NodesCmd {
     Dequeue { node: String, r#ref: u16 },
 }
 
-/// Map an anyhow error to the exit-code contract (RpcTimeout → 124).
-fn exit_of(e: &anyhow::Error) -> u8 {
-    if e.downcast_ref::<RpcTimeout>().is_some() {
-        EXIT_DEVICE_TIMEOUT
-    } else {
-        EXIT_ERROR
-    }
-}
-
 pub(crate) fn run(cmd: NodesCmd, opts: MqttOpts) -> Result<u8> {
-    match dispatch(cmd, &opts) {
-        Ok(code) => Ok(code),
-        Err(e) => {
-            // Gateway error strings ride the broker: escape before they hit the terminal.
-            eprintln!("[tower] error: {}", sanitize_line(&error_line(&e)));
-            Ok(exit_of(&e))
-        }
-    }
+    dispatch(cmd, &opts).or_else(|e| Ok(super::report(&e)))
 }
 
 fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
@@ -278,13 +263,14 @@ fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
         } => shell(&mut s, &node, &line, ttl, Duration::from_millis(timeout), no_wait),
         NodesCmd::Pending { node, json } => {
             let id = s.resolve_node(&node)?;
-            let raw = s
-                .read_retained(
-                    &topics::node_shell_pending(&s.prefix.clone(), id),
-                    Duration::from_secs(2),
-                )?
-                .unwrap_or_else(|| b"[]".to_vec());
-            let entries: Vec<PendingEntry> = serde_json::from_slice(&raw).unwrap_or_default();
+            let topic = topics::node_shell_pending(&s.prefix, id);
+            let entries: Vec<PendingEntry> = match s.read_retained(&topic, Duration::from_secs(2))? {
+                Some(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
+                // Nothing there: no command was ever queued, or the gateway has no such node (an
+                // address is taken as typed).
+                None if node_list(&mut s)?.iter().any(|n| n.addr == topics::node_hex(id)) => Vec::new(),
+                None => bail!("no node {} on this gateway", topics::node_hex(id)),
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&entries)?);
             } else if entries.is_empty() {
@@ -506,9 +492,20 @@ fn shell(s: &mut Session, node: &str, line: &str, ttl: u16, timeout: Duration, n
     let mut held_cr = false;
     // The output so far ends inside a line: close it when the reply is done, like `tower exec`.
     let mut mid_line = false;
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
+    let mut begun = false;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() && begun {
+            if mid_line {
+                println!();
+            }
+            eprintln!(
+                "[tower] the reply stopped before its end: the rest did not come within the wait window"
+            );
+            // The node did answer, so not the timeout's code (like `tower exec`).
+            return Ok(EXIT_ERROR);
+        }
         if remaining.is_zero() {
             // Say what is actually true: ask the gateway's retained queue mirror whether
             // the command is still pending (it used to claim "stays queued" even for a
@@ -549,6 +546,9 @@ fn shell(s: &mut Session, node: &str, line: &str, ttl: u16, timeout: Duration, n
                     eprintln!("[tower] {}", sanitize_line(super::shell_error(err)));
                     return Ok(EXIT_ERROR);
                 }
+                // The node talks: the wait starts over with every part of the reply.
+                begun = true;
+                deadline = Instant::now() + timeout;
                 let text = shell_chunk_text(&mut held_cr, &rsp.text, rsp.done);
                 print!("{text}");
                 if !text.is_empty() {

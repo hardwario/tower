@@ -26,7 +26,8 @@
 //! The setting belongs to the bridge, not to the open port: it outlives the program, until it is set
 //! again or the board is unplugged. So [`LatencyTimer`] puts it back when the flash is over, however
 //! it ended, and once more when it is dropped. Only a killed program (Ctrl-C) leaves it short, which
-//! costs a little USB traffic and nothing else; the next flash puts it back.
+//! costs a little USB traffic and nothing else. On macOS the next flash puts it back; on Linux that one
+//! finds it short, takes it for the user's choice, and leaves it.
 
 use std::io;
 

@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rumqttc::{
-    Client, ConnectReturnCode, Connection, ConnectionError, Event as MqttEvent, Incoming, LastWill,
-    MqttOptions, QoS, TlsConfiguration, Transport,
+    Client, ConnectReturnCode, Connection, ConnectionError, Event as MqttEvent, EventLoop, Incoming,
+    LastWill, MqttOptions, MqttState, Publish, QoS, Request, TlsConfiguration, Transport,
 };
 
 use super::engine::Input;
@@ -234,10 +234,25 @@ pub fn client(params: &MqttParams, prefix: &str) -> (Client, Connection) {
 /// password, an untrusted certificate or an unreachable broker is visible instead of failing
 /// silently forever. `host` is what the client dials (named in the TLS handshake hint). Runs
 /// until the engine hangs up.
-pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
+///
+/// **What was on its way when the link broke is sent again.** rumqttc keeps the publishes the broker
+/// had not acknowledged, and those it had not sent yet, but only for a session the broker resumes;
+/// ours start clean, so it throws them away on the next CONNACK: up to half a minute of them when a
+/// cut goes unnoticed until the keep-alive. So the ones nobody publishes again ([`send_again`]) are
+/// set aside on every error and handed back once the link is up, ahead of what the engine publishes
+/// then and one at a time ([`hand_back`]). One that had arrived and only lost its acknowledgement
+/// arrives twice, as QoS 1 allows.
+pub fn run(mut connection: Connection, input: Sender<Input>, host: &str, prefix: &str) {
     let mut was_up = false;
     let mut last_err: Option<String> = None;
-    for event in connection.iter() {
+    let mut unsent: VecDeque<Publish> = VecDeque::new();
+    loop {
+        if was_up {
+            hand_back(&mut connection.eventloop, &mut unsent);
+        }
+        let handed_back = !connection.eventloop.pending.is_empty();
+        // An error of `recv` itself: every client handle is gone.
+        let Ok(event) = connection.recv() else { return };
         let ok = match event {
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) => {
                 was_up = true;
@@ -255,6 +270,10 @@ pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
                 .is_ok(),
             Ok(_) => true,
             Err(e) => {
+                set_aside(&mut connection.eventloop, &mut unsent, handed_back, prefix);
+                // A link that breaks again and again must not pile them up.
+                let over = unsent.len().saturating_sub(BACKLOG_CAP);
+                unsent.drain(..over);
                 let error = error_text(&e, host);
                 let ok = if was_up || last_err.as_deref() != Some(error.as_str()) {
                     was_up = false;
@@ -271,6 +290,59 @@ pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
         if !ok {
             return;
         }
+    }
+}
+
+/// Give the event loop the oldest publish of a broken link, once it has none to send and the broker
+/// has room for one more. rumqttc sends what is in `pending` without looking at that itself: with
+/// its window full, or with a publish waiting for its packet id to come free (it keeps a single
+/// one, the next takes its place), the publishes after it would be lost.
+fn hand_back(eventloop: &mut EventLoop, unsent: &mut VecDeque<Publish>) {
+    let room = eventloop.state.inflight() < eventloop.mqtt_options.inflight();
+    if room && eventloop.state.collision.is_none() && eventloop.pending.is_empty() {
+        eventloop.pending.extend(unsent.pop_front().map(Request::Publish));
+    }
+}
+
+/// Move what a broken link cut off to `unsent`, in the order it was published: what the broker had
+/// not acknowledged, the rest of an earlier cut (its next one `handed_back` to the event loop, or
+/// not), and what was not sent yet. The next link starts from nothing: packet ids too, and without
+/// the publish that waited for one, which rumqttc would keep and wait for on every later link.
+fn set_aside(eventloop: &mut EventLoop, unsent: &mut VecDeque<Publish>, handed_back: bool, prefix: &str) {
+    let state = MqttState::new(eventloop.mqtt_options.inflight(), false);
+    let state = std::mem::replace(&mut eventloop.state, state);
+    eventloop.state.events = state.events;
+    let (mut lost, mut new): (VecDeque<Publish>, VecDeque<Publish>) = eventloop
+        .pending
+        .drain(..)
+        .filter_map(|request| match request {
+            Request::Publish(publish) => Some(publish),
+            _ => None,
+        })
+        .partition(|publish| publish.pkid != 0);
+    lost.extend(state.collision);
+    if handed_back && lost.is_empty() {
+        lost.extend(new.pop_front());
+    }
+    lost.append(unsent);
+    lost.append(&mut new);
+    lost.retain(|publish| send_again(publish, prefix));
+    for publish in &mut lost {
+        publish.pkid = 0;
+    }
+    *unsent = lost;
+}
+
+/// Whether a publish that a broken link cut off is sent again on the next one: the events and the
+/// answers, and the clearing of a retained topic (a removed node's), which are published once. Not
+/// the retained topics that are there: the engine publishes them all on every connect, and an older
+/// value could come after them. Not the radio diagnostics, worthless by then. (The subscriptions
+/// the engine makes again too.)
+fn send_again(publish: &Publish, prefix: &str) -> bool {
+    if publish.retain {
+        publish.payload.is_empty()
+    } else {
+        !topics::is_diagnostic(prefix, &publish.topic)
     }
 }
 
@@ -442,6 +514,15 @@ impl<S: Sink> Publisher<S> {
 
 // ---- the embedded broker ----------------------------------------------------------------
 
+/// How many retained messages the embedded broker hands a new subscriber of QoS 0: more than the
+/// whole tree of a full network (16 nodes of up to 30 topics each, and the gateway's own). rumqttd
+/// sends a subscription's retained messages once, at most this many of them, and forgets the rest.
+/// For QoS 1 and 2 the bound is its window of 100 unacknowledged messages, all subscriptions of the
+/// connection together, and cannot be set: so whoever reads many topics at once subscribes with
+/// QoS 0 (our clients do: `client::Session::gather`; docs/cli/mqtt-api.md, section 1).
+#[cfg(feature = "embedded-broker")]
+const RETAINED_AT_ONCE: u64 = 1000;
+
 /// rumqttd configuration for the embedded broker. Sized for a long-lived process: every
 /// subscription *filter* gets its own in-memory commit log that rumqttd never frees on
 /// unsubscribe, each holding up to `max_segment_count × max_segment_size` (it was
@@ -461,7 +542,7 @@ pub fn broker_config(
 
     let router = RouterConfig {
         max_connections: 128,
-        max_outgoing_packet_count: 200,
+        max_outgoing_packet_count: RETAINED_AT_ONCE,
         max_segment_size: 1024 * 1024,
         max_segment_count: 2,
         ..Default::default()
@@ -949,6 +1030,195 @@ mod tests {
         }
         assert!(connected, "client never connected to the embedded broker");
         assert_eq!(got.as_deref(), Some(b"hi".as_slice()));
+    }
+
+    /// Sixteen nodes with every property retain some four hundred topics, more than the embedded
+    /// broker hands a QoS 1 subscription at once (a hundred): the clients that read them all
+    /// subscribe with QoS 0 (`client::Session::gather`), and get them all.
+    #[cfg(feature = "embedded-broker")]
+    #[test]
+    fn embedded_broker_hands_out_every_retained_topic() {
+        const TOPICS: usize = 400;
+        let port = free_port();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let _broker = embedded_broker(addr, None, None, false, tls_front::Limits::DEFAULT).unwrap();
+        let session = |id: &str| {
+            let (client, conn) = connect_once(options(id.into(), &plain("127.0.0.1", port), None), WAIT)
+                .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            (client, conn, std::time::Instant::now() + WAIT)
+        };
+        let (writer, mut conn, end) = session("writer");
+        // Beside the connection: its request channel is shorter than this.
+        let filling = std::thread::spawn(move || {
+            for i in 0..TOPICS {
+                let topic = format!("tower/nodes/n{}/state/p{}", i / 25, i % 25);
+                writer
+                    .publish(topic, QoS::AtLeastOnce, true, b"1".as_slice())
+                    .unwrap();
+            }
+            writer
+        });
+        let mut acks = 0;
+        while acks < TOPICS {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match conn.recv_timeout(left).expect("the broker takes them all") {
+                Ok(MqttEvent::Incoming(Incoming::PubAck(_))) => acks += 1,
+                Ok(_) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+        let _writer = filling.join().unwrap();
+
+        let (reader, mut conn, end) = session("reader");
+        reader.subscribe("tower/nodes/#", QoS::AtMostOnce).unwrap();
+        let mut got = std::collections::HashSet::new();
+        while got.len() < TOPICS {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match conn.recv_timeout(left) {
+                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => {
+                    assert!(p.retain, "{}", p.topic);
+                    got.insert(p.topic);
+                }
+                Ok(Ok(_)) => {}
+                other => panic!("{} of {TOPICS}, then {other:?}", got.len()),
+            }
+        }
+    }
+
+    /// A link that breaks before the broker acknowledged: the event goes out again on the next
+    /// one, the value of a retained topic does not (the engine publishes every one then).
+    #[test]
+    fn a_broken_link_loses_no_event() {
+        use std::io::{Read, Write};
+        let broker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = broker.local_addr().unwrap().port();
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port,
+            tls: None,
+        };
+        let (client, connection) = Client::new(options("bridge".into(), &target, None), REQUEST_CAP);
+        let (input, inputs) = std::sync::mpsc::channel();
+        std::thread::spawn(move || run(connection, input, "127.0.0.1", "tower/"));
+
+        // One session of a broker that acknowledges the CONNECT and nothing more: what came until
+        // `last` was in it.
+        let session = |last: &[u8], publish: &dyn Fn()| {
+            let (mut peer, _) = broker.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut chunk = [0u8; 1024];
+            assert!(peer.read(&mut chunk).unwrap() > 0, "the CONNECT");
+            peer.write_all(&[0x20, 2, 0, 0]).unwrap();
+            publish();
+            let mut got = Vec::new();
+            while !got.windows(last.len()).any(|w| w == last) {
+                let n = peer.read(&mut chunk).expect("the rest of it");
+                assert!(n > 0, "closed: {got:?}");
+                got.extend_from_slice(&chunk[..n]);
+            }
+            got
+        };
+        let holds = |got: &[u8], what: &[u8]| got.windows(what.len()).any(|w| w == what);
+        let event = "tower/nodes/0x0000ab12/event/button";
+        let state = "tower/nodes/0x0000ab12/state/led";
+        session(b"held", &|| {
+            client
+                .publish(state, QoS::AtLeastOnce, true, b"older".as_slice())
+                .unwrap();
+            client
+                .publish(event, QoS::AtLeastOnce, false, b"held".as_slice())
+                .unwrap();
+        });
+        let again = session(b"newer", &|| {
+            client
+                .publish(state, QoS::AtLeastOnce, true, b"newer".as_slice())
+                .unwrap();
+        });
+        assert!(holds(&again, b"held"), "{}", String::from_utf8_lossy(&again));
+        assert!(!holds(&again, b"older"), "{}", String::from_utf8_lossy(&again));
+        let edges: Vec<_> = inputs
+            .try_iter()
+            .map(|i| match i {
+                Input::MqttUp => "up",
+                Input::MqttDown { .. } => "down",
+                _ => "other",
+            })
+            .collect();
+        assert!(edges.starts_with(&["up", "down", "up"]), "{edges:?}");
+    }
+
+    /// A link that breaks with the broker's window full and more publishes waiting: all of them go
+    /// out again on the next one, in their order, though that broker takes its time with every
+    /// acknowledgement (rumqttc alone loses some of them there: [`hand_back`]).
+    #[test]
+    fn a_broken_link_loses_none_of_many_events() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::time::Instant;
+        const EVENTS: usize = 180;
+        let broker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port: broker.local_addr().unwrap().port(),
+            tls: None,
+        };
+        let (client, connection) = Client::new(options("bridge".into(), &target, None), REQUEST_CAP);
+        let (input, _inputs) = std::sync::mpsc::channel();
+        std::thread::spawn(move || run(connection, input, "127.0.0.1", "tower/"));
+
+        // One session: the payloads of the first `count` publishes, each acknowledged after `ack`
+        // (`None`: never).
+        let session = |count: usize, ack: Option<Duration>| {
+            let (mut peer, _) = broker.accept().unwrap();
+            let mut chunk = [0u8; 4096];
+            assert!(peer.read(&mut chunk).unwrap() > 0, "the CONNECT");
+            peer.write_all(&[0x20, 2, 0, 0]).unwrap();
+            peer.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+            let end = Instant::now() + Duration::from_secs(20);
+            let (mut bytes, mut got, mut acks) = (Vec::new(), Vec::new(), VecDeque::new());
+            while got.len() < count {
+                assert!(Instant::now() < end, "{} of {count}: {got:?}", got.len());
+                match peer.read(&mut chunk) {
+                    Ok(0) => panic!("closed after {got:?}"),
+                    Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(e) => panic!("{e}"),
+                }
+                // Every packet here is shorter than 128 bytes: one byte of length.
+                while bytes.len() >= 2 && bytes.len() >= 2 + usize::from(bytes[1]) {
+                    let packet: Vec<u8> = bytes.drain(..2 + usize::from(bytes[1])).collect();
+                    if packet[0] >> 4 == 3 {
+                        let id = 4 + usize::from(packet[3]);
+                        acks.push_back((Instant::now(), [0x40, 2, packet[id], packet[id + 1]]));
+                        got.push(String::from_utf8(packet[id + 2..].to_vec()).unwrap());
+                    }
+                }
+                while let Some(ack) = ack
+                    && let Some((_, puback)) = acks.pop_front_if(|(at, _)| at.elapsed() >= ack)
+                {
+                    peer.write_all(&puback).unwrap();
+                }
+            }
+            got
+        };
+        let events: Vec<String> = (0..EVENTS).map(|i| format!("event {i}")).collect();
+        let sent = events.clone();
+        let publishing = std::thread::spawn(move || {
+            for event in sent {
+                client
+                    .publish(
+                        "tower/nodes/0x0000ab12/event/button",
+                        QoS::AtLeastOnce,
+                        false,
+                        event,
+                    )
+                    .unwrap();
+            }
+            client
+        });
+        // The whole window, and the publisher has handed over the rest too.
+        assert_eq!(session(100, None), events[..100]);
+        let _client = publishing.join().unwrap();
+        assert_eq!(session(EVENTS, Some(Duration::from_millis(250))), events);
     }
 
     /// The bind-conflict path: a port someone else owns must fail startup loudly instead of

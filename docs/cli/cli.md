@@ -408,8 +408,9 @@ the cause of a failure:
 | `126`| wrong firmware role (`tower gateway`/`nodes add --port` pointed at the wrong kind of device) |
 | `1..=123` | `exec` only: the device-reported shell result (clamped into this range) |
 
-A response that arrives but is missing chunks (or runs past 256 KiB without ending) exits
-`1`, not `124`: the device *did* answer, the output just can't be trusted. Likewise a port
+A response that arrives but is missing chunks (or runs past 256 KiB without ending, or, from
+`nodes shell`, stops halfway) exits `1`, not `124`: the device *did* answer, the output just can't
+be trusted. Likewise a port
 that errors out (unplugged mid-command) is `1`: `124` strictly means a live link on which
 the device stayed silent. `125` is deliberately distinct so CI can
 detect the schema-mismatch failure mode (stale `tower` binary vs. freshly flashed firmware)

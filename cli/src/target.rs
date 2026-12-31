@@ -206,7 +206,9 @@ fn enter_dfu(path: &str) -> Result<DeviceInfo> {
 fn console_back(path: &str) -> bool {
     let deadline = Instant::now() + CONSOLE_BACK;
     loop {
-        if port::usb_ports().is_ok_and(|ports| ports.iter().any(|p| p == path)) {
+        // The name again every time: a link is gone with the port, and may lead to another one after.
+        let listed = port::listed_name(path);
+        if port::usb_ports().is_ok_and(|ports| ports.contains(&listed)) {
             return true;
         }
         if Instant::now() >= deadline {

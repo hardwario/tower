@@ -414,20 +414,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether any cause in `e` is an OS "permission denied" (a serial port the user may not open).
+/// Whether any cause in `e` is a serial port the user may not open. Only a serial error counts: a
+/// plain I/O error is about a file (an image, a certificate), which the port's group does not help.
 fn permission_denied(e: &anyhow::Error) -> bool {
     use std::io::ErrorKind::PermissionDenied;
     e.chain().any(|c| {
-        c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == PermissionDenied)
-            || c.downcast_ref::<serialport::Error>()
-                .is_some_and(|e| e.kind() == serialport::ErrorKind::Io(PermissionDenied))
+        c.downcast_ref::<serialport::Error>()
+            .is_some_and(|e| e.kind() == serialport::ErrorKind::Io(PermissionDenied))
             || matches!(
                 c.downcast_ref::<tower_flasher::error::Error>(),
                 Some(tower_flasher::error::Error::Serial(e)) if e.kind() == serialport::ErrorKind::Io(PermissionDenied)
-            )
-            || matches!(
-                c.downcast_ref::<tower_flasher::error::Error>(),
-                Some(tower_flasher::error::Error::Io(e)) if e.kind() == PermissionDenied
             )
     })
 }
@@ -590,9 +586,10 @@ fn stream(
                     // up at the very next byte, so nothing is lost and no frame is cut in half.
                     out.feed(&boot);
                 }
-                let _ = sp.write_all(s.as_bytes());
-                let _ = sp.flush();
-                eprintln!("[tower] sent {} byte(s)", s.len());
+                match sp.write_all(s.as_bytes()).and_then(|()| sp.flush()) {
+                    Ok(()) => eprintln!("[tower] sent {} byte(s)", s.len()),
+                    Err(e) => eprintln!("[tower] not sent: {e}"),
+                }
             }
             first = false;
             let e = read_loop(&mut *sp, &mut out);
@@ -1133,7 +1130,9 @@ fn dfu_err(e: tower_flasher::error::Error, context: &'static str) -> anyhow::Err
 
 /// [`READOUT_PROTECTED_HINT`] for a board reached over USB DFU, where `tower unprotect` (UART
 /// only) cannot go.
-const DFU_READOUT_PROTECTED_HINT: &str = "this board is readout-protected; removing the protection      erases it (flash + EEPROM) and is done over the UART bootloader (`tower unprotect`), which is not      available over USB DFU";
+const DFU_READOUT_PROTECTED_HINT: &str = "this board is readout-protected; removing the protection \
+     erases it (flash + EEPROM) and is done over the UART bootloader (`tower unprotect`), which is not \
+     available over USB DFU";
 
 /// What `tower flash` / `tower erase` say about a readout-protected board, instead of the
 /// library's generic description: the board can be opened again, but only by erasing it.
@@ -1226,7 +1225,7 @@ fn dfu_chip_report(location: &str, info: &tower_flasher::dfu::DfuInfo) -> String
     format!(
         "Device  : {location} (STM32 USB DFU bootloader)\nFlash   : {}, {} KiB at 0x{:08X} ({pages} pages)\n{}\
          BL ver  : {}.{} (transfer {} B)\n",
-        info.layout.name,
+        sanitize_line(&info.layout.name),
         info.layout.size() / 1024,
         info.layout.start(),
         readout_line(info.readout_protected),
@@ -1502,7 +1501,7 @@ fn flash_progress(verbose: bool) -> impl FnMut(tower_flasher::flash::Progress) {
         match p {
             Progress::ChipIdentified { id } => eprintln!("[tower] chip 0x{id:03x}"),
             Progress::DfuLayout { name, flash_size } => {
-                eprintln!("[tower] DFU: {name}, {} KiB", flash_size / 1024)
+                eprintln!("[tower] DFU: {}, {} KiB", sanitize_line(&name), flash_size / 1024)
             }
             Progress::Erase {
                 pages_done,
@@ -1790,7 +1789,7 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(200);
 
     /// The Linux dialout hint fires for a denied port open however the error is wrapped (the
-    /// console's serialport error, the flasher's, a plain io error), and for nothing else.
+    /// console's serialport error, the flasher's), and for nothing else.
     #[test]
     fn permission_denied_is_found_in_the_chain() {
         use std::io::ErrorKind;
@@ -1801,7 +1800,6 @@ mod tests {
                 ErrorKind::PermissionDenied,
             )))
             .context("opening /dev/ttyUSB0"),
-            anyhow::Error::new(std::io::Error::from(ErrorKind::PermissionDenied)),
         ];
         for e in &denied {
             assert!(permission_denied(e), "{e:#}");
@@ -1809,6 +1807,7 @@ mod tests {
         let other = [
             anyhow::Error::new(sp(ErrorKind::NotFound)).context("opening /dev/ttyUSB0"),
             anyhow::anyhow!("permission denied (only words)"),
+            anyhow::Error::new(std::io::Error::from(ErrorKind::PermissionDenied)).context("reading app.bin"),
         ];
         for e in &other {
             assert!(!permission_denied(e), "{e:#}");

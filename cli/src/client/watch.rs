@@ -219,7 +219,7 @@ pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<u8>
             // The broker forgot the subscriptions with the old connection.
             Ok(Ok(MqttEvent::Incoming(Incoming::ConnAck(_)))) => {
                 for filter in &filters {
-                    s.client.subscribe(filter, QoS::AtLeastOnce)?;
+                    s.client.subscribe(filter, QoS::AtMostOnce)?;
                 }
                 eprintln!("[tower] connected again");
                 lost = false;

@@ -1301,6 +1301,12 @@ fn the_common_errors_are_the_documented_ones() {
     b.handle(Input::Tick);
     answered.insert(error_of(&b, "e-silent"));
 
+    // The dongle restarts with the request in it: answered at once.
+    let mut b = Bridge::with_kitchen();
+    b.rpc("e-reboot", "describe", &Value::Null);
+    b.handle(hello(8));
+    answered.insert(error_of(&b, "e-reboot"));
+
     // Each refusal of the dongle.
     for code in [
         mgmt::MGMT_UNSUPPORTED,

@@ -40,9 +40,18 @@ can arrive twice, so de-duplicate events on `(addr, counter)` and responses on t
 State topics are retained (the latest value is what a new subscriber gets); events, responses
 and diagnostics are not. Publish requests with QoS 1 and **never retained** (see 4.1).
 On every (re)connect to the broker the bridge republishes its whole retained state
-(`gateway/status`, `gateway/stats`, `gateway/pairing`, every `nodes/{addr}` and its
-`shell/pending`). When the broker is slow or unreachable the bridge drops radio diagnostics
+(`gateway/status`, `gateway/stats`, `gateway/pairing`, every `nodes/{addr}` with its
+`shell/pending` and its `state/{prop}` values). When the broker is slow or unreachable the bridge drops radio diagnostics
 first and keeps state and events (the oldest held events are shed only after a long outage).
+An event or an answer the broker had not acknowledged when the connection broke is published again
+on the next one, so it may come twice but does not get lost.
+
+**Subscribe to a whole tree with QoS 0 on the embedded broker.** It hands a connection at most
+100 retained messages at QoS 1 or 2, however many subscriptions they come from, and up to 1000 per
+subscription at QoS 0 (a limit of rumqttd, its broker). A network of 16 nodes retains more than 100
+(some 25 per node), so a client that reads `tower/#` or `tower/nodes/#` for the values that are
+there subscribes with QoS 0. What is published after the subscription is not limited. An external broker
+has limits of its own (Mosquitto queues 1000 messages per client, its `max_queued_messages`).
 
 **Last will.** The bridge connects with a last will on `gateway/status`: retained, QoS 1,
 payload `{"state":"offline","schema":7}`. The broker publishes it when the bridge's connection
@@ -393,13 +402,15 @@ all), which a sleeping node takes after its next uplink. A set of a property alr
 there replaces it (the older one is dropped from the gateway's queue, also when the newer one
 has to wait). Further sets wait in the bridge (one per property, the newest value; logged as
 waiting, and counted in the node's `queued`) and follow in the order they were sent as the node
-takes the queued ones. A bridge restart loses the ones still waiting there. There is no response topic: the node's report on
-`state/{prop}` confirms it (also when the value did not change), when the node takes it (see
-*Classes*). Until the bridge knows the node's kind, it cannot check a set and refuses it. A bridge
-restart does not lose it (the kind is kept in the gateway's registry); a node the bridge has never
-heard a `NodeInfo` from (paired while no bridge ran) is unknown until its next `NodeInfo` (which
-the bridge asks for), up to one `heartbeat` for a sleeping node. Send the set again once the
-node's `state` topics appear.
+takes the queued ones. A bridge restart loses the ones still waiting there; a dongle reboot loses
+none (the bridge queues them again), nor does unplugging it (a set the node took in that moment may
+reach it twice), and [`queue_drop`](#queue_drop) drops them all. There is no response topic: the
+node's report on `state/{prop}` confirms it (also when the value did not change), when the node
+takes it (see *Classes*). Until the bridge knows the node's kind, it cannot check a set and refuses
+it. A bridge restart does not lose it (the kind is kept in the gateway's registry); a node the
+bridge has never heard a `NodeInfo` from (paired while no bridge ran) is unknown until its next
+`NodeInfo` (which the bridge asks for), up to one `heartbeat` for a sleeping node. Send the set
+again once the node's `state` topics appear.
 
 ```sh
 mosquitto_pub -h 127.0.0.1 -q 1 -t tower/nodes/0x0000ab12/set/setpoint -m 21.5
@@ -571,7 +582,8 @@ Errors common to the ops (all but the last come from requests that reach the don
 | `error` | Cause |
 |---------|-------|
 | `gateway serial link is down` | The bridge has lost the dongle (`gateway/status` is `degraded`); answered at once |
-| `device did not answer (timeout)` | The dongle did not answer in time |
+| `device did not answer (timeout)` | The dongle did not answer in time; it may have done what it was asked |
+| `the gateway restarted before it answered` | The dongle restarted with the request in it, or with the queue the request was about; it may have done what it was asked |
 | `operation not supported by this device` | The dongle refused the op (e.g. no hardware TRNG for pairing) |
 | `invalid argument` | The dongle refused an argument |
 | `not found` | No such node or queue item on the dongle |
@@ -586,7 +598,7 @@ Errors common to the ops (all but the last come from requests that reach the don
 |------|----------|-------------------|
 | [`describe`](#describe) | none | `{band, channel, gateway}` |
 | [`node_list`](#node_list) | none | array of [Node](#nodesaddr) |
-| [`node_add`](#node_add) (secret) | `addr`, `key`, `name`?, `sleeping`?, `tx_floor`?, `rx_floor`? | none |
+| [`node_add`](#node_add) (secret) | `addr`, `key`, `name`?, `sleeping`?, `tx_floor`?, `rx_floor`? | `{replaced}`, whether the node was registered before |
 | [`node_add_ota`](#node_add_ota) | `window`? | `{joined}`, the address or `null` |
 | [`pairing_cancel`](#pairing_cancel) | none | none |
 | [`node_rename`](#node_rename) | `addr`, `name` | none |
@@ -634,13 +646,15 @@ was lost)` and the bridge lists the registry again by itself.
 **Carries key material.** Registers a node with a key: a key the caller minted and installed on
 the node itself (what `tower nodes add --port` does over the node's USB cable), or a key moved
 from another gateway with its counter floors (section 4.3). OTA pairing does not use it. An
-already registered address is **overwritten** (a re-provision).
+already registered address is **overwritten** (a re-provision): the node keeps its name unless the
+request gives another, and the answer says `replaced`: if the key then does not reach the node, a
+`node_remove` would remove a node that was there before.
 
 | Param | Type | Default | Meaning |
 |-------|------|---------|---------|
 | `addr` | string | required | The node's address, `0x%08x` (not a name) |
 | `key` | string | required | The AES-128 key, 32 hex digits |
-| `name` | string | `""` | Friendly name; empty = unnamed (auto-named on the first heartbeat) |
+| `name` | string | `""` | Friendly name; empty = the one it has, or unnamed (auto-named on the first heartbeat) |
 | `sleeping` | bool | `true` | The node sleeps between uplinks |
 | `tx_floor` | number | `0` | The exporting gateway's `tx_floor` (a moved key); `0` for a fresh key |
 | `rx_floor` | number | `0` | The exporting gateway's `rx_floor`; `0` for a fresh key |
@@ -657,7 +671,7 @@ re-pair that node), `capacity exhausted` when 16 nodes are registered, and
 {"id":"u-a","op":"node_add","params":{"addr":"0x0000ab12","key":"0123456789abcdef0001020304050607","name":"kitchen","tx_floor":3073,"rx_floor":42}}
 ```
 ```json
-{"id":"u-a","ok":true}
+{"id":"u-a","ok":true,"data":{"replaced":false}}
 ```
 
 #### `node_add_ota`
@@ -674,6 +688,7 @@ is **delayed** until the window resolves.
 | A node joined | `ok: true`, `data: {"joined": "<addr>"}` |
 | The window expired, or `pairing_cancel` closed it | `ok: true`, `data: {"joined": null}` (not an error) |
 | No answer within the window plus 15 s | `ok: false`, `device did not answer (timeout)` (a join reported later still appears on `gateway/pairing`) |
+| The dongle restarted, and the window closed with that | `ok: false`, `the gateway restarted before it answered`, at once |
 
 Errors: `a pairing window is already open` (this bridge has one open), `the cancelled pairing
 window has not closed yet; try again` (after a `pairing_cancel`, until the dongle answered the
@@ -695,8 +710,9 @@ Reboots the gateway in hardware: the bridge pulses the dongle's reset line throu
 port it holds (the Radio Dongle's USB-UART bridge drives the chip's reset, as `tower reset`
 does), so it also recovers a gateway whose firmware is wedged. No params, no `data`; the answer
 comes at once, before the reboot. When the dongle is back, `gateway/status` carries its new
-`session_id` and the bridge resyncs as after any reboot: downlinks queued on the gateway are lost
-(their pending shell commands answer with an error), the registry is read again. Refused with
+`session_id` and the bridge resyncs as after any reboot: the commands queued on the gateway are lost
+(each remote shell request answers with an error, to be sent again by its client), the sets among
+them are queued again by the bridge, the registry is read again. Refused with
 `serial link down` while the bridge has no serial link. `tower net reboot` sends it and waits for
 the new session.
 
@@ -839,10 +855,11 @@ Drops queued downlinks of one node.
 | `ref` | number | the whole queue | One item, `1..=65535` (from `shell/pending` or `queue_list`) |
 
 The remote shell commands it removes end at once with the error `dequeued` and leave
-`shell/pending`. Without `ref`, every not yet delivered command of the node goes. A `ref` that
+`shell/pending`. Without `ref`, every not yet delivered command of the node goes, the sets that
+wait in the bridge for a place in the gateway's queue among them. A `ref` that
 was already delivered is no longer on the dongle (the RPC answers `not found`), but the bridge
 stops waiting for its reply. Errors: `unknown node`, `ref must be a queue item id (1..=65535)`,
-`not found` (nothing matched on the dongle). After a drop the dongle never answered, the bridge
+`not found` (nothing matched on the dongle, and no set waited in the bridge). After a drop the dongle never answered, the bridge
 reconciles the queue and drops the item if it is still there.
 
 ```json
