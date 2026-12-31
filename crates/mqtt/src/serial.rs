@@ -134,14 +134,18 @@ fn level_tag(l: tower_protocol::msg::Level) -> &'static str {
 /// Where to reopen the dongle (pure): the port that has its USB serial number now, wherever it
 /// was plugged back in; `None` while none has it, even when the old name exists again (another
 /// device swapped into the socket would be driven as this dongle, with the other's registry and
-/// keys). A dongle whose USB bridge reports no serial number is reopened by its name.
+/// keys), and while several have it (which one is ours is not guessed). A dongle whose USB bridge
+/// reports no serial number is reopened by its name.
 pub(crate) fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<String> {
     match usb_serial {
         None => Some(old.to_string()),
-        Some(serial) => ports
-            .iter()
-            .find(|p| p.usb_serial.as_deref() == Some(serial))
-            .map(|p| p.name.clone()),
+        Some(serial) => {
+            let mut ours = ports.iter().filter(|p| p.usb_serial.as_deref() == Some(serial));
+            match (ours.next(), ours.next()) {
+                (Some(only), None) => Some(only.name.clone()),
+                (None, _) | (Some(_), Some(_)) => None,
+            }
+        }
     }
 }
 
@@ -276,6 +280,9 @@ mod tests {
         // Another dongle under the old name is not ours, and neither is nothing.
         assert_eq!(reopen_at(old, ours, &[port(old, other)]), None);
         assert_eq!(reopen_at(old, ours, &[]), None);
+        // Two with its number: neither.
+        let twins = [port(old, ours), port("/dev/cu.usbserial-14320", ours)];
+        assert_eq!(reopen_at(old, ours, &twins), None);
         // A bridge without a serial number: by its name, as before.
         assert_eq!(reopen_at(old, None, &[]).as_deref(), Some(old));
     }

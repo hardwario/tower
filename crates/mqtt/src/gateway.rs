@@ -27,7 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tower_host::mgmt::{DescribeOutcome, DeviceInfoOwned, describe};
+use tower_host::mgmt::{BOOT_ANSWER, DescribeOutcome, DeviceInfoOwned, describe_within};
 use tower_host::port::{Board, Console, enumerate, open_console_responsive, pick_port_for};
 use tower_host::session::Mismatch;
 use tower_host::term::sanitize_line;
@@ -128,7 +128,7 @@ pub enum Refusal {
     ProbeRefused { port: String, code: u8 },
     /// Its frames carry another schema tag: it was built from another checkout.
     ProtocolMismatch { port: String, mismatch: Mismatch },
-    /// No answer to the probe (twice).
+    /// No answer to the probe within [`BOOT_ANSWER`].
     DeviceTimeout { port: String },
     /// The serial link failed during the probe (a dead link, not a mute device).
     LinkFailed { port: String, error: std::io::Error },
@@ -206,38 +206,25 @@ impl Device for SerialDevice {
     }
 }
 
-/// The terminal decision from one `Describe` role probe, factored out of [`verify`] so the
-/// role gate is unit-testable without a serial port (the port open + boot-window retry loop
-/// stays in `verify`). `Retry` = an inconclusive (mute) probe: the caller tries once more
-/// before giving up as a timeout.
-enum GateDecision {
-    Accept(DeviceInfoOwned),
-    Reject(Refusal),
-    Retry,
-}
-
-/// Map one `Describe` outcome onto the gateway-verification decision: a non-gateway role or a
-/// refused probe is the wrong firmware, a lockstep mismatch (the device's frames carry another
-/// schema tag) a protocol mismatch, and a mute probe is retryable.
-fn gate_describe(port: &str, outcome: DescribeOutcome) -> GateDecision {
+/// The gateway-verification decision for the outcome of the `Describe` role probe, factored out of
+/// [`verify`] so that it is unit-testable without a serial port: a non-gateway role is the wrong
+/// firmware, a lockstep mismatch (the device's frames carry another schema tag) a protocol
+/// mismatch, a mute device a timeout.
+fn gate_describe(port: &str, outcome: DescribeOutcome) -> Result<DeviceInfoOwned, Refusal> {
     let port = port.to_string();
     match outcome {
-        DescribeOutcome::Info(info) if info.role != DeviceRole::Gateway => {
-            GateDecision::Reject(Refusal::WrongFirmware {
-                port,
-                firmware: info.firmware_name,
-                role: info.role,
-            })
-        }
-        DescribeOutcome::Info(info) => GateDecision::Accept(info),
-        DescribeOutcome::Refused(code) => GateDecision::Reject(Refusal::ProbeRefused { port, code }),
-        DescribeOutcome::Mismatch(mismatch) => {
-            GateDecision::Reject(Refusal::ProtocolMismatch { port, mismatch })
-        }
-        DescribeOutcome::Timeout => GateDecision::Retry,
-        // A dead link isn't a mute device: retrying the same broken handle can't help, and
-        // reporting "no answer" would send the operator chasing the firmware.
-        DescribeOutcome::Failed(error) => GateDecision::Reject(Refusal::LinkFailed { port, error }),
+        DescribeOutcome::Info(info) if info.role != DeviceRole::Gateway => Err(Refusal::WrongFirmware {
+            port,
+            firmware: info.firmware_name,
+            role: info.role,
+        }),
+        DescribeOutcome::Info(info) => Ok(info),
+        DescribeOutcome::Refused(code) => Err(Refusal::ProbeRefused { port, code }),
+        DescribeOutcome::Mismatch(mismatch) => Err(Refusal::ProtocolMismatch { port, mismatch }),
+        DescribeOutcome::Timeout => Err(Refusal::DeviceTimeout { port }),
+        // A dead link isn't a mute device: reporting "no answer" would send the operator chasing
+        // the firmware.
+        DescribeOutcome::Failed(error) => Err(Refusal::LinkFailed { port, error }),
     }
 }
 
@@ -252,21 +239,9 @@ pub fn verify(port: &str, reset: bool) -> anyhow::Result<Verified> {
         // inside the wait: describe just retries over the boot window).
         std::thread::sleep(Duration::from_millis(300));
     }
-    let mut dec = FrameDecoder::new();
-    // Two attempts: the first can land in a boot burst / compaction stall.
-    for attempt in 0..2 {
-        match gate_describe(
-            port,
-            describe(&mut *sp, &mut dec, 0x7000 + attempt, Duration::from_secs(4)),
-        ) {
-            GateDecision::Accept(info) => return Ok(Ok((sp, info))),
-            GateDecision::Reject(r) => return Ok(Err(r)),
-            GateDecision::Retry => {}
-        }
-    }
-    Ok(Err(Refusal::DeviceTimeout {
-        port: port.to_string(),
-    }))
+    // The dongle may have just been plugged in or reset: it gets the time a boot takes.
+    let outcome = describe_within(&mut *sp, &mut FrameDecoder::new(), 0x7000, BOOT_ANSWER);
+    Ok(gate_describe(port, outcome).map(|info| (sp, info)))
 }
 
 /// The configuration checked before any hardware: the normalized prefix, the login, and the
@@ -731,6 +706,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::io::{Read, Write};
 
+    use tower_host::mgmt::describe;
     use tower_protocol::mgmt::{DeviceInfo, MGMT_OK, MGMT_UNSUPPORTED};
     use tower_protocol::msg::{Hello, MgmtResponse};
     use tower_protocol::{CONSOLE_TAG, MAX_WIRE, MsgType, encode_frame_with_tag};
@@ -841,7 +817,7 @@ mod tests {
     /// Run the real `describe()` role probe over a port scripted with a Hello (which the
     /// probe only lockstep-checks) followed by a `Describe` reply, then classify it through
     /// the gate.
-    fn gate_scripted(result: u8, data: &[u8]) -> GateDecision {
+    fn gate_scripted(result: u8, data: &[u8]) -> Result<DeviceInfoOwned, Refusal> {
         let mut m = Mock::new();
         m.feed(&hello_frame(CONSOLE_TAG));
         m.feed(&mgmt_response(0x7000, result, data));
@@ -857,7 +833,7 @@ mod tests {
         // distinct from 124/125 so a script can say "flash the gateway firmware", not "check
         // the cable"), naming what it runs.
         match gate_scripted(MGMT_OK, &device_info(DeviceRole::Node)) {
-            GateDecision::Reject(r @ Refusal::WrongFirmware { .. }) => assert_eq!(
+            Err(r @ Refusal::WrongFirmware { .. }) => assert_eq!(
                 r.to_string(),
                 "/dev/ttyTEST runs \"radio_button\" (role Node), not the gateway firmware; \
                  flash apps/radio_gateway first"
@@ -869,7 +845,7 @@ mod tests {
     #[test]
     fn role_other_is_the_wrong_firmware() {
         match gate_scripted(MGMT_OK, &device_info(DeviceRole::Other)) {
-            GateDecision::Reject(Refusal::WrongFirmware { .. }) => {}
+            Err(Refusal::WrongFirmware { .. }) => {}
             _ => panic!("a non-gateway role must be refused"),
         }
     }
@@ -879,7 +855,7 @@ mod tests {
         // The device answered the management channel but declined the op (a wrong/older role
         // returns a non-OK result, no DeviceInfo record): still the wrong firmware (126).
         match gate_scripted(MGMT_UNSUPPORTED, &[]) {
-            GateDecision::Reject(Refusal::ProbeRefused { code, .. }) => assert_eq!(code, MGMT_UNSUPPORTED),
+            Err(Refusal::ProbeRefused { code, .. }) => assert_eq!(code, MGMT_UNSUPPORTED),
             _ => panic!("a refused role probe must be rejected"),
         }
     }
@@ -887,7 +863,7 @@ mod tests {
     #[test]
     fn gateway_role_is_accepted() {
         match gate_scripted(MGMT_OK, &device_info(DeviceRole::Gateway)) {
-            GateDecision::Accept(info) => {
+            Ok(info) => {
                 assert_eq!(info.role, DeviceRole::Gateway);
                 assert_eq!(info.addr, 0xAB12);
             }
@@ -896,20 +872,20 @@ mod tests {
     }
 
     #[test]
-    fn schema_mismatch_is_refused_and_mute_retries() {
+    fn a_schema_mismatch_and_a_mute_device_are_told_apart() {
         // The two non-Describe outcomes of the gate: a schema mismatch is the lockstep failure
-        // (125, not retryable); a mute probe is inconclusive and asks for a retry.
+        // (125); a mute device is a timeout (124).
         let m = Mismatch {
             tag: FOREIGN,
             device: None,
         };
         match gate_describe("/dev/ttyTEST", DescribeOutcome::Mismatch(m)) {
-            GateDecision::Reject(Refusal::ProtocolMismatch { .. }) => {}
+            Err(Refusal::ProtocolMismatch { .. }) => {}
             _ => panic!("a schema mismatch must be refused"),
         }
         assert!(matches!(
             gate_describe("/dev/ttyTEST", DescribeOutcome::Timeout),
-            GateDecision::Retry
+            Err(Refusal::DeviceTimeout { .. })
         ));
     }
 
@@ -943,7 +919,7 @@ mod tests {
             _ => panic!("a foreign-tag reply must be a mismatch"),
         }
         match gate_describe("/dev/ttyTEST", outcome) {
-            GateDecision::Reject(Refusal::ProtocolMismatch { .. }) => {}
+            Err(Refusal::ProtocolMismatch { .. }) => {}
             _ => panic!("a gateway from another checkout must be refused"),
         }
     }
