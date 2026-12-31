@@ -1,7 +1,7 @@
 <script lang="ts">
   // Over-the-air pairing (docs/gui/design.md, *Nodes*): open a window, follow its countdown on
-  // `gateway/pairing`, show the joined node's code to compare with the node's console. The join is
-  // read from the retained topic, so a join from another client or a late one shows here too.
+  // `gateway/pairing`, show the node that joined. The join is read from the retained topic, so a
+  // join from another client or a late one shows here too.
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
   import { explain, remaining, shortAddr } from "../../lib/format";
@@ -45,7 +45,7 @@
     }
   }
 
-  /** Keep and the X alike: an unacknowledged join would hold the panel open. */
+  /** Done and the X alike: an unacknowledged join would hold the panel open. */
   function close() {
     live.acknowledgeJoin();
     onclose();
@@ -76,13 +76,12 @@
     <div class="joined" role="status">
       <Icon name="check" size={18} />
       <div>
-        <div class="title">{fill(t().pairing.joinedTitle, { addr: shortAddr(joined.addr) })}</div>
-        <p>{fill(t().pairing.joinedBody, { sas: joined.sas })}</p>
-        <div class="sas mono" aria-label="SAS">{joined.sas}</div>
+        <div class="title">{fill(t().pairing.joinedTitle, { addr: shortAddr(joined) })}</div>
+        <p>{t().pairing.joinedBody}</p>
       </div>
     </div>
     <div class="row">
-      <button class="btn primary" type="button" onclick={close}>{t().pairing.keep}</button>
+      <button class="btn primary" type="button" onclick={close}>{t().pairing.done}</button>
     </div>
   {:else if open || running}
     {@render steps()}
@@ -183,13 +182,5 @@
   .joined .title {
     font-weight: 600;
     color: var(--text);
-  }
-  .sas {
-    margin-top: 8px;
-    font-size: 28px;
-    letter-spacing: 0.12em;
-    color: var(--text);
-    -webkit-user-select: text;
-    user-select: text;
   }
 </style>

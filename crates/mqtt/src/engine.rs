@@ -753,7 +753,7 @@ impl Engine {
                 // Retained world re-publish: reconnect-resync is free by design.
                 self.publish_status(&mut out);
                 self.publish_stats(&mut out);
-                self.publish_pairing(&mut out, None, None);
+                self.publish_pairing(&mut out, None);
                 for i in 0..self.nodes.len() {
                     self.publish_node(&mut out, i);
                     self.publish_pending(&mut out, i);
@@ -1750,13 +1750,13 @@ impl Engine {
                 let joined = postcard::from_bytes::<Paired>(&p.data).ok();
                 match joined {
                     Some(j) => {
-                        let (hex, sas) = self.on_paired(j, false, out);
-                        self.rpc_ok(out, &p, serde_json::json!({ "joined": hex, "sas": sas }));
+                        let hex = self.on_paired(j, false, out);
+                        self.rpc_ok(out, &p, serde_json::json!({ "joined": hex }));
                     }
                     None => {
                         out.push(Output::Event(Event::Log("pairing window resolved".into())));
                         if ours {
-                            self.publish_pairing(out, None, None);
+                            self.publish_pairing(out, None);
                         }
                         self.rpc_ok(out, &p, serde_json::json!({ "joined": null }));
                         self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
@@ -2294,7 +2294,7 @@ impl Engine {
                 ) {
                     self.pairing_req = Some(req_id);
                     self.pairing_until = Some(self.tick + window as u64);
-                    self.publish_pairing(out, None, None);
+                    self.publish_pairing(out, None);
                 }
             }
             "reboot" => {
@@ -2313,7 +2313,7 @@ impl Engine {
             "pairing_cancel" => {
                 self.pairing_req = None;
                 self.pairing_until = None;
-                self.publish_pairing(out, None, None);
+                self.publish_pairing(out, None);
                 self.issue(out, OpKind::PairingCancel, MgmtOp::PairingCancel, rpc);
             }
             "queue_list" => {
@@ -2483,7 +2483,7 @@ impl Engine {
         }
         // Pairing countdown surface.
         if self.pairing_until.is_some() {
-            self.publish_pairing(out, None, None);
+            self.publish_pairing(out, None);
         }
         if self.tick.is_multiple_of(STATS_EVERY_TICKS) {
             self.publish_stats(out);
@@ -3052,23 +3052,19 @@ impl Engine {
     }
 
     /// A node joined (the `PairingOpen` answer, or a `late` one that arrived after this side gave
-    /// up on the window): mirror it, log and publish it with the handshake's SAS, refresh the
-    /// registry. Returns the node's address and the SAS as the RPC shows them.
-    fn on_paired(&mut self, j: Paired, late: bool, out: &mut Vec<Output>) -> (String, String) {
+    /// up on the window): mirror it, log and publish it, refresh the registry. Returns the node's
+    /// address as the RPC shows it.
+    fn on_paired(&mut self, j: Paired, late: bool, out: &mut Vec<Output>) -> String {
         self.provisional_node(j.addr, "", mgmt::NODE_FLAG_UNNAMED);
         let hex = topics::node_hex(j.addr);
-        let sas = payload::sas_str(j.sas);
         out.push(Output::Event(Event::Log(if late {
-            format!(
-                "node {hex} paired after the window's answer timed out (SAS {sas}): it is registered; \
-                 compare the SAS with the node's `net: pairing: SAS` log line, or remove it"
-            )
+            format!("node {hex} paired after the window's answer timed out: it is registered")
         } else {
-            format!("node {hex} paired (SAS {sas}): compare it with the node's `net: pairing: SAS` log line")
+            format!("node {hex} paired")
         })));
-        self.publish_pairing(out, Some(hex.clone()), Some(sas.clone()));
+        self.publish_pairing(out, Some(hex.clone()));
         self.issue(out, OpKind::NodeList, MgmtOp::NodeList, None);
-        (hex, sas)
+        hex
     }
 
     /// The answer to a `PairingOpen` that already timed out here (`late_pairing`). A `Paired`
@@ -3096,17 +3092,16 @@ impl Engine {
         if self.pairing_req == Some(req_id) {
             self.pairing_req = None;
             self.pairing_until = None;
-            self.publish_pairing(out, None, None);
+            self.publish_pairing(out, None);
         }
     }
 
-    fn publish_pairing(&self, out: &mut Vec<Output>, joined: Option<String>, sas: Option<String>) {
+    fn publish_pairing(&self, out: &mut Vec<Output>, joined: Option<String>) {
         let open = self.pairing_until.is_some();
         let p = payload::Pairing {
             state: if open { "open" } else { "idle" }.into(),
             remaining: self.pairing_until.map(|u| u.saturating_sub(self.tick)),
             joined,
-            sas,
         };
         out.push(Output::Publish {
             topic: topics::gateway_pairing(&self.prefix),
@@ -4773,29 +4768,20 @@ mod tests {
     }
 
     #[test]
-    fn ota_join_carries_the_sas_to_the_rpc_the_pairing_topic_and_the_log() {
+    fn ota_join_reaches_the_rpc_the_pairing_topic_and_the_log() {
         let mut e = engine();
         let req_id = open_ota(&mut e, 5);
-        let paired = postcard::to_stdvec(&Paired {
-            addr: 0xCD34,
-            sas: 4_321,
-        })
-        .unwrap();
+        let paired = postcard::to_stdvec(&Paired { addr: 0xCD34 }).unwrap();
         let out = reply(&mut e, req_id, MGMT_OK, &paired);
         let rsp = rpc_rsp(&out, "u-ota");
         assert!(rsp.ok);
         assert_eq!(rsp.data["joined"], "0x0000cd34");
-        // Zero-padded, as both ends log it.
-        assert_eq!(rsp.data["sas"], "004321");
         let pairing = publishes(&out, "tower/gateway/pairing");
         let p: payload::Pairing = serde_json::from_slice(pairing.last().unwrap()).unwrap();
         assert_eq!(p.state, "idle");
         assert_eq!(p.joined.as_deref(), Some("0x0000cd34"));
-        assert_eq!(p.sas.as_deref(), Some("004321"));
         assert!(
-            logs(&out)
-                .iter()
-                .any(|l| l.contains("SAS 004321") && l.contains("net: pairing: SAS")),
+            logs(&out).iter().any(|l| l.contains("node 0x0000cd34 paired")),
             "{:?}",
             logs(&out)
         );
@@ -4827,19 +4813,18 @@ mod tests {
             let _ = e.handle(Input::Tick);
         }
         // The gateway committed a node after all: it is registered, so it must be reported.
-        let paired = postcard::to_stdvec(&Paired { addr: 0xCD34, sas: 7 }).unwrap();
+        let paired = postcard::to_stdvec(&Paired { addr: 0xCD34 }).unwrap();
         let out = reply(&mut e, req_id, MGMT_OK, &paired);
         assert!(
             logs(&out)
                 .iter()
-                .any(|l| l.contains("0x0000cd34") && l.contains("after") && l.contains("SAS 000007")),
+                .any(|l| l.contains("0x0000cd34") && l.contains("after")),
             "{:?}",
             logs(&out)
         );
         let pairing = publishes(&out, "tower/gateway/pairing");
         let p: payload::Pairing = serde_json::from_slice(pairing.last().unwrap()).unwrap();
         assert_eq!(p.joined.as_deref(), Some("0x0000cd34"));
-        assert_eq!(p.sas.as_deref(), Some("000007"));
         assert!(
             e.pending_mgmt.iter().any(|p| matches!(p.op, OpKind::NodeList)),
             "the registry mirror is refreshed"
@@ -5303,11 +5288,7 @@ mod tests {
             br#"{"id":"u-ota","op":"node_add_ota","params":{"window":5}}"#,
         ));
         let (req_id, _) = out.iter().find_map(sent_op).unwrap();
-        let joined = postcard::to_stdvec(&Paired {
-            addr: 0xCD34,
-            sas: 123_456,
-        })
-        .unwrap();
+        let joined = postcard::to_stdvec(&Paired { addr: 0xCD34 }).unwrap();
         let _ = reply(&mut e, req_id, MGMT_OK, &joined);
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_msg(
@@ -5353,11 +5334,7 @@ mod tests {
             br#"{"id":"u-ota","op":"node_add_ota","params":{"window":5}}"#,
         ));
         let (req_id, _) = out.iter().find_map(sent_op).unwrap();
-        let joined = postcard::to_stdvec(&Paired {
-            addr: 0xCD34,
-            sas: 123_456,
-        })
-        .unwrap();
+        let joined = postcard::to_stdvec(&Paired { addr: 0xCD34 }).unwrap();
         let out = reply(&mut e, req_id, MGMT_OK, &joined);
         let (list_id, op) = out.iter().find_map(sent_op).expect("the join's registry refresh");
         assert!(op.contains("NodeList"), "{op}");

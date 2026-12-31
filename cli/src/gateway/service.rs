@@ -81,11 +81,10 @@ pub(crate) fn run(events: Receiver<Event>) {
                 if open && !pairing_open {
                     line(&format!("pairing window open ({}s)", p.remaining.unwrap_or(0)));
                 }
-                match (p.joined, p.sas) {
-                    (Some(j), Some(sas)) => line(&format!("paired {j} (SAS {sas})")),
-                    (Some(j), None) => line(&format!("paired {j}")),
-                    (None, _) if !open && pairing_open => line("pairing window closed"),
-                    (None, _) => {}
+                match p.joined {
+                    Some(j) => line(&format!("paired {j}")),
+                    None if !open && pairing_open => line("pairing window closed"),
+                    None => {}
                 }
                 pairing_open = open;
             }

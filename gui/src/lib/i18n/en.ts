@@ -130,9 +130,8 @@ export const en = {
       "The LED does not flash after 5 seconds? The node is still paired. If it is in the list here, remove it and hold the button again. If it belongs to another gateway, restart it, press the button within 3 seconds of the short LED flash, and let go when the LED blinks.",
     waiting: "Waiting for a node…",
     joinedTitle: "Node {addr} joined",
-    joinedBody:
-      "Its code is {sas}. The node logs the same code on its USB console (net: pairing: SAS); if they differ, remove the node: someone is in between.",
-    keep: "Keep",
+    joinedBody: "It is in the list now, named after what it is. You can rename it there.",
+    done: "Done",
     expired: "No node joined.",
     tryAgain: "Try again",
     failed: "Pairing failed: {error}",

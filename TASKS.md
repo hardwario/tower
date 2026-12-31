@@ -19,6 +19,56 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T61. The radio tests on two Core Modules, before and after
+
+Status: in progress (2026-12-30, overnight). The whole HIL bench on today's `main` first, then
+again on the night's firmware, on the boards at the maintainer's home: two Core Modules r2 and
+one r1, no Radio Dongle, no PPK2.
+
+- [x] The harness runs without a dongle: a pinned second Core Module takes the `[dongle]` slot
+      (`core_module = true`), and `TOWER_HIL_FIXTURE` names another bench's file
+- [ ] The baseline: `main` at 3fcb725
+- [ ] The same groups on the night's firmware
+- [ ] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
+      the backoff), and whether a larger spread helps
+- [ ] The record: docs/firmware/results/2026-12-31.md
+
+### T60. The terminal interface: clearer and better looking
+
+Status: in progress (2026-12-30, overnight). The TUI of `tower` (the console of one board, and
+the gateway's) shows everything as plain text in plain boxes and expects its keys to be known.
+**Done when** a first-time user sees what is on screen, what is selected and which key does what
+without the documentation.
+
+- [ ] One look for both screens: a palette, header, panes, key bar, from one module
+- [ ] The console: logs, events and the shell told apart at a glance
+- [ ] The gateway: nodes as a table with their state, signal and last contact; the guided pairing
+- [ ] Help on every screen, dialogs that say what they do
+- [ ] The snapshots, the docs (docs/cli/)
+
+### T59. The pairing without the code
+
+Status: in progress (2026-12-30, overnight), D36. The 6-digit code goes, and with it the
+commitment round that only served it: the pairing is the X25519 agreement in three frames, with
+both keys confirmed (pairing v4).
+
+- [ ] `tower-net`: the handshake in three frames, its vectors from an independent reference
+- [ ] The firmware: the exchange, the frame types, the apps (the thermostat's screen), taf
+- [ ] The wire and the hosts: `Paired` / `Joined`, the MQTT API, the hub, MCP, `tower`, TOWER
+      Playground
+- [ ] The docs: radio.md, the threat model (docs/security-model.md), the MQTT API
+- [ ] The harness; the handshake and the pairing of a sleeping node on the bench
+
+### T58. Every package at its latest version, the round of 2026-12-30
+
+Status: in progress (2026-12-30, overnight), a round of T26 with its rule: released stable
+versions only, and a version not taken is listed there with the reason.
+
+- [ ] The three Cargo lockfiles, the workspace's requirements
+- [ ] The app's npm packages
+- [ ] The Rust toolchain, the GitHub Actions
+- [ ] The notices, every gate
+
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
 Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR
@@ -1258,6 +1308,12 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 ## Decided
 
+- **D36. The 6-digit code of the pairing.** Dropped. Comparing a code needs a display on both
+  ends; a node has a button and a LED, so nobody compared it, and a check nobody makes protects
+  nobody. Pairing over the air stays an unauthenticated key agreement: a listener learns nothing
+  from it, an active attacker during the open window is not detected. Where that matters, the
+  node is added over the cable (`tower nodes add --port`: a random key from the PC to both
+  ends). The maintainer, after an outside review of the protocol, 2026-12-30.
 - **D35. How a node starts pairing (revises D12).** One hold of 5 s, at any time, on a node that is
   not paired or whose gateway does not answer; pairing starts at 5 s, however long the button
   is held after that. A node paired with a gateway that answers keeps the power-up gesture (D12),

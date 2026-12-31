@@ -846,8 +846,7 @@ impl Hub {
 }
 
 /// A window that closed without a join, in the log: the one step of a pairing the dongle does not
-/// log itself (its "pairing window open" and "node .. paired, SAS .." lines are already there,
-/// with the bridge's note on the join).
+/// log itself (its "pairing window open" and "node .. paired" lines are already there).
 fn log_pairing(before: Option<&payload::Pairing>, now: &payload::Pairing) {
     let was_open = before.is_some_and(|p| p.state == "open");
     if was_open && now.state == "idle" && now.joined.is_none() {

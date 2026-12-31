@@ -340,22 +340,22 @@ follow them in your app too:
   SDK subsystem (`boot`, `crash`, `net`, `radio`, `rng`, `storage`, `watchdog`) or a part of the
   app (a taf node logs `node` and `accel`, the push button `button` too; the gateway `gateway`). The console
   shows `target: message`, so the message never repeats the target. A message may open with a
-  sub-subject and a colon when a subsystem logs several kinds of things (`net: pairing: SAS
-  123456`).
+  sub-subject and a colon when a subsystem logs several kinds of things (`net: pairing:
+  refused, TRNG unavailable`).
 - **Lowercase, no trailing period.** Words keep their case only when they have one of their own:
-  acronyms and part names (ACK, SAS, TRNG, EEPROM, I2C, IWDG, USB, TMP112). No capitals for
+  acronyms and part names (ACK, TRNG, EEPROM, I2C, IWDG, USB, TMP112). No capitals for
   emphasis or state (`PAIRED`, `JOIN`; the verdict words below are the one exception), no
   decorative characters (an ellipsis, arrows, dashes, `***`); unit symbols such as `°C` are fine.
 - **The event or the state first, then the facts**, short (aim under 72 characters; the TUI's log
-  pane is narrow): `click #3`, `paired with gateway 0x0000ab12, SAS 123456`, `pairing window
+  pane is narrow): `click #3`, `paired with gateway 0x0000ab12`, `pairing window
   open, 60 s`.
 - **Values look the same everywhere:** radio addresses `0x%08x` (as `tower` and the MQTT API
   print them), a unit after a space (`60 s`, `-71 dBm`), an event's sequence number `#n`, a
-  SAS as six digits, a count of repeats as `(n since the last report)`.
+  count of repeats as `(n since the last report)`.
 - **Context in parentheses, briefly:** `(not paired)`, `(pairing)`. A remedy only where the
   user has to act, once, on the line that reports the state, not repeated on every event that
   state affects.
-- **Protocol messages by name in words** (`join request`, `reveal`, `confirm`), not their wire
+- **Protocol messages by name in words** (`join request`, `response`, `confirm`), not their wire
   identifiers.
 - **One line per event; a long operation logs its start and its outcome**, not each step.
 - **Levels:** `error` when a function is lost (no radio, storage failed, a crash); `warn` when
@@ -375,7 +375,7 @@ follow them in your app too:
   burst loses its newest lines; the host then shows `N log frame(s) dropped`. Await
   `console::flush()` before a line that must arrive (a summary verdict always does) or between
   groups of lines.
-- **Lines that tools read are an interface:** the verdicts, `net: pairing: SAS n` and the few
+- **Lines that tools read are an interface:** the verdicts and the few
   example lines the bench parses (`pair: paired node 0x…, key …`, `persist: TX counter resumed at
   …`, `confirmed: #n delivered`) are matched by the HIL bench (`hil/tests`) and the hwtest
   scripts (`tools/hwtest`); change them together with their readers.

@@ -11,7 +11,7 @@ use tower_protocol::props;
 /// Version of this topic/payload tree, carried in the retained `gateway/status`; clients
 /// refuse a mismatch. Bump it with any change an external subscriber would notice (a topic or
 /// key renamed, removed or retyped). Units live in the field docs, not in the key names.
-pub const SCHEMA: u32 = 5;
+pub const SCHEMA: u32 = 6;
 
 /// `gateway/status` (retained). The LWT publishes only `{state:"offline", schema}`
 /// (the broker can't know the rest once we're gone), so every other field is
@@ -75,17 +75,6 @@ pub struct Pairing {
     /// join the gateway reported after the host had given up on the window).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<String>,
-    /// The joined node's 6-digit short authentication string ([`sas_str`]), with `joined`:
-    /// compare it with the node's `net: pairing: SAS` log line (a mismatch is a man in the
-    /// middle). An added key, absent otherwise: subscribers that ignore unknown keys see no
-    /// change, so `SCHEMA` stays.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sas: Option<String>,
-}
-
-/// A pairing SAS as both ends log it: 6 digits, zero-padded (`net: pairing: SAS 012345`).
-pub fn sas_str(sas: u32) -> String {
-    format!("{sas:06}")
 }
 
 /// `nodes/{addr}` (retained; an empty MQTT payload, not JSON, clears a removed node).
@@ -461,7 +450,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"state":"online","schema":5,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
+            r#"{"state":"online","schema":6,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
         );
     }
 
@@ -544,14 +533,12 @@ mod tests {
 
     #[test]
     fn golden_pairing() {
-        // `remaining`/`joined`/`sas` are `skip_serializing_if = Option::is_none`: the open window
-        // carries the countdown, the idle state omits all three keys entirely, a join names the
-        // node and its SAS (6 digits, zero-padded, a string so the leading zeros survive).
+        // `remaining`/`joined` are `skip_serializing_if = Option::is_none`: the open window
+        // carries the countdown, the idle state omits both keys entirely, a join names the node.
         let open = Pairing {
             state: "open".into(),
             remaining: Some(45),
             joined: None,
-            sas: None,
         };
         assert_eq!(
             serde_json::to_string(&open).unwrap(),
@@ -561,18 +548,16 @@ mod tests {
             state: "idle".into(),
             remaining: None,
             joined: None,
-            sas: None,
         };
         assert_eq!(serde_json::to_string(&idle).unwrap(), r#"{"state":"idle"}"#);
         let joined = Pairing {
             state: "idle".into(),
             remaining: None,
             joined: Some("0x0000ab12".into()),
-            sas: Some(sas_str(4_321)),
         };
         assert_eq!(
             serde_json::to_string(&joined).unwrap(),
-            r#"{"state":"idle","joined":"0x0000ab12","sas":"004321"}"#
+            r#"{"state":"idle","joined":"0x0000ab12"}"#
         );
     }
 

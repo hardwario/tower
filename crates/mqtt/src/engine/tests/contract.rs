@@ -485,7 +485,7 @@ fn session() -> Bridge {
     let out = b.rpc("r-ota", "node_add_ota", &serde_json::json!({ "window": 30 }));
     let (ota, _) = out.iter().find_map(sent_op).expect("PairingOpen goes out");
     b.handle(Input::Tick);
-    let joined = postcard::to_stdvec(&Paired { addr: B, sas: 4321 }).unwrap();
+    let joined = postcard::to_stdvec(&Paired { addr: B }).unwrap();
     let out = reply(&mut b.e, ota, MGMT_OK, &joined);
     let out = b.note(out);
     b.settle(out);
@@ -933,7 +933,7 @@ fn op_case(op: &str) -> (Value, &'static [&'static str], Vec<u8>) {
         "node_add_ota" => (
             serde_json::json!({ "window": 30 }),
             &["PairingOpen", "window: 30"],
-            postcard::to_stdvec(&Paired { addr: B, sas: 4321 }).unwrap(),
+            postcard::to_stdvec(&Paired { addr: B }).unwrap(),
         ),
         "pairing_cancel" => (Value::Null, &["PairingCancel"], Vec::new()),
         "node_rename" => (

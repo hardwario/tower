@@ -1059,7 +1059,7 @@ impl Node {
     /// OTA pairing: the handshake for `window`, then the commit round; the credentials persist
     /// only once the gateway acknowledged an uplink under the new key. The pairing in force before
     /// stays unless the new one commits.
-    async fn pair(&mut self, window: Duration) -> Option<(Provisioned, u32, bool)> {
+    async fn pair(&mut self, window: Duration) -> Option<(Provisioned, bool)> {
         let current = self.provision;
         // US 915: pairing is a fixed-channel exchange on the rendezvous carrier at FCC §15.249
         // power, off the hop schedule; the gateway parks there for its window.
@@ -1073,7 +1073,7 @@ impl Node {
         if us915 {
             let _ = self.net.set_tx_power(config::PA_INDEX_FULL).await;
             match outcome {
-                Some((rec, _, _)) => start_hopping(&mut self.net, rec.gw_addr).await,
+                Some((rec, _)) => start_hopping(&mut self.net, rec.gw_addr).await,
                 None if current.is_some() => self.net.fhss_resume(),
                 None => {}
             }
@@ -1081,7 +1081,7 @@ impl Node {
                 let _ = self.net.sleep().await;
             }
         }
-        if let Some((rec, _, _)) = outcome {
+        if let Some((rec, _)) = outcome {
             self.provision = Some(rec);
             self.paired_changed();
             self.misses = 0;
@@ -1101,7 +1101,7 @@ impl Node {
         &mut self,
         window: Duration,
         current: Option<Provisioned>,
-    ) -> Option<(Provisioned, u32, bool)> {
+    ) -> Option<(Provisioned, bool)> {
         info!(target: "node", "pairing: looking for a gateway window, {} s", window.as_secs());
         self.led.set_background(Some(JOINING));
         let listening = self.kind.class == Class::Listening;
@@ -1120,7 +1120,6 @@ impl Node {
             self.led.set_background(idle_led);
             return None;
         };
-        let sas = peer.sas;
         let rec = Provisioned {
             gw_addr: peer.addr,
             key: peer.key,
@@ -1173,9 +1172,8 @@ impl Node {
         if persisted {
             info!(
                 target: "node",
-                "paired with gateway 0x{:08x}, SAS {:06} (uid {})",
+                "paired with gateway 0x{:08x} (uid {})",
                 rec.gw_addr,
-                sas,
                 UniqueId::read()
             );
         } else {
@@ -1183,7 +1181,7 @@ impl Node {
         }
         self.led.set_background(None);
         self.led.flash(PAIRED_FLASH_MS);
-        Some((rec, sas, persisted))
+        Some((rec, persisted))
     }
 
     /// One commit attempt: the `Info`, confirmed, under the new key. No downlink window.
@@ -1221,22 +1219,13 @@ impl Node {
         PAIRING.signal(Pairing::Started);
         let outcome = self.pair(window).await;
         PAIRING.signal(match outcome {
-            Some((_, sas, _)) => Pairing::Paired { sas },
+            Some(_) => Pairing::Paired,
             None => Pairing::Failed,
         });
         if let Some(req_id) = req {
             match outcome {
-                Some((rec, sas, true)) => {
-                    respond_record(
-                        req_id,
-                        &Joined {
-                            gw_addr: rec.gw_addr,
-                            sas,
-                        },
-                    )
-                    .await
-                }
-                Some((_, _, false)) => respond_empty(req_id, mgmt::MGMT_STORAGE).await,
+                Some((rec, true)) => respond_record(req_id, &Joined { gw_addr: rec.gw_addr }).await,
+                Some((_, false)) => respond_empty(req_id, mgmt::MGMT_STORAGE).await,
                 None => respond_empty(req_id, mgmt::MGMT_TIMEOUT).await,
             }
         }

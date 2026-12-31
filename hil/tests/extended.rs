@@ -95,12 +95,6 @@ fn field_hex32(text: &str, key: &str) -> Option<u32> {
     u32::from_str_radix(rest.get(..8)?, 16).ok()
 }
 
-/// The 6-digit SAS from a `pairing: SAS dddddd` line.
-fn field_sas(text: &str) -> Option<u32> {
-    let rest = &text[text.find("pairing: SAS ")? + "pairing: SAS ".len()..];
-    rest.get(..6)?.parse().ok()
-}
-
 /// Whether a send outcome line reports a delivery (`#3 delivered (35 ms)`, `A: PING 3
 /// delivered`): `delivered` is also the tail of `not delivered`, so that one is excluded.
 fn delivered(text: &str) -> bool {
@@ -127,7 +121,6 @@ fn parsers_read_the_example_lines() {
     assert_eq!(field_hex32(joiner, " as "), Some(0xbb));
     assert_eq!(field_hex32(host, "key "), Some(0x1a2b_3c4d));
     assert_eq!(field_hex32(joiner, "key "), Some(0x1a2b_3c4d));
-    assert_eq!(field_sas("pairing: SAS 012345"), Some(12_345));
 
     assert!(delivered("#3 delivered (35 ms)"));
     assert!(!delivered("#3 not delivered, no ACK (1200 ms)"));
@@ -170,8 +163,8 @@ fn ext_fhss_kat() {
     run_kat("fhss_kat", ALL_PASS, FAILS, 10);
 }
 
-/// The pairing-v3 crypto on the MCU: X25519 vs RFC 7748 §5.2 / §6.1, then the handshake golden
-/// (commitment, link key, SAS, tags) the host tests pin; ~12 s of compute before the verdict,
+/// The pairing-v4 crypto on the MCU: X25519 vs RFC 7748 §5.2 / §6.1, then the handshake golden
+/// (link key, tags) the host tests pin; ~12 s of compute before the verdict,
 /// which repeats every 5 s with the timing and the stack high-water.
 #[test]
 #[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
@@ -285,11 +278,9 @@ fn ext_net_secure_ping_auth() {
     assert_eq!(auth_fail, 0, "gateway saw CCM auth failures");
 }
 
-/// OTA pairing (v3, X25519 key agreement with a commitment round: JOIN_REQ, JOIN_RESP,
-/// JOIN_NONCE, JOIN_REVEAL, JOIN_CONFIRM): host opens a window, joiner joins with its own
-/// address; both sides must log the SAME node address, the same derived key prefix and the same
-/// SAS (`net: pairing: SAS dddddd`, logged just before each side's `paired` / `joined` line), and the
-/// joiner must never have seen a reveal that breaks the host's commitment or fails its tag.
+/// OTA pairing (v4, X25519 key agreement: JOIN_REQ, JOIN_RESP, JOIN_CONFIRM): host opens a
+/// window, joiner joins with its own address; both sides must log the SAME node address and the
+/// same derived key prefix, and the joiner must never have seen a response that fails its tag.
 #[test]
 #[ignore = "requires the HIL bench (two TOWER boards in RF range)"]
 fn ext_net_pairing_handshake() {
@@ -303,41 +294,25 @@ fn ext_net_pairing_handshake() {
     host.reset_into_app().expect("reset host");
     joiner.reset_into_app().expect("reset joiner");
 
-    // The joiner logs its SAS, then `joined` (or `join failed` when the window passed unjoined).
-    // A reveal that does not open the commitment, or fails key confirmation, is what a man in the
-    // middle (or a broken handshake) looks like on a bench with only the two boards: fail on it.
-    let sas = joiner
+    // The joiner logs `joined`, or `join failed` when the window passed unjoined. A response that
+    // fails key confirmation is what a broken handshake looks like on a bench with only the two
+    // boards: fail on it.
+    let joined = joiner
         .wait_for(Duration::from_secs(70), |f| {
             frame_text(f).is_some_and(|t| {
-                t.contains("pairing: SAS")
+                t.starts_with("joined host")
                     || t.contains("join failed")
-                    || t.contains("does not open its commitment")
                     || t.contains("failed key confirmation")
             })
         })
         .expect("joiner console read")
         .expect("joiner never concluded the handshake within 70 s");
-    let st = frame_text(&sas).unwrap_or("");
-    assert!(
-        !st.contains("commitment") && !st.contains("key confirmation"),
-        "the joiner refused the host's JOIN_REVEAL: {st:?}"
-    );
-    let joiner_sas = field_sas(st).expect("join failed on the joiner");
-    let joined = joiner
-        .wait_for(Duration::from_secs(10), |f| {
-            frame_text(f).is_some_and(|t| t.starts_with("joined host"))
-        })
-        .expect("joiner console read")
-        .expect("joiner logged a SAS but no `joined` line");
     let jt = frame_text(&joined).unwrap_or("").to_string();
+    assert!(
+        jt.starts_with("joined host"),
+        "the joiner did not pair with the host: {jt:?}"
+    );
 
-    let sas = host
-        .wait_for(Duration::from_secs(15), |f| {
-            frame_text(f).is_some_and(|t| t.contains("pairing: SAS"))
-        })
-        .expect("host console read")
-        .expect("host never logged a SAS");
-    let host_sas = field_sas(frame_text(&sas).unwrap_or("")).expect("host SAS line malformed");
     let paired = host
         .wait_for(Duration::from_secs(10), |f| {
             frame_text(f).is_some_and(|t| t.starts_with("paired node"))
@@ -346,15 +321,13 @@ fn ext_net_pairing_handshake() {
         .expect("host never logged a `paired` line");
     let ht = frame_text(&paired).unwrap_or("").to_string();
 
-    // No key travels on air: both ends DERIVE it, so the prefixes must agree (and differ per
-    // run), and the SAS values must match (a mismatch is what a man in the middle looks like).
+    // No key travels on air: both ends DERIVE it, so the prefixes must agree (and differ per run).
     let host_key = field_hex32(&ht, "key ").expect("host `paired` line has no key prefix");
     let joiner_key = field_hex32(&jt, "key ").expect("joiner `joined` line has no key prefix");
     assert_eq!(
         host_key, joiner_key,
         "the two ends derived different keys: {ht:?} / {jt:?}"
     );
-    assert_eq!(host_sas, joiner_sas, "SAS mismatch between the two ends");
 
     // The joiner chooses its address; the host must have learned exactly that address (the host
     // logs `paired node 0x...`, the joiner `joined host 0x... as 0x...`).

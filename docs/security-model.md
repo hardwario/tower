@@ -118,8 +118,8 @@ STM32L0 AES engine, attacks requiring decapping the chip.
 ### 4.2 Getting a key onto a node
 
 Three paths; each refuses a reserved address (0, broadcast) or the gateway's own. OTA pairing
-also refuses an address that is already registered (the key agreement is unauthenticated until
-the SAS is compared, so a re-pair needs a `NodeRemove` first); a cable `NodeAdd` **overwrites** a
+also refuses an address that is already registered (the key agreement is unauthenticated, so a
+re-pair needs a `NodeRemove` first); a cable `NodeAdd` **overwrites** a
 registered address by design (an authenticated host action: the re-provision path).
 
 1. **Cable provisioning** (`tower nodes add --port`): the host generates the key with the OS
@@ -131,26 +131,23 @@ registered address by design (an authenticated host action: the re-provision pat
    gateway host or over TLS (section 4.4, residual risk 5, and "Key material and counter floors"
    in [`mqtt-api.md`](cli/mqtt-api.md)). The key is fresh for every provision (a node's counter
    restarts with its store).
-2. **OTA pairing v3** (`tower nodes add --ota`, an operator-opened window): X25519 key agreement
-   with a commitment round modelled on Bluetooth LE Secure Connections numeric comparison:
+2. **OTA pairing v4** (`tower nodes add --ota`, an operator-opened window): an X25519 key
+   agreement, both ends proving the derived key:
 
    | Frame | Content |
    |---|---|
    | JOIN_REQ (node) | node ephemeral public key |
-   | JOIN_RESP (gateway) | gateway ephemeral public key, commitment to the gateway nonce |
-   | JOIN_NONCE (node) | node nonce (16 B) |
-   | JOIN_REVEAL (gateway) | gateway nonce, gateway confirm tag |
+   | JOIN_RESP (gateway) | gateway ephemeral public key, gateway confirm tag |
    | JOIN_CONFIRM (node, under the new link key) | node confirm tag |
 
-   One SHA-256 hash of the whole transcript (both addresses, both public keys, both nonces) feeds
-   HKDF for the link key, both confirm tags and a 6-digit short authentication string (SAS) that
-   both ends log; the gateway also returns its SAS to the host (`Paired {addr, sas}`), so
-   `tower nodes add --ota`, the bridge's logs and the `gateway/pairing` topic show it for the
-   comparison with the node's `net: pairing: SAS` line. Ephemeral secrets and nonces come from
-   the hardware TRNG only (pairing is refused if the TRNG is unavailable) and are zeroized after
-   use. A node keeps one ephemeral across its unanswered JOIN_REQs (only the public key is on air
-   until a gateway commits; the nonce is revealed only in that handshake's JOIN_NONCE) and draws
-   a new one for the attempt after any answer, so no nonce serves two handshakes. The registry entry is committed only after a valid node confirm, and only for a
+   One SHA-256 hash of the whole transcript (both addresses, both public keys) feeds HKDF for the
+   link key and both confirm tags. Nothing in it says who the other end is (residual risk 1): up
+   to v3 a 6-digit code and a commitment round let a person compare the two ends, which nobody
+   can do on a node without a display (dropped, TASKS.md D36). Ephemeral secrets come from the
+   hardware TRNG only (pairing is refused if the TRNG is unavailable) and are zeroized after use.
+   A node keeps one ephemeral across its unanswered JOIN_REQs (only the public key is on air) and
+   draws a new one after any answer, so no key pair serves two handshakes. The registry entry is
+   committed only after a valid node confirm, and only for a
    handshake that ends inside the operator's window (a JOIN_REQ too close to its end is not
    answered). The node commits only on the gateway's acknowledgement of a confirmed uplink under
    the new key, which only a holder of the key can seal; without one it discards the key, so a
@@ -332,14 +329,15 @@ run node shell lines, publish on the broker.
 
 ## 5. Residual risks and known limitations
 
-1. **OTA pairing is only as strong as the SAS check.** A passive listener learns nothing. An
-   active attacker present during the window can run a man-in-the-middle; comparing the two
-   `pairing: SAS` lines detects it except with probability 10^-6 per attempt (the commitment
-   round leaves nothing to search, but a failed attempt can be retried within the window). The
-   gateway's SAS reaches the operator through the tooling (`tower nodes add --ota` prints it);
-   the node has no display, so its SAS is only visible on its USB console (`tower -d <port>
-   logs` running while it pairs). Prefer cable provisioning or keyed join where possible, and
-   keep windows short. The pairing hold (5 s on the Core button, docs/firmware/taf.md) opens no
+1. **OTA pairing does not detect an active attacker.** A passive listener learns nothing, and a
+   recording does not help later. Somebody transmitting in range while a window is open can answer
+   the node in the gateway's place, join the network as a node of its own, or run a handshake with
+   each side and sit between them; no end notices. The window is what limits it: an operator opens
+   it, for a minute by default, and it closes on the first join; a node that joined without being
+   asked for shows in the registry and in the logs. Where that is not enough, use cable
+   provisioning (`tower nodes add --port`) or the keyed join: a random symmetric key from the PC,
+   nothing to agree on air, and nothing in it for a quantum computer either (X25519 recordings
+   are exposed to one). The pairing hold (5 s on the Core button, docs/firmware/taf.md) opens no
    extra door: it only starts a join, which a gateway answers only inside an operator-opened
    window and never for an address it still has registered. A paired node takes it only while its
    gateway does not answer, which someone jamming the radio can bring about, but the hold still

@@ -5,9 +5,8 @@
 //!
 //! 1. **OTA pairing, without hands.** The gateway opens its window (`PairingOpen`, what `tower
 //!    nodes add --ota` sends) and the node runs its join (`JoinOpen`: the 5 s button hold's
-//!    pairing, the commit round included). Both ends must name each other with one SAS, the
-//!    registry must hold the node as a sleeping one, and the node's `Info` must arrive under the
-//!    new key.
+//!    pairing, the commit round included). Both ends must name each other, the registry must
+//!    hold the node as a sleeping one, and the node's `Info` must arrive under the new key.
 //! 2. **A `set` for a node that sleeps.** Queued on the gateway, it stays there until the node's
 //!    next uplink of its own (no click, no console command), goes out in that uplink's window, is
 //!    stored by the node and confirmed by its settings report.
@@ -161,7 +160,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         .expect("JoinOpen reply");
     assert_eq!(result, mgmt::MGMT_OK, "the node joined and committed");
     let joined = postcard::from_bytes::<Joined>(&data).expect("Joined record");
-    println!("paired in {:?}, SAS {:06} on the node", t0.elapsed(), joined.sas);
+    println!("paired in {:?}", t0.elapsed());
     assert_eq!(joined.gw_addr, gw_addr, "the node names the gateway");
 
     let (result, data) = gw
@@ -170,8 +169,6 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     assert_eq!(result, mgmt::MGMT_OK, "the gateway committed the node");
     let paired = postcard::from_bytes::<Paired>(&data).expect("Paired record");
     assert_eq!(paired.addr, node_addr, "the gateway names the node");
-    assert!(paired.sas < 1_000_000, "a six-digit SAS");
-    assert_eq!(paired.sas, joined.sas, "one SAS on both ends");
 
     // The node's `Info` under the new key: the commit uplink, or the one that follows it.
     let info = gw

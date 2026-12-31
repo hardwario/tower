@@ -19,8 +19,8 @@ pub enum GatewayOp {
         key: NodeKey,
         name: String,
     },
-    /// Over-the-air pairing; it answers when the window resolves: `{joined, sas}`, or
-    /// `{joined: null}` when it expired or was cancelled.
+    /// Over-the-air pairing; it answers when the window resolves: `{joined}`, the node's
+    /// address, or `null` when it expired or was cancelled.
     OpenPairing(PairingWindow),
     /// Close the open pairing window (harmless without one); its pairing answers `{joined: null}`.
     CancelPairing,

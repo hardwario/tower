@@ -284,7 +284,7 @@ impl Tool {
                  uplinks, remote shell lines pending; a node's queued commands are get_node's), \
                  the radio's ambient RSSI and channel, and the \
                  pairing window (open with the seconds left, or idle; after a join the node's \
-                 address and the 6-digit SAS code).",
+                 address).",
                 vec![],
             ),
             Self::ListNodes => def(
@@ -402,8 +402,7 @@ impl Tool {
                  its menu); the LED stays on for 2 s when it is paired. If the LED does not flash \
                  after 5 s, the node is still paired with a gateway that answers: remove it there \
                  first. get_gateway shows the joined node's \
-                 address and its 6-digit SAS code, the same the node logs on its USB console when \
-                 the pairing is genuine; neither answer holds the node's name. The gateway names a \
+                 address; neither answer holds the node's name. The gateway names a \
                  new node after its kind with the first free number (e.g. 'button:0') when the node \
                  confirms the join, a few seconds after it. Its values come with its first report: \
                  a sleeping node's soon after, a listening node's only once it has found the \

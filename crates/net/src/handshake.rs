@@ -1,67 +1,46 @@
-//! Pairing v3 handshake kernel: X25519 key agreement with a commitment round (numeric
-//! comparison), the HKDF-SHA256 key schedule, the HMAC-SHA256 key-confirmation tags and the
-//! 6-digit short authentication string (SAS) (docs/firmware/radio.md "OTA pairing").
+//! Pairing v4 handshake kernel: X25519 key agreement, the HKDF-SHA256 key schedule and the
+//! HMAC-SHA256 key-confirmation tags (docs/firmware/radio.md "OTA pairing").
 //!
 //! The firmware's `tower::radio::net` runs the radio exchange; everything that decides a key
 //! or accepts a peer's proof is here, so it is tested on the host against published vectors and
 //! an independent reference.
 //!
-//! The exchange is Bluetooth LE Secure Connections numeric comparison (Core Specification Vol 3
-//! Part H 2.3.5.6.2) in our roles (node = initiator A, gateway = responder B), with HMAC-SHA256
-//! and SHA-256 in place of the AES-CMAC functions f4 / f5 / f6 / g2:
-//!
 //! ```text
 //! node  JOIN_REQ      VERSION ‖ E_node                   public framing key, dest 0
-//! gw    JOIN_RESP     VERSION ‖ E_gw ‖ C_gw               public framing key  (C_gw: the commitment)
-//! node  JOIN_NONCE    VERSION ‖ N_node                   public framing key
-//! gw    JOIN_REVEAL   VERSION ‖ N_gw ‖ tag_gw             public framing key  (node checks C_gw)
+//! gw    JOIN_RESP     VERSION ‖ E_gw ‖ tag_gw             public framing key
 //! node  JOIN_CONFIRM  VERSION ‖ tag_node                 sealed under the NEW link key
 //! ```
 //!
-//! Values (both ends compute them from their own secret and the peer's public values):
+//! Values (both ends compute them from their own secret and the peer's public key):
 //!
 //! ```text
-//! N_node, N_gw = 16-byte nonces, fresh per handshake, from the hardware TRNG only
-//! C_gw     = HMAC-SHA256(key = N_gw, "tower pairing v3 commit" ‖ node_addr LE ‖ gw_addr LE
-//!                        ‖ E_node ‖ E_gw)[..16]                                    (BLE f4)
-//! th       = SHA-256("tower pairing v3" ‖ node_addr LE ‖ gw_addr LE ‖ E_node ‖ E_gw
-//!                    ‖ N_node ‖ N_gw)                               (the transcript hash)
+//! E_node, E_gw = X25519 public keys, fresh per handshake, from the hardware TRNG only
+//! th       = SHA-256("tower pairing v4" ‖ node_addr LE ‖ gw_addr LE ‖ E_node ‖ E_gw)
+//!                                                                    (the transcript hash)
 //! shared   = X25519(e_own, E_peer)                       (all-zero = refused, see below)
-//! okm      = HKDF-SHA256(salt = th, ikm = shared, info = "tower pairing v3"), 32 bytes  (BLE f5)
+//! okm      = HKDF-SHA256(salt = th, ikm = shared, info = "tower pairing v4"), 32 bytes
 //! link_key = okm[0..16]   confirm_key = okm[16..32]
-//! tag_gw   = HMAC-SHA256(confirm_key, "gw" ‖ th)[..8]                              (BLE f6)
+//! tag_gw   = HMAC-SHA256(confirm_key, "gw" ‖ th)[..8]
 //! tag_node = HMAC-SHA256(confirm_key, "node" ‖ th)[..8]
-//! SAS      = u64 LE(SHA-256("tower pairing v3 sas" ‖ th)[..8]) mod 10⁶             (BLE g2)
 //! ```
 //!
-//! **Why the commitment.** Without it (the three-frame v2), a man in the middle that answers the
-//! node could pick its own public key *after* seeing everything the node sends, and search on
-//! the order of 10⁶ keys for one that gives the same SAS as its session with the gateway (about
-//! 10⁶ X25519 operations, within reach of a PC inside the node's response wait). Here the gateway
-//! commits to its nonce `N_gw` before it sees `N_node`, and the node reveals `N_node` only after
-//! it holds that commitment. Whoever plays the gateway towards the node is bound to a nonce
-//! chosen without knowing `N_node` (the commitment is binding: a different nonce fails
-//! [`commitment_matches`]); whoever plays the node towards the gateway must send its nonce
-//! without knowing `N_gw` (the commitment is hiding: a 128-bit HMAC key). Either way the SAS on
-//! one side is a fresh random value the attacker could not steer, so its two sessions show the
-//! same 6 digits with probability 10⁻⁶ per attempt, however much computing power it has.
+//! Every public value (both addresses, both public keys) enters the transcript hash, so the link
+//! key and both tags bind all of them: a peer that saw anything different (a substituted key or
+//! address) derives a different key, its tag fails, and nothing is committed. The 2-byte vs
+//! 4-byte role labels of the tags give messages of different lengths, so they can't collide.
 //!
-//! Every public value (both addresses, both public keys, both nonces) enters the transcript hash,
-//! so the link key, both tags and the SAS bind all of them: a peer that saw anything different
-//! derives a different key, its tag fails, and nothing is committed. The SAS, like BLE's g2, is a
-//! function of the public transcript only (it would match even before the shared secret is
-//! computed); the shared secret is bound to it through the public keys. The 2-byte vs 4-byte
-//! role labels of the tags give messages of different lengths, so they can't collide.
+//! **What it protects against.** A passive eavesdropper learns nothing about the link key, during
+//! the pairing or from a recording later. An *active* attacker inside the pairing window is
+//! **not** detected: it can run one handshake with each side (an unauthenticated Diffie-Hellman),
+//! or simply answer the node itself. Up to v3 both ends logged a 6-digit code for a person to
+//! compare, with a commitment round that kept an attacker from steering it; a node has a button
+//! and a LED but no display, so nobody compared it, and the code went with its round (TASKS.md,
+//! D36). What stands against an active attacker is the short window somebody has to open, and,
+//! where that is not enough, adding the node over the cable: a random key handed to both ends by
+//! the PC, no key agreement on air at all (docs/security-model.md).
 //!
-//! **What it protects against.** A passive eavesdropper learns nothing about the link key. An
-//! *active* attacker inside the pairing window can still run one handshake with each side (an
-//! unauthenticated Diffie-Hellman); the SAS is the out-of-band check against that: both ends log
-//! it, and if the operator compares the two values the attacker is caught except with
-//! probability 10⁻⁶. If nobody compares them, an active attacker is not detected.
-//!
-//! Secrets (`Ephemeral`, including its nonce until it is revealed, `Session`, the shared secret
-//! and the HKDF output) are zeroized when dropped or right after use. Only copies the compiler
-//! makes on its own stack can escape that.
+//! Secrets (`Ephemeral`, `Session`, the shared secret and the HKDF output) are zeroized when
+//! dropped or right after use. Only copies the compiler makes on its own stack can escape that.
 
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
@@ -70,60 +49,39 @@ use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 use zeroize::Zeroize;
 
 /// Handshake identifier, the first payload byte of every pairing frame. A peer built from a
-/// checkout with another handshake (the three-frame v2 used `2`) is refused on it with a logged
-/// reason, instead of failing later without one.
-pub const VERSION: u8 = 3;
+/// checkout with another handshake is refused on it with a logged reason, instead of failing
+/// later without one. Every handshake that ever went on air has its own (v3, with the code and
+/// its commitment round, used `3`), so a value is never reused.
+pub const VERSION: u8 = 4;
 /// X25519 public key length.
 pub const PUBLIC_LEN: usize = 32;
-/// Handshake nonce length (`N_node`, `N_gw`), as BLE's Na / Nb.
-pub const NONCE_LEN: usize = 16;
-/// Truncated HMAC-SHA256 commitment length (128 bits, as BLE's Cb).
-pub const COMMIT_LEN: usize = 16;
 /// Truncated HMAC-SHA256 confirmation tag length.
 pub const TAG_LEN: usize = 8;
 /// Derived AES-128 link key length.
 pub const LINK_KEY_LEN: usize = 16;
 /// JOIN_REQ payload: `VERSION ‖ E_node`.
 pub const REQ_LEN: usize = 1 + PUBLIC_LEN;
-/// JOIN_RESP payload: `VERSION ‖ E_gw ‖ C_gw`.
-pub const RESP_LEN: usize = 1 + PUBLIC_LEN + COMMIT_LEN;
-/// JOIN_NONCE payload: `VERSION ‖ N_node`.
-pub const NONCE_MSG_LEN: usize = 1 + NONCE_LEN;
-/// JOIN_REVEAL payload: `VERSION ‖ N_gw ‖ tag_gw`.
-pub const REVEAL_LEN: usize = 1 + NONCE_LEN + TAG_LEN;
+/// JOIN_RESP payload: `VERSION ‖ E_gw ‖ tag_gw`.
+pub const RESP_LEN: usize = 1 + PUBLIC_LEN + TAG_LEN;
 /// JOIN_CONFIRM payload: `VERSION ‖ tag_node`.
 pub const CONFIRM_LEN: usize = 1 + TAG_LEN;
 /// Domain label: the transcript prefix and the HKDF info.
-pub const LABEL: &[u8; 16] = b"tower pairing v3";
-/// Hardware TRNG output an [`Ephemeral`] is derived from: [`SECRET_ENTROPY_LEN`] bytes for the
-/// X25519 secret, then [`NONCE_ENTROPY_LEN`] for the nonce.
-pub const ENTROPY_LEN: usize = SECRET_ENTROPY_LEN + NONCE_ENTROPY_LEN;
-/// TRNG bytes condensed into the 32-byte X25519 secret.
-pub const SECRET_ENTROPY_LEN: usize = 64;
-/// TRNG bytes condensed into the 16-byte nonce.
-pub const NONCE_ENTROPY_LEN: usize = 32;
-/// The SAS is a 6-digit decimal number: `0..SAS_MODULUS`.
-pub const SAS_MODULUS: u32 = 1_000_000;
+pub const LABEL: &[u8; 16] = b"tower pairing v4";
+/// Hardware TRNG output an [`Ephemeral`]'s 32-byte secret is condensed from.
+pub const ENTROPY_LEN: usize = 64;
 /// Domain label for hashing the TRNG entropy into an X25519 secret.
-const EPHEMERAL_LABEL: &[u8] = b"tower pairing v3 ephemeral";
-/// Domain label for hashing the TRNG entropy into a nonce.
-const NONCE_LABEL: &[u8] = b"tower pairing v3 nonce";
-/// Domain label of the gateway's commitment.
-const COMMIT_LABEL: &[u8] = b"tower pairing v3 commit";
-/// Domain label of the SAS.
-const SAS_LABEL: &[u8] = b"tower pairing v3 sas";
+const EPHEMERAL_LABEL: &[u8] = b"tower pairing v4 ephemeral";
 
 // Every pairing payload fits the radio MTU (74 B, `tower::radio::frame::MAX_PAYLOAD`; the
 // network layer refuses anything larger). Mirrored here like the CCM nonce length in `nonce`.
-const _: () = assert!(REQ_LEN <= 74 && RESP_LEN <= 74 && NONCE_MSG_LEN <= 74 && REVEAL_LEN <= 74);
+const _: () = assert!(REQ_LEN <= 74 && RESP_LEN <= 74 && CONFIRM_LEN <= 74);
 
 /// Which side computes or checks a confirmation tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// The gateway (the host that opened the pairing window, BLE's responder); it commits to its
-    /// nonce in the JOIN_RESP and its tag rides the JOIN_REVEAL.
+    /// The gateway (the host that opened the pairing window); its tag rides the JOIN_RESP.
     Gateway,
-    /// The joining node (BLE's initiator); its tag rides the JOIN_CONFIRM.
+    /// The joining node; its tag rides the JOIN_CONFIRM.
     Node,
 }
 
@@ -136,52 +94,37 @@ impl Role {
     }
 }
 
-/// One side's ephemeral X25519 key pair and handshake nonce, used for **one** handshake (the
-/// firmware draws a fresh one per JOIN_REQ it sends or answers). Zeroized on drop.
+/// One side's ephemeral X25519 key pair, used for **one** handshake (the firmware draws a fresh
+/// one per handshake). The secret is zeroized on drop.
 pub struct Ephemeral {
     secret: [u8; 32],
     public: [u8; PUBLIC_LEN],
-    nonce: [u8; NONCE_LEN],
 }
 
 impl Ephemeral {
-    /// Derive a key pair and a nonce from [`ENTROPY_LEN`] bytes of hardware TRNG output: the
-    /// secret is `SHA-256("tower pairing v3 ephemeral" ‖ entropy[..64])` (a condensing step:
-    /// twice the entropy the scalar needs, hashed, so a modestly biased TRNG word still yields a
-    /// uniform scalar), clamped by X25519 itself; the nonce is
-    /// `SHA-256("tower pairing v3 nonce" ‖ entropy[64..96])[..16]` (condensed the same way, from
-    /// TRNG bytes the secret does not use). Costs one X25519 scalar multiplication (the public
-    /// key).
+    /// Derive a key pair from [`ENTROPY_LEN`] bytes of hardware TRNG output: the secret is
+    /// `SHA-256("tower pairing v4 ephemeral" ‖ entropy)` (a condensing step: twice the entropy
+    /// the scalar needs, hashed, so a modestly biased TRNG word still yields a uniform scalar),
+    /// clamped by X25519 itself. Costs one X25519 scalar multiplication (the public key).
     #[must_use]
     pub fn from_entropy(entropy: &[u8; ENTROPY_LEN]) -> Self {
-        let (secret_entropy, nonce_entropy) = entropy.split_at(SECRET_ENTROPY_LEN);
         let mut secret: [u8; 32] = Sha256::new()
             .chain_update(EPHEMERAL_LABEL)
-            .chain_update(secret_entropy)
+            .chain_update(entropy)
             .finalize()
             .into();
-        let mut digest: [u8; 32] = Sha256::new()
-            .chain_update(NONCE_LABEL)
-            .chain_update(nonce_entropy)
-            .finalize()
-            .into();
-        let mut nonce = [0u8; NONCE_LEN];
-        nonce.copy_from_slice(&digest[..NONCE_LEN]);
-        let e = Self::from_parts(&secret, &nonce);
+        let e = Self::from_secret(&secret);
         secret.zeroize();
-        digest.zeroize();
-        nonce.zeroize();
         e
     }
 
-    /// A key pair and nonce from a given 32-byte X25519 secret and nonce (RFC 7748 test vectors
-    /// and the KATs; production code uses [`from_entropy`](Self::from_entropy)).
+    /// A key pair from a given 32-byte X25519 secret (RFC 7748 test vectors and the KATs;
+    /// production code uses [`from_entropy`](Self::from_entropy)).
     #[must_use]
-    pub fn from_parts(secret: &[u8; 32], nonce: &[u8; NONCE_LEN]) -> Self {
+    pub fn from_secret(secret: &[u8; 32]) -> Self {
         Self {
             secret: *secret,
             public: x25519(*secret, X25519_BASEPOINT_BYTES),
-            nonce: *nonce,
         }
     }
 
@@ -191,56 +134,33 @@ impl Ephemeral {
         &self.public
     }
 
-    /// This side's nonce. The gateway reveals it (JOIN_REVEAL) only after the node's nonce
-    /// arrived; the node sends it (JOIN_NONCE) only after it holds the gateway's commitment.
-    #[must_use]
-    pub fn nonce(&self) -> &[u8; NONCE_LEN] {
-        &self.nonce
-    }
-
-    /// Gateway: the commitment `C_gw` to this ephemeral's nonce, for the JOIN_RESP answering
-    /// `e_node` (see [`commitment`]).
-    #[must_use]
-    pub fn commitment(&self, e_node: &[u8; PUBLIC_LEN], node_addr: u32, gw_addr: u32) -> [u8; COMMIT_LEN] {
-        commitment(&self.nonce, e_node, &self.public, node_addr, gw_addr)
-    }
-
-    /// Run this side's half of the handshake against the peer's public key and nonce: the X25519
-    /// shared secret, the key schedule, both confirmation tags and the SAS. `own_role` says which
-    /// public key and nonce are the node's and which the gateway's. `None` if the peer's key is a
-    /// low-order point (the shared secret would be all zero, i.e. known to anyone: refused, never
-    /// used as key material).
-    ///
-    /// The node must call it only after [`commitment_matches`] accepted the gateway's nonce.
+    /// Run this side's half of the handshake against the peer's public key: the X25519 shared
+    /// secret, the key schedule and both confirmation tags. `own_role` says which public key is
+    /// the node's and which the gateway's. `None` if the peer's key is a low-order point (the
+    /// shared secret would be all zero, i.e. known to anyone: refused, never used as key
+    /// material).
     #[must_use]
     pub fn session(
         &self,
         peer: &[u8; PUBLIC_LEN],
-        peer_nonce: &[u8; NONCE_LEN],
         own_role: Role,
         node_addr: u32,
         gw_addr: u32,
     ) -> Option<Session> {
         let mut shared = shared_secret(&self.secret, peer)?;
-        let t = match own_role {
-            Role::Node => Transcript {
-                node_addr,
-                gw_addr,
-                e_node: &self.public,
-                e_gw: peer,
-                n_node: &self.nonce,
-                n_gw: peer_nonce,
-            },
-            Role::Gateway => Transcript {
-                node_addr,
-                gw_addr,
-                e_node: peer,
-                e_gw: &self.public,
-                n_node: peer_nonce,
-                n_gw: &self.nonce,
-            },
+        let (e_node, e_gw) = match own_role {
+            Role::Node => (&self.public, peer),
+            Role::Gateway => (peer, &self.public),
         };
-        let s = key_schedule(&shared, &t);
+        let s = key_schedule(
+            &shared,
+            &Transcript {
+                node_addr,
+                gw_addr,
+                e_node,
+                e_gw,
+            },
+        );
         shared.zeroize();
         Some(s)
     }
@@ -252,72 +172,28 @@ impl Drop for Ephemeral {
     }
 }
 
-/// Wipes the secret and the nonce (the public key is public). Also what makes
-/// `Option<Ephemeral>::zeroize` available, which wipes the bytes a value moved out of an
-/// `Option` (`take`) leaves behind: the moved copy's drop cannot reach them.
+/// Wipes the secret (the public key is public). Also what makes `Option<Ephemeral>::zeroize`
+/// available, which wipes the bytes a value moved out of an `Option` (`take`) leaves behind: the
+/// moved copy's drop cannot reach them.
 impl Zeroize for Ephemeral {
     fn zeroize(&mut self) {
         self.secret.zeroize();
-        self.nonce.zeroize();
     }
 }
 
-/// The gateway's commitment to its nonce (BLE f4 with HMAC-SHA256):
-/// `HMAC-SHA256(key = n_gw, "tower pairing v3 commit" ‖ node_addr LE ‖ gw_addr LE ‖ e_node ‖
-/// e_gw)[..16]`. Hiding (the nonce is a 128-bit PRF key the node does not know yet) and binding
-/// (another nonce giving the same 128 bits is a second preimage of truncated HMAC-SHA256), and
-/// tied to both public keys and both addresses, so it can't be replayed into another handshake.
-#[must_use]
-pub fn commitment(
-    n_gw: &[u8; NONCE_LEN],
-    e_node: &[u8; PUBLIC_LEN],
-    e_gw: &[u8; PUBLIC_LEN],
-    node_addr: u32,
-    gw_addr: u32,
-) -> [u8; COMMIT_LEN] {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(n_gw).expect("HMAC takes any key length");
-    mac.update(COMMIT_LABEL);
-    mac.update(&node_addr.to_le_bytes());
-    mac.update(&gw_addr.to_le_bytes());
-    mac.update(e_node);
-    mac.update(e_gw);
-    let full = mac.finalize().into_bytes();
-    let mut c = [0u8; COMMIT_LEN];
-    c.copy_from_slice(&full[..COMMIT_LEN]);
-    c
-}
-
-/// Node: whether the nonce `n_gw` revealed in the JOIN_REVEAL opens the commitment `commit` the
-/// JOIN_RESP carried (constant time over the commitment). `false` means the peer changed its
-/// nonce after seeing the node's (the man-in-the-middle move the commitment exists to stop), or
-/// a reveal from someone else: ignore it, never derive a key from it.
-#[must_use]
-pub fn commitment_matches(
-    commit: &[u8],
-    n_gw: &[u8; NONCE_LEN],
-    e_node: &[u8; PUBLIC_LEN],
-    e_gw: &[u8; PUBLIC_LEN],
-    node_addr: u32,
-    gw_addr: u32,
-) -> bool {
-    commit.len() == COMMIT_LEN && ct_eq(&commitment(n_gw, e_node, e_gw, node_addr, gw_addr), commit)
-}
-
 /// The public values both ends must agree on (each from its own point of view): the two
-/// addresses, the two public keys and the two nonces.
+/// addresses and the two public keys.
 #[derive(Debug, Clone, Copy)]
 pub struct Transcript<'a> {
     pub node_addr: u32,
     pub gw_addr: u32,
     pub e_node: &'a [u8; PUBLIC_LEN],
     pub e_gw: &'a [u8; PUBLIC_LEN],
-    pub n_node: &'a [u8; NONCE_LEN],
-    pub n_gw: &'a [u8; NONCE_LEN],
 }
 
 impl Transcript<'_> {
-    /// The transcript hash `th = SHA-256("tower pairing v3" ‖ node_addr LE ‖ gw_addr LE ‖ E_node
-    /// ‖ E_gw ‖ N_node ‖ N_gw)`: every field has a fixed length, so the encoding is unambiguous.
+    /// The transcript hash `th = SHA-256("tower pairing v4" ‖ node_addr LE ‖ gw_addr LE ‖ E_node
+    /// ‖ E_gw)`: every field has a fixed length, so the encoding is unambiguous.
     #[must_use]
     pub fn hash(&self) -> [u8; 32] {
         Sha256::new()
@@ -326,34 +202,15 @@ impl Transcript<'_> {
             .chain_update(self.gw_addr.to_le_bytes())
             .chain_update(self.e_node)
             .chain_update(self.e_gw)
-            .chain_update(self.n_node)
-            .chain_update(self.n_gw)
             .finalize()
             .into()
     }
-
-    /// The 6-digit SAS (BLE g2): `u64 LE(SHA-256("tower pairing v3 sas" ‖ th)[..8]) mod 10⁶`. A
-    /// function of the public transcript only, so a passive listener can compute it too; what it
-    /// proves is that both ends saw the same transcript.
-    #[must_use]
-    pub fn sas(&self) -> u32 {
-        sas_from_hash(&self.hash())
-    }
 }
 
-fn sas_from_hash(th: &[u8; 32]) -> u32 {
-    let d = Sha256::new().chain_update(SAS_LABEL).chain_update(th).finalize();
-    let mut raw = [0u8; 8];
-    raw.copy_from_slice(&d[..8]);
-    // 64 bits reduced mod 10⁶: the bias is below 2⁻⁴⁴, irrelevant for a 6-digit comparison.
-    (u64::from_le_bytes(raw) % SAS_MODULUS as u64) as u32
-}
-
-/// The outcome of a handshake on one side: the link key both ends now share, the SAS and the
-/// two expected confirmation tags. Zeroized on drop.
+/// The outcome of a handshake on one side: the link key both ends now share and the two expected
+/// confirmation tags. Zeroized on drop.
 pub struct Session {
     link_key: [u8; LINK_KEY_LEN],
-    sas: u32,
     tag_gw: [u8; TAG_LEN],
     tag_node: [u8; TAG_LEN],
 }
@@ -363,12 +220,6 @@ impl Session {
     #[must_use]
     pub fn link_key(&self) -> &[u8; LINK_KEY_LEN] {
         &self.link_key
-    }
-
-    /// The short authentication string, `0..SAS_MODULUS` (show it as 6 digits, zero-padded).
-    #[must_use]
-    pub fn sas(&self) -> u32 {
-        self.sas
     }
 
     /// The confirmation tag `role` sends.
@@ -390,7 +241,6 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.link_key.zeroize();
-        self.sas.zeroize();
         self.tag_gw.zeroize();
         self.tag_node.zeroize();
     }
@@ -433,7 +283,6 @@ pub fn key_schedule(shared: &[u8; 32], t: &Transcript) -> Session {
     };
     let s = Session {
         link_key,
-        sas: sas_from_hash(&th),
         tag_gw: tag(Role::Gateway),
         tag_node: tag(Role::Node),
     };
@@ -473,20 +322,13 @@ mod tests {
 
     const NODE: u32 = 0x0000_00BB;
     const GW: u32 = 0x2222_2222;
-    /// The nonces of the golden handshake: 0x10..=0x1F for the node, 0xA0..=0xAF for the gateway.
-    const N_NODE: [u8; NONCE_LEN] = [
-        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-    ];
-    const N_GW: [u8; NONCE_LEN] = [
-        0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
-    ];
 
-    /// Node = Alice, gateway = Bob of RFC 7748 §6.1, with the golden nonces.
+    /// Node = Alice, gateway = Bob of RFC 7748 §6.1.
     fn node() -> Ephemeral {
-        Ephemeral::from_parts(&h32(ALICE_SK), &N_NODE)
+        Ephemeral::from_secret(&h32(ALICE_SK))
     }
     fn gateway() -> Ephemeral {
-        Ephemeral::from_parts(&h32(BOB_SK), &N_GW)
+        Ephemeral::from_secret(&h32(BOB_SK))
     }
 
     /// RFC 7748 §5.2: the two single-shot X25519 vectors (scalar, u-coordinate) → output.
@@ -559,77 +401,50 @@ mod tests {
         assert_eq!(okm, expect);
     }
 
-    /// The golden transcript: node = Alice, gateway = Bob, the golden nonces and addresses.
+    /// The golden transcript: node = Alice, gateway = Bob, the golden addresses.
     fn golden_transcript<'a>(e_node: &'a [u8; 32], e_gw: &'a [u8; 32]) -> Transcript<'a> {
         Transcript {
             node_addr: NODE,
             gw_addr: GW,
             e_node,
             e_gw,
-            n_node: &N_NODE,
-            n_gw: &N_GW,
         }
     }
 
-    /// The commitment, the transcript hash and the whole schedule, pinned against an independent
-    /// implementation (Python: RFC 7748 ladder + stdlib `hmac`/`hashlib`).
+    /// The golden link key and tags (see [`key_schedule_golden`]).
+    const LINK_KEY: [u8; LINK_KEY_LEN] = [
+        0x4b, 0xb5, 0xa8, 0xb2, 0xa2, 0xa3, 0x32, 0xd8, 0x98, 0xd2, 0x58, 0x56, 0x1a, 0xf6, 0x66, 0xd5,
+    ];
+    const TAG_GW: [u8; TAG_LEN] = [0xb8, 0x9a, 0x69, 0x62, 0x1a, 0x20, 0x44, 0x5d];
+    const TAG_NODE: [u8; TAG_LEN] = [0x3b, 0x64, 0x76, 0x4d, 0xbe, 0x84, 0xb0, 0x75];
+
+    /// The transcript hash and the whole schedule, pinned against an independent implementation
+    /// (Python: RFC 7748 ladder + stdlib `hmac`/`hashlib`).
     #[test]
     fn key_schedule_golden() {
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
-        assert_eq!(
-            commitment(&N_GW, &e_node, &e_gw, NODE, GW),
-            [
-                0x05, 0x18, 0x72, 0xd7, 0x8b, 0xd0, 0xec, 0xda, 0x37, 0xbc, 0xdd, 0x5f, 0xa8, 0xc9, 0xd5,
-                0xef
-            ]
-        );
         let t = golden_transcript(&e_node, &e_gw);
         assert_eq!(
             t.hash(),
-            h32("a37f4ba487a454139ce57681da041a75901d9a91631edb6642a1c07020bc619e")
+            h32("dd49e4548adb02bd2ba7d054a61d95a9f9d8dd4c9278a26c9259d79caa9b75a6")
         );
         let s = key_schedule(&h32(SHARED), &t);
-        assert_eq!(
-            s.link_key(),
-            &[
-                0xb3, 0x40, 0xd4, 0xd6, 0x1f, 0x5f, 0x5b, 0x5a, 0xe1, 0x4a, 0x0d, 0x88, 0x19, 0x81, 0x28,
-                0x09
-            ]
-        );
-        assert_eq!(s.sas(), 211_658);
-        assert_eq!(t.sas(), 211_658);
-        assert_eq!(
-            s.tag(Role::Gateway),
-            &[0xa2, 0xd3, 0x49, 0xdb, 0x39, 0x94, 0xf7, 0x14]
-        );
-        assert_eq!(
-            s.tag(Role::Node),
-            &[0x13, 0xd3, 0x91, 0xcc, 0x78, 0x72, 0x4b, 0x93]
-        );
+        assert_eq!(s.link_key(), &LINK_KEY);
+        assert_eq!(s.tag(Role::Gateway), &TAG_GW);
+        assert_eq!(s.tag(Role::Node), &TAG_NODE);
     }
 
-    /// The honest exchange, message by message: the gateway's commitment opens with its revealed
-    /// nonce, both sides agree on the link key, the SAS and both tags, and each verifies the
+    /// The honest exchange: both sides agree on the link key and both tags, and each verifies the
     /// other's tag.
     #[test]
     fn both_sides_agree() {
         let (n, g) = (node(), gateway());
-        // JOIN_RESP: the gateway commits to its nonce for this node's key.
-        let c = g.commitment(n.public(), NODE, GW);
-        // JOIN_REVEAL: the node checks the revealed nonce against it.
-        assert!(commitment_matches(
-            &c,
-            g.nonce(),
-            n.public(),
-            g.public(),
-            NODE,
-            GW
-        ));
-        let at_node = n.session(g.public(), g.nonce(), Role::Node, NODE, GW).unwrap();
-        let at_gw = g.session(n.public(), n.nonce(), Role::Gateway, NODE, GW).unwrap();
+        // JOIN_REQ carries E_node; the gateway runs its half before it answers.
+        let at_gw = g.session(n.public(), Role::Gateway, NODE, GW).unwrap();
+        // JOIN_RESP carries E_gw and the gateway's tag, JOIN_CONFIRM the node's.
+        let at_node = n.session(g.public(), Role::Node, NODE, GW).unwrap();
         assert_eq!(at_node.link_key(), at_gw.link_key());
-        assert_eq!(at_node.sas(), at_gw.sas());
-        assert_eq!(at_node.sas(), 211_658, "same as the golden schedule");
+        assert_eq!(at_node.link_key(), &LINK_KEY, "same as the golden schedule");
         assert!(at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
         assert!(at_gw.verify(Role::Node, at_node.tag(Role::Node)));
         // The roles' tags differ, so one side's tag can't be reflected back as the other's.
@@ -637,193 +452,55 @@ mod tests {
         assert!(!at_gw.verify(Role::Node, at_gw.tag(Role::Gateway)));
     }
 
-    /// The commitment binds the nonce, both public keys and both addresses: any other value of
-    /// any of them fails to open it, as does a commitment of the wrong length.
-    #[test]
-    fn commitment_binds_every_input() {
-        let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
-        let c = commitment(&N_GW, &e_node, &e_gw, NODE, GW);
-        assert!(commitment_matches(&c, &N_GW, &e_node, &e_gw, NODE, GW));
-        for byte in 0..NONCE_LEN {
-            for bit in 0..8 {
-                let mut n = N_GW;
-                n[byte] ^= 1 << bit;
-                assert!(
-                    !commitment_matches(&c, &n, &e_node, &e_gw, NODE, GW),
-                    "N_gw[{byte}] bit {bit}"
-                );
-            }
-        }
-        for byte in 0..PUBLIC_LEN {
-            let flip = |mut a: [u8; 32]| {
-                a[byte] ^= 0x80;
-                a
-            };
-            assert!(
-                !commitment_matches(&c, &N_GW, &flip(e_node), &e_gw, NODE, GW),
-                "E_node[{byte}]"
-            );
-            assert!(
-                !commitment_matches(&c, &N_GW, &e_node, &flip(e_gw), NODE, GW),
-                "E_gw[{byte}]"
-            );
-        }
-        for bit in 0..32 {
-            assert!(!commitment_matches(
-                &c,
-                &N_GW,
-                &e_node,
-                &e_gw,
-                NODE ^ (1 << bit),
-                GW
-            ));
-            assert!(!commitment_matches(
-                &c,
-                &N_GW,
-                &e_node,
-                &e_gw,
-                NODE,
-                GW ^ (1 << bit)
-            ));
-        }
-        // The two public keys are ordered, and the commitment must be exact.
-        assert!(!commitment_matches(&c, &N_GW, &e_gw, &e_node, NODE, GW));
-        assert!(!commitment_matches(
-            &c[..COMMIT_LEN - 1],
-            &N_GW,
-            &e_node,
-            &e_gw,
-            NODE,
-            GW
-        ));
-        let mut long = [0u8; COMMIT_LEN + 1];
-        long[..COMMIT_LEN].copy_from_slice(&c);
-        assert!(!commitment_matches(&long, &N_GW, &e_node, &e_gw, NODE, GW));
-        // Hiding in practice: a different nonce gives an unrelated commitment.
-        let mut other = N_GW;
-        other[0] ^= 1;
-        assert_ne!(commitment(&other, &e_node, &e_gw, NODE, GW), c);
-    }
-
-    /// THE attack the commitment round stops. A man in the middle answers the node with its own
-    /// key and a commitment to its own nonce; once the node has sent `N_node` it would like to
-    /// reveal a different nonce (one it picked to make the node's SAS equal the SAS of its
-    /// session with the gateway). Any nonce other than the committed one fails the node's check,
-    /// so the node never derives a key from it; only the committed nonce, chosen blind, opens.
-    #[test]
-    fn mitm_changing_its_nonce_after_seeing_the_nodes_is_detected() {
-        let n = node();
-        let mitm = Ephemeral::from_entropy(&[0x5a; ENTROPY_LEN]);
-        // JOIN_RESP from the attacker, committing to its nonce for the node's key.
-        let c = mitm.commitment(n.public(), NODE, GW);
-        // The node's JOIN_NONCE is now public. The attacker tries every nonce it could steer
-        // towards: here 256 candidates derived from N_node.
-        for i in 0..=255u8 {
-            let mut steered = *n.nonce();
-            steered[0] ^= i;
-            steered[15] = steered[15].wrapping_add(i);
-            if steered == *mitm.nonce() {
-                continue;
-            }
-            assert!(
-                !commitment_matches(&c, &steered, n.public(), mitm.public(), NODE, GW),
-                "a changed nonce opened the commitment"
-            );
-        }
-        // The committed nonce opens it: the honest path of whoever sent the JOIN_RESP.
-        assert!(commitment_matches(
-            &c,
-            mitm.nonce(),
-            n.public(),
-            mitm.public(),
-            NODE,
-            GW
-        ));
-        // A commitment made for one node's key does not open for another node's key.
-        let other_node = Ephemeral::from_entropy(&[0x33; ENTROPY_LEN]);
-        assert!(!commitment_matches(
-            &c,
-            mitm.nonce(),
-            other_node.public(),
-            mitm.public(),
-            NODE,
-            GW
-        ));
-    }
-
     /// A man in the middle that runs one handshake with each side (its own key towards both)
-    /// ends up with a different session on each side: the node rejects the gateway's tag if it
-    /// is relayed, the keys differ, and the two SAS values differ (the operator's check).
+    /// holds two different sessions: it can't make the two ends share one key, nor pass one
+    /// side's tag on to the other. (That it can hold the two sessions at all is the documented
+    /// limit of an unauthenticated agreement.)
     #[test]
     fn mitm_sessions_differ_on_the_two_sides() {
         let (n, g) = (node(), gateway());
         let mitm = Ephemeral::from_entropy(&[0x5a; ENTROPY_LEN]);
         // Towards the gateway the attacker plays the node; towards the node, the gateway.
-        let at_gw = g
-            .session(mitm.public(), mitm.nonce(), Role::Gateway, NODE, GW)
-            .unwrap();
-        let at_node = n
-            .session(mitm.public(), mitm.nonce(), Role::Node, NODE, GW)
-            .unwrap();
+        let at_gw = g.session(mitm.public(), Role::Gateway, NODE, GW).unwrap();
+        let at_node = n.session(mitm.public(), Role::Node, NODE, GW).unwrap();
         assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
+        assert!(!at_gw.verify(Role::Node, at_node.tag(Role::Node)));
         assert_ne!(at_node.link_key(), at_gw.link_key());
-        assert_ne!(at_node.sas(), at_gw.sas());
     }
 
-    /// The link key, both tags and the SAS bind all four handshake values (both public keys,
-    /// both nonces) and both addresses: flipping any single bit of any of them changes the key
-    /// and both tags, and (for all but a ~10⁻⁶ chance per flip; this deterministic set has no
-    /// collision) the SAS. The shared secret is bound into the key and the tags as well.
+    /// The link key and both tags bind both public keys, both addresses and the shared secret:
+    /// flipping any single bit of any of them changes the key and both tags.
     #[test]
-    fn keys_tags_and_sas_bind_every_value() {
+    fn keys_and_tags_bind_every_value() {
         let (shared, e_node, e_gw) = (h32(SHARED), h32(ALICE_PK), h32(BOB_PK));
         let base_t = golden_transcript(&e_node, &e_gw);
         let base = key_schedule(&shared, &base_t);
-        let key_and_tags_differ = |s: &Session| {
+        let all_differ = |s: &Session| {
             s.link_key() != base.link_key()
                 && s.tag(Role::Gateway) != base.tag(Role::Gateway)
                 && s.tag(Role::Node) != base.tag(Role::Node)
         };
-        let all_differ = |s: &Session| key_and_tags_differ(s) && s.sas() != base.sas();
         for byte in 0..32 {
-            for bit in [0u8, 7] {
+            for bit in 0..8 {
                 let flip = |mut a: [u8; 32]| {
                     a[byte] ^= 1 << bit;
                     a
                 };
-                // The shared secret: key and tags only (the SAS is over the public transcript).
-                let s = key_schedule(&flip(shared), &base_t);
-                assert!(key_and_tags_differ(&s) && s.sas() == base.sas(), "shared[{byte}]");
+                assert!(
+                    all_differ(&key_schedule(&flip(shared), &base_t)),
+                    "shared[{byte}] bit {bit}"
+                );
                 let (fe_node, fe_gw) = (flip(e_node), flip(e_gw));
                 let t = Transcript {
                     e_node: &fe_node,
                     ..base_t
                 };
-                assert!(all_differ(&key_schedule(&shared, &t)), "E_node[{byte}]");
+                assert!(all_differ(&key_schedule(&shared, &t)), "E_node[{byte}] bit {bit}");
                 let t = Transcript {
                     e_gw: &fe_gw,
                     ..base_t
                 };
-                assert!(all_differ(&key_schedule(&shared, &t)), "E_gw[{byte}]");
-            }
-        }
-        for byte in 0..NONCE_LEN {
-            for bit in [0u8, 7] {
-                let flip = |mut a: [u8; NONCE_LEN]| {
-                    a[byte] ^= 1 << bit;
-                    a
-                };
-                let (fn_node, fn_gw) = (flip(N_NODE), flip(N_GW));
-                let t = Transcript {
-                    n_node: &fn_node,
-                    ..base_t
-                };
-                assert!(all_differ(&key_schedule(&shared, &t)), "N_node[{byte}]");
-                let t = Transcript {
-                    n_gw: &fn_gw,
-                    ..base_t
-                };
-                assert!(all_differ(&key_schedule(&shared, &t)), "N_gw[{byte}]");
+                assert!(all_differ(&key_schedule(&shared, &t)), "E_gw[{byte}] bit {bit}");
             }
         }
         for bit in 0..32 {
@@ -838,20 +515,14 @@ mod tests {
             };
             assert!(all_differ(&key_schedule(&shared, &t)), "gw {bit}");
         }
-        // The roles are not interchangeable: swapped public keys, swapped nonces or swapped
-        // addresses all give a different session.
+        // The roles are not interchangeable: swapped public keys or swapped addresses give a
+        // different session.
         let swapped_keys = Transcript {
             e_node: &e_gw,
             e_gw: &e_node,
             ..base_t
         };
         assert!(all_differ(&key_schedule(&shared, &swapped_keys)));
-        let swapped_nonces = Transcript {
-            n_node: &N_GW,
-            n_gw: &N_NODE,
-            ..base_t
-        };
-        assert!(all_differ(&key_schedule(&shared, &swapped_nonces)));
         let swapped_addrs = Transcript {
             node_addr: GW,
             gw_addr: NODE,
@@ -860,27 +531,24 @@ mod tests {
         assert!(all_differ(&key_schedule(&shared, &swapped_addrs)));
     }
 
-    /// A transcript tampered in flight (one side saw a different nonce: a corrupted or replaced
-    /// JOIN_NONCE / JOIN_REVEAL) gives the two sides different keys and tags, so the confirmation
-    /// fails on both and nothing is committed.
+    /// A transcript the two sides disagree on (a public key replaced in flight, an address one of
+    /// them saw differently) gives them different keys and tags, so the confirmation fails on
+    /// both and nothing is committed.
     #[test]
     fn transcript_tamper_fails_confirmation() {
         let (n, g) = (node(), gateway());
-        let mut seen_by_gw = *n.nonce();
-        seen_by_gw[3] ^= 0x01;
-        let at_gw = g
-            .session(n.public(), &seen_by_gw, Role::Gateway, NODE, GW)
-            .unwrap();
-        let at_node = n.session(g.public(), g.nonce(), Role::Node, NODE, GW).unwrap();
-        assert_ne!(at_node.link_key(), at_gw.link_key());
-        assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
-        assert!(!at_gw.verify(Role::Node, at_node.tag(Role::Node)));
-        assert_ne!(at_node.sas(), at_gw.sas());
-        // The same with an address the two sides disagree on.
-        let at_gw = g
-            .session(n.public(), n.nonce(), Role::Gateway, NODE + 1, GW)
-            .unwrap();
-        assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
+        let at_node = n.session(g.public(), Role::Node, NODE, GW).unwrap();
+        // The gateway saw another key than the node sent: X25519 masks the top bit, so the shared
+        // secret is the same and the transcript alone has to tell the two apart.
+        let mut seen_by_gw = *n.public();
+        seen_by_gw[31] ^= 0x80;
+        let tampered_key = g.session(&seen_by_gw, Role::Gateway, NODE, GW).unwrap();
+        let other_addr = g.session(n.public(), Role::Gateway, NODE + 1, GW).unwrap();
+        for at_gw in [tampered_key, other_addr] {
+            assert_ne!(at_node.link_key(), at_gw.link_key());
+            assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
+            assert!(!at_gw.verify(Role::Node, at_node.tag(Role::Node)));
+        }
     }
 
     /// Low-order peer points give an all-zero shared secret: refused, never used as a key.
@@ -893,7 +561,7 @@ mod tests {
         let order8 = h32("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800");
         for p in [[0u8; 32], one, order8] {
             assert!(shared_secret(&h32(ALICE_SK), &p).is_none());
-            assert!(me.session(&p, &N_GW, Role::Node, NODE, GW).is_none());
+            assert!(me.session(&p, Role::Node, NODE, GW).is_none());
         }
     }
 
@@ -911,26 +579,24 @@ mod tests {
             h32("0c048752ffa1c26af357669fcd9f704f50621b04bcc8fef198ba317661a7fb15")
         );
         assert_eq!(k.iter().fold(0u8, |acc, &b| acc ^ b), 0, "the vector's point");
-        let e = Ephemeral::from_parts(&sk, &N_NODE);
-        assert!(e.session(&h32(BOB_PK), &N_GW, Role::Node, NODE, GW).is_some());
+        let e = Ephemeral::from_secret(&sk);
+        assert!(e.session(&h32(BOB_PK), Role::Node, NODE, GW).is_some());
     }
 
-    /// `zeroize` wipes the secret and the nonce (what `Option<Ephemeral>::zeroize` runs on the
-    /// bytes a `take` leaves behind); the public key is public and stays.
+    /// `zeroize` wipes the secret (what `Option<Ephemeral>::zeroize` runs on the bytes a `take`
+    /// leaves behind); the public key is public and stays.
     #[test]
-    fn ephemeral_zeroize_wipes_the_secret_and_the_nonce() {
+    fn ephemeral_zeroize_wipes_the_secret() {
         let mut e = node();
         assert_ne!(e.secret, [0; 32]);
-        assert_ne!(e.nonce, [0; NONCE_LEN]);
         e.zeroize();
         assert_eq!(e.secret, [0; 32]);
-        assert_eq!(e.nonce, [0; NONCE_LEN]);
         assert_eq!(e.public, h32(ALICE_PK));
     }
 
-    /// Dropping an ephemeral or a session wipes its key material: the secret and the nonce, the
-    /// link key, the SAS and both tags do not stay behind in freed memory (a stack frame or a
-    /// static slot the next handshake has not overwritten yet).
+    /// Dropping an ephemeral or a session wipes its key material: the secret, the link key and both
+    /// tags do not stay behind in freed memory (a stack frame or a static slot the next handshake
+    /// has not overwritten yet).
     #[test]
     fn secrets_are_wiped_on_drop() {
         use core::mem::ManuallyDrop;
@@ -942,50 +608,38 @@ mod tests {
         // and reading it back is sound.
         unsafe { ManuallyDrop::drop(&mut e) };
         assert_eq!(e.secret, [0; 32]);
-        assert_eq!(e.nonce, [0; NONCE_LEN]);
 
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
         let mut s = ManuallyDrop::new(key_schedule(&h32(SHARED), &golden_transcript(&e_node, &e_gw)));
         assert_ne!(s.link_key, [0; LINK_KEY_LEN]);
-        assert_ne!(s.sas, 0);
         assert_ne!(s.tag_gw, [0; TAG_LEN]);
         assert_ne!(s.tag_node, [0; TAG_LEN]);
-        // SAFETY: as above; a `Session` is byte arrays and a `u32`.
+        // SAFETY: as above; a `Session` is byte arrays.
         unsafe { ManuallyDrop::drop(&mut s) };
         assert_eq!(s.link_key, [0; LINK_KEY_LEN]);
-        assert_eq!(s.sas, 0);
         assert_eq!(s.tag_gw, [0; TAG_LEN]);
         assert_eq!(s.tag_node, [0; TAG_LEN]);
     }
 
     /// The ephemeral derivation (pinned against the Python reference): the secret is the hash of
-    /// its label and the first 64 entropy bytes, the nonce the hash of its label and the last 32;
-    /// each depends only on its own part of the entropy.
+    /// its label and all 64 entropy bytes.
     #[test]
     fn ephemeral_from_entropy() {
         let entropy: [u8; ENTROPY_LEN] = core::array::from_fn(|i| i as u8);
         let e = Ephemeral::from_entropy(&entropy);
         assert_eq!(
             e.public(),
-            &h32("323058aaf4831f463fa34c2e902c4c5c1e567a865b22938f326b43668dc67a70")
+            &h32("52d042af78848d571e6e0e23999dfb0b7165bfa6ae1a3815df1ab9e57d2d8d6b")
         );
-        assert_eq!(
-            e.nonce(),
-            &[
-                0xdf, 0x5c, 0xa8, 0x73, 0x94, 0xf0, 0x70, 0x2d, 0x8f, 0xcf, 0xa9, 0x04, 0xc0, 0x4e, 0xd3,
-                0x0c
-            ]
-        );
-        let mut other = entropy;
-        other[SECRET_ENTROPY_LEN - 1] ^= 1;
-        let o = Ephemeral::from_entropy(&other);
-        assert_ne!(o.public(), e.public());
-        assert_eq!(o.nonce(), e.nonce());
-        let mut other = entropy;
-        other[ENTROPY_LEN - 1] ^= 1;
-        let o = Ephemeral::from_entropy(&other);
-        assert_eq!(o.public(), e.public());
-        assert_ne!(o.nonce(), e.nonce());
+        for i in [0, ENTROPY_LEN / 2, ENTROPY_LEN - 1] {
+            let mut other = entropy;
+            other[i] ^= 1;
+            assert_ne!(
+                Ephemeral::from_entropy(&other).public(),
+                e.public(),
+                "entropy[{i}]"
+            );
+        }
     }
 
     /// `verify` needs the exact tag: wrong length, any flipped bit, or the other role's tag fail.
@@ -1006,12 +660,9 @@ mod tests {
         }
     }
 
-    /// The payload sizes of the five frames (the docs' table), all within the 74-byte radio MTU.
+    /// The payload sizes of the three frames (the docs' table), all within the 74-byte radio MTU.
     #[test]
     fn payload_sizes() {
-        assert_eq!(
-            [REQ_LEN, RESP_LEN, NONCE_MSG_LEN, REVEAL_LEN, CONFIRM_LEN],
-            [33, 49, 17, 25, 9]
-        );
+        assert_eq!([REQ_LEN, RESP_LEN, CONFIRM_LEN], [33, 41, 9]);
     }
 }

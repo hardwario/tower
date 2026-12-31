@@ -10,9 +10,7 @@ security parameters, and a worked example per feature.
 > with quality metrics, CSMA/CCA, SLEEP/SHUTDOWN), on-MCU **AES-128-CCM**, the
 > frame codec, and the network layer (confirmed delivery + ACK/retransmit,
 > replay protection + counter persistence, the EU duty governor, bulk pull,
-> OTA pairing, and per-peer keys for star / P2P). Pairing v3 (X25519 with a commitment round)
-> is host-tested and its crypto KAT-verified on the board; its on-air test (`net_pairing`, the
-> gateway product) is pending. A semi-fuzzy soak (`radio_interop`)
+> OTA pairing, and per-peer keys for star / P2P). A semi-fuzzy soak (`radio_interop`)
 > exercises it all under randomized traffic with latched invariant checks.
 
 ## Hardware
@@ -117,8 +115,7 @@ Little-endian frame, fits the 96-byte FIFO:
 
 - first byte: bits[7:5] the frame format marker (`frame::FORMAT` = 1, fixed; another value is
   `FrameError::BadFormat`, dropped), bits[4:0] the frame type
-  (`Data`, `Ack`, `BulkReq`, `BulkData`, `JoinReq`, `JoinResp`, `JoinConfirm`, `Beacon`,
-  `JoinNonce`, `JoinReveal`).
+  (`Data`, `Ack`, `BulkReq`, `BulkData`, `JoinReq`, `JoinResp`, `JoinConfirm`, `Beacon`).
 - `flags`: `CONFIRMED`, `KEYED` (JOIN frames only), `LAST_CHUNK`, `BULK_ANNOUNCE`.
 - The whole cleartext header is the CCM **AAD**; the payload is encrypted.
 - **Nonce** (13 B, not transmitted, reconstructed from the header):
@@ -307,40 +304,28 @@ net.bulk_serve_from(NODE_ID, &mut source).await;   // BulkSource: read store →
 net.bulk_fetch_into(GW_ID, &mut sink).await;       // BulkSink: verify/hash/store each chunk
 ```
 
-**OTA pairing (v3: X25519 key agreement, numeric comparison).** A node and a host with an open
-pairing window derive the per-node link key together; no key travels on air. The exchange is
-Bluetooth LE Secure Connections numeric comparison (Core Specification Vol 3 Part H 2.3.5.6.2)
-with the node as the initiator and the host as the responder, HMAC-SHA256 / SHA-256 in place of
-its AES-CMAC functions:
+**OTA pairing (v4: X25519 key agreement).** A node and a host with an open pairing window derive
+the per-node link key together; no key travels on air:
 
 | # | Frame | Sender | Payload (bytes) | Sealed under | The sender computed first |
 |---|---|---|---|---|---|
-| 1 | JOIN_REQ | node, `dest = 0` | `3 ‖ E_node` (33) | `JOIN_FRAME_KEY` (public) | its ephemeral (before the attempt) |
-| 2 | JOIN_RESP | host, `dest = node` | `3 ‖ E_gw ‖ C_gw` (49) | `JOIN_FRAME_KEY` | the commitment (one HMAC) |
-| 3 | JOIN_NONCE | node, `dest = host` | `3 ‖ N_node` (17) | `JOIN_FRAME_KEY` | nothing |
-| 4 | JOIN_REVEAL | host, `dest = node` | `3 ‖ N_gw ‖ tag_gw` (25) | `JOIN_FRAME_KEY` | shared secret + key schedule |
-| 5 | JOIN_CONFIRM | node, `dest = host` | `3 ‖ tag_node` (9) | the NEW link key | commitment check, shared secret + key schedule |
+| 1 | JOIN_REQ | node, `dest = 0` | `4 ‖ E_node` (33) | `JOIN_FRAME_KEY` (public) | its ephemeral (before the attempt) |
+| 2 | JOIN_RESP | host, `dest = node` | `4 ‖ E_gw ‖ tag_gw` (41) | `JOIN_FRAME_KEY` | shared secret + key schedule |
+| 3 | JOIN_CONFIRM | node, `dest = host` | `4 ‖ tag_node` (9) | the NEW link key | shared secret + key schedule, `tag_gw` checked |
 
-The leading `3` identifies the handshake (a node or host built from an older checkout, whose
-three-frame v2 started with `2`, is refused on it with a logged reason). Every payload fits the
-74-byte MTU.
+The leading `4` identifies the handshake (a node or host built from an older checkout is refused
+on it with a logged reason). Every payload fits the 74-byte MTU.
 
-- **Commitment** (BLE f4): `C_gw = HMAC-SHA256(key = N_gw, "tower pairing v3 commit" ‖ node_addr
-  LE ‖ gw_addr LE ‖ E_node ‖ E_gw)[..16]`. The host commits to its nonce `N_gw` before it sees
-  `N_node`; the node sends `N_node` only once it holds `C_gw`, and accepts a JOIN_REVEAL only if
-  its `N_gw` opens `C_gw` (otherwise `net: pairing: reveal from 0x… does not open its
-  commitment, ignored`: never a key derived from it). Nonces are 16 bytes, fresh per handshake.
 - **Key schedule** (`tower_net::handshake`, host-tested against RFC 7748 / RFC 5869 vectors and
   an independent reference; `crypto_x25519_kat` checks the same golden on the board): the
-  transcript hash `th = SHA-256("tower pairing v3" ‖ node_addr LE ‖ gw_addr LE ‖ E_node ‖ E_gw ‖
-  N_node ‖ N_gw)`; `shared = X25519(e_own, E_peer)` (an all-zero result, from a low-order point,
-  is refused); `okm = HKDF-SHA256(salt = th, ikm = shared, info = "tower pairing v3")`, 32 B:
-  link key `okm[0..16]`, confirm key `okm[16..32]`. The confirmation tags are
-  `HMAC-SHA256(confirm_key, label ‖ th)[..8]` with labels `"gw"` / `"node"`. Both addresses, both
-  public keys and both nonces are bound into the key, the tags and the SAS: a substituted key,
-  nonce or address gives different keys and a failing tag.
-- **Who proves what.** The node checks the commitment, then `tag_gw` before it confirms (the
-  host holds the key); the host checks `tag_node` inside a frame that only opens under the
+  transcript hash `th = SHA-256("tower pairing v4" ‖ node_addr LE ‖ gw_addr LE ‖ E_node ‖ E_gw)`;
+  `shared = X25519(e_own, E_peer)` (an all-zero result, from a low-order point, is refused);
+  `okm = HKDF-SHA256(salt = th, ikm = shared, info = "tower pairing v4")`, 32 B: link key
+  `okm[0..16]`, confirm key `okm[16..32]`. The confirmation tags are
+  `HMAC-SHA256(confirm_key, label ‖ th)[..8]` with labels `"gw"` / `"node"`. Both addresses and
+  both public keys are bound into the key and the tags: a substituted key or address gives
+  different keys and a failing tag.
+- **Who proves what.** The node checks `tag_gw` before it confirms (the host holds the key); the host checks `tag_node` inside a frame that only opens under the
   derived key, and commits only then. A lost confirm leaves the host's window open (nothing
   installed).
 - **The node's commit point: the first acknowledged uplink.** Nothing acknowledges the
@@ -358,65 +343,54 @@ three-frame v2 started with `2`, is refused on it with a logged reason). Every p
   its next loop turn (docs/firmware/gateway.md). The residual asymmetry (the host committed but every
   acknowledgement was lost) leaves a registered node that can re-pair only after it is removed
   on the host, like any node its host still knows.
-- **SAS** (BLE g2): `u64 LE(SHA-256("tower pairing v3 sas" ‖ th)[..8]) mod 10⁶`. Both ends log
-  `net: pairing: SAS 123456`, and both hand it to their caller (`PairedPeer::sas`): the product
-  gateway returns it in its `Paired` answer, so `tower nodes add --ota` prints it next to the
-  node's address, and the node repeats it in its `node: paired with gateway` line. Its real guarantee: an
-  active man in the middle that runs one
-  handshake with each side shows the same 6 digits on both with probability **10⁻⁶ per attempt,
-  whatever its computing power**, IF the operator compares the two values. The commitment is
-  what makes that true: whoever plays the host towards the node is bound to a nonce chosen
-  without knowing `N_node`, and whoever plays the node towards the host must send its nonce
-  without knowing `N_gw`, so one side's SAS is always a random value the attacker could not
-  steer (the three-frame v2 let it pick its key after seeing the node's and search ~10⁶ X25519
-  operations for a collision). The attacker can still abandon an attempt whose two values differ
-  (the node retries, silently), so a window gives it one 10⁻⁶ chance per attempt it can provoke:
-  about 15 in a one-minute window (~4 s per handshake), ~2·10⁻⁵ in all. If nobody compares the
-  SAS, an active attacker in range during the window is not detected. A passive eavesdropper learns nothing either way (the SAS is a function
-  of the public transcript; the key needs a private key).
-- **Ephemerals and nonces: TRNG only, one per request, zeroized.** Each side derives its X25519
-  secret and its nonce from 96 bytes of the STM32 hardware TRNG (`board::trng_fill`; 64 bytes
-  hashed with SHA-256 into the secret, 32 into the nonce). If the TRNG can't deliver, pairing is
-  **refused** (`net: pairing: refused, TRNG unavailable (keys never come from the fallback)`),
-  never keyed from the non-cryptographic fallback. The node draws a fresh pair for every
-  JOIN_REQ, the host for every JOIN_REQ it answers (whether or not that handshake completes).
-  Secrets, nonces until they are sent, the shared secret and the HKDF output are zeroized
-  after use.
+- **What it does not prove: who the other end is.** A passive eavesdropper learns nothing, neither
+  during the pairing nor from a recording later. An **active** attacker in range during the window
+  is not detected: it can answer the node itself, or sit between the two with a handshake towards
+  each. Up to v3 both ends logged a 6-digit code (the numeric comparison of Bluetooth LE Secure
+  Connections, with a commitment round of two more frames) that a person could compare. A node has
+  a button and a LED and no display, so nobody compared it; the code and its round were dropped
+  (TASKS.md, D36). What stands against such an attacker is that somebody has to open the window,
+  for a minute by default; where that is not enough, add the node over its USB cable (`tower
+  nodes add --port`): the PC draws a random AES-128 key and hands it to both ends, so there is no
+  key agreement on air to attack at all, now or with a future quantum computer.
+- **Ephemerals: TRNG only, one per handshake, zeroized.** Each side derives its X25519 secret from
+  64 bytes of the STM32 hardware TRNG (`board::trng_fill`), hashed with SHA-256. If the TRNG can't
+  deliver, pairing is **refused** (`net: pairing: refused, TRNG unavailable (keys never come from
+  the fallback)`), never keyed from the non-cryptographic fallback. The node draws a fresh one for
+  every handshake, the host for every JOIN_REQ it answers (whether or not that handshake
+  completes). Secrets, the shared secret and the HKDF output are zeroized after use.
 - **Timing.** One X25519 scalar multiplication takes **1175 ms** on the Core Module (16 MHz M0+,
   no 32x32→64 multiply; measured by `crypto_x25519_kat`), the handshake's critical path (shared
   secret + key schedule) 1185 ms. Each side computes its own public key ahead (the host when the
   window opens and again after each answered request, the node before transmitting), so exactly
-  one scalar multiplication per side sits on the exchange, and the commitment round adds frames
-  but none: the host computes after the JOIN_NONCE, the node after the JOIN_REVEAL. The waits:
-  the node waits 300 ms for the JOIN_RESP and 300 ms + `PEER_KEX_TIME` (1.5 s, ~27 % over the
-  measurement) for the JOIN_REVEAL; the host waits 300 ms for the JOIN_NONCE and 300 ms +
-  `PEER_KEX_TIME` for the JOIN_CONFIRM. With no host answering, the node sends a request every
-  `JOIN_ATTEMPT_PERIOD` (1.5 s: the request, the 300 ms wait, then idle), so a one-minute window
-  (`PAIRING_WINDOW`) gives it ~40 attempts; a whole handshake takes ~3.8 s. One ephemeral serves
-  the requests until a host answers (only its public key has been on air; its nonce leaves the
-  node only in the JOIN_NONCE), then that handshake alone: the ~1.2 s of curve arithmetic per
-  ephemeral holds the executor, and drawing one per attempt kept it busy ~80 % of the window, so
-  the button missed presses. Too short a wait fails every pairing, too long only
-  slows a retry: re-tune `PEER_KEX_TIME` from the KAT's `timing:` line if it moves.
+  one scalar multiplication per side sits on the exchange: the host's between the JOIN_REQ and its
+  JOIN_RESP, the node's between the JOIN_RESP and its JOIN_CONFIRM. Each waits 300 ms +
+  `PEER_KEX_TIME` (1.5 s, ~27 % over the measurement) for the other. With no host answering, the
+  node sends a request every ~1.9 s (the request, then that wait), so a one-minute window
+  (`PAIRING_WINDOW`) gives it ~30 attempts; a whole handshake takes ~2.6 s. One ephemeral serves
+  the requests until a host answers (only its public key has been on air), then that handshake
+  alone: the ~1.2 s of curve arithmetic per ephemeral holds the executor, and drawing one per
+  attempt kept it busy ~80 % of the window, so the button missed presses. Too short a wait fails
+  every pairing, too long only slows a retry: re-tune `PEER_KEX_TIME` from the KAT's `timing:`
+  line if it moves.
 - **The host's window has a fixed end.** `PairingHost::prepare(window)` fixes it before it draws
   the first ephemeral (~1.2 s), so the window closes `window` after the request that opened it.
   `open_pairing` takes a listen slice, never listens past the window, and answers a JOIN_REQ only
-  while the whole host handshake still fits (`HOST_HANDSHAKE_TIME`: two turnarounds, two frames,
-  both waits and its own shared secret, ~3.9 s; `tower_net::pairing::handshake_fits`), refusing it
+  while the whole host handshake still fits (`HOST_HANDSHAKE_TIME`: its own shared secret, one
+  turnaround, one frame and the confirm wait, ~3.4 s; `tower_net::pairing::handshake_fits`), refusing it
   otherwise with `pairing: join request from 0x… refused: the window closes before a handshake
   could finish`. A handshake therefore never commits after the window closed, when the operator's
   tooling may already have reported a timeout. One `open_pairing` call lasts at most its slice
   plus one handshake plus one ephemeral (~7 s for the gateway's 2 s slices).
 - **Framing.** `JOIN_FRAME_KEY` is public and never used for anything else: it only gives the
-  four frames before the link key a CCM format, so a corrupted frame fails its tag and is
+  two frames before the link key a CCM format, so a corrupted frame fails its tag and is
   dropped (its bytes still spell `v2`, so an older node's JOIN_REQ opens and is refused on its
   handshake byte). Duty mode only: under LBT+AFA or FHSS both sides refuse (a fixed-channel
   exchange).
-- **Cost.** Roughly 16 KB of flash per image (X25519 + SHA-256 + HKDF + HMAC + the exchange: the
-  ~22 KB of the three-frame v2, +2.5 KB for the commitment round, -9 KB since SHA-256 is built
-  with sha2's compact software backend, the `sha2_backend_soft = "compact"` cfg in
-  `firmware/.cargo/config.toml`, whose rounds run as a loop instead of unrolled; pairing does
-  not feel the speed difference next to the 1.2 s scalar multiplication). Stack: the shared-secret
+- **Cost.** Roughly 16 KB of flash per image (X25519 + SHA-256 + HKDF + HMAC + the exchange),
+  9 KB less than it would be without sha2's compact software backend (the `sha2_backend_soft =
+  "compact"` cfg in `firmware/.cargo/config.toml`), whose rounds run as a loop instead of
+  unrolled; pairing does not feel the speed difference next to the 1.2 s scalar multiplication. Stack: the shared-secret
   computation needs ~2.5 KB below its caller (static estimate; `crypto_x25519_kat` reports the
   measured high-water), and it runs in non-inlined functions so that frame exists only while
   it computes.
@@ -424,19 +398,16 @@ three-frame v2 started with `2`, is refused on it with a logged reason). Every p
 **OTA pairing only adds new peers.** The host sends no JOIN_RESP for a JOIN_REQ whose address
 is already a registered peer, reserved, or the host's own (a warning, at most one per 10 s with
 the count of attempts it stands for: `pairing: join request from 0x… refused: … (n since the last
-report)`). The key agreement is unauthenticated until someone
-compares the SAS, so anyone could otherwise JOIN_REQ *as a victim*, complete a handshake and
-re-key the victim out of the network. To re-pair a known node, remove it first (`remove_peer`;
-the gateway's `NodeRemove`). The joiner accepts only host frames addressed to itself (`dest ==
-addr`), and after the first JOIN_RESP only that host's (a reveal that opens the commitment and
-carries a valid tag); the host accepts the nonce and the confirm only from that joiner,
-addressed to it.
+report)`). The key agreement is unauthenticated, so anyone could otherwise JOIN_REQ *as a
+victim*, complete a handshake and re-key the victim out of the network. To re-pair a known node, remove it first (`remove_peer`;
+the gateway's `NodeRemove`). The joiner accepts only a JOIN_RESP addressed to itself (`dest ==
+addr`) with a valid tag; the host accepts the confirm only from that joiner, addressed to it.
 
 ```rust
-// host: fix the window, precompute its ephemeral and nonce (TRNG; None = refused), listen in slices
+// host: fix the window, precompute its ephemeral (TRNG; None = refused), listen in slices
 if let Some(mut host) = PairingHost::prepare(PAIRING_WINDOW) {
     if let Some(peer) = net.open_pairing(&mut host, PAIRING_WINDOW).await {
-        let _ = net.add_peer(peer.addr, &peer.key); // the derived link key; show peer.sas
+        let _ = net.add_peer(peer.addr, &peer.key); // the derived link key
     }
 }
 // joiner: brings its own address; the result is provisional until an uplink under it is ACKed
@@ -686,7 +657,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `crypto_aes_kat` | 1 | AES-128 ECB FIPS-197 known-answer test |
 | `crypto_ccm_kat` | 1 | AES-128-CCM RFC 3610 vector + tamper test |
 | `crypto_frame_loopback` | 1 | frame codec + nonce + CCM round-trip |
-| `crypto_x25519_kat` | 1 | pairing-v3 crypto: X25519 vs RFC 7748, the handshake golden (commitment, key, SAS, tags), timing, stack high-water |
+| `crypto_x25519_kat` | 1 | pairing-v4 crypto: X25519 vs RFC 7748, the handshake golden (key, tags), timing, stack high-water |
 | `net_secure_ping` | node / gateway | one CCM-sealed DATA frame end-to-end |
 | `net_confirmed` | node / gateway | confirmed delivery + ACK + retransmit |
 | `net_persist` | 1 | TX-counter reserve-ahead survives reboot |
@@ -694,7 +665,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `net_bulk` | gateway / node | bulk pull: announce → BULK_REQ/BULK_DATA |
 | `net_bulk_stress` | gateway / node | large bulk (multi-KB) + CRC-32 + throughput stress |
 | `net_bulk_stream` | gateway / node | streaming bulk (source/sink), 4-64 KB, constant RAM |
-| `net_pairing` | gateway / node | OTA pairing: X25519 key agreement with a commitment round derives a per-node key, SAS on both ends |
+| `net_pairing` | gateway / node | OTA pairing: X25519 key agreement derives a per-node key on both ends |
 | `net_keyed_join` | gateway / node | keyed join (E4) under a per-node key both ends hold |
 | `net_star` | gateway / node[,node-2] | star: per-node keys + per-node replay lanes |
 | `net_p2p` | role-peer-a / role-peer-b | P2P bidirectional confirmed exchange |
@@ -758,7 +729,7 @@ separate ~20 ms deaf window.
 | Max bulk / chunk index | 1 GiB (`MAX_BULK_LEN`: 2²⁴ chunks × 64 B, all a 24-bit index addresses; both ends refuse a longer transfer) / 24-bit |
 | Bulk idle timeout | 30 s |
 | Star nodes / P2P peers | ≤ 16 / ≤ 8 |
-| OTA pairing: window / peer computation budget / host handshake | 60 s (`PAIRING_WINDOW`) / 1.5 s (`PEER_KEX_TIME`) / ≈ 3.9 s (`HOST_HANDSHAKE_TIME`, the least window left to answer a JOIN_REQ) |
+| OTA pairing: window / peer computation budget / host handshake | 60 s (`PAIRING_WINDOW`) / 1.5 s (`PEER_KEX_TIME`) / ≈ 3.4 s (`HOST_HANDSHAKE_TIME`, the least window left to answer a JOIN_REQ) |
 | OTA pairing: joiner commit round | 500 ms settle, then ≤ 6 confirmed sends 2 s apart (`COMMIT_SETTLE_MS` / `COMMIT_ATTEMPTS` / `COMMIT_RETRY_MS`) |
 | Reserved IDs | `0x00000000`, `0xFFFFFFFF` (never a node/gateway/peer address; a peer at our own address is refused too) |
 | Frame format marker | 1 (`bits[7:5]` of the first byte; fixed, not a version) |
@@ -822,13 +793,11 @@ a practical limit). EEPROM key storage is only as safe as the chip's readout pro
 
 ## Known limitations & caveats
 
-- **OTA pairing is unauthenticated unless the SAS is compared.** A passive eavesdropper learns
-  nothing (X25519), but an active attacker in range during the window can sit between the two
-  ends; comparing the `pairing: SAS` lines detects that except with probability 10⁻⁶ (the
-  commitment round leaves the attacker nothing to search; see *OTA pairing*). Nothing detects it
-  if nobody compares. Keep windows short and user-initiated; enable flash RDP for production key
-  storage. Where the key can be provisioned out of band, the keyed join (E4) needs no window at
-  all.
+- **OTA pairing is unauthenticated.** A passive eavesdropper learns nothing (X25519), but an active
+  attacker in range during the window can answer in the gateway's place or sit between the two
+  ends, and nothing detects it (see *OTA pairing*). Keep windows short and user-initiated; where
+  that is not enough, pair over the cable (`tower nodes add --port`), or provision the key out of
+  band: the keyed join (E4) needs no window at all. Enable flash RDP for production key storage.
 - **US 915 single-channel `Us915` at full power is bench-test only** (runtime-switchable via
   `set_band`, hardware-verified, but **not** FCC 15.247-compliant; use FHSS for a
   compliant US link, as the product apps do, pairing at low power on the rendezvous carrier).

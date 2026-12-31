@@ -1,8 +1,7 @@
 //! The thermostat's screen on the LCD Module, in page mode: [`render`] draws the whole screen from
 //! [`SCREEN`] (what the regulator last showed, and the page the user is on) whenever the driver
 //! asks, band by band; [`Ui`] is the regulator task's side: it updates [`SCREEN`], shows it,
-//! turns button presses into setpoint steps and menu choices, and shows how an OTA pairing goes
-//! (the SAS to compare with the host's once it is paired).
+//! turns button presses into setpoint steps and menu choices, and shows how an OTA pairing goes.
 //!
 //! The main page (128 x 128, buttons below):
 //!
@@ -48,8 +47,6 @@ const STEP: i16 = 5;
 const COMMIT: Duration = Duration::from_secs(3);
 /// The menu and the info page go back to the main page after this long without input.
 const IDLE: Duration = Duration::from_secs(30);
-/// How long the SAS of a new pairing stays, for whoever compares it with the host's.
-const SAS_SHOWN: Duration = Duration::from_secs(60);
 
 // ---- what the screen shows ----------------------------------------------------------------------
 
@@ -59,8 +56,6 @@ enum Page {
     Menu,
     Info,
     Notice(&'static str),
-    /// Paired a moment ago: the SAS to compare with the one the host shows.
-    Paired(u32),
 }
 
 /// The regulator's state as the screen shows it, and the page.
@@ -183,7 +178,6 @@ pub fn render(c: &mut Canvas<'_>) {
                 c.clear(Color::White);
                 c.text(64, 56, text, &SMALL.align(Align::Center));
             }
-            Page::Paired(sas) => paired_page(c, sas),
         }
     })
 }
@@ -327,16 +321,6 @@ fn title(c: &mut Canvas<'_>, text: &str) {
     c.text(64, 1, text, &SMALL.inverted().align(Align::Center));
 }
 
-/// A new pairing's SAS, six digits as the host prints them (`paired ... (SAS 012345)`).
-fn paired_page(c: &mut Canvas<'_>, sas: u32) {
-    let center = SMALL.align(Align::Center);
-    title(c, "Paired");
-    c.text(64, 24, "SAS", &center);
-    c.text_fmt(64, 42, format_args!("{sas:06}"), &DIGITS.align(Align::Center));
-    c.text(64, 84, "the host must", &center);
-    c.text(64, 102, "show the same", &center);
-}
-
 fn info_page(c: &mut Canvas<'_>, v: &View) {
     title(c, "Info");
     c.text_fmt(LEFT, 24, format_args!("addr {:08x}", taf::addr()), &SMALL);
@@ -460,7 +444,7 @@ impl Ui {
     fn on_pairing(&mut self, step: taf::Pairing) {
         match step {
             taf::Pairing::Started => self.open(Page::Notice("pairing"), None),
-            taf::Pairing::Paired { sas } => self.open(Page::Paired(sas), Some(SAS_SHOWN)),
+            taf::Pairing::Paired => self.open(Page::Notice("paired"), Some(IDLE)),
             taf::Pairing::Failed => self.open(Page::Notice("pairing failed"), Some(IDLE)),
         }
     }
@@ -510,7 +494,7 @@ impl Ui {
                     _ => {}
                 }
             }
-            Page::Info | Page::Notice(_) | Page::Paired(_) => {
+            Page::Info | Page::Notice(_) => {
                 if kind == Kind::Click || kind == Kind::Hold {
                     self.open(Page::Main, None);
                 }

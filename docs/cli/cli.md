@@ -298,13 +298,9 @@ Role is enforced: `tower gateway` at a node, or `nodes add --port` at a gateway,
 the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its
 menu): its LED blinks fast while it looks for the gateway, and stays on for 2 s when it is
 paired. On success
-it prints the node and the handshake's 6-digit short authentication string,
-`paired 0x0000ab12 (SAS 123456)` (also in the bridge's log and on `gateway/pairing` as
-`"sas":"123456"`). Compare it with the SAS the node logs, `net: pairing: SAS 123456` (watch it
-with `tower -d <node port> logs` while the node is on USB and pairing; a node with a screen, the
-thermostat with its LCD Module, shows it for a minute once it is paired): equal values rule out a
-man in the middle (a 1 in 10⁶ chance for an attacker); different values mean one sat in between,
-so remove the node and pair again. The node keeps the new key only once the gateway acknowledges
+it prints the node, `paired 0x0000ab12`. A listener learns nothing from the exchange; an active
+attacker during the window is not detected, so where that matters pair over the cable (`nodes
+add --port`) instead. The node keeps the new key only once the gateway acknowledges
 its first uplink under it, so a lost handshake frame leaves it unpaired (another hold
 retries) rather than half-paired. A paired node whose gateway forgot it (removed, wiped,
 replaced), or one moving to another gateway, pairs again the same way: remove it on its gateway

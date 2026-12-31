@@ -393,7 +393,7 @@ async fn run(b: Board) {
     // requests and after each pairing slice, so no stretch stacks two long steps: the requests
     // (two at most: a synchronous EEPROM compaction, ~5.2 s worst case, plus a PairingOpen's
     // ~1.2 s ephemeral: ~6.5 s), one pairing slice (2 s + a handshake that started inside it,
-    // ~3.9 s, + the next ephemeral, ~1.2 s: ~7 s, see `Net::open_pairing`), the pairing commit
+    // ~3.4 s, + the next ephemeral, ~1.2 s: ~7 s, see `Net::open_pairing`), the pairing commit
     // (a registry write that may absorb that compaction: ~5.5 s), a receive slice with a
     // downlink retry tail (~1 s, or the compaction again). One iteration used to chain the
     // ephemeral, a slice overrun and the commit's compaction past 10 s.
@@ -852,8 +852,7 @@ async fn deliver_listening(
 
 /// Commit a joined node: persist it (UNNAMED: the host auto-names from the first
 /// `NodeInfo` uplink via `NodeUpdate`, keeping this firmware payload-agnostic), install
-/// the peer, and resolve the delayed `PairingOpen` response with the node's address and the
-/// handshake's SAS (the operator compares it with the node's). Insert-only
+/// the peer, and resolve the delayed `PairingOpen` response with the node's address. Insert-only
 /// (`registry::add_new`): an OTA join must never overwrite a registered node's key (the net
 /// layer already refuses such a JOIN_REQ; this is the registry-side backstop). On a refusal the
 /// node's commit uplinks go unanswered and it discards the key (its commit round), so neither
@@ -877,15 +876,8 @@ async fn commit_pairing(peer: PairedPeer, req_id: u16, net: &mut Net, buckets: &
                 warn!(target: "gateway", "node 0x{:08x} not in the peer table, its frames will not decrypt", node_addr);
             }
             STAT_NODES.store(registry::count(buckets) as u32, Ordering::Relaxed);
-            info!(target: "gateway", "node 0x{:08x} paired, SAS {:06}", node_addr, peer.sas);
-            respond_record(
-                req_id,
-                &Paired {
-                    addr: node_addr,
-                    sas: peer.sas,
-                },
-            )
-            .await;
+            info!(target: "gateway", "node 0x{:08x} paired", node_addr);
+            respond_record(req_id, &Paired { addr: node_addr }).await;
         }
         Err(RegistryError::Exists) => {
             warn!(target: "gateway", "pairing: node 0x{:08x} already registered, remove it to re-pair", node_addr);

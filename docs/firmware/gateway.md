@@ -75,12 +75,12 @@ Two **separately tagged** schemas ride these frames:
 | `NodeAdd {addr,key,name,flags,tx_floor,rx_floor}` | gateway | none (install a cable-paired node, or a moved key with its counter floors) |
 | `NodeRemove {addr}` / `NodeUpdate {addr,name?,flags?,kind?}` | gateway | none |
 | `NodeRevealKey {addr}` | gateway | `NodeKey` (the only path that discloses a stored key; with its counter floors) |
-| `PairingOpen {window}` / `PairingCancel` | gateway | `Paired {addr, sas}` (delayed; `sas` = the handshake's 6-digit SAS) / `MGMT_TIMEOUT` |
+| `PairingOpen {window}` / `PairingCancel` | gateway | `Paired {addr}` (delayed) / `MGMT_TIMEOUT` |
 | `QueuePush {node_addr,ttl,data}` | gateway | `QueueId` |
 | `QueueList {node_addr}` / `QueueDrop {node_addr,item?}` | gateway | `QueueEntry` × N / none |
 | `StatsConfig {channel_period_ms}` | gateway | none (RAM override of `stats-period`) |
 | `Provision {addr?,gw_addr,key,band,channel}` | node | `ProvisionAck` |
-| `JoinOpen {window}` | node | `Joined {gw_addr, sas}` (delayed, after the commit round) |
+| `JoinOpen {window}` | node | `Joined {gw_addr}` (delayed, after the commit round) |
 
 Result codes: `MGMT_OK`(0), `UNSUPPORTED`(1), `BAD_ARG`(2), `NOT_FOUND`(3), `FULL`(4),
 `BUSY`(5), `STORAGE`(6), `TIMEOUT`(7). An op a device does not serve → `UNSUPPORTED`; a
@@ -234,17 +234,16 @@ Module, where `lcd press core <ms>` presses it.
 ### Pairing (node side)
 
 - **OTA**: a 5 s hold of the Core button, at any time (docs/firmware/taf.md): the LED blinks fast
-  and the node pairs (X25519 key agreement with a commitment round, docs/firmware/radio.md "OTA pairing") with any
-  gateway that has a window open.
-  It logs `net: pairing: SAS 123456` at the end of the handshake; the same SAS on the gateway's
-  side (its console, and `tower nodes add --ota`, which prints it) is the man-in-the-middle check
-  (compared, it leaves an active attacker a 1 in 10⁶ chance; not compared, none is detected). With
-  no gateway answering, a request goes out every 1.5 s (one TRNG ephemeral serves them all, so
-  the button stays responsive); a whole handshake takes ~3.8 s. Without a working hardware TRNG the node refuses to pair (logged).
+  and the node pairs (X25519 key agreement, docs/firmware/radio.md "OTA pairing") with any gateway
+  that has a window open. A listener learns nothing from it; an active attacker during the window
+  is not detected (the cable is the way where that matters). With no gateway answering, a request
+  goes out every ~1.9 s (one TRNG ephemeral serves them all, so the button stays responsive); a
+  whole handshake takes ~2.6 s. Without a working hardware TRNG the node refuses to pair
+  (logged).
 - **Commit round**: the new key is provisional (RAM only) until the gateway acknowledges an
   uplink under it: the node sends its `NodeInfo` confirmed (500 ms after the handshake, then up
   to 6 attempts 2 s apart, ~15 s in all) and only on an ACK persists `(gw_addr, key, band,
-  channel)` in `NS_APP` and logs `node: paired with gateway 0x…, SAS 123456 (uid …)`. No ACK (a
+  channel)` in `NS_APP` and logs `node: paired with gateway 0x… (uid …)`. No ACK (a
   lost JOIN_CONFIRM, a full or failing gateway registry): it logs `node: pairing: gateway 0x… did
   not confirm (no ACK), key discarded` and stays unpaired, so another hold retries
   (the gateway's window stays open after a lost confirm). Before this round a lost confirm left a
@@ -264,7 +263,7 @@ Module, where `lcd press core <ms>` presses it.
   the usual cause is range or a gateway that is off.
 - **Cable**: on USB the node serves the management channel: `Describe` (role probe), `Provision`
   (host-minted credentials; the key never rides the shell history), and `JoinOpen`
-  (host-initiated OTA join, commit round included: `Joined {gw_addr, sas}` means the gateway
+  (host-initiated OTA join, commit round included: `Joined {gw_addr}` means the gateway
   acknowledged the key; a join that does not commit answers `MGMT_TIMEOUT`). After a `Provision`
   the node reboots into its new identity; watch for the fresh `Hello`.
   `Provision` answers `BAD_ARG` for a reserved address (`0` / `0xFFFFFFFF`) as either end, or a
@@ -372,18 +371,14 @@ send to.
 
 - **OTA**: host sends `PairingOpen{window}` (no key: the link key is derived by the X25519 key
   agreement); the gateway fixes the window's end (`window` after the request's arrival),
-  precomputes its first ephemeral and nonce (~1.2 s; no hardware TRNG → `UNSUPPORTED` and an
-  error log), opens the radio window, and on a completed handshake (the commitment round, then a
-  valid JOIN_CONFIRM under the derived key) logs `net: pairing: SAS 123456`, commits the registry
-  entry (flags `UNNAMED` until the host auto-names it from the first `NodeInfo` via
-  `NodeUpdate`), logs `gateway: node 0x… paired, SAS 123456` and answers the *delayed*
-  `Paired {addr, sas}`, or `MGMT_TIMEOUT` on expiry. The host prints the SAS (`tower nodes add
-  --ota`, the TUI and service logs, the `gateway/pairing` topic): compare it with the node's to
-  rule out a man in the middle (an attacker's chance of matching it is 1 in 10⁶). **OTA pairing
-  only adds new nodes:** a JOIN_REQ from an address that is already registered (or reserved, or
+  precomputes its first ephemeral (~1.2 s; no hardware TRNG → `UNSUPPORTED` and an error log),
+  opens the radio window, and on a completed handshake (a valid JOIN_CONFIRM under the derived
+  key) commits the registry entry (flags `UNNAMED` until the host auto-names it from the first
+  `NodeInfo` via `NodeUpdate`), logs `gateway: node 0x… paired` and answers the *delayed*
+  `Paired {addr}`, or `MGMT_TIMEOUT` on expiry. **OTA pairing only adds new nodes:** a JOIN_REQ from an address that is already registered (or reserved, or
   the gateway's own) gets no answer, and the gateway logs `net: pairing: join request from 0x…
-  refused: already registered, remove it to re-pair` (at most once per 10 s, with a count). The key agreement is unauthenticated until the SAS is
-  compared, so answering would let anyone re-key a registered node by joining *as* it. **To
+  refused: already registered, remove it to re-pair` (at most once per 10 s, with a count). The key agreement is
+  unauthenticated, so answering would let anyone re-key a registered node by joining *as* it. **To
   re-pair a known node (e.g. after a factory reset, or with a 5 s hold of its button), `NodeRemove`
   it first**, then open the window. The registry commit is insert-only as a backstop
   (`registry::add_new`; an existing address answers `BAD_ARG`).
@@ -392,7 +387,7 @@ send to.
   docs/firmware/radio.md) is ACKed and forwarded like any uplink. While a window is open the gateway listens
   only for pairing frames (registered nodes' uplinks wait for the window to end; a node retries
   them like any unacknowledged uplink), which is why a window closes as soon as it served its
-  purpose. A JOIN_REQ is answered only while a whole handshake (~3.9 s) still fits before the
+  purpose. A JOIN_REQ is answered only while a whole handshake (~3.4 s) still fits before the
   window's end (`net: pairing: join request from 0x… refused: the window closes before a
   handshake could finish`), so no node is committed after the host was told the window expired. A commit can
   still take a few seconds past the window (its registry write may absorb a synchronous EEPROM

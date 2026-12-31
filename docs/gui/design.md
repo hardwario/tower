@@ -140,8 +140,7 @@ contract below.
   2 s when it is paired; the pairing hold of docs/firmware/taf.md, whose timing they follow), then
   two hints: which button (BOOT on a Core Module r1, *Pair* in the menu of a node with a screen),
   and what to do when the LED does not flash (the node is still paired); Cancel.
-  Joined: "Node 0x0000cd34 joined. Its code is 004321." with the compare instructions from the
-  MQTT API page; Keep / Remove; the new row gets a "Just paired" highlight and shows "naming..."
+  Joined: "Node 0x0000cd34 joined" and where to find and rename it; Done; the new row gets a "Just paired" highlight and shows "naming..."
   until the first heartbeat names it, then the name field focuses. Expired or cancelled: "No
   node joined", Try again. RPC errors verbatim with hints (a window already open; capacity 16
   reached; no TRNG). Pairing stops on a join (Playground's feedback).
@@ -504,7 +503,7 @@ in `api.ts`).
 - `BrokerState`: `embedded {address, tls, login}` | `external {address, connected, error}` |
   `error {port, message}`.
 - `ApiState`: `disabled` | `running {address, url}` | `error {port, message}`.
-- `Pairing`: `idle` | `open {remaining_ms, until_ts}` | `joined {addr, sas, ts}` | `expired
+- `Pairing`: `idle` | `open {remaining_ms, until_ts}` | `joined {addr, ts}` | `expired
   {ts}` | `failed {error, ts}`.
 - `Node {addr, name, kind, sleeping, unnamed, last_uplink_ts, rssi, uplinks, queued}`;
   `PropValue {value, ts}`; `StateUpdate {addr, prop, value | null, ts}`; `EventRecord {addr,
@@ -643,7 +642,7 @@ the release line) come before phase 1.
 
 | Phase | Pages and features | Back end needed | Deferred | Size |
 |---|---|---|---|---|
-| 1. Shell and nodes | `gui/` scaffold (the copied shell, tokens, fonts, i18n en + cs, preview, ui-smoke, the `gui` CI job); every nav entry (unbuilt pages show "Coming in a later version"); **Nodes**: pairing panel (OTA, SAS, cancel), table, rename, remove, gateway card; the banners (not the API one); **Settings** General, Gateway, About; simulated mode | the gateway library embedded in the app process (embedded broker, RPC, registry mirror, pairing), serial discovery, the schema tag check, the settings file, the update check, the simulator | everything else | M |
+| 1. Shell and nodes | `gui/` scaffold (the copied shell, tokens, fonts, i18n en + cs, preview, ui-smoke, the `gui` CI job); every nav entry (unbuilt pages show "Coming in a later version"); **Nodes**: pairing panel (OTA, cancel), table, rename, remove, gateway card; the banners (not the API one); **Settings** General, Gateway, About; simulated mode | the gateway library embedded in the app process (embedded broker, RPC, registry mirror, pairing), serial discovery, the schema tag check, the settings file, the update check, the simulator | everything else | M |
 | 2. Control and see | **Node detail** (state, controls with pending, settings, live events, remote shell); **MQTT** explorer; `TopicInfo` | the property tables in the snapshot, `set_property` validation, the shell surface, the MQTT ring, `mqtt_publish` | charts, history, rules | M |
 | 3. Firmware | **Devices**: USB list, flash from the bundled matched set or a file, reset, cable pairing; the `wrong_firmware` / `schema_mismatch` banner actions; the first-run card | `tower-flasher` in the app (UART and DFU), the matched images bundled at build time, port discovery with `Describe`, the gateway pause around flashing its dongle, cable pairing | console | M |
 | 4. Dashboard and history | **Dashboard** (generated `NodeCard`s, sparklines, a chart per card, maximize, drag, the stored layout); **History** (series picker, charts, table, events, CSV / XLSX, data range); sidebar node lines with health | SQLite history, `get_history` bucketing, `get_events`, export, `dashboard.json` | property cards, pages, hidden props, °F | L |

@@ -515,12 +515,6 @@ fn pair_read_switch_rename_remove() {
         });
         joined.unwrap()
     };
-    let gateway = call(port, "get_gateway", json!({}));
-    assert_eq!(
-        gateway["pairing"]["sas"].as_str().map(str::len),
-        Some(6),
-        "{gateway}"
-    );
 
     // 2. Read its temperature, once it has introduced itself.
     wait_for(15, "the joined node's temperature", || {

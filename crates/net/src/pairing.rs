@@ -1,8 +1,8 @@
 //! OTA-pairing admission rules (moved from `firmware/src/radio/net/pairing.rs`;
 //! docs/firmware/radio.md): which JOIN_REQ the host may answer and which JOIN_RESP is the
-//! joiner's. The pairing-v3 key agreement itself (X25519, the commitment round, the key
-//! schedule, the confirmation tags, the SAS) is the [`handshake`](crate::handshake) kernel;
-//! the TRNG draw, the windows and the JOIN frame exchange stay in the firmware's radio flow.
+//! joiner's. The pairing-v4 key agreement itself (X25519, the key schedule, the confirmation
+//! tags) is the [`handshake`](crate::handshake) kernel; the TRNG draw, the windows and the JOIN
+//! frame exchange stay in the firmware's radio flow.
 //!
 //! The **keyed join** (E4, docs/firmware/radio.md) has its own three predicates below: a node whose
 //! per-node key the gateway already holds (NodeAdd) joins under that key: no key on air,
@@ -17,12 +17,11 @@ use crate::addr::{is_reserved_addr, peer_addr_valid};
 use crate::replay::ReplayVerdict;
 
 /// Host side: may a JOIN_REQ that arrives `remaining_ms` before the pairing window closes still
-/// be answered? Only when the whole handshake (`handshake_ms`: the JOIN_RESP, the JOIN_NONCE
-/// wait, the shared secret, the JOIN_REVEAL and the JOIN_CONFIRM wait) fits before the window
-/// ends. A handshake answered later would commit the node after the window closed, when the
-/// operator's tooling may already have given up on it and reported a timeout: a node paired
-/// behind the operator's back. The refused joiner just retries; with nothing left of the window
-/// it times out like any unanswered attempt.
+/// be answered? Only when the whole handshake (`handshake_ms`: the shared secret, the JOIN_RESP
+/// and the JOIN_CONFIRM wait) fits before the window ends. A handshake answered later would
+/// commit the node after the window closed, when the operator's tooling may already have given up
+/// on it and reported a timeout: a node paired behind the operator's back. The refused joiner
+/// just retries; with nothing left of the window it times out like any unanswered attempt.
 #[must_use]
 pub fn handshake_fits(remaining_ms: u64, handshake_ms: u64) -> bool {
     remaining_ms >= handshake_ms
@@ -89,8 +88,8 @@ pub fn commit_step(attempt: u8, delivered: bool) -> CommitStep {
 /// must be a valid peer address (not reserved, not the host's `own`) and must **not already be
 /// registered** (`registered`).
 ///
-/// The last rule closes an OTA hijack: the key agreement is unauthenticated until someone
-/// compares the SAS, so during an open window anyone can JOIN_REQ *with a victim's address* and
+/// The last rule closes an OTA hijack: the key agreement is unauthenticated, so during an open
+/// window anyone can JOIN_REQ *with a victim's address* and
 /// complete a handshake, and a host that accepted it would overwrite the victim's registry entry
 /// and re-key its peer slot, locking the real node out. OTA pairing therefore only ever installs
 /// a NEW address; re-pairing an existing node requires the operator to remove it first (the

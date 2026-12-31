@@ -169,7 +169,7 @@ None of the 96 survivors of the first run was a bug: the code was right and noth
   resumes at (a CCM nonce used twice). A node that lost sync re-locks to the *same* gateway
   session (only an older epoch is a replay). The all-zero check of the X25519 secret is an OR
   over its bytes, not an XOR (which refuses one honest pairing in 256). The ephemeral secret,
-  the link key, the SAS and the confirmation tags are wiped on drop.
+  the link key and the confirmation tags are wiped on drop.
 - **`tower-kv`.** A stale incremental-flip plan is refused before a single write (its destination
   is the active half by then). An append that fills its half writes no terminator into the
   other half or into superblock 0. The tail walk of a flip's commit reaches the last word of
@@ -267,7 +267,7 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   reads it as the app does: the gateway running and online, a named node of every standard kind
   with its states, an event, the gateway's requests as the front ends make them (`describe`, a
   refusal in the gateway's own words, a node added with a key, a rename, a removal, a cancelled
-  pairing, a reboot), an OTA pairing that joins a sixth node with its SAS; also a second
+  pairing, a reboot), an OTA pairing that joins a sixth node; also a second
   instance refused by the lock, remote mode without a broker (a request fails at once), and
   settings that say whether they apply now or at the next start. Since 2026-12-21 also the
   service's end (T51): a handle held on another thread past the shutdown and the drop answers

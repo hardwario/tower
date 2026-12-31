@@ -444,12 +444,8 @@ pub fn request_pairing() {
 pub enum Pairing {
     /// Started: the node looks for a gateway's window.
     Started,
-    /// Paired, the gateway confirmed. `sas` is the six digits to compare with the ones the host
-    /// shows (`tower nodes add --ota`); show them zero-padded.
-    Paired {
-        /// The short authentication string, `0..1_000_000`.
-        sas: u32,
-    },
+    /// Paired, the gateway confirmed.
+    Paired,
     /// Not paired: no gateway window in range, or the gateway did not confirm. A pairing in force
     /// before stays.
     Failed,

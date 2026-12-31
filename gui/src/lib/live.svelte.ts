@@ -38,8 +38,9 @@ class Live {
   /** Why the last settings save failed, until the next one works. */
   saveError = $state<string | null>(null);
   /**
-   * The pairing join the user acknowledged, so the retained `gateway/pairing` stops showing it. The
-   * join, not the node: the same node paired again has a new code, and shows again.
+   * The node whose join the user acknowledged, so the retained `gateway/pairing` stops showing it.
+   * It lasts until a window opens: a join comes only of a window, so the same node paired again
+   * shows again.
    */
   private seenJoin = $state<string | null>(null);
   /** Counts seconds, so relative times re-render. */
@@ -91,6 +92,7 @@ class Live {
       }),
       on("pairing", (p) => {
         fresh.add("pairing");
+        if (p?.state === "open") this.seenJoin = null;
         this.pairing = p;
       }),
       on("settings-changed", (s) => {
@@ -153,15 +155,15 @@ class Live {
     return run;
   }
 
-  /** A join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
-  get join(): { addr: string; sas: string } | null {
-    const p = this.pairing;
-    return p?.joined && joinKey(p) !== this.seenJoin ? { addr: p.joined, sas: p.sas ?? "" } : null;
+  /** The node of a join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
+  get join(): string | null {
+    const joined = this.pairing?.joined;
+    return joined && joined !== this.seenJoin ? joined : null;
   }
 
   /** The user has seen the join on `gateway/pairing`: stop showing it. */
   acknowledgeJoin(): void {
-    if (this.pairing?.joined) this.seenJoin = joinKey(this.pairing);
+    this.seenJoin = this.pairing?.joined ?? null;
   }
 
   /** Whether the network can be reached: the gateway's broker link is up and speaks our schema. */
@@ -173,10 +175,6 @@ class Live {
   get online(): boolean {
     return this.connected && this.status?.state === "online";
   }
-}
-
-function joinKey(p: PairingState): string {
-  return `${p.joined} ${p.sas ?? ""}`;
 }
 
 export function sortNodes(nodes: Node[]): Node[] {

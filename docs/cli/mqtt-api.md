@@ -45,14 +45,14 @@ On every (re)connect to the broker the bridge republishes its whole retained sta
 first and keeps state and events (the oldest held events are shed only after a long outage).
 
 **Last will.** The bridge connects with a last will on `gateway/status`: retained, QoS 1,
-payload `{"state":"offline","schema":5}`. The broker publishes it when the bridge's connection
+payload `{"state":"offline","schema":6}`. The broker publishes it when the bridge's connection
 drops (the process exits or is killed, or its link stays silent for one and a half keep-alive
 periods; the bridge uses 15 s), so a subscriber sees a dead gateway without timing anything
 itself. The embedded broker lives in the bridge process and goes away with it, so the last will
 matters on an external broker.
 
 **Schema version.** `gateway/status` carries `schema`, the version of this whole topic and
-payload tree, currently **5**. It is bumped with any change a subscriber would notice: a topic
+payload tree, currently **6**. It is bumped with any change a subscriber would notice: a topic
 or key renamed, removed or retyped. Additions (a new key, a new topic) do not bump it, so ignore
 keys you do not know. A client reads the retained `gateway/status` (the last will carries
 `schema` too) and, if `schema` is not the version it was written for, refuses to interpret the
@@ -149,7 +149,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `state` | string | `online` (the dongle's serial link is up), `degraded` (the bridge runs but has lost the dongle; nothing new arrives and requests fail at once), `offline` (the last will: the bridge is gone) |
-| `schema` | number | Version of this API (section 1), currently `5` |
+| `schema` | number | Version of this API (section 1), currently `6` |
 | `gateway` | string | The dongle's radio address, `0x%08x` |
 | `firmware` | string | Firmware name the dongle reports (`radio_gateway`) |
 | `firmware_version` | string | Its version string, e.g. `v0.1.0` |
@@ -159,13 +159,13 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | `serial_up` | bool | The serial link to the dongle is up |
 
 ```json
-{"state":"online","schema":5,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
+{"state":"online","schema":6,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
 ```
 
 The last will carries only two keys, so parse every other field as optional:
 
 ```json
-{"state":"offline","schema":5}
+{"state":"offline","schema":6}
 ```
 
 ### `gateway/stats`
@@ -199,7 +199,6 @@ window is open, and on every (re)connect.
 | `state` | string | `open` (a window is open) or `idle` |
 | `remaining` | number | Seconds until the window closes; only while `open` (it can sit at `0` for up to 15 s while the dongle finishes the window) |
 | `joined` | string | Address of the node that joined; present only on the `idle` message that ends a window with a join (or reports a late join) |
-| `sas` | string | The join's 6-digit short authentication string, zero-padded (`"004321"`); present with `joined` |
 
 ```json
 {"state":"open","remaining":45}
@@ -208,7 +207,7 @@ window is open, and on every (re)connect.
 {"state":"idle"}
 ```
 ```json
-{"state":"idle","joined":"0x0000ab12","sas":"004321"}
+{"state":"idle","joined":"0x0000ab12"}
 ```
 
 The retained join result stays until the next pairing state change or the bridge's next broker
@@ -568,7 +567,7 @@ Errors common to the ops (all but the last come from requests that reach the don
 | [`describe`](#describe) | none | `{band, channel, gateway}` |
 | [`node_list`](#node_list) | none | array of [Node](#nodesaddr) |
 | [`node_add`](#node_add) (secret) | `addr`, `key`, `name`?, `sleeping`?, `tx_floor`?, `rx_floor`? | none |
-| [`node_add_ota`](#node_add_ota) | `window`? | `{joined, sas}` or `{joined: null}` |
+| [`node_add_ota`](#node_add_ota) | `window`? | `{joined}`, the address or `null` |
 | [`pairing_cancel`](#pairing_cancel) | none | none |
 | [`node_rename`](#node_rename) | `addr`, `name` | none |
 | [`node_remove`](#node_remove) | `addr` | none |
@@ -651,7 +650,7 @@ is **delayed** until the window resolves.
 
 | Outcome | Response |
 |---------|----------|
-| A node joined | `ok: true`, `data: {"joined": "<addr>", "sas": "<6 digits>"}` |
+| A node joined | `ok: true`, `data: {"joined": "<addr>"}` |
 | The window expired, or `pairing_cancel` closed it | `ok: true`, `data: {"joined": null}` (not an error) |
 | No answer within the window plus 15 s | `ok: false`, `device did not answer (timeout)` (a join reported later still appears on `gateway/pairing`) |
 
@@ -666,7 +665,7 @@ registry written by another firmware build).
 {"id":"u-ota","op":"node_add_ota","params":{"window":60}}
 ```
 ```json
-{"id":"u-ota","ok":true,"data":{"joined":"0x0000cd34","sas":"004321"}}
+{"id":"u-ota","ok":true,"data":{"joined":"0x0000cd34"}}
 ```
 
 #### `reboot`
@@ -925,8 +924,10 @@ line more than once; the node recognizes a re-delivery and does not run it again
 
 ## 6. Pairing over MQTT
 
-OTA pairing adds a new node with an X25519 key agreement: no key travels, and the result is
-checked by comparing a 6-digit short authentication string (SAS) shown at both ends.
+OTA pairing adds a new node with an X25519 key agreement: no key travels, and a listener learns
+nothing. It does not detect an active attacker during the window; where that matters, pair over
+the node's USB cable instead (`tower nodes add --port`, or `node_add` with a key of your own;
+[security-model.md](../security-model.md), section 4.2).
 
 1. Subscribe to `gateway/pairing` and `gateway/rsp/+`.
 2. Send `node_add_ota` with the window you need (default 60 s, at most 600 s) and wait up to the
@@ -936,8 +937,8 @@ checked by comparing a 6-digit short authentication string (SAS) shown at both e
    (docs/firmware/taf.md). The same for a node whose gateway forgot it or is gone; one whose old
    gateway still answers is removed there first, or paired with its power-up gesture. OTA pairing
    never re-keys an address the gateway still has registered, so `node_remove` it here first.
-4. On a join, `gateway/pairing` becomes `{"state":"idle","joined":"0x0000cd34","sas":"004321"}`
-   and the RPC answers `{"joined":"0x0000cd34","sas":"004321"}`. The node then appears on
+4. On a join, `gateway/pairing` becomes `{"state":"idle","joined":"0x0000cd34"}`
+   and the RPC answers `{"joined":"0x0000cd34"}`. The node then appears on
    `nodes/{addr}` (`unnamed`), and the bridge names it `button:0` (or the next free index)
    when its first heartbeat arrives, a few seconds later. Rename it with `node_rename`.
 5. If no node joined, `gateway/pairing` returns to `{"state":"idle"}` and the RPC answers
@@ -946,18 +947,9 @@ checked by comparing a 6-digit short authentication string (SAS) shown at both e
 **Late joins.** The dongle can commit a join a few seconds after the window (an EEPROM
 compaction during the registry write); the bridge waits the window plus 15 s. If the dongle
 reports a join even later, after `node_add_ota` already answered with a timeout error, the
-node is registered all the same and the join is published on `gateway/pairing` with `joined`
-and `sas`. A robust integration therefore watches `gateway/pairing` for `joined` rather than
+node is registered all the same and the join is published on `gateway/pairing` with `joined`.
+A robust integration therefore watches `gateway/pairing` for `joined` rather than
 relying on the RPC answer alone.
-
-**Comparing the SAS.** `sas` is a string of exactly 6 digits; keep it a string (leading zeros
-matter). The node logs the same value on its USB console as `net: pairing: SAS 004321` (and in
-its `node: paired with gateway 0x..., SAS 004321` line; watch it with `tower -d <node port> logs`);
-a node with a screen (the thermostat with its LCD Module) shows it for a minute once it is paired.
-Show the gateway's value to the person pairing and have them compare: equal values rule out a
-man in the middle (an active attacker has a 1 in 10^6 chance of matching); different values
-mean someone sat in between, so `node_remove` the node at once and pair it again. A SAS nobody
-compares detects nothing.
 
 ## 7. Worked examples
 
@@ -974,7 +966,7 @@ mosquitto_sub -h 127.0.0.1 -t 'tower/#' -v
 
 ```sh
 mosquitto_sub -h 127.0.0.1 -t tower/gateway/status -C 1 -W 5
-# {"state":"online","schema":5,"gateway":"0x0000ab12",...}
+# {"state":"online","schema":6,"gateway":"0x0000ab12",...}
 ```
 
 **Every thermometer of every node** (the group `temperature`; retained, so the latest values
@@ -1027,8 +1019,8 @@ mosquitto_pub -h 127.0.0.1 -q 1 -t tower/gateway/cmd \
   -m "{\"id\":\"$(uuidgen)\",\"op\":\"node_add_ota\",\"params\":{\"window\":60}}"
 # tower/gateway/pairing {"state":"open","remaining":60}
 # ... hold the node's button ...
-# tower/gateway/pairing {"state":"idle","joined":"0x0000cd34","sas":"004321"}
-# tower/gateway/rsp/<id> {"id":"<id>","ok":true,"data":{"joined":"0x0000cd34","sas":"004321"}}
+# tower/gateway/pairing {"state":"idle","joined":"0x0000cd34"}
+# tower/gateway/rsp/<id> {"id":"<id>","ok":true,"data":{"joined":"0x0000cd34"}}
 ```
 
 **Over TLS with a login** (the embedded broker served with `--broker 0.0.0.0:8883

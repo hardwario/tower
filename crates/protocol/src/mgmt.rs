@@ -272,10 +272,6 @@ pub struct NodeKey {
 #[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Paired {
     pub addr: u32,
-    /// The handshake's 6-digit short authentication string, `0..1_000_000` (show it zero-padded
-    /// to 6 digits). The node logs the same value (`net: pairing: SAS 012345`); comparing the two
-    /// is OTA pairing's man-in-the-middle check (docs/firmware/radio.md, "OTA pairing").
-    pub sas: u32,
 }
 
 /// Reply record for [`MgmtOp::QueuePush`]: the handle for `QueueDrop` and the
@@ -307,7 +303,4 @@ pub struct ProvisionAck {
 #[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Joined {
     pub gw_addr: u32,
-    /// The handshake's 6-digit short authentication string (see [`Paired::sas`]): the gateway
-    /// shows the same value unless a man in the middle ran the exchange.
-    pub sas: u32,
 }

@@ -102,7 +102,7 @@ let pairing: PairingState =
   params.get("pairing") === "open"
     ? { state: "open", remaining: 87 }
     : params.get("pairing") === "joined"
-      ? { state: "idle", joined: "0x0000cd34", sas: "004321" }
+      ? { state: "idle", joined: "0x0000cd34" }
       : { state: "idle" };
 
 const settings: Settings = {
@@ -148,7 +148,7 @@ function snapshot(): Snapshot {
     status: online
       ? {
           state: "online",
-          schema: 5,
+          schema: 6,
           gateway: "0x00a1b2c3",
           firmware: "radio_gateway",
           firmware_version: pkg.version,
@@ -167,8 +167,6 @@ function snapshot(): Snapshot {
 /** The pairing window the mock runs: a countdown, then a join after 4 s. */
 let pairingTimer: ReturnType<typeof setInterval> | undefined;
 let pairingDone: ((r: PairingResult) => void) | undefined;
-/** Each handshake has a code of its own, the same node's too. */
-let pairingSas = 4321;
 
 function setPairing(p: PairingState) {
   pairing = p;
@@ -177,7 +175,7 @@ function setPairing(p: PairingState) {
 
 function endPairing(r: PairingResult) {
   clearInterval(pairingTimer);
-  setPairing(r.joined ? { state: "idle", joined: r.joined, sas: r.sas } : { state: "idle" });
+  setPairing(r.joined ? { state: "idle", joined: r.joined } : { state: "idle" });
   pairingDone?.(r);
   pairingDone = undefined;
 }
@@ -193,7 +191,7 @@ function startPairing(windowS: number): Promise<PairingResult> {
     }
     nodes = [...nodes, node(0xcd34, "climate", "climate:0", true, 0)];
     void emit("nodes", nodes);
-    endPairing({ joined: "0x0000cd34", sas: String(pairingSas++).padStart(6, "0") });
+    endPairing({ joined: "0x0000cd34" });
   }, 1000);
   return new Promise((resolve) => (pairingDone = resolve));
 }

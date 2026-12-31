@@ -11,7 +11,7 @@
 //! changes the network while it runs, drops the serial link or loads another scenario. A downlink
 //! goes to a listening node within a second and to a sleeping one right after its next uplink; a
 //! `set` comes back as a report of the new value, a shell line as a one-chunk answer. A pairing
-//! window "joins" a new node after a few seconds, with a SAS. A `reboot` (the reset line) is a
+//! window "joins" a new node after a few seconds. A `reboot` (the reset line) is a
 //! new session: a `Hello`, the queue emptied.
 //!
 //! Nothing here is the firmware: it is just enough of it for the app's pages, the rules and the
@@ -582,8 +582,7 @@ impl FakeDongle {
                 } else {
                     let addr = free_addr(&self.addrs());
                     self.add_node(addr, props::kind("button"), now + Duration::from_secs(2));
-                    let sas = (self.random() % 1_000_000) as u32;
-                    out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr, sas })));
+                    out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr })));
                 }
             } else if w.until <= now {
                 let req_id = w.req_id;
@@ -1017,7 +1016,6 @@ mod tests {
         let (result, data) = reply_to(&rx, 7, Pace::DEMO.join_after + Duration::from_secs(2));
         assert_eq!(result, mgmt::MGMT_OK);
         let paired: Paired = postcard::from_bytes(&data).unwrap();
-        assert!(paired.sas < 1_000_000);
         tx.send(request(9, &MgmtOp::NodeList)).unwrap();
         let listed = reply_to(&rx, 9, Duration::from_secs(1)).1;
         let nodes: Vec<NodeEntry> = tower_host::mgmt::parse_records(&listed);

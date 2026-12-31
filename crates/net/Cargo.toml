@@ -6,9 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "no_std, hardware-free decision core of the HARDWARIO TOWER radio network layer's security invariants: the per-peer replay-acceptance rule, the TX-counter reserve-ahead watermark + fail-closed nonce-safety kernel, ACK delivery resolution, the FHSS beacon-epoch acceptance machine, the OTA-pairing admission rules and the pairing-v3 X25519 handshake (commitment round, key schedule, confirmation tags, SAS), and the CCM nonce construction. Not the network layer itself (that is the SDK's `tower::radio::net`); split out so the security-critical accept/reject arithmetic is unit-tested on the host."
+description = "no_std, hardware-free decision core of the HARDWARIO TOWER radio network layer's security invariants: the per-peer replay-acceptance rule, the TX-counter reserve-ahead watermark + fail-closed nonce-safety kernel, ACK delivery resolution, the FHSS beacon-epoch acceptance machine, the OTA-pairing admission rules and the pairing-v4 X25519 handshake (key schedule, confirmation tags), and the CCM nonce construction. Not the network layer itself (that is the SDK's `tower::radio::net`); split out so the security-critical accept/reject arithmetic is unit-tested on the host."
 
-# Dependencies: only the pairing-v3 handshake kernel (`handshake`) needs any, and only
+# Dependencies: only the pairing-v4 handshake kernel (`handshake`) needs any, and only
 # no_std / no-alloc crypto with default features off: X25519 (x25519-dalek, the bare
 # `x25519()` function: no typed-secret API, no precomputed tables, which keep both flash and
 # stack down on the M0+), HKDF-SHA256 / HMAC-SHA256 / SHA-256 (hkdf, hmac, sha2) and

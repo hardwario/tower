@@ -41,7 +41,7 @@ const CASES: Case[] = [
   { query: "pairing=open", ready: "Waiting for a node" },
   {
     query: "pairing=joined",
-    ready: "004321",
+    ready: "Node 0xcd34 joined",
     steps: async (page) => {
       await page.locator(".pairing").getByRole("button", { name: "Close" }).click();
       await page.locator(".pairing").waitFor({ state: "detached" });
@@ -57,7 +57,7 @@ const CASES: Case[] = [
       await page.getByRole("button", { name: "Open the window" }).click();
       await page.getByText("Waiting for a node").waitFor();
       await page.getByText("Node 0xcd34 joined").waitFor({ timeout: 8_000 });
-      await page.getByRole("button", { name: "Keep" }).click();
+      await page.getByRole("button", { name: "Done" }).click();
       const row = page.locator('tr[data-addr="0x0000cd34"]');
       await row.waitFor();
       // Removed and paired again, the same node shows its join again.

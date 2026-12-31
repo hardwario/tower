@@ -52,7 +52,7 @@ What every taf app does, so a user meets the same device whatever it measures:
 - **Pairing, the 5 s hold**: hold the Core button (BOOT on a Core Module r1) for 5 s, at any time.
   The LED starts blinking fast: the node looks for a gateway whose window is open (`tower nodes
   add --ota`), for up to a minute. When the button is released does not matter. The LED stays on
-  for 2 s when the node is paired, and the SAS is logged on both ends. The hold pairs a node that
+  for 2 s when the node is paired. The hold pairs a node that
   is not paired, or whose gateway did not answer its last uplink (it forgot the node, or is
   gone); on a node whose gateway answers, a 5 s hold is an ordinary hold. The press is reported
   like any other (`press`, `hold`, `release`), and the uplink of its own `hold` event, 1 s in, is
@@ -76,7 +76,7 @@ What every taf app does, so a user meets the same device whatever it measures:
   gestures are the screen's input, not `button` events, and pairing and the factory reset are the menu's
   *Pair* and *Reset* (`taf::request_pairing`, `taf::factory_reset`). The screen follows every
   pairing, whoever started it (`taf::pairing`): "pairing" while the node looks for a window, then
-  the SAS to compare with the host's (for a minute, or until a press), or "pairing failed".
+  "paired" or "pairing failed".
 - **USB console**: logs, the shell and the management channel, always. Every app has
   `node status`, `node pair` (console only) and `button simulate <ms>` (console only: a press of
   that length, for tests without hands; where a module owns the Core button it refuses and names
@@ -170,7 +170,7 @@ What every taf app does, so a user meets the same device whatever it measures:
 | `taf::local_time()` | Local wall-clock time (`weekday`, `minute`, ...) once the host synced it |
 | `taf::clock_synced().await` | Wakes when the clock is synced (a scheduler looks again) |
 | `taf::request_pairing()`, `taf::paired()` | Start OTA pairing from an app gesture; whether paired |
-| `taf::pairing().await` | The next step of an OTA pairing, whoever started it: `Started`, then `Paired { sas }` or `Failed`. For an app with a screen: the SAS is otherwise only in the log |
+| `taf::pairing().await` | The next step of an OTA pairing, whoever started it: `Started`, then `Paired` or `Failed`. For an app with a screen |
 | `taf::factory_reset().await` | The power-up gesture's factory reset (wipe, reboot), for an app that gave the Core button away |
 | `taf::addr()`, `taf::gateway()` | This node's radio address; the gateway it is paired with |
 | `taf::temperature()` | The Core Module's temperature (centi °C) as the runtime last read it; `None` before the first read |
@@ -271,6 +271,6 @@ Lessons from winning it back:
 `docs/firmware/hmi.md`, *Page mode*): no frame, the screen drawn band by band as it is sent, about
 1.5 KB of statics. Its UI lives in the regulator task (one task, the state in one place) and draws
 from a `static` the task updates. On the r2 that leaves 8.3 KB of stack; the measured peak with
-the screen is 7.1 KB (OTA pairing from the menu, its SAS page shown; 6.6 KB after a remote shell
+the screen is 7.1 KB (OTA pairing from the menu; 6.6 KB after a remote shell
 command with an EEPROM write). The r1 has 0.9 KB above the floor, too little even for page mode: its build stays
 headless.

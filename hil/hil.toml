@@ -9,6 +9,9 @@
 # untagged FTDI at a fixture path is refused, and so is one board filling both slots. Optionally pin a board by
 # its exact USB serial number (`usb_serial = "…"`, as listed in the roster message): it then survives
 # re-enumeration, `serial` becomes only a hint, and it is the way to vouch for a board on a third-party adapter.
+#
+# Another bench: copy this file, edit the copy and point TOWER_HIL_FIXTURE at it (`TOWER_HIL_FIXTURE=/path/to/home.toml
+# just hil bench`).
 
 # TOWER Core Module: wired to a SEGGER J-Link (SWD flash via probe-rs) and a Nordic PPK2
 # (scriptable current supply/measure). The power tests flash it over SWD and cycle the PPK2. Supported power
@@ -26,6 +29,9 @@ usb_serial = "hio-core-module-2416969388"
 serial = "/dev/cu.usbserial-DO00DEFS"
 usb_serial = "DO00DEFS"
 # usb_serial = "bc-usb-dongle-…"
+# No dongle on the bench: a second Core Module takes its place, pinned by its serial number:
+# usb_serial = "hio-core-module-…"
+# core_module = true
 
 # Nordic PPK2 source-measure. The bench standardises on 1.8 V: the documented true STOP floor is 5.1 µA @ 1.8 V
 # (6.1 µA @ 3.0 V: ordinary CMOS leakage, honest at both rails; firmware examples/lowpower.rs), and one pinned

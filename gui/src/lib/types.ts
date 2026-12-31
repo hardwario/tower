@@ -58,7 +58,6 @@ export interface PairingState {
   state: "idle" | "open" | string;
   remaining?: number | null;
   joined?: string | null;
-  sas?: string | null;
 }
 
 /** A property's retained value (`nodes/{addr}/state/{prop}`); `ts` in Unix seconds. */
@@ -165,10 +164,9 @@ export interface Snapshot {
   nodes: Node[];
 }
 
-/** `node_add_ota`'s answer: the joined node and its code, or `joined: null`. */
+/** `node_add_ota`'s answer: the joined node, or `null`. */
 export interface PairingResult {
   joined: string | null;
-  sas?: string;
 }
 
 export interface Saved {

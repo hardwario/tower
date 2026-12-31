@@ -64,8 +64,7 @@ follows [docs/firmware/console.md](../docs/firmware/console.md), *Writing log me
 subject, lowercase, the event first, values written alike, levels, verdicts, bursts). Two of those
 rules break things when ignored:
 
-- **Lines that tools read are an interface:** the verdicts, `net: pairing: SAS n` and the few
-  example lines the bench parses (`pair: paired node 0x…, key …`, `persist: TX counter resumed at
+- **Lines that tools read are an interface:** the verdicts and the few example lines the bench parses (`pair: paired node 0x…, key …`, `persist: TX counter resumed at
   …`, `confirmed: #n delivered`) are matched by the HIL bench (`hil/tests`) and the hwtest
   scripts (`firmware/tools/hwtest`); change them together with their readers.
 - **Bursts:** the console queue holds about 1.5 KB of encoded messages (20 to 30 lines) and `log`

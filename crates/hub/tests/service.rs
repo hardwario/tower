@@ -167,7 +167,6 @@ fn a_simulated_network_shows_up_and_answers() {
         .ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(10)))
         .unwrap();
     assert!(joined["joined"].is_string(), "{joined}");
-    assert_eq!(joined["sas"].as_str().map(str::len), Some(6), "{joined}");
     wait_for(&hub, 10, "the joined node in the registry", |s| {
         s.nodes().len() == props::KINDS.len() + 1
     });

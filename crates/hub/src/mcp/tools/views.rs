@@ -256,11 +256,10 @@ pub(super) fn prop(p: &Prop) -> Value {
     v
 }
 
-/// A pairing window's answer: the node that joined with its SAS code, or a window that closed
-/// without one.
+/// A pairing window's answer: the node that joined, or a window that closed without one.
 pub(super) fn pairing_outcome(data: &Value) -> Value {
     match data.get("joined").and_then(Value::as_str) {
-        Some(joined) => json!({ "state": "joined", "joined": joined, "sas": data.get("sas") }),
+        Some(joined) => json!({ "state": "joined", "joined": joined }),
         None => json!({ "state": "closed", "joined": null }),
     }
 }
@@ -272,17 +271,15 @@ pub(super) fn pairing_open(window_s: u64, simulated: bool) -> Value {
             "state": "open",
             "window_s": window_s,
             "next": "The network is simulated: a simulated node joins by itself within seconds, \
-                nothing for the user to do. Call get_gateway: pairing.joined is the node's address \
-                and pairing.sas its code; get_node with the address gives its name and values soon \
-                after.",
+                nothing for the user to do. Call get_gateway: pairing.joined is the node's address; \
+                get_node with it gives its name and values soon after.",
         });
     }
     json!({
         "state": "open",
         "window_s": window_s,
         "next": "Ask the user to start pairing on the node now. Then call get_gateway: \
-            pairing.joined is the node's address and pairing.sas the code to compare. get_node \
-            with the address gives its name a few seconds after the join, and its values after \
+            pairing.joined is the node's address. get_node with the address gives its name a few seconds after the join, and its values after \
             its first report (a listening node: 24 to 48 s).",
     })
 }
@@ -557,8 +554,8 @@ mod tests {
     #[test]
     fn what_the_control_tools_answer() {
         assert_eq!(
-            pairing_outcome(&json!({ "joined": "0x00000009", "sas": "123456" })),
-            json!({ "state": "joined", "joined": "0x00000009", "sas": "123456" })
+            pairing_outcome(&json!({ "joined": "0x00000009" })),
+            json!({ "state": "joined", "joined": "0x00000009" })
         );
         assert_eq!(
             pairing_outcome(&json!({ "joined": null })),

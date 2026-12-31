@@ -12,6 +12,8 @@
 //!
 //! Each slot is identity-checked against the live roster (the board-type tag in the FTDI's USB
 //! serial number, or a pinned `usb_serial`) before anything is flashed (see [`Bench::resolve`]).
+//! A bench without a Radio Dongle runs the radio groups on two Core Modules
+//! ([`Board::core_module`]).
 //!
 //! The images under test are built from the firmware workspace located by
 //! [`firmware_dir`] (default `../firmware`, the sibling directory in the monorepo; override
@@ -92,6 +94,12 @@ pub struct Board {
     /// third-party adapter whose serial number carries no TOWER board-type tag.
     #[serde(default)]
     pub usb_serial: Option<String>,
+    /// `[dongle]` only: a second Core Module stands in for the Radio Dongle (a bench without one).
+    /// The two boards carry the same MCU and radio, so every radio peer test runs on it. Needs
+    /// `usb_serial`: with two Core Modules on the bench the board-type tag no longer tells the
+    /// slots apart, only the exact serial number does.
+    #[serde(default)]
+    pub core_module: bool,
 }
 
 /// PPK2 supply/measure configuration.
@@ -190,7 +198,9 @@ fn same_device(a: &str, b: &str) -> bool {
 /// Resolve one fixture slot against the live roster: returns the board's live path, or a one-line
 /// problem. Identity, strongest first:
 ///
-/// 1. `usb_serial` pinned → the port with exactly that USB serial number (path is only a hint);
+/// 1. `usb_serial` pinned → the port with exactly that USB serial number (path is only a hint); a
+///    serial with the other role's tag is refused, except a Core Module that `core_module` lets
+///    stand in for the Dongle;
 /// 2. otherwise the fixture path must be present, and the port's USB serial number must carry THIS
 ///    role's board-type tag ([`Role::usb_tag`]): the other role's tag means the cables/slots are
 ///    swapped, no TOWER tag means some other FTDI sits at the path; either way `tower flash` would
@@ -198,12 +208,22 @@ fn same_device(a: &str, b: &str) -> bool {
 ///    and is accepted with a warning; a non-USB port (Bluetooth, PCI) is never a TOWER board.
 fn resolve_board(role: Role, board: &Board, live: &[LivePort]) -> Result<String, String> {
     let r = role.name();
+    if board.core_module && (role != Role::Dongle || board.usb_serial.is_none()) {
+        return Err(format!(
+            "{r}: core_module = true lets a second Core Module stand in for the Radio Dongle: it goes \
+             under [dongle], with that board's exact usb_serial"
+        ));
+    }
     if let Some(sn) = &board.usb_serial {
-        if sn.contains(role.other().usb_tag()) {
+        if sn.contains(role.other().usb_tag()) && !board.core_module {
             return Err(format!(
-                "{r}: pinned usb_serial {sn} is a {}; it belongs in [{}]",
+                "{r}: pinned usb_serial {sn} is a {}; it belongs in [{}]{}",
                 role.other().board_name(),
-                role.other().name()
+                role.other().name(),
+                match role {
+                    Role::Core => "",
+                    Role::Dongle => " (a second Core Module as the radio peer needs core_module = true)",
+                }
             ));
         }
         let mut hits: Vec<&LivePort> = live
@@ -271,9 +291,13 @@ impl Bench {
         toml::from_str(&text).map_err(|e| format!("HIL: bad fixture {}: {e}", path.display()))
     }
 
-    /// The default fixture location at the repo root (`hil.toml`, next to `Cargo.toml`).
+    /// The bench's fixture: the file `TOWER_HIL_FIXTURE` names (another bench, without editing the
+    /// committed one), else `hil.toml` next to this crate's `Cargo.toml`.
     pub fn load_default() -> Result<Self, String> {
-        Self::load(concat!(env!("CARGO_MANIFEST_DIR"), "/hil.toml"))
+        match std::env::var_os("TOWER_HIL_FIXTURE") {
+            Some(path) => Self::load(path),
+            None => Self::load(concat!(env!("CARGO_MANIFEST_DIR"), "/hil.toml")),
+        }
     }
 
     /// The fixture entry for `role`.
@@ -1646,6 +1670,7 @@ mod tests {
         Board {
             serial: path.to_string(),
             usb_serial: sn.map(str::to_string),
+            core_module: false,
         }
     }
 
@@ -1699,6 +1724,39 @@ mod tests {
         dup.push(port("/dev/cu.usbserial-3000", Some(CORE_SN)));
         let amb = resolve_board(Role::Core, &board("", Some(CORE_SN)), &dup).unwrap_err();
         assert!(amb.contains("ambiguous"), "{amb}");
+    }
+
+    /// A second Core Module fills the Dongle's slot only when the fixture says so and pins it.
+    #[test]
+    fn a_pinned_core_module_can_stand_in_for_the_dongle() {
+        const PEER_SN: &str = "hio-core-module-2416968517";
+        let mut live = mac_roster();
+        live.push(port("/dev/cu.usbserial-2120", Some(PEER_SN)));
+        let peer = |sn: Option<&str>| Board {
+            core_module: true,
+            ..board("/dev/cu.usbserial-2120", sn)
+        };
+        assert_eq!(
+            resolve_board(Role::Dongle, &peer(Some(PEER_SN)), &live).unwrap(),
+            "/dev/cu.usbserial-2120"
+        );
+        let refused = resolve_board(Role::Dongle, &board("", Some(PEER_SN)), &live).unwrap_err();
+        assert!(refused.contains("core_module = true"), "{refused}");
+        assert!(
+            resolve_board(Role::Dongle, &peer(None), &live).is_err(),
+            "not by path alone"
+        );
+        assert!(
+            resolve_board(Role::Core, &peer(Some(PEER_SN)), &live).is_err(),
+            "[dongle] only"
+        );
+        // The board under test can't be its own peer.
+        let mut same = Bench {
+            core: board("", Some(PEER_SN)),
+            dongle: peer(Some(PEER_SN)),
+            ppk2: Ppk2Config { supply_mv: 1800 },
+        };
+        assert!(same.resolve_against(&live).unwrap_err().contains("both resolve"));
     }
 
     #[test]

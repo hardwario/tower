@@ -374,11 +374,9 @@ impl App {
             }
             Event::Pairing(p) => {
                 if p.state == "idle" && self.pairing.as_ref().is_some_and(|o| o.state == "open") {
-                    // (The engine's log line next to it says what to do with the SAS.)
-                    match (&p.joined, &p.sas) {
-                        (Some(j), Some(sas)) => self.push_log(format!("paired {j} (SAS {sas})")),
-                        (Some(j), None) => self.push_log(format!("paired {j}")),
-                        (None, _) => self.push_log("pairing window closed".into()),
+                    match &p.joined {
+                        Some(j) => self.push_log(format!("paired {j}")),
+                        None => self.push_log("pairing window closed".into()),
                     }
                 }
                 self.pairing = Some(p);
@@ -2575,7 +2573,7 @@ mod tests {
             (
                 MqttDir::Out,
                 "gateway/status",
-                br#"{"state":"online","schema":5,"gateway":"0x00000001","firmware":"radio_gateway","serial_up":true}"#,
+                br#"{"state":"online","schema":6,"gateway":"0x00000001","firmware":"radio_gateway","serial_up":true}"#,
                 true,
             ),
             (
@@ -2678,7 +2676,6 @@ mod tests {
                 state: "open".into(),
                 remaining: Some(45),
                 joined: None,
-                sas: None,
             });
             app.modal = Some(Modal::PairOta {
                 opened_at: Instant::now(),

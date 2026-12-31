@@ -661,7 +661,7 @@ fn every_mgmt_record_roundtrips() {
         rx_floor: u32::MAX,
     };
     assert_eq!(rec_roundtrip(&nk, &mut buf), nk);
-    let paired = Paired { addr: 7, sas: 12_345 };
+    let paired = Paired { addr: 7 };
     assert_eq!(rec_roundtrip(&paired, &mut buf), paired);
     assert_eq!(rec_roundtrip(&QueueId { item: 8 }, &mut buf), QueueId { item: 8 });
     let qe = QueueEntry {
@@ -676,10 +676,7 @@ fn every_mgmt_record_roundtrips() {
         rec_roundtrip(&ProvisionAck { addr: 13 }, &mut buf),
         ProvisionAck { addr: 13 }
     );
-    let joined = Joined {
-        gw_addr: 14,
-        sas: 999_999,
-    };
+    let joined = Joined { gw_addr: 14 };
     assert_eq!(rec_roundtrip(&joined, &mut buf), joined);
 }
 

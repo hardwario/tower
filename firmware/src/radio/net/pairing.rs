@@ -1,39 +1,33 @@
-//! OTA pairing (v3): an X25519 key agreement with a commitment round (numeric comparison)
-//! between a joining node and a host with an open pairing window (docs/firmware/radio.md "OTA
-//! pairing"), plus the keyed join (E4) for nodes whose key the host already holds. `impl Net`
-//! block over [`super::Net`].
+//! OTA pairing (v4): an X25519 key agreement between a joining node and a host with an open
+//! pairing window (docs/firmware/radio.md "OTA pairing"), plus the keyed join (E4) for nodes
+//! whose key the host already holds. `impl Net` block over [`super::Net`].
 //!
 //! ```text
-//! node  JOIN_REQ      3 ‖ E_node             src = node, dest = 0     under JOIN_FRAME_KEY
-//! host  JOIN_RESP     3 ‖ E_gw ‖ C_gw        src = host, dest = node  under JOIN_FRAME_KEY
-//! node  JOIN_NONCE    3 ‖ N_node             src = node, dest = host  under JOIN_FRAME_KEY
-//! host  JOIN_REVEAL   3 ‖ N_gw ‖ tag_gw      src = host, dest = node  under JOIN_FRAME_KEY
-//! node  JOIN_CONFIRM  3 ‖ tag_node           src = node, dest = host  under the NEW link key
+//! node  JOIN_REQ      4 ‖ E_node             src = node, dest = 0     under JOIN_FRAME_KEY
+//! host  JOIN_RESP     4 ‖ E_gw ‖ tag_gw      src = host, dest = node  under JOIN_FRAME_KEY
+//! node  JOIN_CONFIRM  4 ‖ tag_node           src = node, dest = host  under the NEW link key
 //! ```
 //!
 //! Both ends derive the per-node link key from the X25519 shared secret (the
-//! `tower_net::handshake` kernel: HKDF-SHA256 over the transcript of both public keys, both
-//! nonces and both addresses), so no key travels on air and a passive eavesdropper learns
-//! nothing. The host commits to its nonce (`C_gw`) before it sees the node's, and the node sends
-//! its nonce only once it holds that commitment and accepts the revealed nonce only if it opens
-//! the commitment: the numeric comparison of Bluetooth LE Secure Connections, so the 6-digit
-//! SAS both ends log (`pairing: SAS 123456`) catches an active man in the middle with
-//! probability 1 - 10⁻⁶ when someone compares the two values. The host proves the key with
-//! `tag_gw`, which the node checks before it confirms; the node proves it with `tag_node`,
-//! inside a frame sealed under the link key; the host commits only after a valid confirm.
+//! `tower_net::handshake` kernel: HKDF-SHA256 over the transcript of both public keys and both
+//! addresses), so no key travels on air and a passive eavesdropper learns nothing. The host
+//! proves the key with `tag_gw`, which the node checks before it confirms; the node proves it
+//! with `tag_node`, inside a frame sealed under the link key; the host commits only after a valid
+//! confirm. An active attacker inside the window is not detected (it can answer the node itself):
+//! nothing on air can tell, and there is no code to compare since v4 (TASKS.md, D36). Where that
+//! matters, the node's key goes over the cable instead (docs/security-model.md).
 //!
-//! [`JOIN_FRAME_KEY`] is public: it only gives the four clear-key frames a CCM format, so a
-//! corrupted frame fails its tag and is dropped. Secrecy and authentication come from the key
-//! agreement, the commitment and the confirmation tags.
+//! [`JOIN_FRAME_KEY`] is public: it only gives the two clear-key frames a CCM format, so a
+//! corrupted frame fails its tag and is dropped. Secrecy comes from the key agreement, and each
+//! side's proof of the key from the confirmation tags.
 //!
-//! Ephemerals and nonces come from the hardware TRNG only (`board::trng_fill`: refused, never
-//! drawn from the software fallback), one per JOIN_REQ sent or answered, zeroized after use.
-//! Each side's own public key is computed before it is needed (the host's when the window opens
-//! and again after each answered request, the node's before it transmits), so only one scalar
-//! multiplication (the shared secret) sits on each critical path, and the peer's wait covers it
-//! ([`PEER_KEX_TIME`]): the host computes after the JOIN_NONCE (the node waits for the
-//! JOIN_REVEAL), the node after the JOIN_REVEAL (the host waits for the JOIN_CONFIRM). The
-//! JOIN_RESP and the JOIN_NONCE need no scalar multiplication, so their waits are radio-only.
+//! Ephemerals come from the hardware TRNG only (`board::trng_fill`: refused, never drawn from the
+//! software fallback), one per handshake, zeroized after use. Each side's own public key is
+//! computed before it is needed (the host's when the window opens and again after each answered
+//! request, the node's before it transmits), so only one scalar multiplication (the shared
+//! secret) sits on each critical path, and the peer's wait covers it ([`PEER_KEX_TIME`]): the
+//! host computes between the JOIN_REQ and its JOIN_RESP, the node between the JOIN_RESP and its
+//! JOIN_CONFIRM.
 //!
 //! The **joiner chooses its own address** and keeps it; the host does NOT assign or override
 //! it. The host commits only on a valid confirm; a lost confirm leaves its window open (the
@@ -52,11 +46,9 @@
 //!
 //! **OTA pairing only ever adds a NEW peer.** The host refuses (sends no JOIN_RESP to) a
 //! JOIN_REQ from an address already in its peer table, a reserved address, or its own: the key
-//! agreement is unauthenticated until the SAS is compared, so anyone in range can JOIN_REQ *as a
-//! victim*, and answering would let a hijacker re-key the victim out of the network. Re-pairing
+//! agreement is unauthenticated, so anyone in range can JOIN_REQ *as a victim*, and answering would let a hijacker re-key the victim out of the network. Re-pairing
 //! a known node therefore needs the operator to remove it first (an authenticated host-side
-//! action). The joiner, in turn, only accepts host frames addressed to itself, and, once a host
-//! answered, only that host's.
+//! action). The joiner, in turn, only accepts a JOIN_RESP addressed to itself.
 //!
 //! **Keyed join (E4).** A node whose per-node key the host already holds (`add_peer`, e.g.
 //! the gateway's NodeAdd: a node provisioned by cable or in the factory, or a replacement
@@ -69,12 +61,11 @@
 //! does not open under the framing key or any key it holds).
 
 use embassy_time::{Duration, Instant, Timer};
-// The pairing-v3 handshake (commitment, key schedule, confirmation tags, SAS) and the admission
-// rules (who may be answered / which response is ours) live in the host-testable `tower_net`
-// kernels; the TRNG draw, the windows and the JOIN frame exchange stay here.
+// The pairing-v4 handshake (key schedule, confirmation tags) and the admission rules (who may be
+// answered / which response is ours) live in the host-testable `tower_net` kernels; the TRNG
+// draw, the windows and the JOIN frame exchange stay here.
 use tower_net::handshake::{
-    COMMIT_LEN, CONFIRM_LEN, ENTROPY_LEN, Ephemeral, NONCE_LEN, NONCE_MSG_LEN, PUBLIC_LEN, REQ_LEN, RESP_LEN,
-    REVEAL_LEN, Role, Session, VERSION, commitment_matches,
+    CONFIRM_LEN, ENTROPY_LEN, Ephemeral, PUBLIC_LEN, REQ_LEN, RESP_LEN, Role, Session, VERSION,
 };
 use tower_net::pairing::{
     handshake_fits, join_request_admissible, join_response_for, keyed_req_admit, keyed_req_valid,
@@ -87,22 +78,22 @@ use crate::radio::ccm::TAG_LEN;
 use crate::radio::duty;
 use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, flags};
 
-/// Public CCM framing key of the four pairing frames before the link key (JOIN_REQ, JOIN_RESP,
-/// JOIN_NONCE, JOIN_REVEAL; docs/firmware/radio.md). **Not a secret** and never used for anything else:
-/// it gives those frames a uniform CCM format, so a corrupted frame fails its tag and is
-/// dropped. The key agreement's secrecy and authentication do not depend on it. The bytes keep
-/// their original spelling on purpose: a JOIN_REQ from a node built from an older checkout still
-/// opens, so the host can refuse it on its handshake byte with a logged reason.
+/// Public CCM framing key of the two pairing frames before the link key (JOIN_REQ, JOIN_RESP;
+/// docs/firmware/radio.md). **Not a secret** and never used for anything else: it gives those
+/// frames a uniform CCM format, so a corrupted frame fails its tag and is dropped. The key
+/// agreement's secrecy does not depend on it. The bytes keep their original spelling on purpose:
+/// a JOIN_REQ from a node built from an older checkout still opens, so the host can refuse it on
+/// its handshake byte with a logged reason.
 pub const JOIN_FRAME_KEY: [u8; 16] = *b"TOWER-JOIN-v2\0\0\0";
 /// Default pairing window: the host listens (and the joiner retries) for this
 /// long. One minute gives a person time to put both ends into pairing mode.
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 /// Radio part of every wait for the peer's next pairing frame (its turnaround, the frame's time
 /// on air, RX set-up, margin), and the whole of the keyed join's response wait. The waits for
-/// the JOIN_RESP and the JOIN_NONCE are exactly this (the peer computes nothing expensive
-/// first); the waits for the JOIN_REVEAL and the JOIN_CONFIRM add [`PEER_KEX_TIME`].
+/// the JOIN_RESP and the JOIN_CONFIRM add [`PEER_KEX_TIME`]: the peer computes the shared secret
+/// before it sends either.
 const JOIN_STEP_WINDOW: Duration = Duration::from_millis(300);
-/// The peer's computation inside the JOIN_REVEAL and JOIN_CONFIRM waits: one X25519 scalar
+/// The peer's computation inside the JOIN_RESP and JOIN_CONFIRM waits: one X25519 scalar
 /// multiplication plus the HKDF / HMAC key schedule, on a Cortex-M0+ at 16 MHz (HSI16, no wait
 /// states). Measured on a Core Module by `crypto_x25519_kat`: 1175 ms per scalar
 /// multiplication, 1185 ms for the whole handshake critical path (shared secret + schedule,
@@ -113,22 +104,19 @@ const JOIN_STEP_WINDOW: Duration = Duration::from_millis(300);
 /// every pairing (the answer lands after the wait closed), too long only slows a retry. Re-tune
 /// from the KAT's `timing:` line if a toolchain or crate change moves it.
 pub const PEER_KEX_TIME: Duration = Duration::from_millis(1500);
-/// The joiner's pace: one JOIN_REQ per this period while no host answers. The request, the
-/// [`JOIN_STEP_WINDOW`] for an answer, then an idle wait (radio off, the executor free for
-/// the button and the console) to the next one: the air time and the duty cycle the join used
-/// when each attempt still drew its own ephemeral (~1.2 s of curve arithmetic).
-const JOIN_ATTEMPT_PERIOD: Duration = Duration::from_millis(1500);
 /// One listen slice of the host's pairing window between JOIN_REQ polls.
 const PAIR_RX_SLICE: Duration = Duration::from_millis(500);
-/// The host's whole handshake, from an answered JOIN_REQ to the end of its JOIN_CONFIRM wait: two
-/// turnarounds and two frames on air (the JOIN_RESP and the JOIN_REVEAL, each bounded by the
-/// radio's `TX_TIMEOUT`), the JOIN_NONCE wait, our own shared secret (the same computation the
-/// peer's [`PEER_KEX_TIME`] bounds) and the JOIN_CONFIRM wait: ~3.9 s. A JOIN_REQ is answered only
-/// while this much of the window remains, so a handshake never runs past the window's end
-/// (`tower_net::pairing::handshake_fits`).
+/// The host's whole handshake, from an accepted JOIN_REQ to the end of its JOIN_CONFIRM wait: our
+/// own shared secret (the same computation the peer's [`PEER_KEX_TIME`] bounds), one turnaround
+/// and one frame on air (the JOIN_RESP, bounded by the radio's `TX_TIMEOUT`) and the JOIN_CONFIRM
+/// wait: ~3.4 s. A JOIN_REQ is answered only while this much of the window remains, so a
+/// handshake never runs past the window's end (`tower_net::pairing::handshake_fits`).
 pub const HOST_HANDSHAKE_TIME: Duration = Duration::from_ticks(
-    2 * (ACK_TURNAROUND.as_ticks() + TX_TIMEOUT.as_ticks())
-        + 2 * (JOIN_STEP_WINDOW.as_ticks() + PEER_KEX_TIME.as_ticks()),
+    PEER_KEX_TIME.as_ticks()
+        + ACK_TURNAROUND.as_ticks()
+        + TX_TIMEOUT.as_ticks()
+        + JOIN_STEP_WINDOW.as_ticks()
+        + PEER_KEX_TIME.as_ticks(),
 );
 
 /// The outcome of a completed pairing handshake ([`Net::open_pairing`] / [`Net::join`]).
@@ -139,18 +127,15 @@ pub struct PairedPeer {
     pub addr: u32,
     /// The derived per-node link key (install it with [`Net::add_peer`]).
     pub key: [u8; 16],
-    /// The 6-digit short authentication string, `0..1_000_000` (both ends log it as
-    /// `pairing: SAS 012345`): the value a person compares between the two ends.
-    pub sas: u32,
 }
 
 /// The host side of an open pairing window: the window's end and the precomputed X25519
-/// ephemeral (and nonce) for the next JOIN_REQ it answers, so an answer only pays for the shared
-/// secret. Create it when the window opens ([`prepare`](Self::prepare)), pass it to every
+/// ephemeral for the next JOIN_REQ it answers, so an answer only pays for the shared secret.
+/// Create it when the window opens ([`prepare`](Self::prepare)), pass it to every
 /// [`open_pairing`](Net::open_pairing) slice of that window, drop it when the window closes (the
 /// secret is zeroized). Each ephemeral answers **one** JOIN_REQ and is then replaced, whether or
-/// not that handshake completes: its nonce was committed to that one joiner's key, and a fresh
-/// key pair per answer keeps every session's key material independent.
+/// not that handshake completes: a fresh key pair per answer keeps every session's key material
+/// independent.
 pub struct PairingHost {
     eph: Option<Ephemeral>,
     /// The TRNG failed once already (log the refusal once per window, not per slice).
@@ -192,11 +177,11 @@ impl PairingHost {
     }
 }
 
-/// A fresh X25519 ephemeral and nonce from the hardware TRNG ([`ENTROPY_LEN`] bytes, hashed into
-/// the secret and the nonce; one scalar multiplication for the public key). `None` when the TRNG
-/// cannot deliver: pairing refuses rather than derive key material from the software fallback
-/// (logged when `log`). Not inlined: the curve arithmetic's ~2.4 KB of stack must exist only
-/// while it runs, never inside an async poll frame that every poll of the caller would carry.
+/// A fresh X25519 ephemeral from the hardware TRNG ([`ENTROPY_LEN`] bytes, hashed into the
+/// secret; one scalar multiplication for the public key). `None` when the TRNG cannot deliver:
+/// pairing refuses rather than derive key material from the software fallback (logged when
+/// `log`). Not inlined: the curve arithmetic's ~2.4 KB of stack must exist only while it runs,
+/// never inside an async poll frame that every poll of the caller would carry.
 #[inline(never)]
 fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
     let mut entropy = [0u8; ENTROPY_LEN];
@@ -212,51 +197,13 @@ fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
 }
 
 /// This side's half of the handshake: the X25519 shared secret (the one scalar multiplication on
-/// the critical path), the key schedule, both tags and the SAS. `None` for a low-order peer key.
-/// Not inlined, for the same stack reason as [`trng_ephemeral`].
+/// the critical path), the key schedule and both tags. `None` for a low-order peer key. Not
+/// inlined, for the same stack reason as [`trng_ephemeral`].
 #[inline(never)]
-fn handshake(
-    own: &Ephemeral,
-    peer: &[u8],
-    peer_nonce: &[u8],
-    role: Role,
-    node_addr: u32,
-    gw_addr: u32,
-) -> Option<Session> {
+fn handshake(own: &Ephemeral, peer: &[u8], role: Role, node_addr: u32, gw_addr: u32) -> Option<Session> {
     let mut e = [0u8; PUBLIC_LEN];
     e.copy_from_slice(peer);
-    let mut n = [0u8; NONCE_LEN];
-    n.copy_from_slice(peer_nonce);
-    own.session(&e, &n, role, node_addr, gw_addr)
-}
-
-/// The host's JOIN_RESP payload `VERSION ‖ E_gw ‖ C_gw` answering `e_node` (the commitment's
-/// HMAC, not inlined for the same stack reason as [`trng_ephemeral`]).
-#[inline(never)]
-fn join_resp(eph: &Ephemeral, e_node: &[u8], node_addr: u32, gw_addr: u32) -> [u8; RESP_LEN] {
-    let mut e = [0u8; PUBLIC_LEN];
-    e.copy_from_slice(e_node);
-    let mut resp = [0u8; RESP_LEN];
-    resp[0] = VERSION;
-    resp[1..1 + PUBLIC_LEN].copy_from_slice(eph.public());
-    resp[1 + PUBLIC_LEN..].copy_from_slice(&eph.commitment(&e, node_addr, gw_addr));
-    resp
-}
-
-/// The joiner's check of a JOIN_REVEAL against the JOIN_RESP's commitment (not inlined, see
-/// [`join_resp`]).
-#[inline(never)]
-fn reveal_opens(
-    commit: &[u8; COMMIT_LEN],
-    n_gw: &[u8],
-    e_node: &[u8; PUBLIC_LEN],
-    e_gw: &[u8; PUBLIC_LEN],
-    node_addr: u32,
-    gw_addr: u32,
-) -> bool {
-    let mut n = [0u8; NONCE_LEN];
-    n.copy_from_slice(n_gw);
-    commitment_matches(commit, &n, e_node, e_gw, node_addr, gw_addr)
+    own.session(&e, role, node_addr, gw_addr)
 }
 
 /// Why a keyed join ([`Net::join_keyed`]) returned without a host address.
@@ -357,11 +304,10 @@ impl<const P: usize> Net<P> {
     /// was prepared for; pass the whole window to listen through it in one call), answering with
     /// the precomputed ephemeral of `host` (create it with [`PairingHost::prepare`] when the
     /// window opens and keep passing the same one). On the first JOIN_REQ that completes the
-    /// handshake (the commitment round, then a valid JOIN_CONFIRM under the derived key), logs
-    /// the SAS and returns the joiner's **own, self-chosen** address, the derived **link key** and
-    /// the SAS: the caller installs the peer with `add_peer(peer.addr, &peer.key)` (and persists
-    /// it), and shows the SAS to whoever compares it. `None` when the slice or the window ends /
-    /// on a lost nonce or confirm / an invalid confirm. Pairs the first joiner only.
+    /// handshake (a valid JOIN_CONFIRM under the derived key), returns the joiner's **own,
+    /// self-chosen** address and the derived **link key**: the caller installs the peer with
+    /// `add_peer(peer.addr, &peer.key)` (and persists it). `None` when the slice or the window
+    /// ends / on a lost or invalid confirm. Pairs the first joiner only.
     ///
     /// A JOIN_REQ from an address that is **already a registered peer**, reserved, or our own
     /// is ignored (no JOIN_RESP; see the module docs): OTA pairing never re-keys an existing node.
@@ -371,7 +317,7 @@ impl<const P: usize> Net<P> {
     ///
     /// Bounds: the listening stops at the slice's end or the window's, whichever is first, but a
     /// JOIN_REQ answered before then runs its handshake to the end (at most
-    /// [`HOST_HANDSHAKE_TIME`], ~3.9 s, and never past the window); after a spent handshake the
+    /// [`HOST_HANDSHAKE_TIME`], ~3.4 s, and never past the window); after a spent handshake the
     /// next ephemeral costs ~1.2 s. One call therefore lasts at most `slice` + one handshake + one
     /// ephemeral, ~7 s for the gateway's 2 s slices (its watchdog check-in budget counts on that).
     pub async fn open_pairing(&mut self, host: &mut PairingHost, slice: Duration) -> Option<PairedPeer> {
@@ -409,7 +355,7 @@ impl<const P: usize> Net<P> {
             let window_left = host.window_end.saturating_duration_since(Instant::now());
             let refusal = if plen != REQ_LEN || buf[0] != VERSION {
                 // Typically a node built from another checkout (another pairing handshake).
-                Some("not a pairing v3 request")
+                Some("not a pairing v4 request")
             } else if !join_request_admissible(peer_addr, self.addr, registered) {
                 Some(if registered {
                     "already registered, remove it to re-pair"
@@ -439,19 +385,25 @@ impl<const P: usize> Net<P> {
             }
 
             // This ephemeral answers this JOIN_REQ only (dropped, i.e. zeroized, on every path
-            // out of this iteration). JOIN_RESP: our public key and the commitment to our nonce,
-            // bound to the joiner's key; no scalar multiplication yet, so the joiner's wait for
-            // it is radio-only.
+            // out of this iteration).
             let Some(eph) = host.eph.take() else {
                 continue; // unreachable: `ready()` above
             };
-            // `take` moved the ephemeral out by copy: its secret and nonce bytes are still in the
-            // (now `None`) slot of the long-lived window state, where the moved value's
+            // `take` moved the ephemeral out by copy: its secret's bytes are still in the (now
+            // `None`) slot of the long-lived window state, where the moved value's
             // zeroize-on-drop cannot reach them. Wipe the slot.
             host.eph.zeroize();
-            let mut e_node = [0u8; PUBLIC_LEN];
-            e_node.copy_from_slice(&buf[1..REQ_LEN]);
-            let resp = join_resp(&eph, &e_node, peer_addr, self.addr);
+            // The handshake: one scalar multiplication (~1.2 s, the joiner's JOIN_RESP wait covers
+            // it), then our public key with the tag that proves we hold the link key.
+            let Some(session) = handshake(&eph, &buf[1..REQ_LEN], Role::Gateway, peer_addr, self.addr) else {
+                log::warn!(target: "net", "pairing: join request from 0x{:08x} refused (low-order key)", peer_addr);
+                continue;
+            };
+            let mut resp = [0u8; RESP_LEN];
+            resp[0] = VERSION;
+            resp[1..1 + PUBLIC_LEN].copy_from_slice(eph.public());
+            resp[1 + PUBLIC_LEN..].copy_from_slice(session.tag(Role::Gateway));
+            drop(eph); // zeroize the secret before anything awaits
             // Counter allocated (consumed) before the turnaround/TX awaits; see `alloc_counter`.
             let counter = self.alloc_counter()?; // None = TX locked: fail closed
             let resp_hdr = Header {
@@ -464,58 +416,7 @@ impl<const P: usize> Net<P> {
             };
             Timer::after(ACK_TURNAROUND).await;
             if !self.tx_pair(&JOIN_FRAME_KEY, &resp_hdr, &resp).await {
-                continue; // duty-limited / radio error: no answer went out, nothing to wait for
-            }
-
-            // JOIN_NONCE: the joiner's nonce, from that joiner, addressed to us. A foreign frame
-            // must not end the wait.
-            let nonce_end = Instant::now() + JOIN_STEP_WINDOW;
-            let mut n_node = None;
-            loop {
-                let remaining = nonce_end.saturating_duration_since(Instant::now());
-                if remaining.as_ticks() == 0 {
-                    break;
-                }
-                let mut nbuf = [0u8; NONCE_MSG_LEN];
-                if let Some((nhdr, nplen)) = self.rx_pair(&JOIN_FRAME_KEY, remaining, &mut nbuf).await
-                    && nhdr.frame_type == FrameType::JoinNonce
-                    && nhdr.src == peer_addr
-                    && nhdr.dest == self.addr
-                    && nplen == NONCE_MSG_LEN
-                    && nbuf[0] == VERSION
-                {
-                    n_node = Some(nbuf);
-                    break;
-                }
-            }
-            let Some(n_node) = n_node else {
-                continue; // lost nonce: this ephemeral is spent, the window stays open
-            };
-
-            // The handshake: one scalar multiplication (~1.2 s, the joiner's JOIN_REVEAL wait
-            // covers it), then the reveal of the nonce we committed to, with our tag.
-            let Some(session) = handshake(&eph, &e_node, &n_node[1..], Role::Gateway, peer_addr, self.addr)
-            else {
-                log::warn!(target: "net", "pairing: join request from 0x{:08x} refused (low-order key)", peer_addr);
-                continue;
-            };
-            let mut reveal = [0u8; REVEAL_LEN];
-            reveal[0] = VERSION;
-            reveal[1..1 + NONCE_LEN].copy_from_slice(eph.nonce());
-            reveal[1 + NONCE_LEN..].copy_from_slice(session.tag(Role::Gateway));
-            drop(eph); // zeroize the secret before anything awaits
-            let counter = self.alloc_counter()?; // before the turnaround/TX awaits
-            let reveal_hdr = Header {
-                frame_type: FrameType::JoinReveal,
-                flags: 0,
-                src: self.addr,
-                dest: peer_addr,
-                counter,
-                bulk_index: None,
-            };
-            Timer::after(ACK_TURNAROUND).await;
-            if !self.tx_pair(&JOIN_FRAME_KEY, &reveal_hdr, &reveal).await {
-                continue; // no reveal went out: no confirm to wait for
+                continue; // duty-limited / radio error: no answer went out, no confirm to wait for
             }
 
             // Wait out the whole confirm window (the joiner computes its shared secret first): a
@@ -536,11 +437,9 @@ impl<const P: usize> Net<P> {
                     && cbuf[0] == VERSION
                     && session.verify(Role::Node, &cbuf[1..])
                 {
-                    log::info!(target: "net", "pairing: SAS {:06}", session.sas());
                     return Some(PairedPeer {
                         addr: peer_addr,
                         key: *session.link_key(),
-                        sas: session.sas(),
                     });
                 }
             }
@@ -550,33 +449,30 @@ impl<const P: usize> Net<P> {
 
     /// Joiner: pair with a host that has a window open, using `addr` (the joiner's **own**
     /// address, which it keeps) for up to `timeout` ([`PAIRING_WINDOW`] for the default).
-    /// Each attempt sends the JOIN_REQ (an ephemeral and nonce from the TRNG, see below), takes
-    /// the host's commitment from the JOIN_RESP, sends its nonce (JOIN_NONCE), checks the
-    /// revealed nonce against the commitment and the host's confirmation tag (JOIN_REVEAL), and
-    /// answers with the JOIN_CONFIRM under the derived key. Returns the host's address, the link
-    /// key and the SAS on success (after logging the SAS), or `None` on timeout, when the TRNG is
-    /// unavailable (logged; never keyed from the fallback), or outside Duty mode. The gateway
-    /// address is what a product node persists so it knows *which* gateway to talk to after a
-    /// reboot.
+    /// Each attempt sends the JOIN_REQ (an ephemeral public key from the TRNG, see below), checks
+    /// the host's confirmation tag in the JOIN_RESP, and answers with the JOIN_CONFIRM under the
+    /// derived key. Returns the host's address and the link key on success, or `None` on timeout,
+    /// when the TRNG is unavailable (logged; never keyed from the fallback), or outside Duty mode.
+    /// The gateway address is what a product node persists so it knows *which* gateway to talk to
+    /// after a reboot.
     ///
     /// The result is **provisional**: nothing acknowledges the JOIN_CONFIRM, so the host may not
     /// have committed (a lost confirm, a full registry). Install the key in RAM, then commit it
     /// only once a confirmed uplink under it is acknowledged (`tower_net::pairing::commit_step`,
     /// the commit round), and drop it when none is.
     ///
-    /// Only host frames addressed to `addr` (from a non-reserved host) are accepted, and once a
-    /// host answered, only that host's: with two nodes joining in one window, each completes
-    /// only its own handshake. A reserved `addr` (`0` / broadcast) can never join.
+    /// Only a JOIN_RESP addressed to `addr` (from a non-reserved host) is accepted, and only with
+    /// a valid tag: with two nodes joining in one window, each completes only its own handshake.
+    /// A reserved `addr` (`0` / broadcast) can never join.
     ///
-    /// Unanswered attempts go out every [`JOIN_ATTEMPT_PERIOD`] (1.5 s); a whole handshake takes
-    /// ~3.8 s.
+    /// An unanswered request is repeated after its response wait ([`JOIN_STEP_WINDOW`] +
+    /// [`PEER_KEX_TIME`], 1.8 s: the host computes its shared secret before it answers); a whole
+    /// handshake takes ~2.6 s.
     ///
     /// One ephemeral (~1.2 s of curve arithmetic, which holds the single-threaded executor:
     /// the button and the console stall meanwhile) serves every request until a host answers:
-    /// until then only its public key has been on air, and its nonce, the value the
-    /// commitment round protects, never left the node. Once a host answers, the ephemeral
-    /// serves that handshake only (its nonce goes out in the JOIN_NONCE), and the next attempt
-    /// draws a fresh one.
+    /// until then only its public key has been on air. Once a host answers, the ephemeral serves
+    /// that handshake only, and the next attempt draws a fresh one.
     pub async fn join(&mut self, addr: u32, timeout: Duration) -> Option<PairedPeer> {
         if self.txc.locked() {
             return None; // fail closed (nonce safety): the join frames consume TX counters
@@ -591,10 +487,9 @@ impl<const P: usize> Net<P> {
         let deadline = Instant::now().checked_add(timeout)?;
         // The ephemeral of the unanswered requests (see above), drawn BEFORE a request goes
         // out (its public key is what the request carries), so only the shared secret is
-        // computed after the reveal. TRNG down: refuse (logged), never fall back.
+        // computed after the response. TRNG down: refuse (logged), never fall back.
         let mut unanswered: Option<Ephemeral> = None;
         while Instant::now() < deadline {
-            let attempt_start = Instant::now();
             if unanswered.is_none() {
                 unanswered = Some(trng_ephemeral(true)?);
             }
@@ -616,10 +511,9 @@ impl<const P: usize> Net<P> {
                 continue;
             }
 
-            // JOIN_RESP: the host's public key and its commitment. The host computes nothing
-            // expensive before it answers, so this wait is radio-only. A foreign frame or another
-            // joiner's response must not end it.
-            let resp_end = Instant::now() + JOIN_STEP_WINDOW;
+            // JOIN_RESP: listen out the whole wait (the host computes its shared secret first). A
+            // foreign frame or another joiner's response must not end it.
+            let resp_end = Instant::now() + JOIN_STEP_WINDOW + PEER_KEX_TIME;
             let mut answer = None;
             loop {
                 let remaining = resp_end.saturating_duration_since(Instant::now());
@@ -638,24 +532,29 @@ impl<const P: usize> Net<P> {
                 }
             }
             let Some((gw_addr, resp)) = answer else {
-                // No host answered: the next request at the attempt pace, idle until then.
-                Timer::at(attempt_start + JOIN_ATTEMPT_PERIOD).await;
+                continue; // no host answered: the next request
+            };
+            // A host answered: this ephemeral serves this handshake only.
+            let eph = unanswered.take().expect("drawn above");
+            unanswered.zeroize(); // the bytes `take` left behind (see `open_pairing`)
+            let session = handshake(&eph, &resp[1..1 + PUBLIC_LEN], Role::Node, addr, gw_addr);
+            drop(eph); // zeroize the secret before anything awaits
+            let Some(session) = session.filter(|s| s.verify(Role::Gateway, &resp[1 + PUBLIC_LEN..])) else {
+                // A low-order key, or a tag that does not fit this exchange (a recorded or forged
+                // response): not a host that holds the key. Start over with a fresh ephemeral.
+                log::warn!(
+                    target: "net",
+                    "pairing: response from 0x{:08x} failed key confirmation, ignored",
+                    gw_addr
+                );
                 continue;
             };
-            // A host answered: this ephemeral now serves this handshake only.
-            let eph = unanswered.take().expect("drawn above");
-            let mut e_gw = [0u8; PUBLIC_LEN];
-            e_gw.copy_from_slice(&resp[1..1 + PUBLIC_LEN]);
-            let mut commit = [0u8; COMMIT_LEN];
-            commit.copy_from_slice(&resp[1 + PUBLIC_LEN..]);
-
-            // JOIN_NONCE: our nonce, only now that the host is bound to its own.
-            let mut nonce_msg = [0u8; NONCE_MSG_LEN];
-            nonce_msg[0] = VERSION;
-            nonce_msg[1..].copy_from_slice(eph.nonce());
+            let mut conf = [0u8; CONFIRM_LEN];
+            conf[0] = VERSION;
+            conf[1..].copy_from_slice(session.tag(Role::Node));
             let counter = self.alloc_counter()?; // before the turnaround/TX awaits
-            let nonce_hdr = Header {
-                frame_type: FrameType::JoinNonce,
+            let conf_hdr = Header {
+                frame_type: FrameType::JoinConfirm,
                 flags: 0,
                 src: addr,
                 dest: gw_addr,
@@ -663,86 +562,17 @@ impl<const P: usize> Net<P> {
                 bulk_index: None,
             };
             Timer::after(ACK_TURNAROUND).await;
-            if !self.tx_pair(&JOIN_FRAME_KEY, &nonce_hdr, &nonce_msg).await {
-                Timer::after(JOIN_STEP_WINDOW).await; // duty-limited / radio error: back off
+            if !self.tx_pair(session.link_key(), &conf_hdr, &conf).await {
+                // The host commits only on this confirm: committing without it would leave the
+                // node holding a key its gateway never installed. Start a new attempt.
+                log::warn!(target: "net", "pairing: confirm not sent (duty limit or radio error)");
                 continue;
             }
-
-            // JOIN_REVEAL: listen out the whole wait (the host computes its shared secret
-            // first). Only that host's reveal, addressed to us, whose nonce opens the commitment
-            // and whose tag checks out; anything else is ignored and the wait goes on (only the
-            // committed nonce can ever open the commitment).
-            let reveal_end = Instant::now() + JOIN_STEP_WINDOW + PEER_KEX_TIME;
-            let mut broken_logged = false;
-            loop {
-                let remaining = reveal_end.saturating_duration_since(Instant::now());
-                if remaining.as_ticks() == 0 {
-                    break;
-                }
-                let mut buf = [0u8; REVEAL_LEN];
-                let Some((hdr, plen)) = self.rx_pair(&JOIN_FRAME_KEY, remaining, &mut buf).await else {
-                    continue;
-                };
-                if hdr.frame_type != FrameType::JoinReveal
-                    || hdr.src != gw_addr
-                    || hdr.dest != addr
-                    || plen != REVEAL_LEN
-                    || buf[0] != VERSION
-                {
-                    continue;
-                }
-                let n_gw = &buf[1..1 + NONCE_LEN];
-                if !reveal_opens(&commit, n_gw, eph.public(), &e_gw, addr, gw_addr) {
-                    // A nonce other than the committed one: the move of a man in the middle that
-                    // picks its nonce after seeing ours. Never derive a key from it.
-                    if !broken_logged {
-                        broken_logged = true;
-                        log::warn!(
-                            target: "net",
-                            "pairing: reveal from 0x{:08x} does not open its commitment, ignored",
-                            gw_addr
-                        );
-                    }
-                    continue;
-                }
-                let Some(session) = handshake(&eph, &e_gw, n_gw, Role::Node, addr, gw_addr) else {
-                    continue; // low-order key: not a host we can pair with
-                };
-                if !session.verify(Role::Gateway, &buf[1 + NONCE_LEN..]) {
-                    log::warn!(
-                        target: "net",
-                        "pairing: reveal from 0x{:08x} failed key confirmation, ignored",
-                        gw_addr
-                    );
-                    continue;
-                }
-                let mut conf = [0u8; CONFIRM_LEN];
-                conf[0] = VERSION;
-                conf[1..].copy_from_slice(session.tag(Role::Node));
-                let counter = self.alloc_counter()?; // before the turnaround/TX awaits
-                let conf_hdr = Header {
-                    frame_type: FrameType::JoinConfirm,
-                    flags: 0,
-                    src: addr,
-                    dest: gw_addr,
-                    counter,
-                    bulk_index: None,
-                };
-                Timer::after(ACK_TURNAROUND).await;
-                if !self.tx_pair(session.link_key(), &conf_hdr, &conf).await {
-                    // The host commits only on this confirm: committing without it would leave
-                    // the node holding a key its gateway never installed. Start a new attempt.
-                    log::warn!(target: "net", "pairing: confirm not sent (duty limit or radio error)");
-                    break;
-                }
-                // Sent, but not known to have arrived: the caller's commit round settles that.
-                log::info!(target: "net", "pairing: SAS {:06}", session.sas());
-                return Some(PairedPeer {
-                    addr: gw_addr,
-                    key: *session.link_key(),
-                    sas: session.sas(),
-                });
-            }
+            // Sent, but not known to have arrived: the caller's commit round settles that.
+            return Some(PairedPeer {
+                addr: gw_addr,
+                key: *session.link_key(),
+            });
         }
         None
     }

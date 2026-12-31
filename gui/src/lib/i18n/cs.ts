@@ -136,9 +136,8 @@ export const cs: Messages = {
       "LED po 5 sekundách nebliká? Uzel je stále spárovaný. Pokud je zde v seznamu, odeberte ho a podržte tlačítko znovu. Pokud patří k jiné bráně, restartujte ho, do 3 sekund od krátkého bliknutí LED stiskněte tlačítko a pusťte ho, až LED začne blikat.",
     waiting: "Čekám na uzel…",
     joinedTitle: "Uzel {addr} se připojil",
-    joinedBody:
-      "Jeho kód je {sas}. Uzel vypíše stejný kód na svou USB konzoli (net: pairing: SAS); pokud se liší, uzel odeberte: někdo je mezi vámi.",
-    keep: "Ponechat",
+    joinedBody: "Teď je v seznamu, pojmenovaný podle toho, co je zač. Tam ho můžete přejmenovat.",
+    done: "Hotovo",
     expired: "Žádný uzel se nepřipojil.",
     tryAgain: "Zkusit znovu",
     failed: "Párování selhalo: {error}",
