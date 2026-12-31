@@ -6287,6 +6287,7 @@ dependencies = [
 name = "tower-flasher"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "nusb",
  "serialport",
  "thiserror 2.0.27",

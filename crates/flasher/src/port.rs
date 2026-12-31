@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 
 use crate::error::{Error, Result};
+use crate::latency::LatencyTimer;
 use crate::target;
 
 // Reset/BOOT0 timings for the HARDWARIO TOWER Radio Dongle (FT231X driving
@@ -51,6 +52,10 @@ pub const RUN_SETTLE: Duration = Duration::from_millis(50);
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1000);
 
 pub struct Port {
+    /// The bridge's latency timer, if this `Port` opened its handle itself and the system lets a
+    /// program set it. Declared before `inner`: fields drop in this order, and the timer is put back
+    /// through the handle, which must still be open.
+    latency: Option<LatencyTimer>,
     inner: Box<dyn SerialPort>,
     /// Read timeout to restore on [`reset_timeout`](Port::reset_timeout).
     /// Captured the first time [`set_timeout`](Port::set_timeout) overrides the
@@ -80,14 +85,22 @@ impl Port {
         parity: Parity,
         stop_bits: StopBits,
     ) -> Result<Self> {
-        let inner = serialport::new(path, baud)
+        let builder = serialport::new(path, baud)
             .data_bits(data_bits)
             .parity(parity)
             .stop_bits(stop_bits)
             .flow_control(FlowControl::None)
-            .timeout(DEFAULT_TIMEOUT)
-            .open()?;
+            .timeout(DEFAULT_TIMEOUT);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let (inner, latency) = {
+            let port = builder.open_native()?;
+            let latency = crate::latency::of(&port, path);
+            (Box::new(port), Some(latency))
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let (inner, latency) = (builder.open()?, None);
         let mut port = Port {
+            latency,
             inner,
             saved_timeout: None,
         };
@@ -112,6 +125,7 @@ impl Port {
     /// not a hard-coded default.
     pub fn from_handle(inner: Box<dyn SerialPort>) -> Self {
         Port {
+            latency: None,
             inner,
             saved_timeout: None,
         }
@@ -141,6 +155,19 @@ impl Port {
         let restore = self.saved_timeout.take().unwrap_or(DEFAULT_TIMEOUT);
         self.inner.set_timeout(restore)?;
         Ok(())
+    }
+
+    /// Have the USB bridge hand over short answers sooner, or as usual again (the `latency` module):
+    /// for a run of many short exchanges, like a flash. Best effort: without the setting (a handle
+    /// from [`from_handle`](Self::from_handle), another bridge) nothing changes.
+    pub(crate) fn set_quick_answers(&mut self, quick: bool) {
+        if let Some(timer) = &mut self.latency {
+            if quick {
+                timer.shorten();
+            } else {
+                timer.restore();
+            }
+        }
     }
 
     /// Set the RTS line (`true` = asserted).
@@ -669,6 +696,13 @@ pub(crate) mod tests {
             ..Default::default()
         }));
         (port_with(state.clone()), state)
+    }
+
+    /// Give `port` a latency timer whose settings are recorded.
+    pub(crate) fn record_latency(port: &mut Port) -> Arc<Mutex<Vec<crate::latency::tests::Call>>> {
+        let (timer, calls) = crate::latency::tests::recorded(false);
+        port.latency = Some(timer);
+        calls
     }
 
     /// The raw modem-line writes of `Port::reset_into_bootloader`, pinned: the run baseline

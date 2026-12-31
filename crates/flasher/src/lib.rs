@@ -44,6 +44,7 @@ pub mod error;
 mod fake_stm32;
 pub mod firmware;
 pub mod flash;
+mod latency;
 pub mod port;
 pub mod rdp;
 pub mod target;

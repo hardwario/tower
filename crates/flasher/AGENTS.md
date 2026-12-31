@@ -8,11 +8,12 @@ erase / verify / chip info. The guide is [docs/flasher.md](../../docs/flasher.md
 
 Modules (`src/lib.rs`): `bootloader` (the AN3155 protocol engine), `chip` (`chip::info`,
 read-only `ChipInfo` incl. `readout_protected`), `error`, `firmware` (raw image load +
-validation), `flash` (connect / flash / erase orchestration), `port` (the serial port + reset
-pulses), `rdp` (`rdp::protect` / `rdp::unprotect` and the protection probe; its module docs hold
-the RM0367 / AN3155 / AN2606 facts with citations), `target` (STM32L0 constants), `dfu` (the
-DfuSe engine and its memory-layout parser; `dfu/usb.rs` the nusb transport, `dfu/fake.rs` the
-simulated bootloader of its tests; the module docs hold the AN3156 facts).
+validation), `flash` (connect / flash / erase orchestration), `latency` (the USB bridge's latency
+timer, short while flashing), `port` (the serial port + reset pulses), `rdp` (`rdp::protect` /
+`rdp::unprotect` and the protection probe; its module docs hold the RM0367 / AN3155 / AN2606 facts
+with citations), `target` (STM32L0 constants), `dfu` (the DfuSe engine and its memory-layout parser;
+`dfu/usb.rs` the nusb transport, `dfu/fake.rs` the simulated bootloader of its tests; the module docs
+hold the AN3156 facts).
 
 Its front end is the `tower` CLI (`tower flash` / `erase` / `reset` / `chip` / `protect` /
 `unprotect` / `devices`).
@@ -68,6 +69,9 @@ are updated).
   on hardware. `flash::connect` doubles the BOOT0 hold on each retry (50 ms up to
   `BOOT_RELEASE_HOLD_MAX`, 400 ms); the line sequence is pinned by a test.
 - Ports are opened exclusively (TIOCEXCL + flock).
+- The bridge keeps its latency timer after the program ends, so `flash::flash` puts it back on every
+  path (a test pins that) and `Port` drops it before the handle it goes through. Never send macOS's
+  `IOSSDATALAT` a large value: Apple's driver takes milliseconds, not the header's microseconds.
 - **USB DFU keeps the same rules** (`src/dfu.rs`): only the alternate setting whose layout is the
   main flash at `0x0800_0000` is selected (`Layout::check_main_flash`), and `Dfu::erase_page` /
   `Dfu::write` / `Dfu::read` refuse anything outside it; only Set Address Pointer and the page

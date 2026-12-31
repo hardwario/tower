@@ -472,22 +472,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T66. Flashing over the USB bridge takes twice as long as it needs to
-
-Status: open. Measured on 2026-12-31 on macOS with the Core Module r2's FTDI bridge: `tower flash`
-needs 91.1 s for the 145 KB of `radio_gateway` (written and read back), and **43.6 s** with the
-bridge's latency timer at 1 ms. The STM32's bootloader acknowledges three times for every 256 bytes,
-and the bridge holds each short answer back for that timer, 16 ms by default.
-
-- [ ] Set the timer to 1 ms while flashing and put it back afterwards: `IOSSDATALAT` on macOS,
-      `ASYNC_LOW_LATENCY` on Linux; on Windows it is a setting of the FTDI driver. Two traps found
-      on macOS: the header says microseconds, but this driver takes milliseconds and keeps one byte
-      (1000 became about 232 ms, and flashing seemed to hang), and the value stays in the bridge
-      after the program ends, until it is set again (or, presumably, unplugged). So: measure the
-      effect, and restore 16 whatever happens
-- [ ] Only then, if it is worth it: a higher baud rate (the bootloader finds it by itself), tried on
-      both boards and through a USB hub
-
 ### T47. Phase 7: finish (GT8)
 
 Status: open (after T46; D34)
@@ -1491,7 +1475,7 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   it did on US 915. And a `set` is confirmed only once the app has applied it: of two commands in a row,
   the second was confirmed with the old value first. `hil/tests/listening.rs` restarts the node with a
   command waiting for it (docs/firmware/results/2026-12-31.md). Not changed: the 3 s of LED signature
-  before every board's app starts. 2026-12-31.
+  before every board's app starts. 2026-12-31 (2741643).
 
 - **T69. A faster X25519**, before T67. The Core Module computes a shared secret in 202 ms, not 1175 ms,
   with hand-written Cortex-M0+ assembly in place of the compiled x25519-dalek (x25519-cm0 by Thomas
@@ -1533,6 +1517,16 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   gateway, 160 and 720 B of static RAM. The registry has a new format: a gateway from before has to be
   wiped and its nodes paired again. 2026-12-31 (e2a9895, eafa843).
 
+- **T66. Flashing over the USB bridge takes half the time**: 48 s, not 95 s, for `radio_gateway`, 54 s,
+  not 108 s, for `radio_climate` (macOS, both r2 boards, written and read back). The bootloader's
+  one-byte answers waited in the FTDI bridge for its latency timer (16 ms); `flash::flash` shortens it
+  and puts it back however the flash ends (`crates/flasher/src/latency.rs`, docs/flasher.md), for
+  `tower flash`, TOWER Playground and the bench alike. Within the makers' limits: 2 ms on macOS, the
+  shortest FTDI documents; 1 ms on Linux, the kernel's one setting for a normal user. A higher baud
+  rate, the task's other idea, is dropped: 115200 is the most ST documents. Checked on the boards: the
+  timer is at 16 ms after a flash; after Ctrl-C it stays at 2 ms and the next flash puts it back. The
+  Linux side is compiled and its tests run there, but no board was flashed from Linux; Windows is as
+  before (a setting of FTDI's driver, for an administrator). 2026-12-31.
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values
   elsewhere, and what to do when something does not work. Followed step by step on real boards and

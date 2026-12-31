@@ -88,6 +88,20 @@ Operating notes:
 
 - The bootloader runs at **115200 baud, 8-E-1** (`target::BAUD`); 115200 is the maximum baud
   rate ST specifies for the USART bootloader.
+- While flashing, the USB bridge's **latency timer** is short (`src/latency.rs`). An FTDI bridge
+  holds a short answer back for this timer, 16 ms by default, and the bootloader sends three
+  one-byte answers for every 256 bytes: `flash::flash` took twice as long as the wire needs. On
+  macOS the timer is set to 2 ms, the shortest FTDI documents (`FT_SetLatencyTimer`: 2 to 255);
+  on Linux to the kernel's low-latency setting, 1 ms, the only one open to a normal user. On
+  Windows it is a setting of FTDI's driver that only an administrator can change (Device Manager,
+  the port's Advanced settings, *Latency Timer*); the library leaves it alone. It is put back
+  when the flash ends, also after an error. A flash stopped with Ctrl-C leaves it short until the
+  next flash or until the board is unplugged, which is harmless.
+
+  | On macOS, written and read back | 16 ms (before) | 2 ms (now) | 1 ms |
+  |---|---|---|---|
+  | `radio_gateway`, 150,600 bytes | 94.6 s | 48.3 s | 44.9 s |
+  | `radio_climate`, 171,300 bytes | 108.2 s | 54.5 s | 51.1 s |
 - `FlashOptions::erase` erases only the pages the **image footprint** spans, not the whole
   device (a full-chip wipe is `flash::erase`). Writing STM32L0 flash that has *not* been erased
   corrupts the affected 64-bit words, so skip the erase only when the target pages are already

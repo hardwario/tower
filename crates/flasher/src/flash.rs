@@ -486,6 +486,9 @@ where
 /// into the application so the intact app keeps running. On any error *at or after*
 /// erase begins the device is left parked in the bootloader (flash partly
 /// modified); recover by re-flashing or power-cycling.
+///
+/// While it runs, the USB bridge hands over the bootloader's short answers sooner, which halves the
+/// time a flash takes (the `latency` module); its setting is put back on every path.
 pub fn flash(
     port: &mut Port,
     firmware: &[u8],
@@ -494,6 +497,19 @@ pub fn flash(
 ) -> Result<()> {
     check_firmware_len(firmware.len())?;
 
+    port.set_quick_answers(true);
+    let result = flash_image(port, firmware, opts, progress);
+    port.set_quick_answers(false);
+    result
+}
+
+/// [`flash`] once the length is checked and the bridge answers quickly.
+fn flash_image(
+    port: &mut Port,
+    firmware: &[u8],
+    opts: &FlashOptions,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
     connect(port, progress)?;
 
     // Get ID and the per-chip size check happen before any flash modification:
@@ -641,7 +657,8 @@ mod tests {
     use super::*;
     use crate::bootloader::tests::ScriptedTransport;
     use crate::fake_stm32::{ERASED, FakeStm32, Fault, Op};
-    use crate::port::tests::{BOOTLOADER_ENTRY_LINES, device_port, fake_port};
+    use crate::latency::tests::Call;
+    use crate::port::tests::{BOOTLOADER_ENTRY_LINES, device_port, fake_port, record_latency};
     use crate::rdp::tests::{GET_ID_447, INIT, PROBE_PROTECTED, frames, script};
 
     const ACK: u8 = 0x79;
@@ -1361,6 +1378,42 @@ mod tests {
                 !seen.iter().any(|p| matches!(p, Progress::Starting)),
                 "{what}: {seen:?}"
             );
+        }
+    }
+
+    /// The bridge answers quickly from the first bootloader entry on, and as usual again after the
+    /// flash, whether it worked, broke off in the middle, found no bootloader or refused the chip.
+    #[test]
+    fn flash_puts_the_latency_timer_back_on_every_path() {
+        let healthy = || FakeStm32::new(0x447, 192);
+        let block = 0x31; // Write Memory
+        for (what, chip, works) in [
+            ("a good flash", Some(healthy()), true),
+            (
+                "a NACK mid-write",
+                Some(healthy().with_fault(block, 1, Fault::Nack)),
+                false,
+            ),
+            ("an unknown chip", Some(FakeStm32::new(0x499, 192)), false),
+            ("no bootloader", None, false),
+        ] {
+            // Without a chip every answer is a zero byte, which is no ACK.
+            let (mut port, _state) = match chip {
+                Some(chip) => device_port(chip),
+                None => fake_port(&[]),
+            };
+            let calls = record_latency(&mut port);
+            let mut at_first = None;
+            let result = flash(&mut port, &image(601), &FlashOptions::default(), &mut |_| {
+                at_first.get_or_insert_with(|| calls.lock().unwrap().clone());
+            });
+            assert_eq!(result.is_ok(), works, "{what}: {result:?}");
+            assert_eq!(
+                at_first,
+                Some(vec![Call::Shorten]),
+                "{what}: short from the start"
+            );
+            assert_eq!(*calls.lock().unwrap(), [Call::Shorten, Call::Restore], "{what}");
         }
     }
 
