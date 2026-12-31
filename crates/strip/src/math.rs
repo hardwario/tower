@@ -187,6 +187,25 @@ mod tests {
         for i in 0..1000u32 {
             assert_ne!(hash(i), hash(i + 1));
         }
+        // The values of "lowbias32" (computed outside this crate).
+        for (x, want) in [
+            (0, 0),
+            (1, 0x6889_90c0),
+            (0x1234_5678, 0xf5e7_1c96),
+            (u32::MAX, 0x6768_824a),
+        ] {
+            assert_eq!(hash(x), want, "{x:#x}");
+        }
+    }
+
+    /// Both ways of dividing (32 bits up to a length of 2^23, 64 above) give the same bump.
+    #[test]
+    fn long_bumps_are_the_short_one_stretched() {
+        for shift in [10, 16, 17, 22, 23, 24] {
+            for p in 0..=128u32 {
+                assert_eq!(bump(p << shift, 128 << shift), bump(p, 128), "{p} << {shift}");
+            }
+        }
     }
 
     #[test]

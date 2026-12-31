@@ -1,0 +1,7 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(at, |f, t| f.fill_palette(&OCEAN, t as u8))"
+---
+    0: 000028 000574 0024b9 005ddb 0daddf 5cdbf6 2ac8e6 0089d5 0040ad 001078 000054 00002f
+  100: 3dd0ec 48d4f0 03a3dc 0055be 001c87 000161 00003a 000028 000059 0016a7 004bd3 0099dc
+  255: 000028 000470 0022b6 005ad9 0aaade 57d9f4 2fcae8 008dd6 0043af 00127b 000056 000031

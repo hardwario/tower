@@ -94,7 +94,6 @@ pub struct Balls<const K: usize> {
     pub colors: [Rgb; K],
     gravity: i64, // UNIT per ms²
     launch: i64,  // the speed that reaches the top
-    top: i64,
 }
 
 impl<const K: usize> Balls<K> {
@@ -118,7 +117,6 @@ impl<const K: usize> Balls<K> {
             colors,
             gravity,
             launch,
-            top,
         }
     }
 
@@ -126,17 +124,17 @@ impl<const K: usize> Balls<K> {
     pub fn step(&mut self, dt_ms: u32) {
         let dt = dt_ms.min(100) as i64; // a long stall must not tunnel a ball through the floor
         for k in 0..K {
-            // Semi-implicit Euler: velocity first, then position (stable and energy-tight).
+            // Semi-implicit Euler: velocity first, then position. A step in the air never adds
+            // energy (v²/2 + g h falls by (g dt)²/2 in each), so a ball that leaves the floor at
+            // the launch speed or below stays under the top.
             self.velocity[k] -= self.gravity * dt;
             self.height[k] += self.velocity[k] * dt;
             if self.height[k] <= 0 {
                 self.height[k] = 0;
-                let v = -self.velocity[k] * self.keep[k] / 65536;
+                // A long step ends below the floor and gathers too much speed there.
+                let v = (-self.velocity[k] * self.keep[k] / 65536).min(self.launch);
                 // Too tired to bounce visibly: launch it again.
                 self.velocity[k] = if v < self.launch / 6 { self.launch } else { v };
-            } else if self.height[k] > self.top {
-                self.height[k] = self.top;
-                self.velocity[k] = -self.velocity[k].abs();
             }
         }
     }
@@ -159,6 +157,8 @@ impl<const K: usize> Balls<K> {
 mod tests {
     use super::*;
     use crate::color::{BLUE, OFF, RED};
+    use std::vec;
+    use std::vec::Vec;
 
     #[test]
     fn fire_heats_the_base_and_rises() {
@@ -208,6 +208,51 @@ mod tests {
         }
         assert!(highest > 120 * 256, "never got high: {highest}");
         assert!(floor_hits > 30, "{floor_hits}");
+    }
+
+    /// Each bounce is lower than the one before, by what the ball keeps of its speed, until it is
+    /// too low to see; then the ball starts at the top again.
+    #[test]
+    fn bounces_die_away_and_start_again() {
+        let mut balls = Balls::new(101, 1000, [RED, BLUE]);
+        let mut peaks = [vec![0], vec![0]];
+        for _ in 0..60_000 {
+            let before = [0, 1].map(|k| balls.height_256(k));
+            balls.step(1);
+            for k in 0..2 {
+                let h = balls.height_256(k);
+                if h == 0 && before[k] > 0 {
+                    peaks[k].push(0);
+                }
+                let peak = peaks[k].last_mut().unwrap();
+                *peak = h.max(*peak);
+            }
+        }
+        let pixels = |k: usize| peaks[k].iter().map(|h| h / 256).collect::<Vec<_>>();
+        // 90 % and 86 % of the speed: 81 % and 74 % of the height.
+        let first = [
+            99, 80, 65, 52, 42, 34, 27, 22, 18, 14, 11, 9, 7, 6, 5, 4, 3, 99, 80,
+        ];
+        assert_eq!(pixels(0)[..19], first);
+        let first = [
+            88, 65, 48, 35, 26, 19, 14, 10, 7, 5, 4, 3, 99, 73, 54, 40, 29, 21, 16,
+        ];
+        assert_eq!(pixels(1)[..19], first);
+    }
+
+    /// Whatever the steps, long, short or mixed.
+    #[test]
+    fn no_ball_rises_over_the_top() {
+        let mut rng = Rng::new(8);
+        for fall_ms in [1, 60, 400, 1200, 600_000] {
+            let mut balls = Balls::new(30, fall_ms, [RED; 8]);
+            for _ in 0..5000 {
+                balls.step(rng.below(120));
+                for k in 0..8 {
+                    assert!((0..=29 * 256).contains(&balls.height_256(k)));
+                }
+            }
+        }
     }
 
     #[test]

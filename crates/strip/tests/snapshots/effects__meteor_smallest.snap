@@ -1,0 +1,7 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..3, |f, t| f.meteor(WHITE, t, 0, &mut rng))"
+---
+    0: ffffff    .      .      .      .      .      .      .      .      .      .      .
+    1: aaaaaa ffffff    .      .      .      .      .      .      .      .      .      .
+    2: 717171 ffffff ffffff    .      .      .      .      .      .      .      .      .

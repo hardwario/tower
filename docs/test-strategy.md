@@ -23,8 +23,9 @@ power-switching USB hub, the PPK2).
 | The MQTT bridge against a real Mosquitto: TLS, logins, client certificates, a broker restart, the last will (layer 8) | `just mosquitto` | CI, every push |
 | `tower nodes` and `tower net` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
+| The LCD menus as pictures, every LED strip effect over time (layer 8) | `crates/hmi/tests/snapshots/`, `crates/strip/tests/snapshots/`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio, network security and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
-| Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
+| Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`), of the display, the LED strip and the flasher (`tower-hmi`, `tower-strip`, `tower-flasher`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |
 | Supply chain: `cargo audit` on every lockfile, pinned actions | `.github/workflows` | CI |
 | HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, an attacker in range (a third board), the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
@@ -96,7 +97,8 @@ listening node: a recording sent again, forged variants of it (flipped bits, hig
 addresses, other types, cut and padded), noise, pairing requests in the node's name with the
 gateway's window closed and open, made-up acknowledgements, and the recording once more after the
 node was removed and added again under its key. Nothing may be accepted, a real `set` has to work
-right after each attack, neither board may restart, the refusals are logged within their rate limit.
+right after each attack, neither board may restart, replays and refused pairing requests are logged
+within their rate limit.
 Its first run found a gap: a removed node's replay counter came back up to 32 frames old
 (docs/firmware/results/2026-12-31.md).
 **To add.** An attack over hours (the duty budget under a steady flood of retransmits), the same on
@@ -117,7 +119,7 @@ no test fails on is a decision the tests do not hold.
 
 ```sh
 cargo install --locked cargo-mutants   # 27.1.0
-just mutants                           # the eight crates: about an hour at 4 jobs
+just mutants                           # the eleven crates: about an hour and a half at 4 jobs
 just mutants kv                        # one of them
 ```
 
@@ -208,10 +210,12 @@ copied). The last six are gone at the source: `tower-kv` sized six record buffer
 costs stack the firmware does not have); the size is one named constant now, held by a const
 assertion.
 
+The display's core, the strip's and the flasher came last (2026-12-31). TABLE
+
 **Passes when** `just mutants` reports no survivor; a new one is killed by a test or added to
-the exclusions with its reason. **Still to do:** Kani proofs of the counter and replay kernels,
-small and pure ("the TX counter never repeats", "a replay is never fresh"); mutation testing of
-`tower-hmi`, `tower-strip` and `tower-flasher`.
+the exclusions with its reason. Kani proofs of the counter and replay kernels were looked at and
+left out: the kernels are fuzzed against a model and no mutant of them survives, so a prover with
+a toolchain of its own would hold the same properties once more.
 
 **Coverage** is a look now and then, not a gate: it finds the files no test enters, where mutation
 testing finds the lines a test enters and does not check. On 2026-12-31 the host crates stood at
@@ -253,6 +257,16 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
 
   **Still to do:** frames of the two dialogs that count down on the wall clock (the key view, the
   cable catch), which need the clock passed in.
+- **The display and the LED strip as text: in place** (2026-12-31). The LCD menus are drawn by
+  `crates/hmi/tests/menu.rs` into a frame of 72 x 72 pixels and kept as pictures of block
+  characters (the scroll bar, a value being edited, a submenu); every strip effect runs over time
+  in `crates/strip/tests/effects.rs`, a line for each moment and a colour for each pixel. Both are
+  drawn by hand-tuned integer code that will be tuned again, and must then still give the same
+  picture. Reading them once found two flaws nobody had seen on the hardware: a clock hand that
+  faded out over the end of the strip instead of coming back at its beginning, and, in the test
+  that a sleeping driver misses nothing (`input.rs`), a deadline that stayed in the past while the
+  second press of a double click was down, so the LCD driver ran without a pause until it was let
+  go.
 - **MQTT contract: in place** (2026-11-10). [mqtt-api.md](cli/mqtt-api.md) is read as data by
   tower-mqtt's tests (`crates/mqtt/src/engine/tests/contract.rs`, 19 tests, no broker): its tables
   and examples are parsed out of the Markdown and compared with a scripted session of the

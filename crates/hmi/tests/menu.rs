@@ -48,7 +48,12 @@ fn picture(f: &mut Screen, h: i32) -> String {
 fn drawn(m: &mut MenuState, area: Rect) -> String {
     let mut f = Screen::new();
     f.canvas().clear(Color::Black);
-    m.render_in(&mut f.canvas(), area, &values(), &MenuStyle::new(&fonts::SPLEEN_5X8));
+    m.render_in(
+        &mut f.canvas(),
+        area,
+        &values(),
+        &MenuStyle::new(&fonts::SPLEEN_5X8),
+    );
     picture(&mut f, 72)
 }
 
@@ -93,6 +98,27 @@ fn a_value_being_edited() {
     let mut m = after(&[Nav::Enter, Nav::Next]);
     assert_eq!(m.editing(), Some(220));
     insta::assert_snapshot!("menu_edit", drawn(&mut m, AREA));
+}
+
+/// Just as many items as rows: no scroll bar, and a label without a value has the whole row. The
+/// last row is edited, so nothing is drawn over what would reach below it.
+#[test]
+fn a_menu_that_just_fits() {
+    static FULL: Menu = Menu::new(
+        "Full",
+        &[
+            Item::action("Restart node", 1),
+            Item::toggle("Off", 9),
+            Item::action("Go", 2),
+            Item::number("Zero", 9, -9, 9, 1).decimals(1),
+        ],
+    );
+    let mut m = MenuState::new(&FULL);
+    insta::assert_snapshot!("menu_fits", drawn(&mut m, AREA));
+    m.handle(Nav::Prev, &mut values());
+    m.handle(Nav::Enter, &mut values());
+    assert_eq!(m.editing(), Some(0));
+    insta::assert_snapshot!("menu_fits_edit", drawn(&mut m, AREA));
 }
 
 /// Everything fits: no scroll bar; one level down, so the title has its back marker.

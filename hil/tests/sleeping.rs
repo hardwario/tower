@@ -143,6 +143,16 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         result == mgmt::MGMT_OK || result == mgmt::MGMT_NOT_FOUND,
         "NodeRemove: result {result}"
     );
+    // A node that still holds the old pairing learns that nobody answers and backs off (2 minutes
+    // after the first loss): the pairing has to end that too, or the set below is confirmed late.
+    let (result, text) = node
+        .shell_roundtrip(2, "button simulate 50", Duration::from_secs(4))
+        .expect("button simulate reply");
+    assert_eq!(result, 0, "button simulate: {text}");
+    let lost = node
+        .wait_for_text(Duration::from_secs(20), "not delivered (no ACK)")
+        .expect("node console read");
+    println!("before the pairing the node lost a report: {lost}");
 
     // The window's reply comes when a node joined (or the window ended): sent, not awaited. The
     // gateway computes the window's first ephemeral before it listens (about 1.2 s) and says so.

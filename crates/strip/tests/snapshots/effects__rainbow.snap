@@ -1,0 +1,9 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(scroll, |f, t| f.rainbow(t))"
+---
+    0: ff0000 ed6100 b7b200 66ea00 02ff00 00ed5f 00b8b1 0063eb 0003ff 5e00ee b300b5 eb0065
+    1: ff0005 ee5c00 baaf00 6ae800 06ff00 00ef5b 00bbae 0067e9 0008ff 5900ef b000b9 e90069
+   21: ed0061 ff0000 ed6100 b7b200 62ec00 02ff00 00ed5f 00b4b4 0063eb 0003ff 6200ec b300b5
+  256: ff0000 ed6100 b7b200 66ea00 02ff00 00ed5f 00b8b1 0063eb 0003ff 5e00ee b300b5 eb0065
+  300: b000b9 e90069 ff000a f05800 baaf00 6ae800 0bff00 00ef5b 00bbae 006ce8 0008ff 5900ef

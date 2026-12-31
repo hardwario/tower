@@ -1,0 +1,9 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(9..14, |f, t| f.scanner(WARM, t, 0))"
+---
+    9:    .      .      .      .      .      .      .      .      .   ffa028    .      .
+   10:    .      .      .      .      .      .      .      .      .      .   ffa028    .
+   11:    .      .      .      .      .      .      .      .      .      .      .   ffa028
+   12:    .      .      .      .      .      .      .      .      .      .   ffa028    .
+   13:    .      .      .      .      .      .      .      .      .   ffa028    .      .

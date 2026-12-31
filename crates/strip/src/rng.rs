@@ -52,6 +52,19 @@ mod tests {
     }
 
     #[test]
+    fn the_sequence_is_xorshift32() {
+        let mut r = Rng::new(1);
+        let got = [0; 4].map(|_| r.next_u32());
+        assert_eq!(got, [270_369, 67_634_689, 2_647_435_461, 307_599_695]);
+    }
+
+    #[test]
+    fn no_chance_is_none() {
+        let mut r = Rng::new(3);
+        assert!((0..5000).all(|_| !r.chance(0)));
+    }
+
+    #[test]
     fn zero_seed_still_runs() {
         let mut r = Rng::new(0);
         assert_ne!(r.next_u32(), 0);

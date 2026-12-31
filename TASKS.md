@@ -29,7 +29,7 @@ firmware.
       requests in a node's name, made-up acknowledgements; within the band's duty cycle
 - [x] The harness: an optional third board, `[rogue]`; the group `hil/tests/rogue.rs`
 - [x] `node status` says how many uplinks in a row the gateway did not answer
-- [ ] The run on three boards, and what it finds. The first run (2026-12-31): every replay, forgery,
+- [x] The run on three boards, and what it finds: the third run passes. The first run (2026-12-31): every replay, forgery,
       noise frame, pairing request and made-up acknowledgement refused; one gap, fixed: a node
       removed from the gateway and added again under the same key got a replay counter back that
       was up to 32 frames old, so frames recorded just before were accepted once more
@@ -37,7 +37,7 @@ firmware.
       node that had lost reports kept to its backoff although the gateway had just sent it a
       `set`, so the set could stay unconfirmed for up to a heartbeat (15 min); a downlink ends
       the backoff now, as a button press does
-- [ ] The docs: test strategy, security model, the record
+- [x] The docs: test strategy, security model, the record (docs/firmware/results/2026-12-31.md)
 
 ### T61. The radio tests on two Core Modules, before and after
 
@@ -1236,15 +1236,22 @@ contract tests, radio pre-compliance, environment, production test, release qual
       seeds of two nodes that never sent
 - [x] `firmware/tools/hwtest/soak.py`: soak accounting from an MQTT recording (layer 2's first
       step).
+- [x] `tower-hmi`, `tower-strip` and `tower-flasher` under the mutation test too, eleven crates
+      now (2026-12-31). The LCD menus are held as pictures and the strip's effects as text over
+      time (`insta`). Found on the way, fixed: the LCD driver ran without a pause while the second
+      press of a double click was held, a clock hand on the strip faded out at the strip's end,
+      and a ball could bounce higher than it fell when the frames were slow
+- [x] Kani proofs of the counter and replay kernels: looked at, not added (2026-12-31). The
+      kernels are fuzzed against a model and no mutant of them survives; a third tool with a
+      toolchain of its own would hold the same properties once more
 
-**Remaining, no hardware needed:** Kani proofs of the counter and replay kernels; mutation testing of tower-hmi, tower-strip and tower-flasher.
+**Remaining, no hardware needed:** nothing.
 
 **Remaining, needs hardware:** 1 nightly HIL (a self-hosted runner on the bench machine, the
 bench left cabled); 2 long soak (the gateway and two or more nodes for 24 to 72 h, an MQTT
 recorder; a first 1.9 h of one node are in docs/firmware/results/2026-11-10.md); 3 power loss
 and brown-out (a USB hub with per-port power switching, later the PPK2 in source mode); 4
-energy per event (PPK2 and J-Link); 5 an attacker on the bench (a third board with rogue
-firmware); 7 latency budgets (bench boards, a bench GPIO on the button line); 8 USB plug cycling
+energy per event (PPK2 and J-Link); 7 latency budgets (bench boards, a bench GPIO on the button line); 8 USB plug cycling
 (the power-switching hub); 9 radio pre-compliance and range (SDR, step attenuators, a jammer
 board); 10 environment (a temperature chamber, ESD); 11 end-of-line test (a fixture, a reference
 dongle); 12 release qualification (the bench, on release artifacts). Open findings to run down

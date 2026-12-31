@@ -152,5 +152,10 @@ mod tests {
         assert_eq!(orientation(700, -600, R0), R0);
         assert_eq!(orientation(800, -500, R0), R90);
         assert_eq!(orientation(800, -500, R90), R90);
+        // The limits themselves switch: half a g, and 1.5 times the other axis.
+        assert_eq!(orientation(0, 500, R90), R180);
+        assert_eq!(orientation(0, 499, R90), R90);
+        assert_eq!(orientation(-900, 600, R0), R270);
+        assert_eq!(orientation(-900, 601, R0), R0);
     }
 }

@@ -1,0 +1,13 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(breath, |f, t| f.breathe(WARM, t))"
+---
+    0:    .      .      .      .      .      .      .      .      .      .      .      .
+   60: 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405
+  128: 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13
+  255: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+  256: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+  384: 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13 7f4f13
+  511:    .      .      .      .      .      .      .      .      .      .      .      .
+  512:    .      .      .      .      .      .      .      .      .      .      .      .
+  572: 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405 211405

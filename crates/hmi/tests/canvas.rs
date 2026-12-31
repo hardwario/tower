@@ -413,3 +413,33 @@ fn window_clips_to_its_rows() {
     let c = tower_hmi::Canvas::window(&mut buf, &mut dirty, 16, window, Rotation::R90);
     assert_eq!(c.area(), Rect::new(10, 0, 2, 128));
 }
+
+/// The buffer of a band may end with the last pixel of its last row, not before it; a band
+/// without rows needs none and shows nothing.
+#[test]
+fn a_window_needs_its_rows_and_no_more() {
+    use tower_hmi::{Canvas, Window};
+    let window = |rows| Window {
+        width: 16,
+        height: 40,
+        y0: 6,
+        rows,
+    };
+    // Five bytes from row to row, two of them pixels.
+    let fill = |len: usize, rows: i32| {
+        std::panic::catch_unwind(|| {
+            let (mut buf, mut dirty) = (vec![0u8; len], [0u32; 1]);
+            let mut c = Canvas::window(&mut buf, &mut dirty, 5, window(rows), Rotation::R0);
+            c.fill_rect(c.bounds(), Color::Black);
+            (c.area(), buf)
+        })
+    };
+    let (area, buf) = fill(12, 3).expect("twelve bytes are enough");
+    assert_eq!(area, Rect::new(0, 6, 16, 3));
+    let ink: Vec<usize> = (0..12).filter(|i| buf[*i] == 0xFF).collect();
+    assert_eq!(ink, [0, 1, 5, 6, 10, 11]);
+    assert!(fill(11, 3).is_err(), "a row would end outside the buffer");
+
+    let (area, _) = fill(0, 0).expect("no rows, no buffer");
+    assert!(area.is_empty(), "{area:?}");
+}

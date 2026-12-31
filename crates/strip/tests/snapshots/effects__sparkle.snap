@@ -1,0 +1,16 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..12, |f, _| f.sparkle(WARM, &mut rng))"
+---
+    0: ffa028    .      .      .      .      .      .      .      .      .      .      .
+    1: ffa028    .      .      .      .      .      .      .      .      .      .      .
+    2: c87d1f    .      .      .      .      .      .   ffa028    .      .      .      .
+    3: ffa028    .      .      .      .      .      .   c87d1f    .      .      .      .
+    4: c87d1f    .      .      .      .      .   ffa028 9c6218    .      .      .      .
+    5: 9c6218    .   ffa028    .      .      .   c87d1f 7a4c12    .      .      .      .
+    6: 7a4c12 ffa028 c87d1f    .      .      .   9c6218 5f3b0e    .      .      .      .
+    7: 5f3b0e ffa028 9c6218    .      .      .   7a4c12 4a2e0a    .      .      .      .
+    8: 4a2e0a c87d1f 7a4c12    .      .   ffa028 5f3b0e 3a2407    .      .      .      .
+    9: 3a2407 9c6218 5f3b0e    .      .   c87d1f 4a2e0a 2d1c05 ffa028    .      .      .
+   10: 2d1c05 7a4c12 4a2e0a    .      .   9c6218 3a2407 ffa028 c87d1f    .      .      .
+   11: 231503 5f3b0e 3a2407    .   ffa028 7a4c12 2d1c05 c87d1f 9c6218    .      .      .

@@ -190,16 +190,17 @@ impl Recognizer {
         self.stable = new;
         let ev = |buttons, kind| ButtonEvent { buttons, kind };
         if old == 0 {
-            // A new session. A held-back click of other buttons is final now.
-            if let Some((m, _)) = self.pending
-                && m != new
-            {
-                emit(ev(m, Kind::Click));
-                self.pending = None;
-            }
+            // A new session.
             self.session = 0;
             self.session_start = now;
             self.hold_fired = false;
+        }
+        // A held-back click is final once a button that was not in it is pressed.
+        if let Some((m, _)) = self.pending
+            && new & !m != 0
+        {
+            emit(ev(m, Kind::Click));
+            self.pending = None;
         }
         for bit in (0..8).map(|b| 1u8 << b) {
             if new & bit != 0 && old & bit == 0 {
@@ -219,12 +220,15 @@ impl Recognizer {
             // Session over.
             let short = now - self.session_start <= self.cfg.click_ms as u64;
             if !self.hold_fired && short {
-                match (self.cfg.double_click_ms, self.pending) {
-                    (Some(_), Some((m, _))) if m == self.session => {
-                        emit(ev(m, Kind::DoubleClick));
-                        self.pending = None;
+                match (self.cfg.double_click_ms, self.pending.take()) {
+                    (Some(_), Some((m, _))) if m == self.session => emit(ev(m, Kind::DoubleClick)),
+                    (Some(window), before) => {
+                        // Only some of its buttons were pressed again: a click of its own.
+                        if let Some((m, _)) = before {
+                            emit(ev(m, Kind::Click));
+                        }
+                        self.pending = Some((self.session, now + window as u64));
                     }
-                    (Some(window), _) => self.pending = Some((self.session, now + window as u64)),
                     (None, _) => emit(ev(self.session, Kind::Click)),
                 }
             } else if let Some((m, _)) = self.pending.take() {
@@ -472,6 +476,55 @@ mod tests {
             ]
         );
         assert_eq!(ev[3].0, 220 + 800, "decided by the hold");
+    }
+
+    /// The hold counts from the last button that joined; one let go does not start it anew.
+    #[test]
+    fn a_release_does_not_restart_the_hold() {
+        let ev = run(
+            Config::default(),
+            &[(0, L), (300, L | R), (700, L), (2000, 0)],
+            2500,
+        );
+        let holds: Vec<_> = ev.iter().filter(|e| e.2 == Kind::Hold).collect();
+        assert_eq!(holds, [&(320 + 800, L, Kind::Hold)]);
+    }
+
+    /// Every click is told, whatever the presses around it: two buttons are pressed a moment apart,
+    /// so the second session looks like a click of the first button until the other one joins.
+    #[test]
+    fn no_click_is_lost_to_a_chord() {
+        let cfg = Config {
+            double_click_ms: Some(300),
+            ..Config::default()
+        };
+        let clicks = |timeline: &[(u64, u8)]| {
+            let mut ev = kinds(&run(cfg, timeline, 3000));
+            ev.retain(|(_, k)| matches!(k, Kind::Click | Kind::DoubleClick));
+            ev
+        };
+        let both = L | R;
+        assert_eq!(
+            clicks(&[(0, L), (80, 0), (200, L), (240, both), (300, 0)]),
+            [(L, Kind::Click), (both, Kind::Click)]
+        );
+        assert_eq!(
+            clicks(&[(0, both), (80, 0), (200, L), (300, 0)]),
+            [(both, Kind::Click), (L, Kind::Click)]
+        );
+        // A chord twice, its buttons never quite together.
+        assert_eq!(
+            clicks(&[
+                (0, L),
+                (40, both),
+                (90, R),
+                (130, 0),
+                (250, R),
+                (290, both),
+                (350, 0)
+            ]),
+            [(both, Kind::DoubleClick)]
+        );
     }
 
     #[test]

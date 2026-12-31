@@ -1,0 +1,9 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film([0, 1, 2, 3, 100], |f, t| f.theater_chase(WARM, t))"
+---
+    0: ffa028    .      .   ffa028    .      .   ffa028    .      .   ffa028    .      .
+    1:    .   ffa028    .      .   ffa028    .      .   ffa028    .      .   ffa028    .
+    2:    .      .   ffa028    .      .   ffa028    .      .   ffa028    .      .   ffa028
+    3: ffa028    .      .   ffa028    .      .   ffa028    .      .   ffa028    .      .
+  100:    .   ffa028    .      .   ffa028    .      .   ffa028    .      .   ffa028    .

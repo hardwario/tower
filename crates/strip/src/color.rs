@@ -212,6 +212,10 @@ mod tests {
         assert_eq!(hsv(123, 0, 255), WHITE);
         assert_eq!(hsv(40, 0, 100), Rgb::new(100, 100, 100));
         assert_eq!(hsv(40, 255, 0), OFF);
+        // Half way to white, then at a quarter of the light, all three channels by themselves.
+        assert_eq!(hue(40), Rgb::new(189, 171, 0));
+        assert_eq!(hsv(40, 128, 255), Rgb::new(221, 212, 127));
+        assert_eq!(hsv(40, 128, 64), Rgb::new(55, 53, 31));
     }
 
     #[test]
@@ -236,6 +240,10 @@ mod tests {
         assert_eq!(
             Rgb::new(200, 10, 0).add(Rgb::new(100, 10, 5)),
             Rgb::new(255, 20, 5)
+        );
+        assert_eq!(
+            Rgb::new(200, 10, 0).max(Rgb::new(100, 10, 5)),
+            Rgb::new(200, 10, 5)
         );
     }
 

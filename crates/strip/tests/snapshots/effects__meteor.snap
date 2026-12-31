@@ -1,0 +1,24 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..20, |f, t| f.meteor(WHITE, t, 3, &mut rng))"
+---
+    0: ffffff    .      .      .      .      .      .      .      .      .      .      .
+    1: ffffff ffffff    .      .      .      .      .      .      .      .      .      .
+    2: ffffff ffffff ffffff    .      .      .      .      .      .      .      .      .
+    3: aaaaaa ffffff ffffff ffffff    .      .      .      .      .      .      .      .
+    4: aaaaaa ffffff ffffff ffffff ffffff    .      .      .      .      .      .      .
+    5: aaaaaa aaaaaa aaaaaa ffffff ffffff ffffff    .      .      .      .      .      .
+    6: 717171 717171 717171 ffffff ffffff ffffff ffffff    .      .      .      .      .
+    7: 4b4b4b 4b4b4b 717171 ffffff ffffff ffffff ffffff ffffff    .      .      .      .
+    8: 4b4b4b 4b4b4b 4b4b4b ffffff aaaaaa aaaaaa ffffff ffffff ffffff    .      .      .
+    9: 323232 323232 4b4b4b ffffff aaaaaa aaaaaa ffffff ffffff ffffff ffffff    .      .
+   10: 212121 212121 4b4b4b aaaaaa 717171 717171 aaaaaa ffffff ffffff ffffff ffffff    .
+   11: 161616 161616 323232 aaaaaa 717171 4b4b4b 717171 aaaaaa aaaaaa ffffff ffffff ffffff
+   12: 0e0e0e 161616 212121 717171 717171 4b4b4b 4b4b4b aaaaaa 717171 ffffff ffffff ffffff
+   13: 0e0e0e 161616 161616 717171 4b4b4b 323232 323232 aaaaaa 717171 aaaaaa aaaaaa ffffff
+   14: 0e0e0e 161616 0e0e0e 4b4b4b 4b4b4b 212121 323232 717171 4b4b4b aaaaaa 717171 aaaaaa
+   15: 0e0e0e 161616 0e0e0e 4b4b4b 323232 212121 323232 4b4b4b 4b4b4b aaaaaa 717171 aaaaaa
+   16: 0e0e0e 161616 090909 323232 323232 161616 212121 4b4b4b 4b4b4b 717171 717171 aaaaaa
+   17: 090909 0e0e0e 060606 212121 212121 0e0e0e 161616 323232 4b4b4b 4b4b4b 4b4b4b 717171
+   18: ffffff 090909 040404 212121 212121 090909 161616 323232 323232 323232 4b4b4b 4b4b4b
+   19: ffffff ffffff 040404 161616 212121 060606 0e0e0e 323232 323232 323232 323232 323232

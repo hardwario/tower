@@ -1,0 +1,5 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..1, |f, _| f.gradient(WARM, BLUE))"
+---
+    0: ffa028 e8913b d1834e ba7462 a36675 8c5788 74489d 5d3ab0 462bc3 2f1dd7 180fea 0000ff

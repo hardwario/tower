@@ -92,4 +92,46 @@ exclude_re = [
     # `erase_page`: an address at the flash's end is on no page of the layout, so the match has
     # refused it before `addr < flash_end` could with `<=`.
     'crates/flasher/src/dfu\.rs:\d+:66: replace < with <= in Dfu<T>::erase_page$',
+
+    # tower-hmi (`just mutants hmi`). Two halves of a byte that share no bit: `|` and `^` are the
+    # same value.
+    'crates/hmi/src/canvas\.rs:\d+:29: replace \| with \^ in Canvas<.a>::blit_row$',
+    # `blit_row`: what is right or left of the clip is skipped here, or pixel by pixel below.
+    'crates/hmi/src/canvas\.rs:\d+:66: replace \|\| with && in Canvas<.a>::blit_row$',
+    # `rounded_span`: the row `rad` from an edge is 0 from the corner's centre either way.
+    'crates/hmi/src/canvas\.rs:\d+:19: replace < with <= in rounded_span$',
+    # `line`: a line with both ends in one column or one row has been drawn by then.
+    'crates/hmi/src/canvas\.rs:\d+:4[89]: replace < with <= in Canvas<.a>::line$',
+    # `MenuState::render_in`: a selection on the first visible row leaves the list where it is, and
+    # a value without characters draws nothing.
+    'crates/hmi/src/menu\.rs:(400:20: replace < with <=|434:30: replace > with >=) in MenuState::render_in$',
+    # `Decoder::finish`: a lag of 0 is below `min_lag` (at least 1) and is no swipe before its
+    # sign is asked for.
+    'crates/hmi/src/gesture\.rs:\d+:\d+: replace > with >= in Decoder::finish$',
+    # `orientation`: the major axis reads at least half a g there, never 0.
+    'crates/hmi/src/turn\.rs:(89:14: replace < with <=|90:17: replace > with >=) in orientation$',
+
+    # tower-strip (`just mutants strip`). `to_hex`: three bytes, each shifted to its own place.
+    'crates/strip/src/color\.rs:\d+:\d+: replace \| with \^ in Rgb::to_hex$',
+    # `max`: of two equal values either is the larger.
+    'crates/strip/src/color\.rs:\d+:18: replace > with >= in Rgb::max::m$',
+    # `gamma_table`: entry 256, computed too with `<=`, is overwritten by entry 255 right after.
+    # `sin_taylor`: one more term of the series is below the table's rounding.
+    'crates/strip/src/gamma\.rs:\d+:13: replace < with <= in gamma_table$',
+    'crates/strip/src/math\.rs:\d+:13: replace < with <= in sin_taylor$',
+    # `bump`: the 32-bit and the 64-bit division agree up to a length of 2^23 inclusive, so only
+    # the speed depends on where one takes over from the other (that it does, a test holds).
+    'crates/strip/src/math\.rs:\d+:30: replace < with (<=|==) in bump$',
+    'crates/strip/src/math\.rs:\d+:34: replace << with >> in bump$',
+    # `Frame::dot`: the first and last pixel only spare work: a pixel farther than the radius gets
+    # nothing, and one at the radius exactly gets `scale(0)`. `scanner`: the same at the tail's end.
+    'crates/strip/src/frame\.rs:\d+:30: replace - with / in Frame<NUM>::dot$',
+    'crates/strip/src/frame\.rs:\d+:39: replace >> with << in Frame<NUM>::dot$',
+    'crates/strip/src/frame\.rs:\d+:18: replace < with <= in Frame<NUM>::dot$',
+    'crates/strip/src/frame\.rs:\d+:25: replace < with <= in Frame<NUM>::scanner$',
+    # `Balls::step`: a bounce of exactly a sixth of the launch speed, to 1 / 2^20 pixel a ms: it may
+    # be the last one or not.
+    'crates/strip/src/sim\.rs:\d+:41: replace < with <= in Balls<K>::step$',
+    # `Render::output`: a factor of one changes nothing: `(c * 65536) >> 16` is `c`.
+    'crates/strip/src/render\.rs:\d+:23: replace < with <= in Render::output$',
 ]

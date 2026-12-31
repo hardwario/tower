@@ -1,8 +1,9 @@
 # Mutation testing of the shared kernels (cargo-mutants, see docs/test-strategy.md, layer 6).
 #
 # Weekly and on demand, `just mutants <crate>` for the security kernels (tower-net, tower-kv,
-# tower-protocol) and the other hardware-free crates the firmware decides with (tower-gateway,
-# tower-radio, tower-shell, tower-taf, tower-modules): the
+# tower-protocol), the other hardware-free crates the firmware decides with (tower-gateway,
+# tower-radio, tower-shell, tower-taf, tower-modules), the cores of the display and the LED strip
+# (tower-hmi, tower-strip) and the flasher the host writes boards with (tower-flasher): the
 # code of the crate is changed one small piece at a time and the crate's tests are run on each
 # change. A job fails when a mutant SURVIVES (no test noticed the change) and uploads cargo-mutants'
 # results (`missed.txt`, the diffs, the logs); the mutants known to change nothing are listed, with
@@ -46,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [net, kv, protocol, gateway, radio, shell, taf, modules]
+        crate: [net, kv, protocol, gateway, radio, shell, taf, modules, hmi, strip, flasher]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +59,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: mutants-${{ matrix.crate }}
+      - name: Install libudev (serialport, the flasher's serial ports)
+        if: matrix.crate == 'flasher'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:

@@ -43,7 +43,8 @@ What every taf app does, so a user meets the same device whatever it measures:
   temperature a change of `report-delta`), batched into one uplink, and everything again every
   `heartbeat` (with an `Info`), settings included. After an undelivered uplink the periodic
   reports wait (`report-period` doubled per miss in a row, at most the heartbeat), so a node whose
-  gateway is gone does not spend an uplink every period; a delivery or a button press ends it.
+  gateway is gone does not spend an uplink every period; a delivery, a downlink, a button press or a
+  new pairing ends it.
 - **The Core button**: every gesture (press, release, click, hold) is a `button` event when its
   setting is on (`press` and `release` off, `click` and `hold` on by default; `hold-time` and
   `click-timeout` tune the recognition), answered on the LED when `led` is on (a pulse, a double

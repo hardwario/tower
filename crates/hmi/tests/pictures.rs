@@ -27,7 +27,7 @@ fn lines_in_every_direction() {
         c.line(23, 0, 14, 3, Color::Black);
         c.line(0, 11, 3, 4, Color::Black);
         c.line(8, 4, 5, 11, Color::Black);
-        c.line(12, 11, 12, 5, Color::Black);
+        c.line(12, 10, 12, 5, Color::Black);
         c.line(22, 6, 15, 6, Color::Black);
         c.line(15, 11, 18, 8, Color::Black);
         c.line(20, 9, 20, 9, Color::Black);
@@ -44,7 +44,7 @@ fn lines_in_every_direction() {
         ".#....#.....#.....#",
         ".#....#.....#....#..#",
         "#....#......#...#",
-        "#....#......#..#",
+        "#....#.........#",
     ];
     assert_eq!(got, want.join("\n"), "\n{got}");
 }
@@ -74,6 +74,26 @@ fn rectangles_and_rounded_corners() {
         "#......#..#########..#",
         "#......#..#########",
         ".######...#########",
+    ];
+    assert_eq!(got, want.join("\n"), "\n{got}");
+}
+
+/// The largest radius that fits a side of even length, and of odd.
+#[test]
+fn the_largest_radius() {
+    let got = picture(|c| {
+        c.round_rect(Rect::new(0, 0, 7, 6), 99, Color::Black);
+        c.round_rect(Rect::new(8, 0, 7, 7), 99, Color::Black);
+        c.fill_round_rect(Rect::new(16, 0, 7, 6), 99, Color::Black);
+    });
+    let want = [
+        ".#####....###....#####",
+        "#.....#..#...#..#######",
+        "#.....#.#.....#.#######",
+        "#.....#.#.....#.#######",
+        "#.....#.#.....#.#######",
+        ".#####...#...#...#####",
+        "..........###",
     ];
     assert_eq!(got, want.join("\n"), "\n{got}");
 }
@@ -155,6 +175,9 @@ fn a_change_in_any_byte_marks_the_row() {
         frame.canvas().fill_rect(bar, Color::Black);
         assert_eq!(frame.any_dirty(), changed.is_some(), "a hole at {changed:?}");
     }
+    let mut frame: Frame<4, 16> = Frame::new();
+    frame.canvas().fill_rect(Rect::new(9, 5, 3, 1), Color::Black);
+    assert_eq!(frame.dirty_rows().collect::<Vec<_>>(), [5], "inside one byte");
 }
 
 /// Text and images go to the frame a byte at a time where they can; a clip narrower than the image

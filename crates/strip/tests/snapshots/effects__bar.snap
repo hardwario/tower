@@ -1,0 +1,10 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(levels, |f, t| f.bar(t as u16, GREEN, RED))"
+---
+    0:    .      .      .      .      .      .      .      .      .      .      .      .
+ 1000: 002e00    .      .      .      .      .      .      .      .      .      .      .
+ 5461: 00ff00    .      .      .      .      .      .      .      .      .      .      .
+ 5462: 00ff00    .      .      .      .      .      .      .      .      .      .      .
+30000: 00ff00 17e800 2ed100 45ba00 5ca300 384500    .      .      .      .      .      .
+65535: 00ff00 17e800 2ed100 45ba00 5ca300 738c00 8b7400 a25d00 b94600 d02f00 e71800 ff0000

@@ -264,6 +264,10 @@ mod tests {
         assert_eq!(t.lag_lr, (18 - 29) * 1000 / 64);
         // Balances of the second and the last sample: 0 and -50 %, 50 and -50 %.
         assert_eq!((t.ud, t.lr), (-50, -100));
+        let mut d = Decoder::new();
+        d.push(s(90, 30, 90, 30));
+        d.push(s(30, 90, 30, 90));
+        assert_eq!((d.trace().ud, d.trace().lr), (-100, -100), "from 50 to -50 %");
         // One channel at the threshold is enough to leave a sample out of the balances.
         for x in [
             s(10, 90, 90, 90),
@@ -321,6 +325,10 @@ mod tests {
                 ..d
             };
             assert_eq!(run(&mut d).0, want, "{min_lag} {min_samples} {min_peak}");
+            // The same with the hand crossing the other way.
+            let _ = down.map(|x| d.push(s(x.left, x.right, x.up, x.down)));
+            let want = want.map(|_| Gesture::Right);
+            assert_eq!(d.finish(), want, "{min_lag} {min_samples} {min_peak}");
         }
     }
 

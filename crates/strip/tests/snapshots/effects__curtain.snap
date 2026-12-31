@@ -1,0 +1,18 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..n + 2, |f, t| f.curtain(WARM, t))"
+---
+    0:    .      .      .      .      .   ffa028 ffa028    .      .      .      .      .
+    1:    .      .      .      .   ffa028 ffa028 ffa028 ffa028    .      .      .      .
+    2:    .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .
+    3:    .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .
+    4:    .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .
+    5: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+    6:    .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .
+    7:    .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .
+    8:    .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .
+    9:    .      .      .      .   ffa028 ffa028 ffa028 ffa028    .      .      .      .
+   10:    .      .      .      .      .   ffa028 ffa028    .      .      .      .      .
+   11:    .      .      .      .      .      .      .      .      .      .      .      .
+   12:    .      .      .      .      .   ffa028 ffa028    .      .      .      .      .
+   13:    .      .      .      .   ffa028 ffa028 ffa028 ffa028    .      .      .      .

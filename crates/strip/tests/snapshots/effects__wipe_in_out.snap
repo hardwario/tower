@@ -1,0 +1,30 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(0..2 * n + 2, |f, t| f.wipe_in_out(WARM, t))"
+---
+    0: ffa028    .      .      .      .      .      .      .      .      .      .      .
+    1: ffa028 ffa028    .      .      .      .      .      .      .      .      .      .
+    2: ffa028 ffa028 ffa028    .      .      .      .      .      .      .      .      .
+    3: ffa028 ffa028 ffa028 ffa028    .      .      .      .      .      .      .      .
+    4: ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .      .      .      .      .
+    5: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .      .      .      .
+    6: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .      .      .
+    7: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .      .
+    8: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .      .
+    9: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .      .
+   10: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028    .
+   11: ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   12:    .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   13:    .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   14:    .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   15:    .      .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   16:    .      .      .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   17:    .      .      .      .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028 ffa028
+   18:    .      .      .      .      .      .      .   ffa028 ffa028 ffa028 ffa028 ffa028
+   19:    .      .      .      .      .      .      .      .   ffa028 ffa028 ffa028 ffa028
+   20:    .      .      .      .      .      .      .      .      .   ffa028 ffa028 ffa028
+   21:    .      .      .      .      .      .      .      .      .      .   ffa028 ffa028
+   22:    .      .      .      .      .      .      .      .      .      .      .   ffa028
+   23:    .      .      .      .      .      .      .      .      .      .      .      .
+   24: ffa028    .      .      .      .      .      .      .      .      .      .      .
+   25: ffa028 ffa028    .      .      .      .      .      .      .      .      .      .

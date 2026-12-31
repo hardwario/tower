@@ -829,9 +829,9 @@ impl Node {
     /// Report again as if nothing had been lost: what is due goes at once, and the heartbeat, which
     /// the misses may have put off by up to a day, comes within its period.
     fn end_backoff(&mut self) {
+        self.reports_after = Instant::MIN;
         if self.misses > 0 {
             self.misses = 0;
-            self.reports_after = Instant::MIN;
             self.next_heartbeat = self.next_heartbeat.min(Instant::now() + self.heartbeat_period());
         }
     }
@@ -1123,7 +1123,7 @@ impl Node {
         if let Ok(rec) = outcome {
             self.provision = Some(rec);
             self.paired_changed();
-            self.misses = 0;
+            self.end_backoff();
             self.cue_until = None;
             // (A new gateway's schedule is still to be found: no "lost" line for the old one.)
             self.locked = false;

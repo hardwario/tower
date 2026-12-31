@@ -6480,6 +6480,9 @@ version = "0.0.0"
 [[package]]
 name = "tower-strip"
 version = "0.0.0"
+dependencies = [
+ "insta",
+]
 
 [[package]]
 name = "tower-taf"

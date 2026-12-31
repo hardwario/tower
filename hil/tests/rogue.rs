@@ -16,7 +16,8 @@
 //!    its reports for delivered.
 //!
 //! After each attack a real `set` has to be delivered and confirmed within the usual time, and
-//! neither board may have restarted. The refusals are logged, within their rate limit.
+//! neither board may have restarted. Replays and refused pairing requests are logged, within their
+//! rate limit; a frame that does not authenticate is dropped without a word.
 //!
 //! Skipped (with a note) on a bench without a `[rogue]` board. EU 868, channel 0: the rogue does not
 //! follow a hop schedule.
@@ -363,7 +364,12 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     v.set_relay(false);
 
     println!("--- forgery");
-    v.attacked(&mut rogue, "rogue forge");
+    // The replay check comes after the authentication, so a frame that gets as far as "replay" was
+    // taken for genuine: with a bit changed that the tag does not cover, say.
+    let seen = v.attacked(&mut rogue, "rogue forge");
+    for l in seen.gw.iter().chain(&seen.node) {
+        assert!(!l.contains("replay from"), "a forged frame was authenticated: {l}");
+    }
     v.set_relay(true);
     v.set_relay(false);
 

@@ -1,0 +1,8 @@
+---
+source: crates/strip/tests/effects.rs
+expression: blurred
+---
+    0: ff0000 ff0000 ff0000 ffa028 0000ff 0000ff    .      .      .      .      .      .
+    1: fe0000 fe0000 fe0000 fe9f27 0000fe 0000fe    .      .      .      .      .      .
+  128: bf0000 ff0000 ff280a bf4f53 4028c9 0000bf 000040    .      .      .      .      .
+  255: 7f0000 fe0000 fe4f13 7f007f 7f4f92 00007f 00007f    .      .      .      .      .

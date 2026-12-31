@@ -10,3 +10,7 @@ description = "no_std, hardware-free core of the HARDWARIO TOWER addressable LED
 
 # Pure logic only: no dependencies, no_std, host-testable with plain `cargo test`.
 [dependencies]
+
+[dev-dependencies]
+# The effects over time, as text (`tests/effects.rs`).
+insta.workspace = true

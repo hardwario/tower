@@ -1,0 +1,9 @@
+---
+source: crates/strip/tests/effects.rs
+expression: "film(scroll, |f, t| f.palette_scroll(&PARTY, t))"
+---
+    0: 8000ff d900b1 ff004d ff2d02 ff9800 dbeb00 44ff1e 00f2a0 009ef3 0031ff 4100ff 6a00ff
+    1: 8000ff d600b5 ff0052 ff2a05 ff9300 dee800 4cff1c 00f49a 00a4f1 0036ff 3e00ff 6900ff
+   21: 6b00ff 8000ff d900b1 ff004d ff3100 ff9800 dbeb00 3dff23 00f2a0 009ef3 022dff 4100ff
+  256: 8000ff d900b1 ff004d ff2d02 ff9800 dbeb00 44ff1e 00f2a0 009ef3 0031ff 4100ff 6a00ff
+  300: 3e00ff 6900ff 7e00ff d200ba ff0052 ff2a05 ff8e00 dee800 4cff1c 00f794 00a4f1 0036ff

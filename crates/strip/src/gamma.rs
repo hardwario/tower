@@ -121,6 +121,19 @@ mod tests {
         }
     }
 
+    /// The tables hold the nearest value, not the one below (2.0: the others' power is rounded
+    /// down once more on the way).
+    #[test]
+    fn table_entries_are_rounded() {
+        for i in 0..=255u32 {
+            let want = 65280.0 * (i as f64 / 255.0).powi(2);
+            assert!(
+                (Gamma::G2_0.light(i << 8) as f64 - want).abs() <= 0.5,
+                "{i}: {want}"
+            );
+        }
+    }
+
     #[test]
     fn curves_rise() {
         for g in Gamma::ALL {

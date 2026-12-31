@@ -280,7 +280,8 @@ impl<const NUM: usize> Frame<NUM> {
         for (i, p) in self.px.iter_mut().enumerate() {
             let i = i as u32;
             // When the head was last here: on the way out (phase i) or back (phase span - i).
-            let ago = |visit: u32| (x + span - visit % span) % span;
+            // Compared, not divided: this runs twice a pixel, and the M0+ has no divider.
+            let ago = |visit: u32| if x >= visit { x - visit } else { x + span - visit };
             let age = ago(i).min(ago(span - i));
             *p = if age < tail {
                 color.scale((255 * (tail - age) / tail) as u8)
@@ -343,7 +344,8 @@ impl<const NUM: usize> Frame<NUM> {
     }
 
     /// A clock face along the strip, pixel 0 at twelve: faint hour marks, the hour as a red dot,
-    /// the minute green, the second blue, each moving smoothly between pixels.
+    /// the minute green, the second blue, each moving smoothly between pixels, and from the last
+    /// one on to the first.
     pub fn clock(&mut self, hours: u8, minutes: u8, seconds: u8) {
         self.clear();
         let n = NUM as u32;
@@ -353,9 +355,15 @@ impl<const NUM: usize> Frame<NUM> {
         let (h, m, s) = ((hours % 12) as u32, (minutes % 60) as u32, (seconds % 60) as u32);
         // Positions in 1/256 pixel, at pixel centres.
         let at = |num: u32, den: u32| (num as u64 * n as u64 * 256 / den as u64) as i32 + 128;
-        self.dot(at(h * 3600 + m * 60 + s, 43_200), 384, Rgb::new(255, 0, 0));
-        self.dot(at(m * 60 + s, 3600), 320, Rgb::new(0, 255, 0));
-        self.dot(at(s, 60), 256, Rgb::new(0, 0, 255));
+        let mut hand = |at: i32, radius, color| {
+            // The part over one end shows at the other.
+            for at in [at - n as i32 * 256, at, at + n as i32 * 256] {
+                self.dot(at, radius, color);
+            }
+        };
+        hand(at(h * 3600 + m * 60 + s, 43_200), 384, Rgb::new(255, 0, 0));
+        hand(at(m * 60 + s, 3600), 320, Rgb::new(0, 255, 0));
+        hand(at(s, 60), 256, Rgb::new(0, 0, 255));
     }
 
     // --- Effects that keep their trail in the frame ----------------------------------------
@@ -403,7 +411,9 @@ mod tests {
 
     #[test]
     fn segments_and_gradient() {
+        assert!(Frame::<0>::new().is_empty() && !Frame::<1>::new().is_empty());
         let mut f = Frame::<10>::new();
+        assert_eq!(f.len(), 10);
         f.fill(WHITE);
         f.segments(&[Segment::new(3, RED), Segment::new(4, GREEN)]);
         assert_eq!(f.get(2), RED);
@@ -572,6 +582,10 @@ mod tests {
         f.clock(0, 30, 15); // minute at 30.25 / 60 of 144 = 72.6; second at 36
         assert!(f.get(72).g > 100 || f.get(73).g > 100);
         assert!(f.get(36).b > 200);
+        // A moment before twelve the hands reach over the end: on the last pixel and the first.
+        f.clock(11, 59, 59);
+        let light = |p: Rgb| (p.r > 40, p.g > 40);
+        assert_eq!((light(f.get(143)), light(f.get(0))), ((true, true), (true, true)));
     }
 
     #[test]
