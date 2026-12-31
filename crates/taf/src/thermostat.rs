@@ -7,7 +7,8 @@
 //!
 //! Demand uses a hysteresis band centred on the setpoint: heat is called for below
 //! `setpoint - hysteresis / 2` and released above `setpoint + hysteresis / 2`; in between, the
-//! last decision stands, so the boiler is not cycled by sensor noise.
+//! last decision stands, so the boiler is not cycled by sensor noise. Without a temperature (the
+//! thermometer does not answer) nothing is called for: a demand nobody can end would heat on.
 
 /// The `mode` property's values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +46,15 @@ impl Demand {
     }
 
     /// Update with a temperature (`centi`, hundredths of a degree), the setpoint and the
-    /// hysteresis (`deci`, tenths); `None` (mode off, or no setpoint) releases the demand.
+    /// hysteresis (`deci`, tenths). No setpoint (mode off) and no temperature (not measured, or
+    /// not any more) release the demand.
     pub fn update(
         &mut self,
-        temperature_centi: i32,
+        temperature_centi: Option<i32>,
         setpoint_deci: Option<i16>,
         hysteresis_deci: i16,
     ) -> bool {
-        let Some(setpoint) = setpoint_deci else {
+        let (Some(temperature_centi), Some(setpoint)) = (temperature_centi, setpoint_deci) else {
             self.on = false;
             return false;
         };
@@ -86,6 +88,14 @@ impl Override {
 
     pub fn clear(&mut self) {
         self.active = None;
+    }
+
+    /// End no later than local second `until`. The end is a moment on the clock: one set while the
+    /// clock was ahead (a host with a wrong date) lies that far ahead still once the clock is right.
+    pub fn end_by(&mut self, until: i64) {
+        if let Some((_, end)) = &mut self.active {
+            *end = (*end).min(until);
+        }
     }
 
     /// The local second the override ends, if one is set (expired or not: [`at`](Self::at)

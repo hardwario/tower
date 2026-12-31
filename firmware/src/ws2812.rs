@@ -99,7 +99,6 @@ use embassy_stm32::pac::TIM2 as TIM2_REGS;
 use embassy_stm32::pac::bdma::vals::{Dir, Pl, Size};
 use embassy_stm32::pac::timer::vals::Ccds;
 use embassy_stm32::peripherals::{DMA1_CH3, PA1, TIM2};
-use embassy_stm32::rcc::{StopMode, WakeGuard};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::CountingMode;
 use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
@@ -478,8 +477,6 @@ impl<'d, const N: usize> Ws2812<'d, N> {
         }
         // Stops the stream on every way out, a cancel included, before `levels` is free.
         let guard = StopGuard;
-        // No STOP mode while the DMA and the timer run (STOP halts their clocks).
-        let wake = WakeGuard::new(StopMode::Stop1);
 
         let ch = DMA1.ch(CH);
         ch.cr().write(|w| w.set_en(false));
@@ -518,7 +515,6 @@ impl<'d, const N: usize> Ws2812<'d, N> {
         })
         .await;
         drop(guard);
-        drop(wake);
 
         // The line has been low since the stream stopped; the next frame waits out the latch
         // from here (see above), so this one returns without holding the caller for it.

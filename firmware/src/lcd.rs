@@ -90,6 +90,7 @@ use crate::apds9960::{self, Apds9960, GestureConfig};
 use crate::board::{HeaderInt, HeaderSpi, HeaderSpiIrqs};
 use crate::clock::delay_us;
 use crate::i2c::{I2cBus, RawI2c};
+use crate::power::Awake;
 use crate::tca9534a::Tca9534a;
 
 /// Display width and height in pixels.
@@ -235,6 +236,8 @@ fn gate(y: usize) -> u8 {
 struct Selected<'a> {
     bus: I2cBus,
     cs: &'a mut Output<'static>,
+    /// The bytes go by DMA, which a STOP would stop.
+    _awake: Awake,
 }
 
 impl<'a> Selected<'a> {
@@ -242,7 +245,11 @@ impl<'a> Selected<'a> {
         set_out(bus, P_SELECT, 0);
         cs.set_low();
         delay_us(6); // tsSCS
-        Self { bus, cs }
+        Self {
+            bus,
+            cs,
+            _awake: Awake::new(),
+        }
     }
 }
 

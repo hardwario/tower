@@ -32,7 +32,7 @@ use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_time::Timer;
 use tower::storage::{self, Storage};
 
-#[embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")]
+#[embassy_executor::main(executor = "tower::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = tower::board::init();
     let mut led = Output::new(p.PH1, Level::Low, Speed::Low);

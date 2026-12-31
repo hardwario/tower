@@ -127,16 +127,15 @@ impl RelayModule {
         }
         // Release the bridge, whatever happened: the expander may have latched the drive before an
         // error came back. (Without a pulse this is the LED change, the bridge staying off.)
-        let released = bus.raw(|b| {
-            let mut released = idle(b, addr, new_led);
-            for _ in 0..2 {
-                if released.is_ok() {
-                    break;
-                }
-                released = idle(b, addr, new_led);
+        // Each try is a transaction of its own: the bus is made usable again before it, if the last
+        // one left it stuck (`board::i2c_recover`).
+        let mut released = Ok(());
+        for _ in 0..3 {
+            released = bus.raw(|b| idle(b, addr, new_led));
+            if released.is_ok() {
+                break;
             }
-            released
-        });
+        }
         bus.rest().await;
         started?;
         released?;

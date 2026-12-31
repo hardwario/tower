@@ -31,8 +31,8 @@ use crate::radio::config::{self, Band};
 use crate::radio::frame::flags;
 use crate::radio::net::{
     Access as NetAccess, COMMIT_SETTLE_MS, CommitStep, FhssConfig, FhssRole, FhssState, Net, NetConfig,
-    PAIRING_WINDOW, Received, RetrySpread, SendResult, commit_step, gateway_network_key, is_reserved_addr,
-    key_agreement, peer_addr_valid, trng_ephemeral,
+    PAIRING_WINDOW, PairedPeer, Received, RetrySpread, SendResult, commit_step, gateway_network_key,
+    is_reserved_addr, key_agreement, peer_addr_valid, trng_ephemeral,
 };
 use crate::shell::{self, Setting};
 use crate::storage::{self, APP_NODE_PROVISION, NS_APP, NS_SHELL, Nv};
@@ -79,6 +79,9 @@ const UNPAIRED_CUE: Duration = Duration::from_secs(180);
 /// Post-uplink receive window when the gateway's ACK advertises a queued downlink: the gateway
 /// transmits ~20 ms after the uplink with one retry (~450 ms worst); 1 s covers it.
 const DOWNLINK_WINDOW: Duration = Duration::from_secs(1);
+/// How long a pairing node asks on one channel before it tries the next ([`Node::join`]): three
+/// requests, 0.6 s apart, after the 0.2 s its key pair takes.
+const JOIN_SLICE: Duration = Duration::from_millis(1_800);
 /// Remote-shell reply chunks go up with extra reps: the gateway may be busy retrying a downlink.
 const CHUNK_REPS: u8 = 5;
 /// How long the node waits for the gateway's DONE in a key renewal: the gateway's key agreement
@@ -865,6 +868,12 @@ impl Node {
             return;
         }
         super::PARAMS_DUE.store(false, Ordering::Relaxed);
+        if self.misses == 0 {
+            // A shorter `heartbeat` holds from now on, not once the old one is over. (Uplinks were
+            // lost: the backoff decides, and ends within a heartbeat.) Here, where the change is
+            // taken off the list: it may have come while an uplink was on its way.
+            self.next_heartbeat = self.next_heartbeat.min(Instant::now() + self.heartbeat_period());
+        }
         let mut props = self
             .kind
             .all()
@@ -1041,6 +1050,10 @@ impl Node {
         }
         self.downlink_due = false;
         let Some(gw) = self.gw() else { return };
+        // After a command without a reply (a `set`, the time) the last ACK is still the one that
+        // announced it, so one more window opens. Nothing new comes in it, but a repeat does when the
+        // ACK of the command was lost: `recv` acknowledges it again, and the gateway does not keep a
+        // command that was carried out for the next uplink.
         while self.net.last_ack().is_some_and(|m| m.pending) {
             if !self.downlink_window(gw).await {
                 break;
@@ -1157,8 +1170,7 @@ impl Node {
                     // Confirmed by the settings report (all of them, after the downlinks), not
                     // through a report slot: a setting in a slot would be resent from there,
                     // stale, once the console changed it, and would take a slot a state needs.
-                    super::setting_changed();
-                    let _ = INBOX.try_send((id, value));
+                    super::setting_changed(props::setting_key(id));
                 } else {
                     warn!(target: "node", "set {} not stored", prop.name);
                 }
@@ -1330,9 +1342,17 @@ impl Node {
                 Err(_) if current.is_some() => self.net.fhss_resume(),
                 Err(_) => {}
             }
-            if self.kind.class == Class::Sleeping {
-                let _ = self.net.sleep().await;
+        } else {
+            match outcome {
+                Ok(rec) => self.channel = rec.channel,
+                Err(_) => {
+                    // Back from the channels it looked on.
+                    let _ = self.net.set_channel(self.band, self.channel).await;
+                }
             }
+        }
+        if self.kind.class == Class::Sleeping {
+            let _ = self.net.sleep().await;
         }
         if let Ok(rec) = outcome {
             self.provision = Some(rec);
@@ -1350,6 +1370,34 @@ impl Node {
         outcome
     }
 
+    /// The pairing handshake, for `window`: the gateway that answered, and the channel it did on.
+    ///
+    /// On EU 868 a gateway's window is on the channel it runs on (its `channel` setting), which the
+    /// node cannot know: it asks on its own first (0 on a new one, the default), then on each of the
+    /// others in turn. On US 915 every window is on the rendezvous carrier.
+    async fn join(&mut self, window: Duration) -> (Option<PairedPeer>, u8) {
+        let us915 = self.band == Band::Us915;
+        let deadline = Instant::now() + window;
+        let mut channel = if us915 { 0 } else { self.channel };
+        loop {
+            // (It wakes the radio, too.)
+            let _ = self.net.set_channel(self.band, channel).await;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let slice = if us915 { left } else { left.min(JOIN_SLICE) };
+            let slice_end = Instant::now() + slice;
+            let joined = self.net.join(self.addr, slice).await;
+            // Back before the slice was over: refused (logged), and so it would be on any channel.
+            if joined.is_some() || slice == left || Instant::now() < slice_end {
+                return (joined, channel);
+            }
+            channel = if channel == mgmt::MAX_CHANNEL {
+                0
+            } else {
+                channel + 1
+            };
+        }
+    }
+
     async fn pair_on_air(
         &mut self,
         window: Duration,
@@ -1358,8 +1406,7 @@ impl Node {
         info!(target: "node", "pairing: looking for a gateway window, {} s", window.as_secs());
         self.led.set_background(Some(JOINING));
         let listening = self.kind.class == Class::Listening;
-        let _ = self.net.wake().await;
-        let joined = self.net.join(self.addr, window).await;
+        let (joined, channel) = self.join(window).await;
         if !listening {
             let _ = self.net.sleep().await;
         }
@@ -1381,7 +1428,7 @@ impl Node {
             } else {
                 mgmt::BAND_EU868
             },
-            channel: self.channel,
+            channel,
         };
         // On trial until an uplink under it is acknowledged: nothing of it in the EEPROM, so a
         // failed commit, or a reset in the middle, leaves the pairing before it whole, with its

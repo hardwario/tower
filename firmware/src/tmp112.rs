@@ -99,13 +99,16 @@ pub fn raw_to_millicelsius(raw: i16) -> i32 {
 
 // --- Async convenience (embassy-time) ---------------------------------------
 
+use embassy_stm32::i2c::Error;
 use embassy_time::Timer;
 
-/// Conversion-wait tuning for [`Tmp112::oneshot`]. Typical conversion is ~26 ms;
-/// we poll the ready flag every `POLL_MS` and give up after `POLL_TRIES` (so the
-/// worst-case wait is `POLL_MS * POLL_TRIES`).
-const POLL_MS: u64 = 5;
-const POLL_TRIES: usize = 10;
+use crate::i2c::I2cBus;
+
+/// A one-shot conversion takes 26 ms (typical; 35 ms at the most): the result is looked for after this
+/// long, not before (the CPU works for every look), then a few more times.
+const CONVERSION_MS: u64 = 27;
+const POLL_MS: u64 = 3;
+const POLL_TRIES: usize = 8;
 
 impl<I2C: I2c> Tmp112<I2C> {
     /// Trigger a one-shot conversion, wait for it (polling the ready flag), and
@@ -116,12 +119,42 @@ impl<I2C: I2c> Tmp112<I2C> {
         // Wait *before* the first ready-check: OS reads 1 immediately after the trigger write and
         // only drops to 0 once the conversion is under way, so polling without this lead could see
         // the stale "ready" and return the previous sample. Keep the wait ahead of the check.
+        Timer::after_millis(CONVERSION_MS).await;
         for _ in 0..POLL_TRIES {
-            Timer::after_millis(POLL_MS).await;
             if self.conversion_ready()? {
                 break;
             }
+            Timer::after_millis(POLL_MS).await;
         }
         self.read_raw()
     }
+}
+
+/// [`Tmp112::oneshot`] for a thermometer on the shared bus, with the CPU awake for 2 ms of it, not for
+/// 11 ms: the ATSHA204A is put back to sleep once after each burst, its wake delay slept through
+/// ([`I2cBus::rest`]), in the place of a busy wait after each transaction.
+pub async fn oneshot(bus: I2cBus, addr: u8) -> Result<i16, Error> {
+    let triggered = bus.raw(|b| Tmp112::new(b, addr).trigger_oneshot());
+    bus.rest().await;
+    triggered?;
+    // (Ahead of the first look, see [`Tmp112::oneshot`].)
+    Timer::after_millis(CONVERSION_MS).await;
+    let mut tries = 1;
+    let sample = loop {
+        let sample = bus.raw(|b| {
+            let mut thermometer = Tmp112::new(b, addr);
+            match thermometer.conversion_ready() {
+                Ok(false) if tries < POLL_TRIES => None,
+                Ok(_) => Some(thermometer.read_raw()),
+                Err(e) => Some(Err(e)),
+            }
+        });
+        if let Some(sample) = sample {
+            break sample;
+        }
+        tries += 1;
+        Timer::after_millis(POLL_MS).await;
+    };
+    bus.rest().await;
+    sample
 }

@@ -18,7 +18,7 @@ use tower_protocol::props::{self, common};
 
 use crate::i2c::I2cBus;
 use crate::lis2dh12::{self, Lis2dh12, Sensitivity, TiltConfig};
-use crate::tmp112::{self, Tmp112};
+use crate::tmp112;
 
 /// A setting changed: the task looks at `accel` again (raised by
 /// [`setting_changed`](super::setting_changed)).
@@ -38,6 +38,13 @@ const STUCK_READS: u8 = 10;
 /// ~29 ms/s of airtime against the EU duty budget's 10 ms/s refill. Motion inside the interval is
 /// coalesced and its latest face goes when the interval ends.
 const UPLINK_MIN: Duration = Duration::from_secs(10);
+/// The thermometer counts as gone after this many failed reads in a row: the app is told
+/// ([`temperature_lost`](super::temperature_lost)), so a thermostat does not go on heating by the
+/// last temperature it had.
+const THERMOMETER_GONE: u8 = 3;
+/// Until then a failed read is repeated after this long, not after `report-period`, which may be
+/// hours.
+const THERMOMETER_RETRY: Duration = Duration::from_secs(20);
 /// How long the board settles after a tilt before its face up is read.
 const SETTLE: Duration = Duration::from_millis(300);
 
@@ -100,14 +107,19 @@ async fn read_tilt(accel: &mut Lis2dh12<I2cBus>) -> Tilt {
     Tilt::Event(face)
 }
 
+/// The `report-period` setting.
+fn period() -> Duration {
+    Duration::from_secs(super::param(common::REPORT_PERIOD).clamp(5, 86_400) as u64)
+}
+
 /// The sensors: the temperature every `report-period`, tilt events as they come.
 #[embassy_executor::task]
 pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
-    let mut thermometer = Tmp112::new(bus, tmp112::ADDR_VPLUS);
     let mut accel = Lis2dh12::new(bus, lis2dh12::ADDR_DEFAULT);
     let mut armed = super::param(common::ACCEL);
     arm(&mut accel, armed);
     let mut next_temp = Instant::now();
+    let mut unread: u8 = 0;
     let mut quiet: Option<Instant> = None;
     let mut backoff = BACKOFF_MIN;
     let mut empty_highs: u8 = 0;
@@ -129,16 +141,30 @@ pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
             Either3::First(()) => {
                 let now = Instant::now();
                 if now >= next_temp {
-                    let sample = thermometer.oneshot().await;
+                    let sample = tmp112::oneshot(bus, tmp112::ADDR_VPLUS).await;
                     // The round starts with the sample in hand, read or not: an app measuring
                     // with the runtime (`taf::round`) goes on without the thermometer.
                     super::begin_round();
+                    let mut next = period();
                     match sample {
-                        Ok(raw) => super::sampled(tmp112::raw_to_millicelsius(raw) / 10),
-                        Err(_) => warn!(target: "node", "thermometer not read (I2C)"),
+                        Ok(raw) => {
+                            unread = 0;
+                            super::sampled(tmp112::raw_to_millicelsius(raw) / 10);
+                        }
+                        Err(_) => {
+                            // (Gone, it is still tried, every `report-period` and without a word.)
+                            if unread < THERMOMETER_GONE {
+                                unread += 1;
+                                warn!(target: "node", "thermometer not read (I2C), {} in a row", unread);
+                                if unread == THERMOMETER_GONE {
+                                    super::temperature_lost();
+                                } else {
+                                    next = next.min(THERMOMETER_RETRY);
+                                }
+                            }
+                        }
                     }
-                    let period = super::param(common::REPORT_PERIOD).clamp(5, 86_400) as u64;
-                    next_temp = Instant::now() + Duration::from_secs(period);
+                    next_temp = Instant::now() + next;
                 }
                 if hold.is_none_or(|t| now >= t)
                     && let Some(face) = pending.take()
@@ -183,8 +209,10 @@ pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
                     }
                 }
             }
-            // A setting changed: `accel` takes effect at once; the others are read where used.
+            // A setting changed: `accel` takes effect at once, and so does a shorter
+            // `report-period` (the old one may have hours to go); the others are read where used.
             Either3::Third(()) => {
+                next_temp = next_temp.min(Instant::now() + period());
                 let setting = super::param(common::ACCEL);
                 if setting != armed {
                     armed = setting;

@@ -25,7 +25,7 @@
 use core::fmt::Write;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::signal::Signal;
+use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
 use log::{error, info, warn};
 use tower::radio::ccm::{Ccm, TAG_LEN};
@@ -33,7 +33,7 @@ use tower::radio::duty::{DutyGovernor, frame_toa_ms};
 use tower::radio::frame::{FORMAT, FrameType, HDR_LEN, Header, MAX_FRAME, flags, seal_frame};
 use tower::radio::net::JOIN_FRAME_KEY;
 use tower::radio::{RadioError, RfConfig, Spirit1, config};
-use tower::shell::{Args, Ctx, Entry, Outcome, R_BAD_ARG};
+use tower::shell::{Args, Ctx, Entry, Outcome, R_BAD_ARG, R_OK};
 use tower::{app, board, board::Board};
 use tower_net::handshake::{REQ_LEN, VERSION};
 
@@ -47,12 +47,18 @@ enum Order {
     Ack(bool),
 }
 
-/// From the shell's handler to the task that owns the radio.
-static ORDER: Signal<CriticalSectionRawMutex, Order> = Signal::new();
+/// From the shell's handler to the task that owns the radio. In a queue: an `ack off` replaced by the
+/// order right after it left the rogue answering for good.
+static ORDERS: Channel<CriticalSectionRawMutex, Order, 4> = Channel::new();
+
+/// Four orders wait already.
+const R_BUSY: u8 = 16;
 
 fn order(order: Order) -> Outcome {
-    ORDER.signal(order);
-    Outcome::ok()
+    Outcome::code(match ORDERS.try_send(order) {
+        Ok(()) => R_OK,
+        Err(_) => R_BUSY,
+    })
 }
 
 fn cmd_join(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
@@ -362,7 +368,7 @@ async fn run(b: Board) {
     let (mut recording, mut answering) = (false, false);
     info!(target: "rogue", "ready");
     loop {
-        if let Some(order) = ORDER.try_take() {
+        if let Ok(order) = ORDERS.try_receive() {
             // Its own attacks and the victims' answers to them are not worth recording.
             recording = matches!(order, Order::Listen);
             match order {

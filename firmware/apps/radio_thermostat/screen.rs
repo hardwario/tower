@@ -365,8 +365,8 @@ impl Ui {
     pub async fn start(spawner: Spawner, res: lcd::Resources, bus: I2cBus) -> Option<Self> {
         match lcd::init_paged(spawner, res, bus, lcd::Config::default(), render).await {
             Ok(lcd) => Some(Self { lcd }),
-            Err(e) => {
-                warn!(target: "lcd", "not started ({e:?}): the thermostat runs headless");
+            Err(_) => {
+                warn!(target: "lcd", "not started: the thermostat runs headless");
                 None
             }
         }

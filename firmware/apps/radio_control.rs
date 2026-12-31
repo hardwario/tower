@@ -86,11 +86,16 @@ mod control {
         strip_player::play(&mut strip).await
     }
 
+    /// A relay's last state as stored under `key`; never stored counts as off.
+    fn last_state(kv: Nv, key: u8) -> bool {
+        kv.scope(NS_APP).get::<bool>(key).ok().flatten().unwrap_or(false)
+    }
+
     /// A relay's state after a power-up, from `relay-boot`; `key` is where its last state is kept.
     fn relay_at_boot(kv: Nv, key: u8) -> bool {
         match taf::param(control::RELAY_BOOT) {
             1 => true,
-            2 => kv.scope(NS_APP).get::<bool>(key).ok().flatten().unwrap_or(false),
+            2 => last_state(kv, key),
             _ => false,
         }
     }
@@ -134,7 +139,11 @@ mod control {
         let mut module: Option<RelayModule> = None;
         let mut module_on = relay_at_boot(kv, KEY_RELAY_MODULE);
         let mut probe_in: u8 = 0;
-        let mut save_at: Option<Instant> = None;
+        // Stored now if `relay-boot` started a relay in another state than its last one: with the
+        // setting changed to `last` later, the next power-up would restore the one from before.
+        let stale =
+            relay.is_on() != last_state(kv, KEY_RELAY) || module_on != last_state(kv, KEY_RELAY_MODULE);
+        let mut save_at = stale.then(|| Instant::now() + SAVE_AFTER);
         loop {
             let was_on = module_on;
             let mut act = Module::Nothing;

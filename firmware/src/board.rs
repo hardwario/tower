@@ -235,12 +235,11 @@ impl Board {
 
         crate::console::install_logger(LOG_LEVEL);
 
-        // Dynamic, USB-presence-gated console (r2 board). On the STM32L0 an *enabled* USART holds
-        // embassy's STOP refcount, so a permanently-on console would keep the low-power
-        // executor out of STOP forever: an unplugged node would burn ~3.5 mA (WFI at
-        // 16 MHz) instead of idling at µA. So the console UART is owned by
-        // [`console::manager`], which builds it while USB is present and **drops** it on
-        // unplug (releasing the refcount → STOP). `VBUS_SENSE` (PA12) is the gate: EXTI
+        // Dynamic, USB-presence-gated console (r2 board). An *enabled* USART holds STOP off
+        // (`power::clock_needed`), so a permanently-on console would keep the executor out of STOP
+        // forever: an unplugged node would burn ~3.5 mA (WFI at 16 MHz) instead of idling at µA. So
+        // the console UART is owned by [`console::manager`], which builds it while USB is present and
+        // **drops** it on unplug (which turns its clock off). `VBUS_SENSE` (PA12) is the gate: EXTI
         // line 12 wakes the MCU out of STOP on plug-in to bring the console back.
         // Pull-down so the sense line reads a defined low when unplugged (no false "USB
         // present" from a floating pin). When plugged, the FT231X drives PA12 high via its
@@ -259,7 +258,7 @@ impl Board {
         // Rev 1.3 board: no bridge and no VBUS line. The console is a USB CDC-ACM serial port on
         // the STM32's own USB (PA11 = D-, PA12 = D+), brought up only while a host is there, found
         // by probing D+ while the USB peripheral is off (`console::usb`). Same STOP policy: the
-        // USB clock holds the STOP refcount for a session, and between sessions it is released.
+        // USB clock is on for a session, which holds STOP off, and off between sessions.
         #[cfg(feature = "core-module-r1")]
         spawner.spawn(crate::console::manager(p.USB, p.PA11, p.PA12).unwrap());
 
@@ -268,6 +267,10 @@ impl Board {
         // ATSHA sleep is the LAST bus op, since any I2C traffic can re-wake it.
         let mut i2c_config = I2cConfig::default();
         i2c_config.frequency = Hertz::khz(100);
+        // For a whole transaction, of which the longest (the CO2 Module's 49-byte reply) takes 5 ms.
+        // The transfers block: embassy's default, 1 s, stopped the whole firmware that long for each
+        // one on a stuck bus. SMBus parts, which reset themselves, wait 25 to 35 ms.
+        i2c_config.timeout = I2C_TIMEOUT;
         i2c_bus_clear(p.PB10.reborrow(), p.PB11.reborrow());
         let i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB11, i2c_config);
 
@@ -351,8 +354,8 @@ impl Board {
 ///
 /// - **sysclk = HSI16 (16 MHz)**: fast enough for WS2812 PWM; only affects
 ///   run-mode current, STOP-mode idle is unchanged (clock off).
-/// - **RTC ← LSE** (32.768 kHz crystal): the STOP-mode timekeeper / wake source.
-/// - **`min_stop_pause = 0`**: any await length safely uses RTC-backed STOP.
+/// - **RTC ← LSE** (32.768 kHz crystal): the STOP-mode timekeeper / wake source; the
+///   [`timebase`](crate::timebase) runs on the same crystal.
 /// - **debug clock gated in STOP** for real low-power current.
 pub fn init() -> Peripherals {
     // First of all (rev 1.3 board): a requested reboot into the ROM bootloader goes there now,
@@ -376,11 +379,6 @@ pub fn init() -> Peripherals {
     config.rcc.hsi = true;
     config.rcc.sys = Sysclk::HSI;
     config.rcc.ls = LsConfig::default_lse();
-    // The RTC's sub-second counter at 1024 Hz (embassy's default 256 Hz is ~3.9 ms): the
-    // resolution of `clock::now_ms`, the crystal time the US 915 hop schedule runs on. The
-    // asynchronous prescaler drops from 127 to 31; ck_spre stays exactly 1 Hz. (A smaller
-    // asynchronous prescaler costs a little STOP current: re-measure the floor on the PPK2.)
-    config.rtc.frequency = embassy_stm32::time::Hertz(1024);
     // LSE crystal drive strength, selectable per build (TOWER_FEATURES=lse-drive-…). Default =
     // embassy's default_lse() = MediumHigh. Higher drive trades ~0.1-0.5 µA of STOP current
     // for oscillation robustness. (Swept Low/MediumHigh/High on the bench 2026-07-05: drive
@@ -405,20 +403,25 @@ pub fn init() -> Peripherals {
             lse.mode = embassy_stm32::rcc::LseMode::Oscillator(embassy_stm32::rcc::LseDrive::High);
         }
     }
+    // No HSI48 on the r2 board: only the RNG runs on it, and `trng_words` starts it for the draw.
+    // (embassy's default is `Some`: it would start HSI48 and wait for it after every RTC wake, and
+    // leave `EN_VREFINT` set, which keeps VREFINT on in STOP and is not allowed there with the
+    // executor's `ULP`: RM0367, SYSCFG_CFGR3.)
+    #[cfg(not(feature = "core-module-r1"))]
+    {
+        config.rcc.hsi48 = None;
+    }
     // Rev 1.3 board: the USB console's 48 MHz comes from HSI48 (crystal-less USB; the CRS trims it
     // to the host's SOF during a session, see `console::usb`). HSI48 itself is already on: the
-    // default `rcc.hsi48` is `Some` (see `trng_words`). Its CRS sync must stay off here
-    // (`sync_from_usb`): embassy would enable the CRS with a STOP refcount at every clock init.
+    // default `rcc.hsi48` is `Some`. Its CRS sync stays off here (`sync_from_usb`): there is no SOF
+    // to trim to outside of a session.
     #[cfg(feature = "core-module-r1")]
     {
         config.rcc.mux.clk48sel = embassy_stm32::rcc::mux::Clk48sel::HSI48;
     }
-    config.min_stop_pause = Duration::from_ticks(0);
     config.enable_debug_during_sleep = false;
     let p = embassy_stm32::init(config);
-
-    apply_stop_tuning();
-
+    crate::timebase::init();
     p
 }
 
@@ -603,14 +606,14 @@ fn rand_u32_trng() -> Option<u32> {
 /// or a word fails the continuous test.
 ///
 /// The L0's RNG is clocked from **HSI48**, and HSI48 only starts with the VREFINT reference routed
-/// to it (`SYSCFG_CFGR3.ENREF_HSI48`, which needs the SYSCFG clock). embassy's L0 RCC init already
-/// does exactly that (`init_hsi48` sets `ENREF_HSI48` + `EN_VREFINT` and starts HSI48) because
-/// its default `rcc.hsi48` is `Some` (this board keeps the default), and it re-runs on every STOP
-/// exit. This function mirrors the same sequence anyway (so it does not depend on that config),
-/// and snapshots + **restores** everything it touches (the SYSCFG clock, the `CFGR3` reference
-/// bits, HSI48 on/off, the `CLK48SEL` mux, the RNG clock) instead of forcing HSI48 off as it once
-/// did (which fought embassy's clock state until the next STOP exit). STOP power is unaffected
-/// either way: HSI48 stops in STOP, and with `PWR_CR.ULP` set VREFINT is off there too.
+/// to it (`SYSCFG_CFGR3.ENREF_HSI48`, which needs the SYSCFG clock). On the rev 1.3 board
+/// embassy's clock init has already done that (`init_hsi48`, for the USB console), on the r2 board
+/// nothing has (see [`init`]). So this function does the whole sequence itself, and snapshots +
+/// **restores** everything it touches (the SYSCFG clock, the `CFGR3` reference bits, HSI48 on/off,
+/// the `CLK48SEL` mux, the RNG clock): forcing HSI48 off would fight embassy's clock state, and
+/// leaving `EN_VREFINT` set would keep VREFINT on in STOP. After a STOP that VREFINT slept through
+/// (`PWR_CR.ULP`, see [`executor`](crate::executor)) it takes up to 3 ms to come back; the wait for
+/// HSI48 below covers that.
 ///
 /// **Continuous test** (the FIPS 140-2 style "stuck output" check): a word equal to the one before
 /// it fails the whole draw. A healthy source repeats a 32-bit word with probability 2⁻³², and a
@@ -720,34 +723,58 @@ fn rand_u32_sw() -> u32 {
     x
 }
 
-/// Assert the STM32L0 STOP-mode power tuning in `PWR_CR`:
-/// - **LPSDSR**: put the voltage regulator in *low-power* mode during deep sleep
-///   (embassy's L0 `enter_stop` sets only PDDS/CWUF, otherwise leaving the *main*
-///   regulator powered in STOP: tens to hundreds of µA of avoidable draw);
-/// - **ULP**: disable VREFINT in Stop (its buffer costs ~1.5 µA).
+/// The longest an I²C2 transaction may take.
+const I2C_TIMEOUT: Duration = Duration::from_millis(25);
+
+/// Make the I²C2 bus usable again after a transaction that did not end as it should (a slave holds
+/// SDA, a glitch was taken for a START, arbitration was lost): without this the later ones fail, too,
+/// some of them for good. Called before each transaction; a bus at rest, nearly always, costs three
+/// register reads.
 ///
-/// **Must be re-applied after every wake.** embassy's `exit_stop` re-inits RCC on each
-/// wake (`rcc::reinit_saved` → `rcc/l.rs` voltage-scale step), which does a *full-register*
-/// `PWR.cr().write(set_vos)`; that zeroes LPSDSR (bit 0) and ULP (bit 9). So a single
-/// init-time write only holds for the first STOP; from the second STOP on the bits are
-/// gone. [`crate::console::manager`] re-calls this on each wake of its VBUS-poll loop, so
-/// the idle (unplugged) STOP always re-enters with the bits set. Caveat: with `ULP` set,
-/// VREFINT is unavailable for a short window after wake (regulator/VREFINT startup), which is fine
-/// here as the SDK uses no ADC/VREFINT; code that adds battery sensing must account for it.
-pub(crate) fn apply_stop_tuning() {
-    embassy_stm32::pac::PWR.cr().modify(|w| {
-        w.set_lpsdsr(embassy_stm32::pac::pwr::vals::Mode::LOW_POWER_MODE);
-        w.set_ulp(true);
+/// Not inlined: the drivers call it from some forty bursts ([`I2cBus::raw`](crate::i2c::I2cBus::raw)).
+#[inline(never)]
+pub(crate) fn i2c_recover() {
+    use embassy_stm32::pac;
+    let (i2c, gpio) = (pac::I2C2, pac::GPIOB);
+    let cr2 = i2c.cr2().read();
+    // Nothing is on the bus between two (blocking) transactions. What is left over: BUSY; a START
+    // that could not be sent; a STOP that embassy asks for after it has reset the peripheral for a
+    // lost arbitration, and that would end the next transaction as it begins; SDA low, held by a
+    // slave that was cut off in a byte.
+    let sda_low = gpio.idr().read().idr(11) == pac::gpio::vals::Idr::LOW;
+    if !(i2c.isr().read().busy() || cr2.start() || cr2.stop() || sda_low) {
+        return;
+    }
+    // The peripheral's own reset (RM0367, "Software reset"): PE low for three APB cycles at least,
+    // which reading it back takes. The configuration stays.
+    i2c.cr1().modify(|w| w.set_pe(false));
+    while i2c.cr1().read().pe() {}
+    cortex_m::asm::delay(8);
+    // SAFETY: the bus's two pins, borrowed from the I2C driver that owns them: its caller is about to
+    // use the bus and holds it exclusively, and the pins are the peripheral's again below.
+    let (scl, sda) = unsafe { (PB10::steal(), PB11::steal()) };
+    i2c_bus_clear(scl, sda);
+    critical_section::with(|_| {
+        for pin in [10, 11] {
+            gpio.pupdr()
+                .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
+            gpio.otyper()
+                .modify(|w| w.set_ot(pin, pac::gpio::vals::Ot::OPEN_DRAIN));
+            gpio.moder()
+                .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::ALTERNATE));
+        }
     });
+    i2c.cr1().modify(|w| w.set_pe(true));
 }
 
-/// Free the I²C2 bus if a slave holds SDA low at boot: a device that was mid-byte when a warm
+/// Free the I²C2 bus if a slave holds SDA low: at boot, a device that was mid-byte when a warm
 /// reset hit the MCU still drives a 0, waiting for clocks that will never come, and every later
 /// transaction then fails until a power cycle (an accelerometer interrupt latched behind such a
-/// bus can never be cleared). The I²C-bus specification's "bus clear" (UM10204): clock SCL up
-/// to nine times until the slave lets SDA go, then send a STOP. A free bus (SDA high, the normal
+/// bus can never be cleared). The I²C-bus specification's "bus clear" (UM10204): clock SCL nine
+/// times, by when the slave has let SDA go, with a STOP in every one. A free bus (SDA high, the normal
 /// case) is not touched. The pins are released (disconnected) when this returns, for the I²C
 /// peripheral to take over.
+#[inline(never)]
 fn i2c_bus_clear(scl: Peri<'_, PB10>, sda: Peri<'_, PB11>) {
     // Half an SCL period at the bus's 100 kHz.
     const HALF: Duration = Duration::from_micros(5);
@@ -761,24 +788,23 @@ fn i2c_bus_clear(scl: Peri<'_, PB10>, sda: Peri<'_, PB11>) {
     let mut scl = Flex::new(scl);
     scl.set_high();
     scl.set_as_input_output_pull(Speed::Low, Pull::Up);
+    // All nine: SDA going high is only a 1 in the slave's byte, and over the 0 after it no STOP can be
+    // sent. After nine, one of them was the acknowledge bit, not acknowledged, and the slave let go.
+    //
+    // SDA follows SCL half a period later, so it rises while SCL is high: a STOP, as soon as the slave
+    // lets it through. A slave that was being written to, and held SDA low for its acknowledge, would
+    // take nine clocks without one for another byte, 0xFF: a relay expander, for all its outputs.
+    // (Linux's recovery does the same, `i2c_generic_scl_recovery`.)
     for _ in 0..9 {
-        if sda.is_high() {
-            break;
-        }
         scl.set_low();
+        embassy_time::block_for(HALF);
+        sda.set_low();
         embassy_time::block_for(HALF);
         scl.set_high();
         embassy_time::block_for(HALF);
+        sda.set_high();
+        embassy_time::block_for(HALF);
     }
-    // STOP: SDA rises while SCL is high.
-    scl.set_low();
-    embassy_time::block_for(HALF);
-    sda.set_low();
-    embassy_time::block_for(HALF);
-    scl.set_high();
-    embassy_time::block_for(HALF);
-    sda.set_high();
-    embassy_time::block_for(HALF);
 }
 
 /// Put the on-board **ATSHA204A** crypto (I²C 0x64) back to Sleep (word address `0x01`,
@@ -884,6 +910,7 @@ impl<T: ErrorType> ErrorType for AtshaGuard<T> {
 
 impl<T: I2cTrait> I2cTrait for AtshaGuard<T> {
     fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), Self::Error> {
+        i2c_recover();
         let r = self.inner.transaction(address, operations);
         // Re-sleep the ATSHA after traffic to any *other* device. Issued on `inner`
         // directly (never recurses through the guard); a NACK gets one delayed retry (the chip

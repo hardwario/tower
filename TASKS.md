@@ -19,6 +19,60 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T72. The SDK's own time base and sleep, in place of embassy's
+
+Status: in progress (2026-12-31). Found by T71: on batteries, a wake by a pin (the button, a motion, the
+radio) was lost or ran at an eighth of the speed, both in embassy-stm32's low-power support for the
+STM32L0 (0.6.0). A first fix around it cost flash that `radio_thermostat` no longer had, and embassy's
+time through a STOP costs 4 KB of date arithmetic and floating point in every app.
+
+- [x] `firmware/src/timebase.rs`: the `embassy-time` driver on the LSE crystal, TIM22 awake and the RTC in
+      a STOP; `src/executor.rs`: the main loop with the STOP; `src/power.rs`: what holds STOP off.
+      embassy-stm32 without `low-power` and `time-driver-any`, so without chrono: 12 KB of flash back in
+      every radio app (`radio_thermostat` 12.2 KB free, `radio_control` 17.6 KB)
+- [x] `examples/stop_wake.rs` checks the sleep with the cable in; the feature `bench-unplug` puts any app to
+      sleep on a cabled board (`system unplug <s>`)
+- [x] Found on the board: the RTC's wake-up timer goes on through a reset, and a board reset in a STOP hung
+      at its next sleep, until its power was cut. Switched off at every boot
+- [x] Two independent reviews of the new code, their findings fixed
+- [x] Stress: key renewals and sets, the node asleep between frames, 181 random resets, an attacker: 178
+      rounds, two of them jammed by the attacker, the rest right (docs/firmware/results/2026-12-31.md)
+- [x] What a node is awake for, measured: the settings in RAM, a faster CRC-32, the thermometer and the look
+      for the cable. A round of `radio_climate` takes 17 ms awake, not 90
+- [ ] The r1 board: `radio_motion` runs and its USB console answers; its sleep and a motion event are to be
+      checked
+- [ ] US 915 on the new time base: the hop schedule with a listening node and with one asleep in STOP
+      (`bench-unplug`); its runs so far were on embassy's
+- [ ] The STOP current with the PPK2, together with T11
+
+### T71. Reviews, a stress of the key renewal, polish (the evening of 2026-12-31)
+
+Status: in progress (2026-12-31, until 23:00). TOWER Playground and the hub are left to their
+maintainer (T41 to T47); two findings in the hub are T73.
+
+- [x] Fresh reviews, read-only, each finding checked before it is fixed: the MQTT bridge
+      (`crates/mqtt`); the host side (`crates/host`, `crates/flasher`, `cli/`); the firmware's storage,
+      console, power and drivers (`firmware/src`, `crates/kv`); the node runtime and the gateway
+      app (`firmware/src/taf`, `firmware/apps`, `crates/gateway`, `crates/taf`). A second round over the
+      fixes
+- [x] Stress on the boards: key renewals in a loop while either end is reset at random moments, sets
+      and reports going on meanwhile; the two must understand each other after every one, without
+      pairing again (94 rounds awake; asleep: T72)
+- [x] The docs against the code: commands, numbers, links
+- [x] What the reviews and the stress find: fixed, with a test. The bridge also has one that plays random
+      faults (`crates/mqtt/src/engine/tests/chaos.rs`); the bench two more, `stop_wake` and `edge_i2c_stuck`
+- [ ] The full HIL run on the last firmware. Stopped at 20:46, as the bench was needed elsewhere: 12 of the 15
+      tests of `extended` had run and passed (`ext_edge_i2c_stuck` for the first time), none failed. To run:
+      `ext_net_persist_counter_resumes`, `ext_net_secure_ping_auth`, `ext_stop_wake` (new) and the other
+      groups: `just hil bench`
+- [x] The boards back to `radio_gateway`, `radio_climate` (paired, its settings as before) and, on the r1,
+      `radio_motion`, all with the last firmware
+- [ ] Two more reviews by a fresh pair of eyes, begun and not finished: the LCD, HMI and strip code; the radio
+      driver and the hop schedule under the new sleep, with the last changes (the settings in RAM,
+      `tmp112::oneshot`, the CRC table). Read by their author meanwhile (the strip's driver and rendering, the
+      LCD's waits, `device.rs`, `afa.rs`, the slots of `fhss.rs`): one finding, a kind with more than 32
+      settings, a compile error now
+
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
 Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR
@@ -449,6 +503,27 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
+- **D38. Binary log messages with a catalog on the host, to save flash.** The maintainer's idea
+  (2026-12-31): not to be done now. The device would send a message's number and its values, and
+  `tower`, TOWER Playground and the bench would hold the texts. Measured with a throwaway prototype
+  (a macro in place of `log`'s, the format string's hash as the number; size only, never run on a
+  board), images at 61a6970:
+
+  | App | Text logs (now) | Binary | No logs at all | Free now |
+  |---|---|---|---|---|
+  | `radio_thermostat` | 194,104 B | 189,280 B | 182,256 B | 2.5 KB |
+  | `radio_control` | 188,040 B | 182,976 B | 175,504 B | 8.6 KB |
+  | `radio_climate` | 171,308 B | 166,188 B | 159,524 B | 25.3 KB |
+  | `radio_gateway` | 150,600 B | 146,920 B | 142,040 B | 46.0 KB |
+
+  So 3.7 to 5.1 KB: the texts are only about 3.5 KB, the calls still collect their values, and the
+  shell keeps `core::fmt`. It would also shorten a line in the 1.5 KB console queue. The price: a
+  message missing from the host's catalog (older or custom firmware) shows as a number, plain text
+  logs have to stay for other people's firmware, and every reader of log lines changes (`tower`,
+  Playground, the HIL bench). Options: (a) wait until an app runs out of flash; (b) do it for the
+  SDK's and our apps' messages, with text logs still allowed beside them. Recommendation: (a), and
+  (b) when something no longer fits, most likely in `radio_thermostat`. (T72 gave every one of these
+  apps about 12 KB back the same day, so that is far off.)
 - **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
   covers it; the GUI's value for beginners is flashing and pairing); (b) phase 3 with the
   Devices page. Recommendation: (a).
@@ -471,6 +546,23 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   non-admin token.
 
 ## Tasks
+
+### T73. Two findings in the hub, for TOWER Playground's maintainer
+
+Status: open. Found by the reviews of T71 (2026-12-31), left alone there: the hub is worked on in T41 to T47.
+
+- [ ] **A network of more than about six nodes is read in part.** The hub subscribes to `<prefix>#` with
+      QoS 1 (`crates/hub/src/link.rs`, `subscribe`), and the embedded broker hands out 100 retained
+      messages at most to a connection at QoS 1 (`MAX_INFLIGHT` of rumqttd 0.20, not a setting; seen: 100
+      of 400). The rest
+      never comes: nodes or values missing after a start, until each one reports again. `tower` had the
+      same mistake; QoS 0 has a limit of 1000 and loses nothing more over one TCP connection
+      (docs/cli/mqtt-api.md, "Subscribe to a whole tree with QoS 0"; the test
+      `embedded_broker_hands_out_every_retained_topic` in `crates/mqtt/src/mqtt.rs`)
+- [ ] **A failed cable pairing removes a node that was registered before.** `node_add` answers
+      `{"replaced": true}` for such a node since T71, and `tower_mqtt::pair::undo` decides by it whether to
+      take the registration back and what to tell the user; `crates/hub/src/service.rs` removes the node
+      always
 
 ### T47. Phase 7: finish (GT8)
 
@@ -1154,34 +1246,14 @@ delivering 14 of 19 confirmed sends.
 
 ### T11. STOP-mode regulator bits after every wake (power)
 
-Status: open
+Status: waiting (a PPK2; the main bench has one). Solved in the firmware by T72, 2026-12-31: the SDK's own
+executor sets `PWR_CR.LPSDSR` (the low-power regulator), `ULP` and `FWU` (VREFINT off) before every STOP,
+and clears `LPSDSR` after it, so a plain Sleep at 16 MHz always runs on the main regulator (RM0367,
+PWR_CR). embassy cleared the bits at every wake and the SDK put them back every 500 ms only.
+`examples/stop_wake.rs` checks the regulator after every wake.
 
-**Why.** `board::apply_stop_tuning` sets `PWR_CR.LPSDSR` (low-power regulator in deep sleep) and
-`ULP` (VREFINT off) for the measured ~5 µA STOP floor. embassy's L0 `exit_stop` re-inits the
-RCC on every wake from STOP, and `rcc/l.rs` writes the whole `PWR_CR` (`write`, not `modify`),
-which clears both bits. Only the console manager's 500 ms VBUS poll re-applies them, so after
-any other wake (watchdog feeder, temperature read, LED pattern, the 5 ms button poll, a radio
-IRQ) the next STOP runs on the main regulator until the next poll: about 2 % of the idle time on
-a quiet node, nearly all of it while an LED pattern runs. (Review of 2026-10-17; the share is
-arithmetic, not a measurement.)
-
-**Why it is not a one-line fix.** A hook that re-applies the bits before every sleep (embassy-
-executor's `trace` feature calls `_embassy_trace_executor_idle` right before the low-power
-executor sleeps) would also set LPSDSR when embassy decides on plain Sleep instead of STOP (a
-peripheral holds STOP off, e.g. the console UART with USB attached). LPSDSR also puts the
-regulator in low-power mode in Sleep (RM0367 PWR_CR), which at the 16 MHz HSI16 clock is out of
-spec. The same applies, rarely, to the current poll-based scheme: after a poll wake, an idle
-pass that cannot STOP sleeps with LPSDSR set. ULP without FWU also lengthens the wake by the
-VREFINT start-up; ST's low-power examples pair ULP with FWU.
-
-**What's needed.** Set the bits on the STOP path only: upstream in embassy (L0 `enter_stop` sets
-LPSDSR + ULP + FWU and `exit_stop` clears LPSDSR; `rcc/l.rs` modifies `PWR_CR` instead of
-writing it), carried here with a `[patch.crates-io]` until it is released; then drop the console
-manager's re-apply.
-
-**Done when.** PPK2: a node with an LED background pattern and a 1 s timer task idles at the
-same floor as `lowpower`; with USB attached the board runs with LPSDSR clear; the radio KATs and
-a two-board confirmed uplink with a downlink still pass.
+**Done when.** PPK2: a node with an LED background pattern and a 1 s timer task idles at the same floor as
+`lowpower` (5.1 µA at 1.8 V on 2026-07-12, on embassy's executor), and `lowpower` itself still does.
 
 ### T10. FHSS in the product apps (US 915): remaining verification
 
@@ -1526,7 +1598,7 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   rate, the task's other idea, is dropped: 115200 is the most ST documents. Checked on the boards: the
   timer is at 16 ms after a flash; after Ctrl-C it stays at 2 ms and the next flash puts it back. The
   Linux side is compiled and its tests run there, but no board was flashed from Linux; Windows is as
-  before (a setting of FTDI's driver, for an administrator). 2026-12-31.
+  before (a setting of FTDI's driver, for an administrator). 2026-12-31 (61a6970).
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values
   elsewhere, and what to do when something does not work. Followed step by step on real boards and

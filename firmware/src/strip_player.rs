@@ -3,7 +3,7 @@
 //! 2026-11-09).
 //!
 //! [`play`] renders the selected effect at 50 fps on a [`Strip`] (or idles at 10 Hz while the strip
-//! is off, so the MCU can sleep). Everything it renders comes from atomics the `strip` commands
+//! is off, to save power). Everything it renders comes from atomics the `strip` commands
 //! ([`MENU`]) and the setters below change while it runs; [`load`] and [`save`] keep them in
 //! EEPROM (`NS_APP` local 0x40, the `strip save` record).
 
@@ -623,7 +623,8 @@ pub async fn play<const N: usize, const B: usize>(strip: &mut Strip<'_, N, B>) -
         FRAME_US.store(t0.elapsed().as_micros() as u32, Relaxed);
         CURRENT_MA.store(strip.current_ma(), Relaxed);
 
-        // Off: nothing moves, so look for changes only ten times a second (the MCU can sleep).
+        // Off: nothing moves, so look for changes only ten times a second (the MCU sleeps
+        // between them, not in STOP: the driver's timer needs its clock).
         if on {
             ticker.next().await;
         } else {

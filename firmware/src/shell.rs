@@ -342,6 +342,8 @@ static BASE_ROOT: &[Entry] = &[
                 ],
             ),
             Entry::Menu("crash", &[Entry::cmd("print", Args::None, cmd_crash)]),
+            #[cfg(all(feature = "bench-unplug", not(feature = "core-module-r1")))]
+            Entry::cmd_console_only("unplug", Args::None, cmd_unplug),
             Entry::Menu(
                 "settings",
                 &[
@@ -682,6 +684,22 @@ fn cmd_reboot(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
         result: R_OK,
         reboot: true,
     }
+}
+
+/// `system unplug <seconds>` (bench builds): sleep as on batteries, with the cable in.
+#[cfg(all(feature = "bench-unplug", not(feature = "core-module-r1")))]
+fn cmd_unplug(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+    let Some(secs) = args
+        .first()
+        .and_then(|a| a.parse().ok())
+        .filter(|s| (1..=86_400).contains(s))
+    else {
+        let _ = write!(ctx, "usage: system unplug <seconds>");
+        return Outcome::code(R_BAD_ARG);
+    };
+    crate::power::unplug(secs);
+    let _ = write!(ctx, "unplugged for {secs} s");
+    Outcome::ok()
 }
 
 fn cmd_help(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
@@ -1036,7 +1054,7 @@ fn settings_set(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
     };
     match ctx.kv.set_bytes(s.key, &buf[..n]) {
         Ok(()) => {
-            crate::taf::setting_changed();
+            crate::taf::setting_changed(s.key);
             match generated {
                 Some(a) => {
                     // Name the entropy source, so a TRNG that failed to start (and fell back to

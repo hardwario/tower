@@ -7,8 +7,8 @@
 //!
 //! Architecture (docs/firmware/console.md): the console is **dynamic**: [`manager`] owns USART1
 //! (PA9 TX / PA10 RX) and, gated on USB presence (`VBUS_SENSE`/PA12), builds a **DMA-backed
-//! `Uart`** while plugged and **drops** it on unplug, releasing embassy's STOP refcount so an
-//! unplugged node idles at µA. TX runs on DMA1 channel 4, RX on a **circular DMA buffer** on
+//! `Uart`** while plugged and **drops** it on unplug, which turns the USART's clock off, so an
+//! unplugged node sleeps in STOP and idles at µA (`power::clock_needed`). TX runs on DMA1 channel 4, RX on a **circular DMA buffer** on
 //! channel 5 (`RingBufferedUartRx`), a different channel group from the WS2812 strip's channel
 //! 3, so both use DMA at once. While up it splits the UART and runs two halves:
 //!
@@ -17,9 +17,7 @@
 //!   size ([`PayloadRing`]); the `log` backend and `print!` drop the newest message when it has no
 //!   room (a dropped count is reported by the writer), the async producers wait for room;
 //!   [`writer_loop`] owns the `UartTx`, pops the oldest payload, assigns the per-frame `seq` (so
-//!   a gap means real wire loss, not a queue drop), frames it and DMA-writes, holding a
-//!   `WakeGuard` across each burst so the low-power executor uses WFI instead of STOP
-//!   mid-transfer;
+//!   a gap means real wire loss, not a queue drop), frames it and DMA-writes;
 //! * [`rx_loop`] reads the RX ring and [`route_frame`]s decoded frames into the
 //!   console-owned RX channels by type: shell frames to [`SHELL_RX`]; the shell drains its
 //!   channel on its own task. The console never calls up into that layer, so the transport
@@ -59,7 +57,6 @@ use embassy_stm32::mode::Async;
 use embassy_stm32::peripherals::{DMA1_CH4, DMA1_CH5, PA9, PA10, USART1};
 #[cfg(not(feature = "core-module-r1"))]
 use embassy_stm32::peripherals::{DMA1_CH6, DMA1_CH7};
-use embassy_stm32::rcc::{StopMode, WakeGuard};
 #[cfg(not(feature = "core-module-r1"))]
 use embassy_stm32::usart::{
     Config as UartConfig, InterruptHandler as UsartInterruptHandler, RingBufferedUartRx, Uart, UartTx,
@@ -111,8 +108,7 @@ trait LinkTx {
     /// Queue `bytes` on the link. Failures are not reported: a frame lost on the way shows on the
     /// host as a `seq` gap, as on any lossy wire.
     async fn write(&mut self, bytes: &[u8]);
-    /// Wait (bounded) until what was written has left, so a `WakeGuard` held across a burst
-    /// covers the whole transfer.
+    /// Wait (bounded) until what was written has left.
     async fn drain(&mut self);
 }
 
@@ -141,6 +137,10 @@ impl LinkRx for RingBufferedUartRx<'static> {
     }
 }
 
+/// How often [`manager`] looks for a cable whose edge it did not get. Each look costs a wake from
+/// STOP, and at two a second they were three quarters of all wakes of a sleeping node.
+#[cfg(not(feature = "core-module-r1"))]
+const VBUS_POLL: Duration = Duration::from_secs(3);
 /// Max log-line / print-text length (clipped past this; fine for a debug console).
 const MAX_MSG: usize = 192;
 /// Max module-name length carried per log record.
@@ -557,10 +557,9 @@ static mut RX_DMA_BUF: [u8; 256] = [0; 256];
 /// USB-presence-gated **dynamic** console. Owns USART1 + PA9/PA10 for the whole run.
 /// While USB is present (`VBUS_SENSE`/PA12 high) it builds the DMA-backed `Uart` and runs
 /// the framed writer + the RX frame-router; on unplug it **drops** the UART (which
-/// disables USART1 and releases embassy's STOP refcount, so the low-power executor can
-/// enter STOP and idle at µA), then parks on the PA12 EXTI edge (which wakes the MCU
-/// out of STOP to bring the console back on plug-in). Spawned by
-/// [`board::Board::take`](crate::board::Board::take).
+/// disables USART1 and its clock, so the executor can enter STOP and idle at µA), then parks
+/// on the PA12 EXTI edge (which wakes the MCU out of STOP to bring the console back on
+/// plug-in). Spawned by [`board::Board::take`](crate::board::Board::take).
 ///
 /// `usart1`/`tx_pin`/`rx_pin` are held to reserve the peripherals; each build
 /// re-acquires them with `steal()` (sound: exactly one instance is alive at a time).
@@ -576,19 +575,13 @@ pub async fn manager(
 ) {
     let _reserved = (usart1, tx_pin, rx_pin, tx_dma, rx_dma);
     loop {
-        // Wait for USB present. The PA12 EXTI edge wakes the low-power executor out of
-        // STOP the instant VBUS rises; the periodic re-check is a fallback for a missed
-        // edge: the FT231X (which drives PA12 via CBUS3) only asserts it tens of ms
-        // after power-up, i.e. after the executor has already armed the wait, so relying
-        // on the edge alone can hang. The ~500 ms RTC wake while unplugged costs sub-µA.
-        //
-        // Each wake also re-asserts the STOP power tuning: embassy's `exit_stop` re-inits
-        // RCC on wake and its full-register PWR_CR write clears LPSDSR/ULP, so re-apply
-        // before re-entering STOP. This poll is the idle wake source, so idle STOP always
-        // re-enters with the low-power regulator + VREFINT-off bits set.
+        // Wait for USB present. The PA12 EXTI edge wakes the executor out of STOP the
+        // instant VBUS rises. The look now and then is for an edge that got lost all the same (it
+        // came between two waits), so that no cable is ever overlooked.
         while !vbus.is_high() {
-            let _ = select(vbus.wait_for_high(), Timer::after(Duration::from_millis(500))).await;
-            crate::board::apply_stop_tuning();
+            let _ = select(vbus.wait_for_high(), Timer::after(VBUS_POLL)).await;
+            #[cfg(feature = "bench-unplug")]
+            crate::power::replug_when_due();
             if vbus.is_high() {
                 // The wake VBUS rising caused: what is queued is the backlog (the boot lines, a
                 // crash report) the writer is about to send, not something to drop.
@@ -658,7 +651,7 @@ pub async fn manager(
 /// and every backpressured producer (a gateway's whole main loop) parks with it: silent, deaf,
 /// IWDG still fed. Bench casualty 2026-07-13 (dongle wedged after hours; NRST recovered it).
 /// A full ~270 B frame drains in ~24 ms at 115200, so the 50 ms ceiling never truncates a real
-/// drain; on a consumed TC it merely releases the STOP `WakeGuard` a frame-time early.
+/// drain; on a consumed TC the writer merely goes on a frame-time early.
 #[cfg(not(feature = "core-module-r1"))]
 async fn flush_bounded(tx: &mut UartTx<'static, Async>) {
     let _ = with_timeout(Duration::from_millis(50), tx.flush()).await;
@@ -679,20 +672,9 @@ impl Drop for OnCancelDrop {
     }
 }
 
-/// Drain [`TX`] over `tx` until cancelled. Holds a [`WakeGuard`] across each transmit
-/// burst so the low-power executor stays in WFI (clocks live) while the async DMA write awaits its
-/// transfer-complete interrupt, rather than dropping into STOP mid-transfer.
-///
-/// This is now **redundant**: the RX ring
-/// (`RingBufferedUartRx`) calls `increment_stop_refcount`
-/// for USART1 (whose `stop_mode` is `Stop1`), so `REFCOUNT_STOP1 ≥ 1` for the *entire* time the
-/// console is up → `rcc::get_stop_mode` returns `None` and the executor never enters STOP while
-/// plugged in (verified against embassy-stm32 0.6). The guard is kept deliberately as
-/// belt-and-braces: it makes the TX path's stop-safety **self-contained**, not silently dependent
-/// on an RX-side refcount that a future RX refactor could change. Cheap (one scope object per
-/// burst); between bursts no guard is held (docs/firmware/console.md). On the rev 1.3 board the USB
-/// session holds the same refcount for its whole life (embassy's USB driver enables the USB clock
-/// with `Stop1`), so there the guard is just as redundant.
+/// Drain [`TX`] over `tx` until cancelled. The link's clock (USART1, or the USB of the rev 1.3 board)
+/// is on for as long as this runs, which holds STOP off, so the await of a transfer sleeps in WFI
+/// with the clocks live (`power::clock_needed`).
 async fn writer_loop(tx: &mut impl LinkTx) {
     let mut seq: u16 = 0;
 
@@ -709,7 +691,6 @@ async fn writer_loop(tx: &mut impl LinkTx) {
     // buffer (channel 5), filled in hardware independent of CPU/ISR latency, so a byte is no
     // longer dropped during the flood. The host CLI's post-Hello settle stays as belt-and-braces.)
     {
-        let _g = WakeGuard::new(StopMode::Stop1);
         tx.write(&[0u8]).await;
         tx.drain().await;
         // Framed before the write (as every frame below), so the name and the message are not
@@ -738,7 +719,7 @@ async fn writer_loop(tx: &mut impl LinkTx) {
         // The record is framed as soon as it is popped, inside this block, so the write below
         // holds only the frame and not the record as well: this future is part of the console
         // manager's static task, where a second buffer would cost ~250 B of the 20 KB of RAM.
-        let (frame, _guard, mut cancel_guard) = {
+        let (frame, mut cancel_guard) = {
             let mut payload = [0u8; MAX_PAYLOAD];
             let (msg_type, len) = poll_fn(|cx| {
                 critical_section::with(|cs| {
@@ -759,9 +740,6 @@ async fn writer_loop(tx: &mut impl LinkTx) {
                 })
             })
             .await;
-            // Hold STOP off across the burst so the DMA write completes (redundant with the RX ring's
-            // stop refcount, see `writer_loop`; kept so the TX path is self-contained).
-            let guard = WakeGuard::new(StopMode::Stop1);
             // Count this dequeued item as dropped if the writer is cancelled (USB unplug via the
             // manager's `select3`) before it is handed to the link; this keeps the host's Dropped
             // accounting exact even for the "never dropped" backpressured producers. Disarmed once
@@ -780,7 +758,7 @@ async fn writer_loop(tx: &mut impl LinkTx) {
             } else {
                 Frame::from_payload(&mut seq, msg_type, &payload[..len])
             };
-            (frame, guard, cancel_guard)
+            (frame, cancel_guard)
         };
         // Moved into the `if let`, so the frame is held across this write only: a buffer held
         // across two awaits (the drain below as well) is laid out apart from every other state of

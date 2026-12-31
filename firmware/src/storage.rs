@@ -48,7 +48,7 @@ use serde::de::DeserializeOwned;
 use tower_kv::{Eeprom, KvError, MaintState};
 
 /// Re-exported from the codec crate ([`tower_kv`]): the largest value a [`Kv`] record holds
-/// ([`MAX_VALUE`]) and the most distinct keys [`Kv::compact`] tracks in one pass ([`MAX_KEYS`]).
+/// ([`MAX_VALUE`]) and the most distinct keys the store holds ([`MAX_KEYS`]), as many as a flip can track.
 pub use tower_kv::{MAX_KEYS, MAX_VALUE};
 
 /// STM32L083CZ data-EEPROM endurance: **100,000 erase/write cycles** (datasheet-confirmed).
@@ -78,7 +78,7 @@ pub enum Error {
     Full,
     /// Key `0` is reserved (it marks the end of the record log).
     InvalidKey,
-    /// More distinct keys than [`MAX_KEYS`] (only hit during compaction).
+    /// The store holds [`MAX_KEYS`] keys, and this one is new. Nothing was written.
     TooManyKeys,
     /// A stale incremental-flip plan (handled internally by [`Kv`]; never surfaced in practice).
     Stale,
@@ -196,11 +196,11 @@ impl Eeprom for Storage<'_> {
     fn write(&mut self, off: u32, data: &[u8]) -> Result<(), Self::Error> {
         crate::ws2812::yield_to_nvm();
         let mut r = program(&mut self.flash, off, data);
-        if let Err(e) = r {
-            // Logged with the raw flags, for the cause; then once more (a word program is
+        if r.is_err() {
+            // Logged with the raw flags, which tell the cause; then once more (a word program is
             // idempotent, so the words of `data` already written are written again unchanged).
             let sr = embassy_stm32::pac::FLASH.sr().read().0;
-            log::warn!(target: "storage", "EEPROM program at {off:#x} failed: {e:?} (SR {sr:#x}), retrying");
+            log::warn!(target: "storage", "EEPROM program at {off:#x} failed (SR {sr:#x}), retrying");
             r = program(&mut self.flash, off, data);
         }
         crate::watchdog::pet_during_stall();

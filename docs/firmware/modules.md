@@ -68,6 +68,8 @@ loop {
 A round therefore takes about 0.9 s (the light sensor), a few milliseconds of it with the MCU
 awake. At one round a minute the parts add about 1 µA to the node's average on top of their
 2.5 µA of standby. These are the datasheets' figures: the bench has no PPK2 yet (TASKS.md, T4).
+(The time awake is measured: about 17 ms for a round of `radio_climate` in all, the runtime's part
+included; [results](results/2026-12-31.md).)
 
 Choices worth knowing:
 
@@ -200,7 +202,8 @@ the SHT20's costs a measurement (36 mC a day at a 60 s round), and a report hold
 so the nine states of a node with both modules are still one uplink with the heartbeat. A
 value is news once it moved by its delta since it was last sent: `humidity-delta` (2 %),
 `pressure-delta` (1 hPa), `co2-delta` (50 ppm) and `illuminance-delta` (20 % of the reading, 1 lx
-at the least); everything goes again with the heartbeat. CO2 is measured every `co2-period`
+at the least); everything goes again with the heartbeat. A sensor that stops answering leaves the
+reports, and so does the CO2 after three measurements in a row whose value the sensor withheld. CO2 is measured every `co2-period`
 (300 s) in the first round after it: the charging starts 5 s before that round (a minute before
 the first measurement), and the reading is compensated with the round's pressure. `climate print`
 (USB console and remote shell) shows the sensors found and their last values. The app is built at
@@ -208,7 +211,8 @@ opt-level "z" (the drivers cost 14 KB at "s", which left the r1 board 2.4 KB; TA
 
 **`radio_control`** looks for the Relay Module at start and every 10 s while it is missing. When
 it is found its relay is pulsed to the `relay-boot` state (`off`, `on`, or `last` from EEPROM),
-the same setting the Power Module's relay follows. `signal-relay` is a control like
+the same setting the Power Module's relay follows (with `last`, what a relay did under another
+`relay-boot` counts too: its state is stored whatever the setting). `signal-relay` is a control like
 `power-relay`, the Power Module's (`nodes/{addr}/set/signal-relay`), reported only while the
 module answers. A click of the Core
 button switches the Power Module's relay and the Relay Module's with it; the module's LED shows
@@ -230,8 +234,8 @@ is [results/2026-11-10.md](results/2026-11-10.md).
 - **Over the radio**: every value on its MQTT `state` topic; with each delta at its minimum one
   uplink per round, carrying what moved.
 - **Budget** (2026-12-31): `radio_climate` peaks at 5.1 KB of its 11.0 KB of stack (r2, "z") and
-  leaves 32.4 KB of flash (18.4 KB on the r1); `radio_control`, which drives the Relay Module,
-  peaks at 5.3 KB of 9.2 KB and leaves 15.9 KB of flash.
+  leaves 35.8 KB of flash (21.6 KB on the r1); `radio_control`, which drives the Relay Module,
+  peaks at 5.3 KB of 9.2 KB and leaves 18.9 KB of flash.
 - **HIL**: `hil/tests/modules.rs` repeats the first three on the bench (`just hil bench
   modules_`).
 

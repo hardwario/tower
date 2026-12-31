@@ -110,6 +110,7 @@ examples:
     @echo crypto_frame_loopback
     @echo crypto_x25519_kat
     @echo edge_frame_limits
+    @echo edge_i2c_stuck
     @echo edge_rapid
     @echo edge_recovery
     @echo events_demo
@@ -158,6 +159,7 @@ examples:
     @echo radio_sleep
     @echo radio_state
     @echo shell_demo
+    @echo stop_wake
     @echo storage
     @echo strip
     @echo strip_thermometer

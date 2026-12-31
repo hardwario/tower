@@ -18,6 +18,7 @@ power-switching USB hub, the PPK2).
 |-------|-------|------|
 | Unit and host tests of every crate, the CLI and the gateway engine | `just test` | CI, every push |
 | The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `crates/mqtt/src/engine/tests/contract.rs`, in `just test` | CI, every push |
+| The MQTT bridge when things go wrong, in any order: users set values and run shell lines while the gateway restarts, is plugged out and in, the serial link breaks and answers get lost, 5000 random runs. Afterwards every property holds the value set last, every request had one answer, no shell line ran twice | `crates/mqtt/src/engine/tests/chaos.rs` (and `lost.rs`, the cases one by one), in `just test` | CI, every push |
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
 | The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
 | The MQTT bridge against a real Mosquitto: TLS, logins, client certificates, a broker restart, the last will (layer 8) | `just mosquitto` | CI, every push |
@@ -30,7 +31,7 @@ power-switching USB hub, the PPK2).
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`), of the display, the LED strip and the flasher (`tower-hmi`, `tower-strip`, `tower-flasher`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |
 | Supply chain: `cargo audit` on every lockfile, pinned actions | `.github/workflows` | CI |
-| HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, a new key for both kinds of node, an attacker in range (a third board), the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
+| HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, the sleep in STOP with the cable in, a stuck I²C bus, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, a new key for both kinds of node, an attacker in range (a third board), the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
 | HIL power group (PPK2 + J-Link) | `just hil bench-power` | by hand |
 | Manual product checks and the remaining examples | `docs/firmware/test-plan.md`, `tools/hwtest` | by hand |
 

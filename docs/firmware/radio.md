@@ -636,11 +636,11 @@ node's queued downlink goes out in the slot of the node's uplink, right after th
 (`fhss_send` from the master), a listening node's in the current slot (below). A sleeping
 sensor is served with:
 
-- **Crystal time.** embassy's `Instant` runs off HSI16 while the MCU is awake (a general-purpose
-  timer; the RTC only bridges STOP), about ±1 %: two boards measured 2500 ppm apart, and a
-  gateway on USB never sleeps. The slot clock (anchors, beacon arrival, slot boundaries) runs on
+- **Crystal time.** The slot clock (anchors, beacon arrival, slot boundaries) runs on
   `clock::now_ms`, the RTC calendar clocked by the LSE crystal (±20 ppm), with the RTC sub-second
-  counter at 1024 Hz (`board::init`); waits stay embassy timers, each shorter than a slot.
+  counter at 1024 Hz. HSI16, the usual clock of a timer, would not do: about ±1 %, two boards
+  measured 2500 ppm apart. Waits are embassy timers, on the same crystal (docs/firmware/sdk.md, *Low
+  power*), each shorter than a slot.
 - **Re-acquisition by prediction after a sleep.** `fhss_node_tick` widens its beacon window by the
   drift the clocks may have collected since the last beacon (100 ppm, `tower_net::epoch::
   reacquire_slack_ms`), and drops the anchor for a rescan once that exceeds what still predicts

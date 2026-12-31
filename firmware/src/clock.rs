@@ -1,54 +1,89 @@
-//! Crystal time: milliseconds on the 32.768 kHz LSE crystal, for schedules two devices share.
+//! Crystal time: milliseconds since long before the boot, for schedules two devices share.
 //!
-//! embassy's `Instant` runs off a general-purpose timer clocked by the HSI16 oscillator while the
-//! MCU is awake; the RTC only bridges STOP. HSI16 is factory-trimmed to about ±1 %: two boards
-//! measured 2500 ppm apart. That is harmless for timeouts, but a schedule shared over the air
-//! drifts by it: a sleeping US 915 node predicting its gateway's hop slot after a few minutes
-//! missed by more than a slot (the gateway, on USB, never sleeps, so its clock is HSI-only).
-//! [`now_ms`] reads the RTC calendar instead, which the LSE crystal clocks in run and STOP alike
-//! (±20 ppm at 25 °C), at the resolution of the RTC's sub-second counter (`board::init` sets
-//! 1024 Hz: about 1 ms). Wait with embassy timers as usual, for short spans only: a 300 ms wait
-//! is off by at most ~3 ms on HSI16.
+//! The RTC calendar, on the 32.768 kHz LSE crystal (±20 ppm at 25 °C), which runs in STOP and through
+//! a warm reset. The time base ([`timebase`](crate::timebase), embassy's `Instant`) counts the same
+//! crystal and takes the time of a STOP from here; what this one has on top is that it is one
+//! counter, read as it stands: the US 915 hop schedule, which a sleeping node predicts minutes
+//! ahead, is anchored in it. Its resolution is the RTC's sub-second counter, 1024 Hz: about 1 ms.
 
 use core::cell::Cell;
 
 use critical_section::Mutex;
 use embassy_stm32::pac::RTC;
+use embassy_stm32::pac::rtc::vals::Fmt;
+
+/// The rate of [`counts`]. The RTC divides the crystal's 32,768 Hz by [`ASYNC`] to this (the ripple
+/// counter's part, the cheaper one: a smaller one costs a little STOP current), then by this to 1 Hz.
+pub(crate) const COUNTS_PER_SECOND: u64 = 1024;
+const ASYNC: u64 = 32_768 / COUNTS_PER_SECOND;
 
 /// The latest reading, so time never runs backwards (the calendar is never set after boot, but a
 /// torn read across a midnight rollover must not move an anchor back a day).
 static LAST_MS: Mutex<Cell<u64>> = Mutex::new(Cell::new(0));
 
-/// Milliseconds on the crystal since the RTC calendar's origin (embassy starts it at boot), the
-/// resolution of the RTC sub-second counter. Monotonic.
-#[must_use]
-pub fn now_ms() -> u64 {
-    let r = RTC;
-    let prediv_s = u64::from(r.prer().read().prediv_s());
-    // The RTC runs with the shadow registers bypassed (embassy sets BYPSHAD), so the calendar
-    // is read straight from the counters, current after STOP too; a second boundary between the
-    // reads shows as a changed sub-second count, and the read is retried.
-    let mut ss = r.ssr().read().ss();
-    let mut ms = 0;
+/// Set the RTC's prescalers, and have the calendar read straight from its counters (`BYPSHAD`), so it
+/// is current right after a STOP. The calendar runs on from where it was.
+pub(crate) fn init() {
+    rtc_write(|| {
+        RTC.isr().modify(|w| w.set_init(true));
+        while !RTC.isr().read().initf() {}
+        RTC.cr().modify(|w| {
+            w.set_bypshad(true);
+            w.set_fmt(Fmt::TWENTY_FOUR_HOUR);
+        });
+        // Two writes, the synchronous one first (RM0367, "Calendar initialization and configuration").
+        RTC.prer()
+            .modify(|w| w.set_prediv_s((COUNTS_PER_SECOND - 1) as u16));
+        RTC.prer().modify(|w| w.set_prediv_a((ASYNC - 1) as u8));
+        RTC.isr().modify(|w| w.set_init(false));
+    });
+    // Its counters run again four crystal periods later, and are not to be read before (the same place).
+    delay_us(5 * 1_000_000 / 32_768);
+}
+
+/// Write RTC registers, which are write-protected otherwise.
+pub(crate) fn rtc_write(write: impl FnOnce()) {
+    // The key (RM0367, RTC_WPR); any other value locks them again.
+    RTC.wpr().write(|w| w.set_key(0xCA));
+    RTC.wpr().write(|w| w.set_key(0x53));
+    write();
+    RTC.wpr().write(|w| w.set_key(0xFF));
+}
+
+/// The crystal's time in counts of [`COUNTS_PER_SECOND`], since the RTC calendar's origin.
+pub(crate) fn counts() -> u64 {
+    // Read without the shadow registers: a boundary between the reads shows as a changed sub-second
+    // count, and the read is repeated.
+    let mut ss = RTC.ssr().read().ss();
+    let mut at = 0;
     for _ in 0..5 {
-        let tr = r.tr().read();
-        let dr = r.dr().read();
-        let ss_after = r.ssr().read().ss();
-        let bcd = |tens: u8, units: u8| u64::from(tens) * 10 + u64::from(units);
+        let tr = RTC.tr().read();
+        let dr = RTC.dr().read();
+        let ss_after = RTC.ssr().read().ss();
+        let bcd = |tens: u8, units: u8| u32::from(tens) * 10 + u32::from(units);
         let days = days_since_2000(
             bcd(dr.yt(), dr.yu()),
             bcd(dr.mt() as u8, dr.mu()),
             bcd(dr.dt(), dr.du()),
         );
+        // (32 bits last until 2136, the calendar until 2099.)
         let secs =
             ((days * 24 + bcd(tr.ht(), tr.hu())) * 60 + bcd(tr.mnt(), tr.mnu())) * 60 + bcd(tr.st(), tr.su());
-        let sub = prediv_s.saturating_sub(u64::from(ss)) * 1000 / (prediv_s + 1);
-        ms = secs * 1000 + sub;
+        // The sub-second counter counts down.
+        let sub = (COUNTS_PER_SECOND - 1).saturating_sub(u64::from(ss));
+        at = u64::from(secs) * COUNTS_PER_SECOND + sub;
         if ss == ss_after {
             break;
         }
         ss = ss_after;
     }
+    at
+}
+
+/// Milliseconds on the crystal since the RTC calendar's origin, about 1 ms apart. Monotonic.
+#[must_use]
+pub fn now_ms() -> u64 {
+    let ms = counts() * 1000 / COUNTS_PER_SECOND;
     critical_section::with(|cs| {
         let last = LAST_MS.borrow(cs);
         let t = ms.max(last.get());
@@ -58,12 +93,12 @@ pub fn now_ms() -> u64 {
 }
 
 /// Days from 2000-01-01 to `year` (00..=99 = 2000..=2099) / `month` (1..=12) / `day` (1..=31).
-fn days_since_2000(year: u64, month: u64, day: u64) -> u64 {
-    const CUM: [u64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+fn days_since_2000(year: u32, month: u32, day: u32) -> u32 {
+    const CUM: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
     let leap_days_before = year.div_ceil(4); // 2000 is a leap year, and every 4th after it
     let leap_this = year.is_multiple_of(4) && month > 2;
-    year * 365 + leap_days_before + CUM[(month.clamp(1, 12) - 1) as usize] + u64::from(leap_this) + day.max(1)
-        - 1
+    let before = u32::from(CUM[(month.clamp(1, 12) - 1) as usize]);
+    year * 365 + leap_days_before + before + u32::from(leap_this) + day.max(1) - 1
 }
 
 /// Busy-wait at least `us` microseconds, for the timings below embassy's 30 µs tick (chip-select

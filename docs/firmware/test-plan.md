@@ -333,8 +333,10 @@ tweak or fault injection (note them as separate experiments, don't leave the tre
 - RX deadline straddle: a frame whose sync lands just before an `rx()` deadline completes (deadline extended once, ≤ ~55 ms) instead of being SABORTed; gateway `RadioStat::Channel` keeps flowing from idle recv-slice timeouts without the old 20 ms `rssi_sample` deaf window.
 
 **Power / low-power**
-- USB present → console UART up, so the enabled USART holds embassy's STOP refcount → STOP inhibited (plain Sleep/WFI); console + EXTI live.
-- Unplugged → `console::manager` drops the UART → STOP reached when idle (~32 µA @3 V); a PA12 edge or the ~500 ms VBUS poll brings the console back on plug-in. UART flush-on-complete prevents truncated lines (regression: last log line not cut off).
+- USB present → console UART up, so the enabled USART holds STOP off (plain Sleep/WFI); console + EXTI live.
+- Unplugged → `console::manager` drops the UART → STOP reached when idle (~32 µA @3 V); a PA12 edge or a look at VBUS every 3 s brings the console back on plug-in. UART flush-on-complete prevents truncated lines (regression: last log line not cut off).
+- STOP on a cabled board: `just run example stop_wake` logs `all checks PASS` each round (in the HIL group `extended`, too); any app built with `bench-unplug` sleeps for `system unplug <s>` and then reports its STOPs and a time base within a few ms of the crystal.
+- A reset in a STOP (`system unplug 60`, then `tower reset`): the board boots and sleeps again. The RTC keeps its wake-up timer through a reset; left on, it hung the first sleep of every boot after it (fixed 2026-12-31).
 
 ---
 

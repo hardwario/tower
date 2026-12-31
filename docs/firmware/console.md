@@ -8,7 +8,7 @@ framework**. The host side is the **`tower`** CLI/TUI.
 
 > **Status: complete and hardware-verified** on the Radio Dongle (STM32L08x). The
 > wire codec (COBS + CRC-32 + postcard), the DMA-backed `Uart` transport (RX on a
-> circular DMA buffer) with a low-power-correct `WakeGuard`, the synchronous panic path, log /
+> circular DMA buffer), the synchronous panic path, log /
 > print / event streaming with overflow accounting, chunked shell responses, the
 > settings framework (6 kinds, range/enum validation, value completion), the
 > app-extensible deep-merge command tree, and the `tower` CLI + TUI are all
@@ -118,8 +118,8 @@ app!(run);
 
 ### Low power & the dynamic (USB-gated) console
 
-On the STM32L0 an **enabled USART holds embassy's STOP refcount**, so a permanently-on
-console would keep the low-power executor out of STOP *forever*: an unplugged / battery
+An **enabled USART holds STOP off** (its clock would stop), so a permanently-on
+console would keep the executor out of STOP *forever*: an unplugged / battery
 node would burn ~3.5 mA (WFI at 16 MHz) instead of idling at µA. The console is therefore
 **dynamic**: `console::manager` (spawned by `Board::take`) owns USART1 + PA9/PA10 + the
 `VBUS_SENSE` (PA12) EXTI, and gates the whole UART on USB presence:
@@ -128,26 +128,19 @@ node would burn ~3.5 mA (WFI at 16 MHz) instead of idling at µA. The console is
   re-emits a `Hello`. While USB is present the enabled USART keeps the MCU in WFI (not
   STOP), which is what we want: the console/shell stay responsive and the node is
   powered/plugged anyway.
-- **USB absent** → **drops** the UART, which disables USART1 and releases the STOP
-  refcount, so the executor reaches STOP and the node idles at µA (~32 µA @3 V measured,
+- **USB absent** → **drops** the UART, which disables USART1 and its clock,
+  so the executor reaches STOP and the node idles at µA (~32 µA @3 V measured,
   vs 3527 µA with a permanently-on console). It then waits for USB on the **PA12 EXTI
-  edge plus a ~500 ms RTC poll**: EXTI works in STOP and brings the console up the instant
-  VBUS rises (**no reset**), while the poll is a fallback for a *missed* edge. PA12 is
-  driven by the FT231X's **CBUS3** output (a push-pull ~3.3 V logic level, *not* a 5 V
-  divider), which asserts only tens of ms after power-up, i.e. after the executor may have
-  already armed the edge wait, so relying on the edge alone can hang; the poll closes that
-  gap. The periodic wake costs sub-µA (STOP floor unchanged).
+  edge**: EXTI works in STOP and brings the console up the instant VBUS rises (**no reset**).
+  A look every 3 s is the fallback for a *missed* edge. PA12 is driven by the FT231X's
+  **CBUS3** output (a push-pull ~3.3 V logic level, *not* a 5 V divider), which asserts only
+  tens of ms after power-up.
 
 RX is owned by the manager and **routed by frame type**: `ShellCommand`/`ShellComplete`
 go to the shell: the console copies each one into the `SHELL_RX` channel, and the shell's own
 `shell_rx_task` drains it into `shell::dispatch_frame` (`shell::serve`/`serve_ext` store the
 command tree + settings and spawn that task, once). So the shell keeps working across
 teardown/rebuild without owning the raw RX half, and a slow handler never stalls RX.
-
-**The `WakeGuard`:** even while the console is up, STOP would gate the USART clock and the
-writer's awaited TXE interrupt would never fire. The writer holds a `WakeGuard(Stop1)`
-**per transmit burst** (STOP → plain WFI so the USART stays clocked and the interrupt
-fires), dropped between bursts.
 
 ### Dynamic console verification
 
@@ -165,13 +158,13 @@ runs before the app's console.)
 | **A: console up on USB** | USB plugged, `tower logs` | `Hello` then streaming logs; `tower console` shell responds (`system resource print`, TAB) |
 | **B: live plug/unplug** | `tower logs` running + current meter on VDD; unplug USB, then re-plug | On unplug: logs stop, **current drops to µA** (~50 ms). On re-plug: reconnects, fresh `Hello`, logs resume |
 | **B (no-reset check)** | across the unplug/replug in B, watch the log **uptime timestamps** | Uptime is **continuous / increasing** (device kept running+sleeping). If it resets to 0 → the device rebooted, i.e. *not* the dynamic path |
-| **C: headless boot → plug** | power board with **no USB** (idles at µA), then plug USB | PA12 EXTI (or the ~500 ms poll fallback) wakes the MCU; console appears in `tower logs` within ~½ s |
+| **C: headless boot → plug** | power board with **no USB** (idles at µA), then plug USB | PA12 EXTI (or the look every 3 s) wakes the MCU; console appears in `tower logs` at once, after 3 s at the latest |
 
 **If a test fails, where to look:**
 
 - **Console never appears on plug** → PA12 isn't reading logic-high when USB is plugged.
-  It's driven by the FT231X CBUS3 push-pull output (see the caveat below), which the
-  ~500 ms poll already tolerates being late, so if it *never* appears, scope PA12 on
+  It's driven by the FT231X CBUS3 push-pull output (see the caveat below). The manager
+  tolerates its being late, so if the console *never* appears, scope PA12 on
   plug: it must reach the STM32's V_IH, or the manager never sees "USB present." (Hardware
   issue, e.g. CBUS3 mis-configured in the FTDI EEPROM, not the firmware logic.)
 - **Logs appear but garbled** → framing / the statics reused across rebuilds (the TX queue
@@ -231,12 +224,12 @@ after 4 ms). After the configuration, a bus suspend (the cable pulled, the host 
 session within a few ms.
 
 **Power.** With no host, the USB peripheral is off and the board STOPs between probes (a wake
-and a few µs of CPU every 3 s). During a session the USB clock holds the STOP refcount (WFI, like
-the r2 console's UART), the regulator stays in main mode in Sleep (the STOP tuning's `LPSDSR`
-would otherwise leave HSI48 and the transceiver on the low-power regulator), and the board runs
+and a few µs of CPU every 3 s). During a session the USB clock holds STOP off (WFI, like
+the r2 console's UART), the regulator stays in main mode in Sleep (the executor sets `LPSDSR`,
+which would leave HSI48 and the transceiver on the low-power regulator, for a STOP only), and the board runs
 from USB (the on-board LDO, with `BAT_OFF` disconnecting a Battery Module). HSI48 is trimmed to
 the host's SOF by the CRS, started per session (not through embassy's `sync_from_usb`, which
-would hold STOP off for good).
+would start it at boot, for good).
 
 **Resets and flashing.** The r2 board's bridge drives NRST/BOOT0 from RTS/DTR; rev 1.3 emulates
 that circuit in firmware from the CDC `SET_CONTROL_LINE_STATE` requests: (RTS, DTR) = (on, off)
@@ -409,7 +402,7 @@ Structured, **self-describing** key=value records: the host renders any app's ev
 with no shared per-app schema. `event()` is `async`: while USB is present it applies
 **backpressure** (awaits room in the queue, so a burst is never dropped); while USB is
 unplugged there is no writer to drain the queue, so it falls back to **drop-newest with a
-count** (surfaced later as the `Dropped` marker) rather than parking the low-power executor
+count** (surfaced later as the `Dropped` marker) rather than parking its caller
 forever on a full queue. Call it from async code.
 
 ```rust
@@ -776,8 +769,7 @@ the host; the crate itself is `no_std` and also builds for `thumbv6m`.) The firm
 - **DMA:** the console uses DMA: TX on `DMA1_CH4`, RX on a circular DMA buffer on `DMA1_CH5`
   (a different channel group from the WS2812 strip's `DMA1_CH3`, so both coexist). The
   hardware-filled RX ring loses no host → target bytes during a TX flood (an interrupt-per-byte
-  RX lost ~1% there). The writer still holds a `WakeGuard` per burst, as belt-and-braces (the RX
-  ring already holds the STOP inhibit while the console is up).
+  RX lost ~1% there).
 - **No firmware name in the header** of `tower console`: the board has not sent its `Hello` since
   the console was opened. It announces it on boot and on each USB plug-in (when the dynamic console
   rebuilds), not on host connect; the firmware version is also in `system resource print`.
@@ -790,8 +782,8 @@ the host; the crate itself is `no_std` and also builds for `thumbv6m`.) The firm
   is plugged. PA12 is driven by the FT231X's **CBUS3** pin (a push-pull ~3.3 V logic
   output configured in the FTDI EEPROM, e.g. `DRIVE1` on the Core Module, `SLEEP#` on the
   Radio Dongle), *not* a resistor divider off USB 5 V. Two consequences: (1) CBUS3 asserts
-  only tens of ms after power-up, which is why the manager also **polls VBUS every ~500 ms**
-  (a missed rising edge still brings the console up within ½ s); (2) if CBUS3 is
+  only tens of ms after power-up, and the manager also **looks at VBUS every 3 s** (a missed
+  rising edge still brings the console up); (2) if CBUS3 is
   mis-configured in the EEPROM, PA12 won't reach the STM32's V_IH and the console won't come
   up; scope PA12 on plug to confirm. The pin uses an internal pull-down so it reads a
   defined low when unplugged (no false "present"). PA12 is also the USB DP pin, used here

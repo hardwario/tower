@@ -37,8 +37,8 @@
 //!   offset (so the backend never byte-programs a word that holds committed data);
 //! * on a store that started blank and was never corrupted (where the documented capacity limits
 //!   are exact), `Full` / `TooManyKeys` are only returned when the live set really does not fit or
-//!   the half really holds more than `MAX_KEYS` distinct keys, and the generation (the wear gauge)
-//!   only grows, by one per committed flip.
+//!   `MAX_KEYS` keys really have a value, no half ever holds more distinct keys than a compaction
+//!   can track, and the generation (the wear gauge) only grows, by one per committed flip.
 #![no_main]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -462,6 +462,7 @@ impl Harness {
         );
         assert_eq!(kv::dead_half_blank(&self.ram, self.cap), Ok(s.dead_blank));
         if self.strict {
+            assert!(s.tags <= MAX_KEYS, "{} distinct keys: no flip can track them", s.tags);
             let g = s.active.map_or(0, |a| a.1);
             assert!(g >= self.max_gen, "the generation went backwards");
             self.max_gen = g;
@@ -568,9 +569,9 @@ impl Harness {
                         self.half()
                     ),
                     KvError::TooManyKeys => assert!(
-                        !self.strict || before.tags > MAX_KEYS,
-                        "{what}: TooManyKeys with only {} distinct keys",
-                        before.tags
+                        !self.strict || (before.view.len() == MAX_KEYS && before.active == after.active),
+                        "{what}: TooManyKeys with only {} keys, or after a flip for nothing",
+                        before.view.len()
                     ),
                     other => panic!("{what}: unexpected error {other:?}"),
                 }

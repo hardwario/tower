@@ -151,10 +151,10 @@ pub struct FhssConfig {
     pub network_key: Option<[u8; 16]>,
 }
 
-/// A point in crystal time (ms, [`clock::now_ms`]): the slot clock's timebase. embassy's
-/// `Instant` runs off HSI16 while awake (±1 %, 2500 ppm between two boards measured), which a
-/// sleeping node's prediction cannot bridge; the LSE crystal (±20 ppm) can. Waits stay embassy
-/// timers, each shorter than a slot ([`wait_until`]).
+/// A point in crystal time (ms, [`clock::now_ms`]): the slot clock's timebase, one counter through
+/// every sleep. A sleeping node's prediction bridges minutes, which the LSE crystal (±20 ppm) can and
+/// HSI16 could not (±1 %, 2500 ppm between two boards measured). Waits are embassy timers, on the same
+/// crystal ([`timebase`](crate::timebase)), each shorter than a slot ([`wait_until`]).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Lse(u64);
 

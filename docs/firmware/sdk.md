@@ -60,7 +60,7 @@ The library (`src/lib.rs`) exposes these reusable blocks:
 | `src/console.rs` | Framed host↔target console (`tower-protocol`): `log` backend, `print!`/`println!`, structured `event`s, and chunked shell responses over an interrupt-driven UART, paired with the `tower` host CLI; see [`docs/firmware/console.md`](console.md) |
 | `src/shell.rs` | RouterOS-style shell with target-authoritative TAB completion and a declarative, EEPROM-backed settings framework (`Str`/`Uint`/`Int`/`Bool`/`Enum`/`Addr`); apps deep-merge their own commands + settings via `serve_ext`; see [`docs/firmware/console.md`](console.md) |
 | `src/lcd.rs` | The TOWER LCD Module: Sharp memory LCD (dirty-row flushes over SPI2 + DMA, software VCOM), buttons (PA8-gated), RGB LED patterns, backlight, APDS-9960 swipes, menu runner, `lcd` shell commands; with the `tower-hmi` framework (`tower::hmi`), see [`docs/firmware/hmi.md`](hmi.md) |
-| `src/i2c.rs` | The board's I2C2 bus as a `Copy` handle shared by several drivers, with an async ATSHA204A re-sleep for bursts |
+| `src/i2c.rs` | The board's I2C2 bus as a `Copy` handle shared by several drivers, with an async ATSHA204A re-sleep for bursts; a transfer ends after 25 ms at the latest, and a bus a chip holds low is clocked free |
 | `src/tca9534a.rs`, `src/apds9960.rs` | TCA9534A I/O expander and APDS-9960 gesture sensor drivers (HAL-independent) |
 | `src/led.rs` | Non-blocking LED blink dispatcher (background pattern + priority instant sequences) |
 | `src/lis2dh12.rs` | LIS2DH12 accelerometer (HAL-independent): 10 Hz/normal mode, `dice()` orientation (1-6), and a hardware tilt/movement interrupt with selectable sensitivity + report `min_interval` |
@@ -70,7 +70,8 @@ The library (`src/lib.rs`) exposes these reusable blocks:
 | `src/climate_module.rs`, `src/co2_module.rs`, `src/relay_module.rs` | The Climate Module (humidity, illuminance, pressure), the CO2 Module (a Senseair LP8, powered per measurement) and the Relay Module (a latching relay pulsed through an I/O expander): everything off or asleep between uses, none of them has to be fitted; see [`docs/firmware/modules.md`](modules.md) |
 | `src/sht20.rs`, `src/sht30.rs`, `src/opt3001.rs`, `src/mpl3115a2.rs`, `src/sc16is740.rs` | The parts under those modules, each HAL-independent over `embedded_hal::i2c::I2c`: humidity sensors, the light sensor, the barometer, the I2C UART bridge; their arithmetic and frames are host-tested in [`tower-modules`](../../crates/modules) |
 | `src/strip_player.rs` | The LED strip player shared by `led_strip` and `radio_control`: the effects, their settings, the `strip` shell commands |
-| `src/power.rs` | Notes on the SDK's low-power (STOP) policy; the USB-presence gating itself lives in `console::manager` (see [`docs/firmware/console.md`](console.md)) |
+| `src/executor.rs`, `src/timebase.rs`, `src/clock.rs` | The main loop with the sleep in STOP, embassy's time on the LSE crystal through it, and the crystal's own clock (`now_ms`); see *Low power* |
+| `src/power.rs` | The SDK's low-power (STOP) policy: what keeps the MCU out of STOP, the `Awake` guard, the bench's `system unplug`; the USB-presence gating itself lives in `console::manager` (see [`docs/firmware/console.md`](console.md)) |
 | `src/storage.rs` | Non-volatile storage in the data EEPROM: a raw byte area (`read`/`write` at offset) and a key-value store (`Kv`); values are raw scalars or postcard structs, CRC-framed, updated in place |
 | `src/strip.rs` | The LED strip: the `tower-strip` effects core (re-exported) on the `ws2812` driver; `Strip` = a frame of effects + the render settings (brightness, gamma, RGBW white, dithering, orientation, current limit), see [`docs/firmware/strip.md`](strip.md) |
 | `src/tmp112.rs` | TMP112 driver, generic over `embedded_hal::i2c::I2c` (HAL-independent) |
@@ -112,50 +113,51 @@ minimizing STOP power.
 
 ## Low power
 
-The firmware runs on embassy-stm32's STOP-mode thread executor instead of the
-default `embassy-executor` one. It is selected with the `executor`/`entry`
-arguments on the `#[embassy_executor::main]` attribute, and enabled by the
-`executor-thread` + `low-power` features on `embassy-stm32` (with the matching
-features **removed** from `embassy-executor`, so there is only one `__pender`).
+The firmware runs on the SDK's own executor ([`executor`](../../firmware/src/executor.rs)) and
+`embassy-time` driver ([`timebase`](../../firmware/src/timebase.rs)), not on those of embassy-stm32
+(0.6.0): its low-power support for the STM32L0 lost the interrupt of a pin that ended a STOP, ran on
+at an eighth of the speed after it, and cost 12 KB of flash. `app!` sets both up; an app writes plain
+`async` code and awaits.
 
-Whenever every task is idle, the executor drops the core into the deepest
-available STOP mode. A general-purpose timer keeps `embassy-time` while the core
-runs; on entering STOP that time is handed off to the **RTC**, which is clocked
-from the LSE crystal (`config.rcc.ls = LsConfig::default_lse()`) and programmed
-to fire the wake-up. So during an idle gap the MCU draws ~µA rather than
-running continuously (~hundreds of µA). The TMP112 is independently low-power:
-one-shot + shutdown keeps it at ~1 µA between conversions.
+Whenever every task is idle, the executor puts the core into STOP, on the low-power regulator, with
+VREFINT off (the rev 1.3 board keeps it on for its USB clock). `embassy-time` counts the LSE crystal (32.768 kHz) all the time: with TIM22 while the
+core runs, with the **RTC** in a STOP, whose wake-up timer ends the STOP when the next timer is due.
+So during an idle gap the MCU draws ~µA rather than ~hundreds of µA, a wait of any length is safe, and
+the time is the crystal's (±20 ppm) however often the board sleeps. (One thing disturbs this crystal: ST's
+errata ES0292, 2.1.11, asks not to toggle PC13, the TOWER header's `INT` line. The LCD Module's gesture
+sensor pulls it a few times per swipe; a module that signals there all the time would cost accuracy.) A gap under 2 ms is slept in WFI.
+The TMP112 is independently low-power: one-shot + shutdown keeps it at ~1 µA between conversions. An app
+on batteries that shares the I2C bus reads it with `tmp112::oneshot(bus, address)`, which sleeps through
+the waits that `Tmp112::oneshot` on the guarded bus spends awake (11 ms a reading).
 
-While USB is connected the board keeps itself awake instead, but via the console
-rather than a separate task: [`Board::take`](../../firmware/src/board.rs) auto-spawns the USB-gated
+**What keeps the core out of STOP** is a peripheral that works on a clock, for as long as its clock is
+enabled (`power::clock_needed` reads the RCC): the console's USART, the USB of the rev 1.3 board, the
+LED strip's TIM2 (the strip's driver keeps it on, so an app with a strip never gets to STOP), the ADC,
+the DAC, the RNG, the other timers and UARTs. The executor then sleeps in WFI. The SPI and I2C buses,
+the AES and the CRC unit do not count, as they may stay enabled and the CPU moves their data; a driver
+that leaves that to the DMA holds a `power::Awake` meanwhile, as the LCD's does.
+
+While USB is connected the board keeps itself awake via the console:
+[`Board::take`](../../firmware/src/board.rs) auto-spawns the USB-gated
 [`console::manager`](../../firmware/src/console.rs), which builds the console UART whenever VBUS (PA12)
-is high. On the STM32L0 an enabled USART holds embassy's STOP refcount, so idle drops to
-plain Sleep (clocks live, so the console and EXTI stay responsive) rather than STOP.
-Unplug and the manager **drops** the UART, releasing the refcount so the executor returns
-to STOP; a PA12 edge (or the manager's ~500 ms poll) brings the console back on plug-in.
-Every app gets this for free; see [`docs/firmware/console.md`](console.md).
+is high. Unplug and the manager **drops** the UART, and the board sleeps in STOP; a PA12 edge (or the
+manager's look at it every 3 s) brings the console back on plug-in. Every app gets this for free; see
+[`docs/firmware/console.md`](console.md).
 
-Two settings in [`board::init`](../../firmware/src/board.rs) matter here:
+**A cabled board never gets to STOP**, so a bench of cabled boards does not test it. Two things do:
 
-- `config.min_stop_pause` (`0`): STOP threshold. **In embassy-stm32 0.6.0 a
-  nonzero value is a hard floor on the shortest awaitable delay, not a power
-  knob:** if the next alarm is sooner than the threshold, the time driver skips
-  arming the RTC wake-up but the executor still enters STOP, leaving no wake
-  source (the TIM is clock-gated) → the core hangs. Setting it to zero hands
-  every idle off to the RTC, so any wait length is safe; the RTC alarm clamps
-  sub-tick requests to a ~61 µs floor and wakes slightly early (the executor
-  re-sleeps), so correctness holds and power stays optimal for realistic waits.
-  See the long comment at the `min_stop_pause` assignment for how to turn this
-  back into a tunable power knob (requires a fixed/newer embassy-stm32).
-- `config.enable_debug_during_sleep` (`false`): gating the debug clock domain
-  is what actually lowers STOP current. Set it to `true` if you need SWD/RTT to
-  stay alive while stopped (e.g. for `probe-rs`), at much higher STOP current.
+- `just run example stop_wake`: with the cable in, it takes the console down by itself, sleeps, is
+  woken by timers and by the radio's interrupt, and checks that the CPU's clock stood still meanwhile,
+  that every wake kept its event and ran at full speed, and that the time is right.
+- The feature `bench-unplug` (r2 board) adds the shell command `system unplug <seconds>` to any app:
+  the board behaves as if the cable were out for that long, then says how long it was awake, how many
+  STOPs there were and how far its time is off the crystal. What it was awake for is what the battery
+  pays for, next to the radio (without a power profiler, the figure to compare two versions by). `TOWER_FEATURES=bench-unplug just flash app radio_climate`.
 
-> Keeping the blocking `I2c` alive does not block STOP on the L0: an enabled I2C
-> only raises the *minimum* stop refcount, which still permits the L0's single
-> STOP mode (it would only forbid the deeper STOP2 that the L0 doesn't have).
-> A debug probe attached with `enable_debug_during_sleep = false` will lose the
-> core during STOP; measure real current standalone.
+`config.enable_debug_during_sleep` in [`board::init`](../../firmware/src/board.rs) is `false`: gating
+the debug clock domain is what actually lowers STOP current. Set it to `true` if you need SWD/RTT to
+stay alive while stopped (e.g. for `probe-rs`), at much higher STOP current. With `false`, an attached
+debug probe loses the core during STOP; measure real current standalone.
 
 ## Examples and applications
 
@@ -195,9 +197,11 @@ Flashable programs come in two kinds:
 | `storage` | `storage`: a key-value store in EEPROM (a raw boot counter + a postcard settings struct), surviving reset |
 | `i2cscan` | Probe the I2C2 bus and log responding addresses, with the TOWER part each one usually is (diagnostic) |
 | `lowpower` | Measure the SDK's STOP-mode idle floor: VBUS-gated STOP, parked forever; flash over SWD + measure VDD (probe detached) |
+| `stop_wake` | The sleep in STOP, checked with the cable in: every wake kept its event and ran at full speed, and the time is the crystal's (see *Low power*) |
 | `watchdog` | The independent watchdog (IWDG): periodic pet, and a deliberate stall to show the reset |
 
-The radio stack adds the rest (`radio_*`, `net_*`, `crypto_*`, `edge_*`, `fhss_*`). The
+The radio stack adds the rest (`radio_*`, `net_*`, `crypto_*`, `edge_*`, `fhss_*`); `edge_i2c_stuck`
+is the I²C bus's: a chip that holds it low, and the recovery. The
 reference apps `radio_gateway`/`radio_node` are the happy path; see the full table
 and protocol guide in [`docs/firmware/radio.md`](radio.md). Two-board examples are one
 file built twice with a role feature, e.g. `TOWER_FEATURES=role-gateway just flash
@@ -319,5 +323,5 @@ live in each `examples/*.rs` and are meant to be edited or copied. Common knobs:
   data without disturbing existing keys. See `examples/storage.rs`.
 - **I2C speed / pull-ups**: `i2c_config.frequency`, `scl_pullup`/`sda_pullup`.
 - **Clock & low power**: all in [`board::init`](../../firmware/src/board.rs): sysclk, RTC
-  source, `min_stop_pause`, debug-during-sleep.
+  source, debug-during-sleep.
 - **TMP112 conversion-wait**: `POLL_MS` × `POLL_TRIES` in `src/tmp112.rs`.

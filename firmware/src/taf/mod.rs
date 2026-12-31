@@ -38,7 +38,7 @@
 mod node;
 mod sensors;
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
@@ -199,6 +199,11 @@ pub const fn settings<const N: usize>(kind: &Kind) -> [Setting; N] {
         i += 1;
     }
     assert!(n == N, "settings: N must be settings_len(kind)");
+    // [`CHANGED`] and [`Params`] have a bit for each.
+    assert!(
+        N <= 32,
+        "settings: a kind has 32 at the most, the common ones among them"
+    );
     out
 }
 
@@ -236,12 +241,48 @@ static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
     led: None,
     clock: WallClock::new(),
 }));
+
+/// The most settings a kind of [`props::KINDS`] has.
+const MAX_SETTINGS: usize = {
+    let mut most = 0;
+    let mut i = 0;
+    while i < props::KINDS.len() {
+        let n = settings_len(&props::KINDS[i]);
+        if n > most {
+            most = n;
+        }
+        i += 1;
+    }
+    most
+};
+
+/// The settings' values in RAM, an entry per entry of [`Shared::settings`], each read from the store
+/// when it is asked for first. A read of the store goes through the whole log and checks every record,
+/// some milliseconds of the CPU at work, and a round asks for about ten settings: on batteries that was
+/// more than the round's measurements.
+struct Params {
+    values: [i32; MAX_SETTINGS],
+    /// The entries that hold the stored value: a bit each.
+    known: u32,
+}
+
+static PARAMS: Mutex<RefCell<Params>> = Mutex::new(RefCell::new(Params {
+    values: [0; MAX_SETTINGS],
+    known: 0,
+}));
+
 static SLOT_TABLE: Mutex<RefCell<heapless::Vec<Slot, SLOTS>>> =
     Mutex::new(RefCell::new(heapless::Vec::new()));
 /// Events from the app, sent in order.
 static EVENTS: Channel<CriticalSectionRawMutex, (u8, i32), 4> = Channel::new();
-/// `set`s for the app's controls (and notices of settings changed over the radio).
-static INBOX: Channel<CriticalSectionRawMutex, (u8, i32), 2> = Channel::new();
+/// `set`s for the app's controls (two may wait), and [`NUDGE`].
+static INBOX: Channel<CriticalSectionRawMutex, (u8, i32), 3> = Channel::new();
+/// The settings that changed and the app has not heard of yet: a bit per entry of
+/// [`Shared::settings`]. Bits, not messages in [`INBOX`]: none is lost while the app is busy, a
+/// setting changed twice is one notice, and they take no place a `set` needs.
+static CHANGED: Mutex<Cell<u32>> = Mutex::new(Cell::new(0));
+/// The id of a message that only wakes [`next_set`] to look at [`CHANGED`] (no property has it).
+const NUDGE: u8 = 0xFF;
 /// A `set` is on its way through the app: it waits in [`INBOX`] for a control, or the app took it
 /// from [`next_set`] and has not asked for the next one yet. The runtime's task and the app's touch
 /// it, both on one executor, so a load and a store are enough on the M0+.
@@ -352,7 +393,8 @@ pub fn event(id: u8, value: i32) {
 }
 
 /// The next `set` for one of the app's controls, `(id, value)` (validated against its type),
-/// or the notice that a setting changed over the radio (already stored; re-read it with [`param`]).
+/// or the notice that a setting changed, whoever changed it (the host, the shell on the console or
+/// over the radio): already stored, `value` is the new one, and [`param`] reads it.
 /// Apply it and [`report`] the control's new value. The runtime confirms the set to the host
 /// when the app comes back here for the next one, so wait on this in the app's loop: the
 /// control's report goes up then even when the set changed nothing (the app reports only a
@@ -365,9 +407,32 @@ pub async fn next_set() -> (u8, i32) {
         SET_OPEN.store(false, Ordering::Relaxed);
         WAKE.signal(());
     }
-    let set = INBOX.receive().await;
+    let set = loop {
+        if let Some(set) = next_changed() {
+            break set;
+        }
+        let set = INBOX.receive().await;
+        if set.0 != NUDGE {
+            break set;
+        }
+    };
     SET_OPEN.store(true, Ordering::Relaxed);
     set
+}
+
+/// The next changed setting the app has not heard of, off the list.
+fn next_changed() -> Option<(u8, i32)> {
+    let id = critical_section::with(|cs| {
+        let changed = CHANGED.borrow(cs);
+        let bits = changed.get();
+        if bits == 0 {
+            return None;
+        }
+        changed.set(bits & (bits - 1)); // the lowest one
+        let key = SHARED.borrow_ref(cs).settings[bits.trailing_zeros() as usize].key;
+        Some(key - props::setting_key(0))
+    })?;
+    Some((id, param(id)))
 }
 
 /// The next Core button gesture, for an app that acts on the button itself (the runtime has
@@ -379,13 +444,42 @@ pub async fn next_button() -> button::Event {
 /// The current value of setting `id` (a `Param` or `LocalParam` of the app's kind or the common
 /// table), as its type's wire value; its default when unset. 0 before [`run`] starts.
 pub fn param(id: u8) -> i32 {
+    let key = props::setting_key(id);
     let (kv, settings) = critical_section::with(|cs| {
         let s = SHARED.borrow_ref(cs);
         (s.kv, s.settings)
     });
     let Some(kv) = kv else { return 0 };
-    use tower_hmi::menu::Values as _;
-    shell::SettingsValues::new(kv, settings).get(u16::from(props::setting_key(id)))
+    let Some(i) = settings.iter().position(|s| s.key == key) else {
+        return 0;
+    };
+    let held = critical_section::with(|cs| {
+        let params = PARAMS.borrow_ref(cs);
+        let value = params.values.get(i)?;
+        (params.known & 1 << i != 0).then_some(*value)
+    });
+    held.unwrap_or_else(|| {
+        use tower_hmi::menu::Values as _;
+        let value = shell::SettingsValues::new(kv, settings).get(u16::from(key));
+        // (An app's own kind may have more settings than fit: those are read every time.)
+        critical_section::with(|cs| {
+            let mut params = PARAMS.borrow_ref_mut(cs);
+            if let Some(place) = params.values.get_mut(i) {
+                *place = value;
+                params.known |= 1 << i;
+            }
+        });
+        value
+    })
+}
+
+/// The setting at `key` was written: [`param`] reads it from the store again.
+fn forget_param(key: u8) {
+    critical_section::with(|cs| {
+        if let Some(i) = SHARED.borrow_ref(cs).settings.iter().position(|s| s.key == key) {
+            PARAMS.borrow_ref_mut(cs).known &= !(1 << i);
+        }
+    });
 }
 
 /// Store setting `id` (validated by the shell's rules); whether it was stored.
@@ -398,6 +492,7 @@ pub(crate) fn set_param(id: u8, value: i32) -> bool {
     use tower_hmi::menu::Values as _;
     let mut values = shell::SettingsValues::new(kv, settings);
     values.set(u16::from(props::setting_key(id)), value);
+    forget_param(props::setting_key(id));
     values.get(u16::from(props::setting_key(id))) == value
 }
 
@@ -419,10 +514,22 @@ pub fn local_time() -> Option<Local> {
     critical_section::with(|cs| SHARED.borrow_ref(cs).clock.local(now))
 }
 
-/// A setting was stored (the shell's `system settings set` on the USB console or over the radio,
-/// or a `set` from the host): report the settings now, so the host sees the change before the
-/// next heartbeat. A no-op wake in an app without the taf runtime.
-pub(crate) fn setting_changed() {
+/// The setting at `key` was stored (the shell's `system settings set` on the USB console or over the
+/// radio, or a `set` from the host): tell the app ([`next_set`]), and report the settings now, so
+/// the host sees the change before the next heartbeat. A no-op wake in an app without the taf
+/// runtime (it has no settings here), and for a setting that is not a property (`addr`).
+pub(crate) fn setting_changed(key: u8) {
+    forget_param(key);
+    critical_section::with(|cs| {
+        if let Some(i) = SHARED.borrow_ref(cs).settings.iter().position(|s| s.key == key) {
+            let changed = CHANGED.borrow(cs);
+            changed.set(changed.get() | 1 << i);
+        }
+    });
+    // An app that has something to take comes back for it, and sees the bit then.
+    if INBOX.is_empty() {
+        let _ = INBOX.try_send((NUDGE, 0));
+    }
     PARAMS_DUE.store(true, Ordering::Relaxed);
     sensors::SETTINGS_CHANGED.signal(());
     WAKE.signal(());
@@ -743,13 +850,14 @@ fn button_event(ev: button::Event, counts: &mut [u32; 4]) {
 
 // ---- common sensors ---------------------------------------------------------------------------
 
-/// The latest temperature in centi °C ([`i32::MIN`]: none yet).
+/// The latest temperature in centi °C ([`i32::MIN`]: none yet, or not any more).
 static TEMPERATURE: AtomicI32 = AtomicI32::new(i32::MIN);
 /// Raised with every temperature sample, for [`temperature_sampled`].
-static TEMPERATURE_SAMPLED: Signal<CriticalSectionRawMutex, i32> = Signal::new();
+static TEMPERATURE_SAMPLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// The Core Module's temperature in centi °C, as last read by the runtime (every
-/// `report-period`); `None` before the first good read.
+/// `report-period`); `None` before the first good read, and once the thermometer has stopped
+/// answering (three reads in a row).
 pub fn temperature() -> Option<i32> {
     match TEMPERATURE.load(Ordering::Relaxed) {
         i32::MIN => None,
@@ -757,9 +865,12 @@ pub fn temperature() -> Option<i32> {
     }
 }
 
-/// Wait for the runtime's next temperature sample (centi °C). One waiter: the app's.
-pub async fn temperature_sampled() -> i32 {
-    TEMPERATURE_SAMPLED.wait().await
+/// Wait for the runtime's next temperature sample (centi °C), or for `None`: the thermometer has
+/// stopped answering, and what the app does by the temperature must not go on by the last one. One
+/// waiter: the app's.
+pub async fn temperature_sampled() -> Option<i32> {
+    TEMPERATURE_SAMPLED.wait().await;
+    temperature()
 }
 
 /// A temperature sample from the sensor task: kept, reported (`temperature/system`), handed to
@@ -767,5 +878,13 @@ pub async fn temperature_sampled() -> i32 {
 fn sampled(centi: i32) {
     TEMPERATURE.store(centi, Ordering::Relaxed);
     report(props::common::TEMPERATURE_SYSTEM, centi);
-    TEMPERATURE_SAMPLED.signal(centi);
+    TEMPERATURE_SAMPLED.signal(());
+}
+
+/// The thermometer stopped answering: no temperature until it is read again, neither reported (the
+/// heartbeat would repeat the last one as if it were measured) nor for the app.
+fn temperature_lost() {
+    TEMPERATURE.store(i32::MIN, Ordering::Relaxed);
+    forget(props::common::TEMPERATURE_SYSTEM);
+    TEMPERATURE_SAMPLED.signal(());
 }

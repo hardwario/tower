@@ -90,7 +90,8 @@
 
 /// Largest value (bytes) one record can hold.
 pub const MAX_VALUE: usize = 256;
-/// Maximum number of distinct keys [`compact`] can track in one pass.
+/// Maximum number of distinct keys in the store: what one pass of [`compact`] can track. A write of
+/// one more is refused ([`KvError::TooManyKeys`]); deleted keys do not count.
 pub const MAX_KEYS: usize = 64;
 /// Record header: tag(2) + value-len(2) + crc32(4). Value bytes follow, padded with zeros to
 /// whole words (see [`record_size`]).
@@ -154,7 +155,7 @@ pub enum KvError<E> {
     Full,
     /// Key `0` is reserved (it marks the end of the record log).
     InvalidKey,
-    /// More distinct keys than [`MAX_KEYS`] (only hit during compaction).
+    /// The store holds [`MAX_KEYS`] keys and the one written is new. Nothing was written.
     TooManyKeys,
     /// A [`FlipState`] no longer matches the store (another flip committed underneath it).
     /// Returned by [`flip_step`]/[`flip_commit`] so a stale RAM plan can never be committed;
@@ -498,9 +499,12 @@ pub fn set_bytes_with<S: Eeprom>(
     let needed = record_size(value.len());
 
     let base = half_base(capacity, h);
-    let (free, _) = scan_half(store, base, half, key)?;
-    if free + needed <= half {
-        return append_end(store, base, half, free, key, value);
+    let (free, room) = room_for(store, base, half, key, needed)?;
+    match room {
+        Room::Yes => return append_end(store, base, half, free, key, value),
+        // Refused before anything is flipped: a flip would free no key, and cost wear and seconds.
+        Room::NoKey => return Err(KvError::TooManyKeys),
+        Room::AfterFlip => {}
     }
 
     // Active half full → flip-compact into the other half, then append there. Prefer finishing
@@ -517,8 +521,8 @@ pub fn set_bytes_with<S: Eeprom>(
         }
     };
     let (mut h2, g2) = active(store, capacity)?.ok_or(KvError::Full)?;
-    let (mut free2, _) = scan_half(store, half_base(capacity, h2), half, key)?;
-    if free2 + needed > half && finished_pending {
+    let (mut free2, mut room) = room_for(store, half_base(capacity, h2), half, key, needed)?;
+    if room == Room::AfterFlip && finished_pending {
         // A finished incremental flip carries the source tail over VERBATIM (every record appended
         // while it ran, superseded ones included; see `flip_commit`), so it can pack looser than a
         // fresh flip. Failing `Full` here would refuse a write plain `set_bytes` accepts (the
@@ -526,12 +530,53 @@ pub fn set_bytes_with<S: Eeprom>(
         // that packs exactly the live set. Rare (only a near-full live set with a superseded tail).
         flip(store, capacity, h2, g2)?;
         h2 = active(store, capacity)?.ok_or(KvError::Full)?.0;
-        free2 = scan_half(store, half_base(capacity, h2), half, key)?.0;
+        (free2, room) = room_for(store, half_base(capacity, h2), half, key, needed)?;
     }
-    if free2 + needed > half {
+    if room != Room::Yes {
         return Err(KvError::Full);
     }
     append_end(store, half_base(capacity, h2), half, free2, key, value)
+}
+
+/// Whether a half takes one more record ([`room_for`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Yes,
+    /// Not as the half is: its bytes, or its distinct tags, are used up. A flip leaves the superseded
+    /// records and the deleted keys behind.
+    AfterFlip,
+    /// Not after a flip either: [`MAX_KEYS`] keys have a value, and this one would be another.
+    NoKey,
+}
+
+/// The log end of the half at `base`, and whether a `needed`-byte record of `key` can go there.
+///
+/// The keys count, not only the bytes: a half with more than [`MAX_KEYS`] distinct tags cannot be
+/// compacted any more (the flip's table is that long), so with small records, which reach that many
+/// keys long before the half is full, the store would take writes until it is and none after.
+fn room_for<S: Eeprom>(
+    store: &S,
+    base: u32,
+    half: u32,
+    key: u16,
+    needed: u32,
+) -> Result<(u32, Room), KvError<S::Error>> {
+    let (free, latest) = scan_half(store, base, half, key)?;
+    // Only a key new to the half adds a tag, and only then are the tags counted: a rewrite, which is
+    // nearly every write, costs nothing more.
+    let full = latest.is_none() && {
+        let set = live_set(store, base, half)?;
+        if set.keys >= MAX_KEYS {
+            return Ok((free, Room::NoKey));
+        }
+        set.tags >= MAX_KEYS
+    };
+    let room = if full || free + needed > half {
+        Room::AfterFlip
+    } else {
+        Room::Yes
+    };
+    Ok((free, room))
 }
 
 /// Read the raw bytes stored under `key` into `out`; returns the value's true length (which may
@@ -845,26 +890,46 @@ pub fn free_bytes<S: Eeprom>(store: &S, capacity: u32) -> Result<u32, KvError<S:
 /// A pure read; `0` on an un-initialized region. `free_bytes + (used − live_bytes)` is the
 /// space one flip reclaims.
 pub fn live_bytes<S: Eeprom>(store: &S, capacity: u32) -> Result<u32, KvError<S::Error>> {
-    let Some((h, _)) = active(store, capacity)? else {
-        return Ok(0);
-    };
+    match active(store, capacity)? {
+        Some((h, _)) => Ok(live_set(store, half_base(capacity, h), half_len(capacity))?.bytes),
+        None => Ok(0),
+    }
+}
+
+/// What a half holds, as a flip sees it ([`live_set`]).
+struct LiveSet {
+    /// Distinct keys in the log, deleted ones among them.
+    tags: usize,
+    /// Those that have a value: what a flip keeps.
+    keys: usize,
+    /// The bytes their records occupy.
+    bytes: u32,
+}
+
+/// Count the live set of the half at `base`. Its frame is as large as [`flip`]'s, and off the stack
+/// again before a flip runs.
+#[inline(never)]
+fn live_set<S: Eeprom>(store: &S, base: u32, half: u32) -> Result<LiveSet, KvError<S::Error>> {
     let mut latest: [(u16, u32); MAX_KEYS] = [(0, 0); MAX_KEYS];
-    let mut nkeys = 0usize;
+    let mut set = LiveSet {
+        tags: 0,
+        keys: 0,
+        bytes: 0,
+    };
     let mut tmp = [0u8; RECORD_MAX];
-    let base = half_base(capacity, h);
-    walk_latest(store, base, half_len(capacity), &mut latest, &mut nkeys, &mut tmp)?;
-    let mut total = 0u32;
-    for &(_, off) in &latest[..nkeys] {
+    walk_latest(store, base, half, &mut latest, &mut set.tags, &mut tmp)?;
+    for &(_, off) in &latest[..set.tags] {
         let mut hdr = [0u8; KV_HEADER];
         store.read(base + off, &mut hdr).map_err(KvError::Backend)?;
         let len = u16::from_le_bytes([hdr[2], hdr[3]]);
         // A tombstoned key (latest len 0) leaves nothing behind after a flip; exclude it so
         // this stays an exact "packed size a flip would leave".
         if len != 0 {
-            total += record_size(len as usize);
+            set.keys += 1;
+            set.bytes += record_size(len as usize);
         }
     }
-    Ok(total)
+    Ok(set)
 }
 
 /// Whether the active half still holds an **old value** of a key that `secret` picks: one that a
@@ -2284,6 +2349,75 @@ mod tests {
         assert_eq!(g1, g0 + 1, "exactly one flip");
         assert_eq!(get_vec(&ram, 1).unwrap(), [4u8; 40]);
         assert_eq!(get_vec(&ram, 2).unwrap(), [5u8; 100]);
+    }
+
+    /// The store takes [`MAX_KEYS`] keys and refuses one more, before anything is written or
+    /// flipped. (It used to take the 65th, and then no compaction ever ran again: every write failed
+    /// from the moment the half was full.)
+    #[test]
+    fn one_key_too_many_is_refused_and_the_store_goes_on() {
+        const CAP: u32 = 6144;
+        let mut ram = Ram::new(CAP as usize);
+        for key in 1..=MAX_KEYS as u16 {
+            set_bytes(&mut ram, CAP, key, &key.to_le_bytes()).unwrap();
+        }
+        let before = ram.buf.clone();
+        let extra = MAX_KEYS as u16 + 1;
+        assert_eq!(set_bytes(&mut ram, CAP, extra, b"x"), Err(KvError::TooManyKeys));
+        assert_eq!(ram.buf, before, "refused without a write");
+
+        // The keys it has are rewritten as ever, through many compactions.
+        for round in 0..200u16 {
+            for key in [1, 7, MAX_KEYS as u16] {
+                set_bytes(&mut ram, CAP, key, &(key + round).to_le_bytes()).unwrap();
+            }
+        }
+        assert!(generation(&ram, CAP).unwrap() > 2, "the half was compacted");
+        assert_eq!(
+            set_bytes(&mut ram, CAP, extra, b"x"),
+            Err(KvError::TooManyKeys),
+            "after a compaction too"
+        );
+
+        // A deleted key makes room, though its tombstone is still in the log: the write compacts it.
+        let g = generation(&ram, CAP).unwrap();
+        delete(&mut ram, CAP, 7).unwrap();
+        set_bytes(&mut ram, CAP, extra, b"x").unwrap();
+        assert_eq!(generation(&ram, CAP).unwrap(), g + 1, "one flip");
+        let mut out = [0u8; 4];
+        assert_eq!(get_bytes(&ram, CAP, 7, &mut out).unwrap(), None);
+        assert_eq!(get_bytes(&ram, CAP, extra, &mut out).unwrap(), Some(1));
+        for key in (1..=MAX_KEYS as u16).filter(|k| *k != 7) {
+            let want = if key == 1 || key == MAX_KEYS as u16 {
+                key + 199
+            } else {
+                key
+            };
+            assert_eq!(get_bytes(&ram, CAP, key, &mut out).unwrap(), Some(2));
+            assert_eq!(u16::from_le_bytes([out[0], out[1]]), want);
+        }
+        assert_eq!(set_bytes(&mut ram, CAP, 7, b"y"), Err(KvError::TooManyKeys));
+    }
+
+    /// The keys are counted across a pending incremental flip as well: what was written while it ran
+    /// is carried over verbatim, tombstones included, and one more flip frees their place.
+    #[test]
+    fn a_key_after_a_pending_flip_with_deletions() {
+        const CAP: u32 = 6144;
+        let mut ram = Ram::new(CAP as usize);
+        for key in 1..=MAX_KEYS as u16 {
+            set_bytes(&mut ram, CAP, key, b"v").unwrap();
+        }
+        let mut pending = flip_start(&ram, CAP).unwrap();
+        assert!(flip_step(&mut ram, CAP, pending.as_mut().unwrap(), 1).unwrap());
+        delete_with(&mut ram, CAP, 5, &mut pending).unwrap();
+        set_bytes_with(&mut ram, CAP, 100, b"new", &mut pending).unwrap();
+        assert!(pending.is_none(), "finished, as the write needed it");
+        let mut out = [0u8; 4];
+        assert_eq!(get_bytes(&ram, CAP, 5, &mut out).unwrap(), None);
+        assert_eq!(get_bytes(&ram, CAP, 100, &mut out).unwrap(), Some(3));
+        assert_eq!(set_bytes(&mut ram, CAP, 101, b"w"), Err(KvError::TooManyKeys));
+        compact(&mut ram, CAP).unwrap();
     }
 
     /// A pending flip made stale by a synchronous one is dropped by the write that finds the

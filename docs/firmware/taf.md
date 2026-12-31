@@ -92,11 +92,15 @@ What every taf app does, so a user meets the same device whatever it measures:
   reads the runtime's (`taf::temperature()`). No node has a plain `temperature`: every
   thermometer is a member of the group `temperature/`, named for where it sits (the Climate
   Module's is `temperature/climate`, reported by `radio_climate`), so a name never changes
-  its sensor with the modules fitted.
+  its sensor with the modules fitted. A thermometer that does not answer is read again after 20 s;
+  after three failures in a row there is no temperature until it answers: it leaves the reports, and
+  an app that acts on it is told (`radio_thermostat` ends its heating demand).
 - **Settings**: the common ones (`heartbeat`, `report-period`, `report-delta`, `led`, `band`,
   `hold-time`, `accel`, `press`, `release`, `click`, `hold`, `click-timeout`) plus the kind's, in `system settings` like any SDK setting, derived from the
   property table (no hand-written setting list, no key collisions). A setting other than `band`
-  can be set over the radio too; `band` is console only (a wrong band cuts the link).
+  can be set over the radio too; `band` is console only (a wrong band cuts the link). A change holds
+  from the moment it is made, also of a period that runs (a shorter one does not wait for the old one
+  to end); only `hold-time`, `click-timeout` and `band` are read at the start.
 - **Downlinks**: `Set` (a control or a setting; a setting is stored before the app hears of it),
   `Time`, `Describe` (the bridge asks a node it does not know yet) and remote shell lines. Every
   set is confirmed by a report, also one that changed nothing; the report of a control waits until
@@ -168,9 +172,9 @@ What every taf app does, so a user meets the same device whatever it measures:
 | `taf::forget(id)` | Stop reporting a value whose sensor went away (it leaves the heartbeat's full report too) |
 | `taf::round().await` | The runtime's next sampling round (every `report-period`, with the temperature), for an app with sensors of its own: measure, report, drop the returned `Round`. The runtime holds the round's news until then, so the app's values and the temperature travel in one uplink |
 | `taf::event(id, value)` | Something happened; up to four wait for the radio, more are dropped |
-| `taf::next_set().await` | The next `set` of a control (apply it, then report it), or the notice that a setting changed. Wait on it in the app's loop: the runtime confirms a set when the app comes back for the next one |
+| `taf::next_set().await` | The next `set` of a control (apply it, then report it), or the notice that a setting changed, whoever changed it (the host, the shell on the cable or over the radio; it is stored already, and a setting changed twice is one notice). Wait on it in the app's loop: the runtime confirms a set when the app comes back for the next one |
 | `taf::next_button().await` | Core button events the runtime did not spend on pairing |
-| `taf::param(id)` | A setting's value (its default when unset) |
+| `taf::param(id)` | A setting's value (its default when unset); from RAM, so an app may ask as often as it likes |
 | `taf::led()`, `taf::led_on()` | The board LED, and whether the `led` setting allows event feedback |
 | `taf::local_time()` | Local wall-clock time (`weekday`, `minute`, ...) once the host synced it |
 | `taf::clock_synced().await` | Wakes when the clock is synced (a scheduler looks again) |
@@ -178,8 +182,8 @@ What every taf app does, so a user meets the same device whatever it measures:
 | `taf::pairing().await` | The next step of an OTA pairing, whoever started it: `Started`, then `Paired` or `Failed`. For an app with a screen |
 | `taf::factory_reset().await` | The power-up gesture's factory reset (wipe, reboot), for an app that gave the Core button away |
 | `taf::addr()`, `taf::gateway()` | This node's radio address; the gateway it is paired with |
-| `taf::temperature()` | The Core Module's temperature (centi °C) as the runtime last read it; `None` before the first read |
-| `taf::temperature_sampled().await` | Wakes with each new temperature sample (one waiter: the app) |
+| `taf::temperature()` | The Core Module's temperature (centi °C) as the runtime last read it; `None` before the first read and once the thermometer stopped answering |
+| `taf::temperature_sampled().await` | Wakes with each new temperature sample, and with `None` when the thermometer stopped answering (one waiter: the app) |
 | `taf::NODE_COMMANDS`, `taf::BUTTON_COMMANDS` | The standard shell commands, for the app's `COMMANDS` |
 
 ### EEPROM keys
@@ -256,8 +260,8 @@ and a remote shell: 5.3 KB of 9.2 KB `radio_control` (6.7 KB of 8.3 KB before T6
   `variant Suspend<n>` is one await, with the locals it keeps.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
-them; the tightest are `radio_thermostat` on the r2 (9.5 KB of its 192 KB free, at opt-level "z",
-with the screen) and `radio_control` on the r2 (15.9 KB; 2026-12-31, TASKS.md, T32 and T68).
+them; the tightest are `radio_thermostat` on the r2 (13.0 KB of its 192 KB free, at opt-level "z",
+with the screen) and `radio_control` on the r2 (18.9 KB; 2026-12-31, TASKS.md, T72).
 `just fw ci` prints every bin's free flash and warns under 2 KB (`tools/check_ram_budget.py`).
 Lessons from winning it back:
 
@@ -265,6 +269,9 @@ Lessons from winning it back:
   "z". `-inline-threshold=13` for every image (`firmware/.cargo/config.toml`) gave 9 KB back in
   `radio_control` and 2.5 to 8 KB in the others. What is called for every pixel or byte and
   must not become a call is marked `#[inline(always)]` (`crates/strip/src/lib.rs`, *Speed*).
+- **No date library, no floating point where integers do.** embassy-stm32's low-power time driver
+  kept the time through a STOP as a `chrono` date and converted it with the soft-float library. The
+  SDK's own (`src/timebase.rs`) counts the RTC in integers: 12 KB back in every radio app (T72).
 - **Relative source paths in the image**: every panic location keeps its file's path in flash,
   and from absolute paths (`~/.cargo/registry/...`, the checkout) that was 2.1 to 3.1 KB per
   image. The justfile remaps them (docs/firmware/sdk.md, "Build / flash / logs"), so measure
@@ -280,8 +287,7 @@ Lessons from winning it back:
   final crate's pipeline, so a crate can't be kept at "s" by a per-package override (measured: the effects stay slow, and the
   dependencies alone at "z" make the image bigger). So the apps short of flash that drive no
   strip are built with the `release-z` profile, the rest at "s": the justfile's `z_apps`
-  (`radio_thermostat`, and `radio_climate` for its module drivers: 10 KB free on the r1 at "s",
-  16 KB at "z") and `s_apps`, picked by `just fw build`, the budget check and the release
+  (`radio_thermostat`, and `radio_climate` for its module drivers) and `s_apps`, picked by `just fw build`, the budget check and the release
   bundle.
 - **No serde for a fixed record**: postcard's code for the thermostat's weekly program (arrays of
   options) cost 2.2 KB; `Week::encode` / `decode` by hand cost a few hundred bytes.

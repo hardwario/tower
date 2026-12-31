@@ -1,8 +1,8 @@
 //! HIL extended group: the full example-matrix sweep the two-board bench can exercise
 //! (docs/firmware/test-plan.md scope, beyond the committed smoke/radio groups).
 //!
-//! Single-board KATs (crypto, FHSS, duty governor, frame-codec edges) run on the Dongle slot;
-//! two-board RF scenarios (P2P, secure ping, OTA pairing, bulk pull, rapid-fire ordering) use
+//! Single-board KATs (crypto, FHSS, duty governor, frame-codec edges) run on the Dongle slot, the two
+//! about the Core Module itself (the sleep in STOP, a stuck I²C bus) on the Core slot; two-board RF scenarios (P2P, secure ping, OTA pairing, bulk pull, rapid-fire ordering) use
 //! the `core` slot as the second radio peer: the bench's TOWER Core Module, alongside the TOWER
 //! Radio Dongle. Both are flashed over the UART bootloader via their FTDI (`tower flash`), so the
 //! J-Link/PPK2 wiring the power group needs is not required here.
@@ -28,18 +28,23 @@ const ALL_PASS: &str = "all checks PASS";
 /// The verdict words that fail a KAT: any failed check or a failed summary.
 const FAILS: &[&str] = &["FAIL", "MISMATCH"];
 
-/// Flash a one-shot KAT to the Dongle, reset, and await its verdict: pass only if a frame contains
+/// [`run_kat_on`] the Dongle, for a test that any board can run.
+fn run_kat(example: &str, pass: &str, fails: &[&str], secs: u64) {
+    run_kat_on(Role::Dongle, example, pass, fails, secs);
+}
+
+/// Flash a one-shot KAT to the board in `role`, reset, and await its verdict: pass only if a frame contains
 /// `pass` AND none of `fails` (so a pass token that is the tail of a fail token, like `MATCH` in
 /// `MISMATCH`, can never pass), fail fast on any frame containing one of `fails`. Tracks the
 /// device's `Dropped` markers so a verdict lost to the console writer's drop-newest queue
 /// (TX_RING) is diagnosed as such, not as "did it boot?". Also asserts gap-free transport (seq gaps ≠ writer drops:
 /// the writer assigns seq at encode, so its drops surface ONLY via the Dropped marker).
-fn run_kat(example: &str, pass: &str, fails: &[&str], secs: u64) {
+fn run_kat_on(role: Role, example: &str, pass: &str, fails: &[&str], secs: u64) {
     let bench = bench_or_fail();
-    build_and_flash(&bench, Role::Dongle, example, "").expect("build+flash KAT");
+    build_and_flash(&bench, role, example, "").expect("build+flash KAT");
 
-    let mut console = Console::open(&bench.dongle.serial).expect("open Dongle console");
-    console.reset_into_app().expect("reset the Dongle into the app");
+    let mut console = Console::open(&bench.board(role).serial).expect("open the board's console");
+    console.reset_into_app().expect("reset the board into the app");
 
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut dropped: u32 = 0;
@@ -191,6 +196,26 @@ fn ext_edge_frame_limits() {
 #[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
 fn ext_edge_recovery() {
     run_kat("edge_recovery", ALL_PASS, FAILS, 25);
+}
+
+// ---------------------------------------------------------------------------
+// The Core Module itself (Core slot)
+// ---------------------------------------------------------------------------
+
+/// The sleep of a node on batteries, with the cable in: the board takes its console down, goes to
+/// STOP, and every wake (by the timer, by the radio's pin) keeps its event and runs at full speed,
+/// the time base on the crystal's time.
+#[test]
+#[ignore = "requires the HIL bench (TOWER Core Module r2 on the fixture port)"]
+fn ext_stop_wake() {
+    run_kat_on(Role::Core, "stop_wake", ALL_PASS, FAILS, 30);
+}
+
+/// A sensor that holds the I²C bus is freed, 20 times, without a lost read.
+#[test]
+#[ignore = "requires the HIL bench (TOWER Core Module r2 on the fixture port)"]
+fn ext_edge_i2c_stuck() {
+    run_kat_on(Role::Core, "edge_i2c_stuck", ALL_PASS, FAILS, 30);
 }
 
 // ---------------------------------------------------------------------------

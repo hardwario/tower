@@ -42,10 +42,8 @@
 //!
 //! # A session
 //!
-//! [`session`] enables HSI48's clock recovery from the USB SOF (CRS), puts the regulator in main
-//! mode for Sleep (the STOP tuning's `LPSDSR` would leave HSI48 and the transceiver on the
-//! low-power regulator during the session's WFI), builds the USB device (which enables the
-//! pull-up: the host now sees an attach) and runs it:
+//! [`session`] enables HSI48's clock recovery from the USB SOF (CRS), builds the USB device (which
+//! enables the pull-up: the host now sees an attach) and runs it:
 //! * not configured within [`NO_HOST_TIMEOUT`] (a charger, a sleeping host, a probe that got it
 //!   wrong): the session ends and the next one waits a back-off ([`BACKOFF_MIN`], doubling to
 //!   [`BACKOFF_MAX`]; reset by an unplug or a configured session), so a port that never
@@ -64,11 +62,11 @@
 //!   queue keeps its oldest lines (the boot backlog reaches the host when it opens the port) and
 //!   producers drop the newest.
 //!
-//! The USB peripheral holds embassy's STOP refcount for the whole session (its clock is enabled
-//! with `Stop1`), so the executor uses WFI while USB runs; the board is on USB power then (the
-//! LDO supplies VDD and `BAT_OFF` disconnects a Battery Module). Teardown powers the peripheral
-//! down and releases that refcount by hand (embassy's driver has no `Drop`), so an unplugged
-//! board is back in STOP.
+//! The USB peripheral's clock is on for the whole session, which holds STOP off
+//! (`power::clock_needed`), so the executor uses WFI while USB runs; the board is on USB power then
+//! (the LDO supplies VDD and `BAT_OFF` disconnects a Battery Module). Teardown powers the peripheral
+//! down and turns that clock off by hand (embassy's driver has no `Drop`), so an unplugged board is
+//! back in STOP.
 //!
 //! A host that opened the port but stopped reading can't stall the app: every packet write is
 //! bounded by [`WRITE_TIMEOUT`]. On a timeout the link counts as stalled: the console goes down
@@ -97,8 +95,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::pac::crs::vals::Syncsrc;
 use embassy_stm32::pac::gpio::vals::{Moder, Pupdr};
-use embassy_stm32::pac::pwr::vals::Mode;
-use embassy_stm32::pac::{CRS, GPIOA, PWR, RCC};
+use embassy_stm32::pac::{CRS, GPIOA, RCC};
 use embassy_stm32::peripherals::{PA11, PA12, USB};
 use embassy_stm32::usb::{Driver, InterruptHandler};
 use embassy_stm32::{Peri, bind_interrupts, interrupt};
@@ -223,9 +220,6 @@ pub async fn manager(usb: Peri<'static, USB>, dm: Peri<'static, PA11>, dp: Peri<
     let mut backoff = BACKOFF_MIN;
     let mut retry_at: Option<Instant> = None;
     loop {
-        // Each wake re-asserts the STOP power tuning (embassy's wake path clears it; see
-        // `board::apply_stop_tuning`), exactly as the r2 manager's VBUS poll does.
-        crate::board::apply_stop_tuning();
         if !host_probe() {
             // No host: forget the back-off (the next plug is a new port), and drain what was
             // queued while there was no writer, like the r2 manager's unplugged poll.
@@ -268,11 +262,8 @@ async fn session() -> End {
     SUSPENDED.store(false, Ordering::Relaxed);
     STALLED.store(false, Ordering::Relaxed);
     BUS_EVENT.reset();
-    // The session runs on WFI (the USB clock holds the STOP refcount), and `apply_stop_tuning`'s
-    // LPSDSR puts the regulator in low-power mode in Sleep as well as in Stop (RM0367, PWR_CR):
-    // not meant for HSI48 and the USB transceiver. Main regulator while USB runs; the manager
-    // re-applies the tuning at its next poll, after the teardown.
-    PWR.cr().modify(|w| w.set_lpsdsr(Mode::MAIN_MODE));
+    // The session runs on WFI (the USB clock holds STOP off), on the main regulator, which HSI48 and
+    // the USB transceiver need: the executor sets `LPSDSR` for a STOP only.
     crs_start();
 
     // SAFETY: one session at a time (the manager awaits this future), so the peripherals stolen
@@ -542,7 +533,7 @@ impl LinkRx for CdcRx {
 /// and everything is switched off again (see the module docs for the physics). The pull-up is on
 /// for under 2.5 µs, the shortest connect a hub registers (USB 2.0, 7.1.7.3, TDCNN), so a host
 /// never sees the probe as an attach, and with no VBUS the clamp takes ~2 mA from it for that
-/// long only. The clock is switched directly, not through embassy (no STOP refcount for a probe).
+/// long only. The clock is switched directly, not through embassy, whose driver is not up yet.
 fn host_probe() -> bool {
     let regs = embassy_stm32::pac::USB;
     RCC.apb1enr().modify(|w| w.set_usben(true));
@@ -581,8 +572,7 @@ fn park_pins() {
 /// Start-up cleanup: the D+ pull-up must be off until a probe has seen a host. After a reset it is
 /// (and an application the ROM bootloader's DFU "leave" jumped to restarts through a reset
 /// first, see [`sysboot`](crate::sysboot)), so this is belt and braces: a peripheral reset clears
-/// the pull-up (`USB_BCDR`) and powers the transceiver down. The clock is touched directly, not
-/// through embassy, so no STOP refcount is taken.
+/// the pull-up (`USB_BCDR`) and powers the transceiver down.
 fn quiesce() {
     RCC.apb1enr().modify(|w| w.set_usben(true));
     RCC.apb1rstr().modify(|w| w.set_usbrst(true));
@@ -594,8 +584,8 @@ fn quiesce() {
 }
 
 /// Power the USB peripheral down after a session: pull-up off (the host sees the detach at once),
-/// transceiver powered down, interrupt off, clock off. `rcc::disable` also releases the STOP
-/// refcount `Driver::new` took when it enabled the clock (embassy's driver has no `Drop`).
+/// transceiver powered down, interrupt off, clock off (embassy's driver has no `Drop`), which lets
+/// the board into STOP again.
 fn power_down() {
     let regs = embassy_stm32::pac::USB;
     regs.bcdr().write(|w| w.set_dppu(false));
@@ -610,8 +600,7 @@ fn power_down() {
 }
 
 /// Trim HSI48 to the host's SOF (CRS), as USB requires. Started by hand per session, not through
-/// embassy's `rcc.hsi48.sync_from_usb`: that would enable the CRS with a STOP refcount at every
-/// clock init (boot and each STOP exit) and keep the board out of STOP for good.
+/// embassy's `rcc.hsi48.sync_from_usb`, which would start it at boot, for good.
 fn crs_start() {
     RCC.apb1enr().modify(|w| w.set_crsen(true));
     CRS.cfgr().modify(|w| w.set_syncsrc(Syncsrc::USB));

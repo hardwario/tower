@@ -295,16 +295,31 @@ fn week_decode_refuses_what_encode_never_writes() {
 fn demand_has_hysteresis() {
     let mut d = Demand::new();
     // Setpoint 21.0, hysteresis 0.4: on below 20.80, off above 21.20.
-    assert!(d.update(2079, Some(210), 4));
+    assert!(d.update(Some(2079), Some(210), 4));
     assert!(d.is_on());
-    assert!(d.update(2100, Some(210), 4), "inside the band: holds on");
-    assert!(d.update(2120, Some(210), 4), "at the edge: holds");
-    assert!(!d.update(2121, Some(210), 4));
-    assert!(!d.update(2100, Some(210), 4), "inside the band: holds off");
-    assert!(!d.update(2080, Some(210), 4), "at the lower edge: holds");
-    assert!(d.update(2079, Some(210), 4));
-    assert!(!d.update(1000, None, 4), "off releases at once");
+    assert!(d.update(Some(2100), Some(210), 4), "inside the band: holds on");
+    assert!(d.update(Some(2120), Some(210), 4), "at the edge: holds");
+    assert!(!d.update(Some(2121), Some(210), 4));
+    assert!(!d.update(Some(2100), Some(210), 4), "inside the band: holds off");
+    assert!(!d.update(Some(2080), Some(210), 4), "at the lower edge: holds");
+    assert!(d.update(Some(2079), Some(210), 4));
+    assert!(!d.update(Some(1000), None, 4), "off releases at once");
     assert!(!d.is_on());
+}
+
+/// A thermometer that stopped answering ends the demand, wherever in the band it was, and heat is
+/// called for again only on a temperature.
+#[test]
+fn no_temperature_no_heat() {
+    let mut d = Demand::new();
+    assert!(!d.update(None, Some(210), 4), "none yet");
+    assert!(d.update(Some(1500), Some(210), 4));
+    assert!(!d.update(None, Some(210), 4), "gone: the heat goes with it");
+    assert!(
+        !d.update(Some(2100), Some(210), 4),
+        "back inside the band: stays off"
+    );
+    assert!(d.update(Some(2000), Some(210), 4));
 }
 
 /// The `mode` property's wire value is the mode's index.
@@ -332,4 +347,20 @@ fn override_expires() {
     assert_eq!(o.at(0), None);
     assert_eq!(Mode::from_index(1), Some(Mode::Manual));
     assert_eq!(Mode::from_index(3), None);
+}
+
+/// A setpoint set by hand while the clock was a year ahead ends at the program's next switch point
+/// once the clock is right, not in a year. An end that is right already stays, and none appears.
+#[test]
+fn override_end_is_brought_forward() {
+    const YEAR: i64 = 365 * 86_400;
+    let mut o = Override::new();
+    o.end_by(50);
+    assert_eq!(o.until(), None);
+    o.set(225, YEAR + 100);
+    o.end_by(100);
+    assert_eq!((o.at(99), o.at(100)), (Some(225), None));
+    o.set(225, 100);
+    o.end_by(200);
+    assert_eq!(o.until(), Some(100));
 }

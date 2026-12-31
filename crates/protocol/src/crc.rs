@@ -9,16 +9,35 @@
 //! [`crc32_update`] with that same init/XOR, so the EEPROM records and the
 //! console frames share this one CRC definition.
 
-/// One bitwise CRC-32 pass over `data`, continuing from `crc` (no table).
+/// The remainders of the 16 values of a nibble.
+const NIBBLE: [u32; 16] = {
+    let mut table = [0; 16];
+    let mut i = 0;
+    while i < 16 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 4 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// One CRC-32 pass over `data`, continuing from `crc`.
 /// This is the raw update: apply the `0xFFFF_FFFF` init and final `!` yourself
 /// (or use [`crc32_ieee`] for a one-shot).
+///
+/// A nibble at a time: the device runs it over the whole EEPROM log for every value it reads and over
+/// every console frame, about three times as fast as bit by bit for 64 bytes of table (a table for
+/// whole bytes would take 1 KB of its flash).
 pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        crc ^= u32::from(byte);
+        crc = (crc >> 4) ^ NIBBLE[(crc & 0xF) as usize];
+        crc = (crc >> 4) ^ NIBBLE[(crc & 0xF) as usize];
     }
     crc
 }
@@ -41,6 +60,20 @@ mod tests {
     #[test]
     fn standard_check_value() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    /// The table against the definition, bit by bit, for every byte from many a state.
+    #[test]
+    fn the_table_is_the_polynomial() {
+        let mut state = 0x1234_5678u32;
+        for byte in (0..=255u8).cycle().take(256 * 64) {
+            let mut slow = state ^ u32::from(byte);
+            for _ in 0..8 {
+                slow = (slow >> 1) ^ if slow & 1 != 0 { 0xEDB8_8320 } else { 0 };
+            }
+            state = crc32_update(state, &[byte]);
+            assert_eq!(state, slow);
+        }
     }
 
     /// CRC of empty input is the finalized init: `!0xFFFF_FFFF == 0`.

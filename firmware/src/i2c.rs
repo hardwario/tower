@@ -56,6 +56,7 @@ impl I2cBus {
     /// burst with [`rest`](Self::rest). `f` must not use this bus handle itself (the lock is not
     /// reentrant: that panics).
     pub fn raw<R>(&self, f: impl FnOnce(&mut RawI2c) -> R) -> R {
+        board::i2c_recover();
         let r = self.0.lock(|c| f(c.borrow_mut().inner_mut()));
         ATSHA_MAY_BE_AWAKE.store(true, Ordering::Relaxed);
         r

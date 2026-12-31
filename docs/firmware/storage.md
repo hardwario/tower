@@ -27,6 +27,9 @@ rules an app should follow so the EEPROM lasts the product's life.
   and the tombstone, so the live set can **shrink**, not only grow. Append-only and power-loss-safe
   like any write; a redundant delete of an absent key is a wear-free no-op. (`len == 0` is therefore
   reserved as the tombstone marker: no key stores a genuinely empty value.)
+- **A read costs time, not wear.** `kv.get(key)` goes through the whole log and checks every record on
+  its way, a few milliseconds of the CPU at work: read a value at the start and keep it, not in a loop
+  (`taf::param` does that for the settings).
 - **Mount or format** (`tower_kv::init`, run by `Kv::new` on every boot). A region with a valid
   superblock mounts as it is, untouched. Anything else, a blank part or bytes in any other layout
   (such as the single-region log of older firmware, or the unpadded `TKV1` store of firmware
@@ -70,7 +73,7 @@ rules an app should follow so the EEPROM lasts the product's life.
   clear them: one failed program used to fail every later one until a reset (bench 2026-11-09, a
   `radio_control` node with its strip running lost every write for the rest of its uptime). The
   storage clears the flags before each program, and retries a failed program once after logging
-  it (`storage: EEPROM program at 0x... failed: ... (SR 0x...)`, the flags tell the cause).
+  it (`storage: EEPROM program at 0x... failed (SR 0x...)`, the flags tell the cause).
   Upstream fixed it after 0.6.0 (embassy-rs/embassy#7307, the unified flash driver: its L0
   `eeprom_write` clears the flags before and after every program); the clearing here can go
   with the first release that carries it, the logged retry stays.
@@ -311,5 +314,8 @@ The store is for configuration and slowly-changing state, not a scratchpad or a 
 - **Keep the live set small.** Storing many or large distinct keys that together approach the
   ~3 KB half size forces a flip on nearly every write (a flip storm). A handful of small keys
   leaves hundreds of appends between flips.
+- **64 keys at most** with a value at a time (`tower_kv::MAX_KEYS`): a flip collects the live keys in
+  a table on the stack. A write of one more is refused (`TooManyKeys`) and changes nothing; an update
+  or a deletion always goes.
 - **Batch related fields** into one record rather than writing several keys in a burst.
 - Check `system eeprom print` during development to see how fast a workload is spending flips.

@@ -5,8 +5,9 @@
 //! Modes (`mode`): **auto** follows the weekly program; a setpoint set by hand
 //! (`nodes/{addr}/set/setpoint`) holds until the program's next switch point. **manual** holds its
 //! own setpoint. **off** never calls for heat. Demand has a hysteresis band of `hysteresis` centred
-//! on the setpoint (`tower_taf::thermostat`). The program needs the wall-clock time, which the
-//! gateway host syncs; until then auto mode holds the manual setpoint. The weekly program:
+//! on the setpoint (`tower_taf::thermostat`). A thermometer that stops answering ends the demand.
+//! The program needs the wall-clock time, which the gateway host syncs; until then auto mode holds
+//! the manual setpoint. The weekly program:
 //! `thermostat program` prints it; `thermostat program <day|workdays|weekend|all> <hh:mm> <°C> ...`
 //! replaces a day's switch points (up to six); `thermostat point <days> <hh:mm> <°C|->` sets or
 //! removes one, which is what fits a remote shell line (`tower nodes shell <node> "thermostat
@@ -103,22 +104,33 @@ impl State {
         }
     }
 
-    /// A setpoint chosen by hand: in auto mode it holds until the next switch point.
+    /// The program's next switch point, in local seconds; `None` without a wall clock or a program.
+    fn next_switch(&self) -> Option<i64> {
+        let t = taf::local_time()?;
+        let (day, minute) = self.week.next_switch(t.weekday, t.minute)?;
+        let minutes = minutes_until(t.weekday, t.minute, day, minute);
+        Some(t.seconds - i64::from(t.second) + 60 * i64::from(minutes))
+    }
+
+    /// A setpoint chosen by hand. In auto mode it holds until the next switch point, and only until
+    /// then: the manual setpoint stays what it was, or this one would come back after the next
+    /// reboot, days later, for as long as the wall clock is not synced.
     fn set_by_hand(&mut self, deci: i16) {
         let deci = deci.clamp(MIN_DECI, MAX_DECI);
-        self.manual = deci;
-        if self.mode == Mode::Auto
-            && let Some(t) = taf::local_time()
-            && let Some((day, minute)) = self.week.next_switch(t.weekday, t.minute)
-        {
-            let until = t.seconds - i64::from(t.second)
-                + 60 * i64::from(minutes_until(t.weekday, t.minute, day, minute));
-            self.over.set(deci, until);
+        match self.next_switch() {
+            Some(until) if self.mode == Mode::Auto => self.over.set(deci, until),
+            _ => self.manual = deci,
         }
     }
 
-    /// A new mode: what a hand-set setpoint held is dropped.
+    /// A new mode: what a hand-set setpoint held is dropped, except for manual mode, which goes on
+    /// with it (it is the setpoint on the screen).
     fn set_mode(&mut self, mode: Mode, kv: Nv) {
+        if mode == Mode::Manual
+            && let Some(deci) = taf::local_time().and_then(|t| self.over.at(t.seconds))
+        {
+            self.manual = deci;
+        }
         self.mode = mode;
         self.over.clear();
         info!(target: "thermostat", "mode {}", thermostat::MODES[mode as usize]);
@@ -129,12 +141,10 @@ impl State {
     fn update(&mut self) {
         let setpoint = self.setpoint();
         let hysteresis = taf::param(thermostat::HYSTERESIS) as i16;
-        if let Some(t) = self.temperature {
-            let was = self.demand.is_on();
-            let on = self.demand.update(t, setpoint, hysteresis);
-            if on != was {
-                info!(target: "thermostat", "demand {}", if on { "on" } else { "off" });
-            }
+        let was = self.demand.is_on();
+        let on = self.demand.update(self.temperature, setpoint, hysteresis);
+        if on != was {
+            info!(target: "thermostat", "demand {}", if on { "on" } else { "off" });
         }
         taf::report(thermostat::DEMAND, i32::from(self.demand.is_on()));
         taf::report(thermostat::MODE, self.mode as i32);
@@ -209,7 +219,12 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
                 }
                 _ => {} // hysteresis and the common settings: read when used
             },
-            Either4::Second(Either::First(centi)) => s.temperature = Some(centi),
+            Either4::Second(Either::First(centi)) => {
+                if centi.is_none() {
+                    warn!(target: "thermostat", "no temperature: no heat until it is measured again");
+                }
+                s.temperature = centi;
+            }
             Either4::Second(Either::Second(())) => {
                 if let Some(ui) = &mut ui {
                     ui.on_timer(&mut s, kv);
@@ -220,7 +235,12 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
                 s.over.clear();
                 info!(target: "thermostat", "weekly program changed");
             }
-            Either4::Third(Either::Second(())) => {}
+            Either4::Third(Either::Second(())) => {
+                // A setpoint set by hand while the clock was ahead ends by the clock's new time.
+                if let Some(until) = s.next_switch() {
+                    s.over.end_by(until);
+                }
+            }
             Either4::Fourth(input) => {
                 if let Some(ui) = &mut ui {
                     ui.on_input(input, &mut s, kv).await;
@@ -300,11 +320,8 @@ fn cmd_program(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
     }
     let day = match Day::parse(&text) {
         Ok(d) => d,
-        Err(e) => {
-            let _ = write!(
-                ctx,
-                "not a program ({e:?}): <hh:mm> <°C> pairs, up to six, in time order"
-            );
+        Err(_) => {
+            let _ = write!(ctx, "not a program: <hh:mm> <°C> pairs, up to six, in time order");
             return Outcome::code(shell::R_BAD_ARG);
         }
     };

@@ -16,6 +16,8 @@
 //!   framework; pairs with [`console`] and the `tower` host CLI.
 //! - [`led`]: non-blocking single-LED blink dispatcher (background + instant).
 //! - [`button`]: debounced button (click/hold), EXTI-gated or polled.
+//! - [`executor`]: the main loop every app runs on, with the sleep in STOP between its wakes;
+//!   [`timebase`]: embassy's time on the LSE crystal, awake and in STOP.
 //! - [`power_module`]: the TOWER Power Module's relay (header P0).
 //! - [`power`]: the SDK's USB-presence-gated STOP policy (implemented in `console`).
 //! - [`radio`]: SPIRIT1 sub-GHz radio stack (driver + AES-CCM + network layer).
@@ -51,6 +53,7 @@ pub mod clock;
 pub mod co2_module;
 pub mod console;
 pub mod crashlog;
+pub mod executor;
 pub mod i2c;
 pub mod lcd;
 pub mod led;
@@ -73,6 +76,7 @@ pub mod strip_player;
 pub mod sysboot;
 pub mod taf;
 pub mod tca9534a;
+pub mod timebase;
 pub mod tmp112;
 pub mod watchdog;
 pub mod ws2812;
@@ -134,7 +138,7 @@ macro_rules! app {
     // still free. The board is then moved into the app's `run`.
     (@entry $run:path, $setup:expr) => {
         #[embassy_executor::main(
-            executor = "embassy_stm32::executor::Executor",
+            executor = "tower::executor::Executor",
             entry = "cortex_m_rt::entry"
         )]
         async fn __tower_app(spawner: $crate::Spawner) {

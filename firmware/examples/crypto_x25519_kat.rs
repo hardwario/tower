@@ -113,7 +113,7 @@ const UNLIKE: [([u8; 32], [u8; 32]); 6] = [
 
 /// The CPU cycles of one shared secret, with the interrupts off so that nothing else is counted.
 fn cycles(secret: &[u8; 32], peer: &[u8; 32]) -> u32 {
-    // SAFETY: nobody else uses the SysTick (embassy keeps the time with the RTC).
+    // SAFETY: nobody else uses the SysTick (the time base is on TIM22).
     let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(0x00FF_FFFF); // counts down, 1.05 s at 16 MHz to the wrap

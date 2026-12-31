@@ -1192,6 +1192,9 @@ impl<const P: usize> Net<P> {
     /// Rewrites the synthesizer registers (VCO recalibrates on the next TX/RX) and
     /// moves the duty policy to match the band (EU 1 % / US 915 unrestricted).
     /// A single firmware image runs either band; the choice is made here, live.
+    ///
+    /// The duty budget starts afresh with the band's governor: for another channel of the band the
+    /// radio is on, [`set_channel`](Self::set_channel) keeps what was used of it.
     pub async fn set_band(&mut self, band: Band, channel: u8) -> Result<(), RadioError> {
         config::set_band(&mut self.radio, band, channel).await?;
         self.duty = match band {
@@ -1199,6 +1202,12 @@ impl<const P: usize> Net<P> {
             Band::Us915 => DutyGovernor::us915(),
         };
         Ok(())
+    }
+
+    /// Retune to another channel of `band`, the one the radio is on. The duty budget goes on (EN 300
+    /// 220 counts per sub-band, and the channels of EU 868 share one).
+    pub async fn set_channel(&mut self, band: Band, channel: u8) -> Result<(), RadioError> {
+        config::set_band(&mut self.radio, band, channel).await
     }
 
     /// Wait up to `ACK_WINDOW` for an ACK from `dest` acknowledging `counter` (hopping: to the

@@ -241,7 +241,9 @@ Module, where `lcd press core <ms>` presses it.
   that has a window open. A listener learns nothing from it; an active attacker during the window
   is not detected (the cable is the way where that matters). With no gateway answering, a request
   goes out every ~0.65 s (one TRNG ephemeral serves them all, so the button stays responsive); a
-  whole handshake takes ~0.6 s. Without a working hardware TRNG the node refuses to pair
+  whole handshake takes ~0.6 s. On EU 868 the window is on the channel the gateway runs on (its
+  `channel` setting), which a new node cannot know: it asks on its own channel first (0 on a new
+  one), then on each of the others, 1.8 s on each, and keeps the one it was answered on. Without a working hardware TRNG the node refuses to pair
   (logged).
 - **Commit round**: the new key is provisional (RAM only) until the gateway acknowledges an
   uplink under it: the node sends its `NodeInfo` confirmed (500 ms after the handshake, then up
@@ -371,8 +373,8 @@ at once to a listening node. Global pool
 `QUEUE_CAP = 4`, per-node FIFO `PER_NODE_CAP = 2`, `MAX_ITEM = 74` B. Stable monotonic `u16` ids
 (from 1; `0` reserved = "not a queue item" in `RadioStat::Tx`). TTL expiry drops stale items and
 reports `TX_EXPIRED`. **The queue is RAM-only:** a gateway reboot drops it, made visible by the
-`Hello` `session_id` bump; the host fails every pending command ("gateway rebooted; command
-lost") and the client sends it again. Delivery: each confirmed uplink's ACK carries a
+`Hello` `session_id` bump; the host fails every pending shell command ("gateway rebooted; command
+lost"), which its client sends again, and queues the values to set again by itself. Delivery: each confirmed uplink's ACK carries a
 *pending* flag; when set, the node opens a short RX window and the gateway delivers one item per
 uplink cycle. A **listening** node (its registry flag `NODE_FLAG_SLEEPING` clear; the host sets
 the flag from the node's `NodeInfo.sleeping`) keeps its receiver on, so it is not waited for: the

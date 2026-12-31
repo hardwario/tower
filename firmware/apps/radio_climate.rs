@@ -70,6 +70,9 @@ const LUX_DELTA_MIN: i32 = 10;
 const CHARGE_MARGIN: Duration = Duration::from_secs(1);
 /// A failed CO2 measurement is tried again after this long (and a full charge).
 const CO2_RETRY: Duration = Duration::from_secs(60);
+/// The CO2 value is not reported any more after this many measurements in a row whose value the
+/// sensor withheld: the heartbeat would repeat the last one as if it were measured.
+const CO2_WITHHELD: u8 = 3;
 /// A CO2 Module that stopped answering is looked for again after this long, not with the next
 /// round: one whose sensor is broken answers the probe, and would be charged for a minute and
 /// fail three measurements over and over.
@@ -167,6 +170,10 @@ fn seconds(id: u8, min: i32) -> Duration {
     Duration::from_secs(taf::param(id).max(min) as u64)
 }
 
+fn co2_period() -> Duration {
+    seconds(climate::CO2_PERIOD, co2_module::MIN_PERIOD_S as i32)
+}
+
 /// A delta setting's value as [`taf::report_delta`] takes it.
 fn delta(id: u8) -> u16 {
     taf::param(id).clamp(0, i32::from(u16::MAX)) as u16
@@ -244,6 +251,7 @@ async fn sensors(bus: I2cBus) {
     let mut co2_due = Instant::now();
     let mut co2_look_at = Instant::MIN;
     let mut charged_at: Option<Instant> = None;
+    let mut withheld: u8 = 0;
     let mut round_at = Instant::now();
     let mut pressure: Option<u16> = None;
     loop {
@@ -299,8 +307,7 @@ async fn sensors(bus: I2cBus) {
                     charged_at = None;
                     match module.measure(pressure).await {
                         Ok(m) => {
-                            co2_due =
-                                round_at + seconds(climate::CO2_PERIOD, co2_module::MIN_PERIOD_S as i32);
+                            co2_due = round_at + co2_period();
                             taf::report_delta(
                                 climate::TEMPERATURE_CO2,
                                 i32::from(m.temperature),
@@ -309,6 +316,7 @@ async fn sensors(bus: I2cBus) {
                             update(|last| last.co2_temperature = Some(m.temperature));
                             match m.ppm() {
                                 Some(ppm) => {
+                                    withheld = 0;
                                     taf::report_delta(
                                         climate::CO2,
                                         i32::from(ppm),
@@ -318,11 +326,18 @@ async fn sensors(bus: I2cBus) {
                                 }
                                 // The sensor withheld the value (its status says why): a short
                                 // capacitor is charged in full for the next one.
-                                None => warn!(
-                                    target: "climate",
-                                    "CO2 reading not valid (status {:02x} {:02x}, capacitor {} mV)",
-                                    m.status0, m.status1, m.vcap2
-                                ),
+                                None => {
+                                    warn!(
+                                        target: "climate",
+                                        "CO2 reading not valid (status {:02x} {:02x}, capacitor {} mV)",
+                                        m.status0, m.status1, m.vcap2
+                                    );
+                                    withheld = withheld.saturating_add(1);
+                                    if withheld == CO2_WITHHELD {
+                                        taf::forget(climate::CO2);
+                                        update(|last| last.co2 = None);
+                                    }
+                                }
                             }
                         }
                         Err(e) => {
@@ -353,9 +368,14 @@ async fn sensors(bus: I2cBus) {
                     co2_look_at = Instant::now() + CO2_LOOK_AGAIN;
                 }
             }
-            // A setting changed (a delta, `co2-period`): they are read where they are used, and
-            // the loop plans the charging again.
-            Either3::Third(_) => {}
+            // A setting changed (a delta, a period): they are read where they are used, and the
+            // loop plans the charging again. A shorter `co2-period` holds from now on, not once
+            // the old one is over.
+            Either3::Third((id, _)) => {
+                if id == climate::CO2_PERIOD {
+                    co2_due = co2_due.min(Instant::now() + co2_period());
+                }
+            }
         }
     }
 }

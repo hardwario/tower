@@ -6,7 +6,7 @@
 //! someone keeps moving, detections within `holdoff` seconds travel as one uplink whose value is
 //! how many they were, so a busy room cannot drain the radio's duty budget. `sensitivity` picks
 //! the detector's threshold (low, medium, high, very-high: 128, 64, 32, 16 counts), applied at once
-//! when set over the radio. Everything else (pairing, settings, the remote shell, the heartbeat,
+//! when set. Everything else (pairing, settings, the remote shell, the heartbeat,
 //! the temperature and the accelerometer's `tilt` events) is the taf runtime's.
 //!
 //!   just run app radio_motion
@@ -37,14 +37,25 @@ fn config() -> pir::Config {
     }
 }
 
-#[embassy_executor::task]
-async fn detector(mut pir: Pir) {
-    // Without the module there is nothing to detect; the node still pairs and reports.
+/// Configure the detector for the settings, however long that takes. Without the module there is
+/// nothing to detect (the node still pairs and reports), and one that refuses its configuration
+/// would run on with an unknown one.
+async fn configure(pir: &mut Pir) {
     while let Err(e) = pir.configure(&config()).await {
         error!(target: "motion", "PIR not configured: {e}, retrying in 60 s");
         Timer::after_secs(60).await;
     }
     info!(target: "motion", "detector ready, {}", config());
+}
+
+/// When the holdoff that starts now is over.
+fn holdoff() -> Instant {
+    Instant::now() + Duration::from_secs(taf::param(motion::HOLDOFF).clamp(1, 3600) as u64)
+}
+
+#[embassy_executor::task]
+async fn detector(mut pir: Pir) {
+    configure(&mut pir).await;
     // Detections since the last uplink, and when the holdoff ends (none running: `None`).
     let mut pending: u32 = 0;
     let mut holdoff_end: Option<Instant> = None;
@@ -67,16 +78,15 @@ async fn detector(mut pir: Pir) {
                 } else {
                     info!(target: "motion", "motion");
                     taf::event(motion::MOTION, 1);
-                    let holdoff = taf::param(motion::HOLDOFF).clamp(1, 3600) as u64;
-                    holdoff_end = Some(Instant::now() + Duration::from_secs(holdoff));
+                    holdoff_end = Some(holdoff());
                 }
             }
             Either3::Second((id, _)) => {
                 if id == motion::SENSITIVITY {
-                    match pir.configure(&config()).await {
-                        Ok(()) => info!(target: "motion", "sensitivity changed, {}", config()),
-                        Err(e) => error!(target: "motion", "PIR not configured: {e}"),
-                    }
+                    configure(&mut pir).await;
+                } else if id == motion::HOLDOFF {
+                    // A shorter one holds from now on, not once the old one is over.
+                    holdoff_end = holdoff_end.map(|end| end.min(holdoff()));
                 }
             }
             Either3::Third(()) => {
@@ -86,8 +96,7 @@ async fn detector(mut pir: Pir) {
                     taf::event(motion::MOTION, pending.min(65_535) as i32);
                     pending = 0;
                     // Still moving: the next holdoff starts now.
-                    let holdoff = taf::param(motion::HOLDOFF).clamp(1, 3600) as u64;
-                    holdoff_end = Some(Instant::now() + Duration::from_secs(holdoff));
+                    holdoff_end = Some(holdoff());
                 }
             }
         }
