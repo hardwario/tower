@@ -19,174 +19,6 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
-### T65. A page for somebody who just got a kit
-
-Status: in progress (2026-12-31, overnight). The README begins with building the repository and
-the radio guide with its architecture; nothing led from the boards on the table to the values on
-the screen.
-
-- [x] [docs/getting-started.md](docs/getting-started.md): install, flash, pair, look, use the values
-      elsewhere, and what to do when something does not work; linked from the README and the index
-- [x] Followed step by step on real boards (2026-12-31), and on the simulated network
-
-### T64. A node's values from the command line
-
-Status: in progress (2026-12-31, overnight). `tower` could list, pair and rename nodes and run
-their shell, but a value was read or set only on the gateway's screen, in the app, or with an MQTT
-client and the topic names at hand.
-
-- [x] `tower nodes values <node> [property] [--json]`: the values, their age, and what can be set
-      to what; one property alone prints its bare value, for scripts
-- [x] `tower nodes set <node> <property> <value>`: checked by the bridge's own tables (the bridge
-      refuses a wrong set only in its own log), done when the node reports the value, 124 when it
-      does not in time
-- [x] `tower nodes watch [node] [--json | --csv]`: what the nodes report, as it comes, across a
-      broker restart
-- [x] Found on the way, both older: `tower nodes shell --no-wait` said `sent` and sent nothing (the
-      process ended before the connection moved), and a long `--timeout` of `shell` was also how
-      long a gateway that is not there was waited for
-- [x] The tests (`cli/tests/network.rs`), the docs (docs/cli/cli.md, docs/cli/mqtt-api.md)
-- [x] On the bench, all night: the soak of T61 was driven with `set`, `shell` and `watch`
-
-### T63. An attacker on the bench
-
-Status: in progress (2026-12-31, overnight). Layer 5 of docs/test-strategy.md: what the security
-model says a radio attacker without a key cannot do, tried by a third board against the product
-firmware.
-
-- [x] The hostile firmware, `firmware/examples/net_rogue.rs`: record, replay, forge, noise, pairing
-      requests in a node's name, made-up acknowledgements; within the band's duty cycle
-- [x] The harness: an optional third board, `[rogue]`; the group `hil/tests/rogue.rs`
-- [x] `node status` says how many uplinks in a row the gateway did not answer
-- [x] The run on three boards, and what it finds: the third run passes. The first run (2026-12-31): every replay, forgery,
-      noise frame, pairing request and made-up acknowledgement refused; one gap, fixed: a node
-      removed from the gateway and added again under the same key got a replay counter back that
-      was up to 32 frames old, so frames recorded just before were accepted once more
-      (`Net::remove_peer` stores the counter now). The second run found a slow confirmation: a
-      node that had lost reports kept to its backoff although the gateway had just sent it a
-      `set`, so the set could stay unconfirmed for up to a heartbeat (15 min); a downlink ends
-      the backoff now, as a button press does
-- [x] The docs: test strategy, security model, the record (docs/firmware/results/2026-12-31.md)
-
-### T61. The radio tests on two Core Modules, before and after
-
-Status: in progress (2026-12-30, overnight). The whole HIL bench on today's `main` first, then
-again on the night's firmware, on the boards at the maintainer's home: two Core Modules r2 and
-one r1, no Radio Dongle, no PPK2.
-
-- [x] The harness runs without a dongle: a pinned second Core Module takes the `[dongle]` slot
-      (`core_module = true`), and `TOWER_HIL_FIXTURE` names another bench's file
-- [x] The baseline: `main` at 3fcb725: all 22 tests passed (42 min)
-- [x] The same groups on the night's firmware: all 22 passed (42 min)
-- [x] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
-      "Retries"), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
-      model in its tests, measured by the example `net_collide` on three boards. Two equal nodes
-      heard equally well: 74 of 100 frames delivered with the spread TOWER had, 100 of 100 with the
-      new one (8, then 16 exchanges), in about the same time. With one node 3 dB stronger both
-      deliver everything and the new one takes 0.2 s more for the weaker node
-- [x] An independent review of the night's radio code (2026-12-31): eight findings, all fixed.
-      The ones that matter: a counter watermark whose EEPROM write reports success and did not take
-      let the next boot repeat up to 1024 nonces (older than tonight; it is read back now, and
-      sending stops if it is not there); on US 915 the gateway stayed on the pairing carrier for
-      30 s after a pairing that needed one, so the new node's first values took about twice as long
-      (it leaves 5 s after the node's last commit frame now); with no gateway in range the wider
-      retry spread made a listening node's button slower (the short spread after two unanswered
-      uplinks); a pairing whose key cannot be saved fails instead of lasting until the next reboot
-- [x] US 915 on the same boards: the groups `listening`, `sleeping` and `gateway`; the last one
-      clicked before a node can have found the hop schedule and waits for it now
-- [x] A soak until the morning (3.8 h): the gateway, `radio_climate`, sets and remote shell lines all
-      the time, in its second half with the attacker of T63 in range. No event lost, no reset, none
-      of the attacker's 2478 frames accepted; its made-up acknowledgements jam the real ones, and
-      what waited arrived after they ended
-- [x] The record: docs/firmware/results/2026-12-31.md
-
-### T60. The terminal interface: clearer and better looking
-
-Status: in progress (2026-12-30, overnight). The TUI of `tower` (the console of one board, and
-the gateway's) shows everything as plain text in plain boxes and expects its keys to be known.
-**Done when** a first-time user sees what is on screen, what is selected and which key does what
-without the documentation.
-
-- [x] One look for both screens: a palette, header, panes, key bar, from one module
-- [x] The console: logs, events and the shell told apart at a glance
-- [x] The gateway: nodes as a table with their state, signal and last contact; the guided pairing;
-      the selected node's values, and a value changed in place; `--simulate` shows it all without
-      hardware
-- [x] Help on every screen, dialogs that say what they do
-- [x] The snapshots, the docs (docs/cli/tui.md, with pictures drawn by the tests)
-- [x] Several boards connected: `tower` asks which one instead of giving up; the cable pairing's
-      list names the boards
-- [x] `tower --help`: the commands in groups, a line each, with examples; every help page wrapped to
-      the terminal's width
-- [x] An independent review of both screens: twelve findings, all fixed, each with a test. The worst:
-      a word typed ahead or pasted could remove a node (`x` asks, Enter agrees), and a command typed
-      for a node that left the network went to its neighbour. A dialog takes an answer only once it
-      could be read, a paste is a line of the shell and never keys, a selection stays on its entry
-- [x] The course of each measured value next to it, as a small graph of its last 16 reports; Enter
-      opens it as a chart
-- [x] Tried by somebody who had never seen the screens (2026-12-31): nine of ten tasks done without
-      the manual, and what tripped them fixed, each with a test. The worst: Backspace on a value
-      offered to remove the node, a typed number was added to the old one (6030 for 30), Tab in a
-      command that was begun left the line and its next letters were commands, the count of waiting
-      commands went stale, and a value counted as set before the node had it
-- [x] A second first-time user, on the corrected screens (2026-12-31): their findings fixed too, each
-      with a test. The worst: Ctrl-C ended the gateway from the middle of a line, a value once set
-      could not be taken back, a second quick Tab was lost, and a changed filter let go of a view
-      that was held
-- [x] `tower completion`: Tab completes `tower`'s own commands in zsh, bash, fish and PowerShell
-- [x] `tower devices --ask`: which firmware each connected board runs, and which node or gateway it
-      is, all boards asked at once; tried on the bench with a node, a busy gateway and a board
-      without the management channel. The question "Which one?" with several boards connected says
-      it too. `tower ports` is `tower devices` too (the parser's tip for it
-      was `protect`)
-- [x] The manuals are held to the program (`cli/src/manuals.rs`): a test parses every `tower` command
-      line they print and follows every link between the pages (one command of some 200 was wrong)
-- [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over
-      the cable and over the radio. Completing a fixed value (`strip effect fire`) no longer adds
-      a `=`, which made the command fail
-
-### T59. The pairing without the code
-
-Status: in progress (2026-12-30, overnight), D36. The 6-digit code goes, and with it the
-commitment round that only served it: the pairing is the X25519 agreement in three frames, with
-both keys confirmed (pairing v4).
-
-- [x] `tower-net`: the handshake in three frames, its vectors from an independent reference
-- [x] The firmware: the exchange, the frame types, the apps (the thermostat's screen), taf
-- [x] The wire and the hosts: `Paired` / `Joined`, the MQTT API, the hub, MCP, `tower`, TOWER
-      Playground
-- [x] The docs: radio.md, the threat model (docs/security-model.md), the MQTT API
-- [x] An independent review of the change (2026-12-30): the exchange, the binding and the nonces
-      clean; fixed what it found: a re-pairing that failed reopened the replay window of the key it
-      fell back to (in `main` before, too; `Net::try_peer_key`, checked by `net_persist` and its
-      HIL test), the gateway's US 915 commit grace was too short for the wider retries (30 s now),
-      an ephemeral left in RAM by `PairingCancel`, and sentences of the docs that were not exact
-- [x] The harness; the handshake and the pairing of a sleeping node on the bench (T61)
-
-### T58. Every package at its latest version, the round of 2026-12-30
-
-Status: in progress (2026-12-30, overnight), a round of T26 with its rule: released stable
-versions only, and a version not taken is listed there with the reason.
-
-- [x] The three Cargo lockfiles, the workspace's requirements: `cargo update` in all three (the
-      yanked serde 1.0.229 is gone, 1.0.230 in each); the CLI's and the bridge's statically
-      linked OpenSSL is 4.1.1 now (`openssl-src` 400.1.1). The schema tags did not move
-      (measured: old packages on the old toolchain against new on new, same source)
-- [x] The app's npm packages, with two majors: TypeScript 7.1 (svelte-check 4.8 takes it,
-      "experimental", through `@sveltejs/ts-content-mapper`; it still catches a deliberate type
-      error in a script and in markup, in 0.7 s instead of several seconds) and playwright-core
-      1.66. Svelte 5.64 deprecates `class:`, `use:` and `{@const}`: all 19 places rewritten
-- [x] The Rust toolchain 1.101.0 (all workflows, both `rust-version`s, the docs that name it); the
-      GitHub Actions and the two tools CI installs (`just` 1.60.0, `cargo-audit` 0.23.0)
-- [x] The notices, every gate, the UI smoke test in Chrome and in WebKit
-
-Held, each with its reason: postcard 1.1.3 (the maintainer's answer of 2026-12-11; 1.2.0 would
-fit the flash and RAM budgets today, to ask again), axum 0.7 (rumqttd's), `embassy-sync` 0.9,
-`embassy-usb` 0.7 and `synopsys-otg` 0.5 (embassy-stm32 0.6.0, still the newest, needs them),
-`generic-array` 0.14 (the RustCrypto line in use), `target-lexicon` (a build dependency's),
-`@types/node` 24 (the app's Node floor is 24). Very fresh at the time: `install-action` v2.91.13
-(one day old).
-
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
 Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR
@@ -646,6 +478,20 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
   Recommendation: (c), as a task of its own before T14, with the frames described so that a
   reviewer can compare them with EDHOC's; (a) until then.
+
+  The maintainer leans to (c) and asked for its drawbacks first (2026-12-31), above all for a node
+  that was switched off for long. What (c) has to keep to:
+  - A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
+    back under the key it has, works at once and renews later.
+  - The gateway keeps the old key next to the new one until the node says that it has saved the new
+    one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
+    comes back with either key and is understood. That is a second key for each of the 16 nodes.
+  - The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
+    is compacted), else nothing is gained.
+  - What stays: a copy of a node's key made before a renewal is useless after it, also for a
+    replacement gateway; who has the present key can renew in the node's name and lock the node out
+    (it goes silent, and is removed and paired again); both ends compute for about 2.4 s, so the
+    renewals of a network are spread out; `radio_control` has little flash and RAM left (T32).
 - **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
   covers it; the GUI's value for beginners is flashing and pairing); (b) phase 3 with the
   Devices page. Recommendation: (a).
@@ -989,7 +835,7 @@ T5, T6 and T29 are done on the console, over the radio and in the HIL group
 
 ### T26. Every component at its latest production version
 
-Status: waiting: the 2026-12-30 round is T58 (TypeScript 7 and serde 1.0.230 taken there, so the
+Status: waiting: the 2026-12-30 round is T58, done (TypeScript 7 and serde 1.0.230 taken there, so the
 notes on both below are history); from the first round, the release dry run still waits. Dependabot is gone (the maintainer,
 ea3eab6, 2026-12-12): until D28 names its successor, the rounds are by hand
 
@@ -1635,6 +1481,25 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 (Highest number first; one line each.)
 
+- **T65. A page for somebody who just got a kit**
+  ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values
+  elsewhere, and what to do when something does not work. Followed step by step on real boards and
+  on the simulated network. 2026-12-31 (f5a6406, ef63e64).
+
+- **T64. A node's values from the command line**: `tower nodes values`, `set` (checked by the
+  bridge's own tables, done when the node reports the value) and `watch` (`--json`, `--csv`). Two
+  older faults fixed on the way: `tower nodes shell --no-wait` sent nothing, and a long `--timeout`
+  was also how long a missing gateway was waited for. The night's soak was driven with them.
+  2026-12-31 (4b252c6, 6e492ed, ef63e64).
+
+- **T63. An attacker on the bench** (layer 5 of docs/test-strategy.md): a third board with
+  `firmware/examples/net_rogue.rs` records, replays, forges, makes noise, asks to pair in a node's
+  name and makes up acknowledgements, against the product firmware (`hil/tests/rogue.rs`, the
+  optional board `[rogue]`). Everything it sent was refused, but for one gap, fixed: a node removed
+  and added again under the same key accepted up to 32 recorded frames once more. Also fixed: a
+  `set` could stay unconfirmed for up to 15 min after a node had lost reports. 2026-12-31 (511060d,
+  456d2ab, ef63e64; docs/firmware/results/2026-12-31.md).
+
 - **T62. The network's security kernels under a fuzzer** (`fuzz/fuzz_targets/net_kernels.rs`, the
   sixth target): the TX counter, the replay lanes and the pairing handshake under any order of
   traffic, reboots, power cuts and failed writes. It found two faults, both fixed with a test in
@@ -1642,7 +1507,41 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   one that restarted more often never stored it and every frame since could be replayed (now the
   first accept of a boot is stored too); and after a failed watermark write at boot, a key's
   counter floor just above the old watermark counted as stored, so the boot after it could repeat
-  that key's nonces (`TxCounter::lock`). 2026-12-30.
+  that key's nonces (`TxCounter::lock`). 2026-12-30 (456d2ab).
+
+- **T61. The radio tests on two Core Modules, before and after**: the bench runs without a dongle
+  (`core_module = true`, `TOWER_HIL_FIXTURE`). All 22 tests passed on 3fcb725 and on the night's
+  firmware; US 915 `listening`, `sleeping` and `gateway` too. Retries spread wider: of two equal
+  nodes that send at once 100 of 100 frames arrive, 74 before (`tower_radio::retry_backoff_ms`, the
+  example `net_collide`). An independent review of the radio code: eight findings, all fixed, the
+  worst a counter watermark whose failed EEPROM write went unnoticed. A soak of 3.8 h, the second
+  half with the attacker of T63: no event lost, no reset. 2026-12-31 (c0cd5e9, 6e9037f, 456d2ab,
+  7e3e3aa, ef63e64; docs/firmware/results/2026-12-31.md).
+
+- **T60. The terminal interface: clearer and better looking**: the console and the gateway's screen
+  are new, from one module (`cli/src/ui/`): nodes as a table, a guided pairing, a selected node's
+  values with their course, changed in place, help and a key bar everywhere (docs/cli/tui.md, its
+  pictures drawn by the tests). `tower` asks which board when several are connected; `tower devices
+  --ask` says what each runs; grouped `--help`, `tower completion`, `help` on every board. What
+  an independent review and two first tries by agents that had not seen the screens found is fixed,
+  with a test each. The manuals are held to the program (`cli/src/manuals.rs`). 2026-12-31
+  (6e9037f, 456d2ab, 6e492ed, 3f634db).
+
+- **T59. The pairing without the code** (D36): the 6-digit code and the commitment round that only
+  served it are gone; pairing v4 is the X25519 agreement in three frames, with both keys confirmed.
+  The firmware, the hosts, the MQTT API, the MCP server, TOWER Playground and the docs with it. An
+  independent review found the exchange clean and four things around it, fixed; the worst, older
+  than the change: a re-pairing that failed reopened the replay window of the key it fell back to
+  (`Net::try_peer_key`). 2026-12-31 (c0cd5e9, 456d2ab).
+
+- **T58. Every package at its latest version, the round of 2026-12-30** (a round of T26): the three
+  Cargo lockfiles, OpenSSL 4.1.1, Rust 1.101.0, npm with TypeScript 7.1 and playwright-core 1.66,
+  the pinned Actions, `just` and `cargo-audit` in CI. The schema tags did not move. Held, each with
+  its reason: postcard 1.1.3 (the maintainer's answer of 2026-12-11; 1.2.0 would fit the flash and
+  RAM budgets now, to ask again), axum 0.7 (rumqttd's), `embassy-sync` 0.9, `embassy-usb` 0.7 and
+  `synopsys-otg` 0.5 (embassy-stm32 0.6.0 needs them), `generic-array` 0.14 (the RustCrypto line in
+  use), `target-lexicon` (a build dependency's), `@types/node` 24 (the app's Node floor).
+  2026-12-30 (5b37ae8).
 
 - **T57. Pairing with one 5 s hold of the button** (D35): the maintainer could not pair the motion
   node over the air from TOWER Playground with the power-up gesture of T20, which had been tested
@@ -1714,7 +1613,8 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   starting, gateway 0x4ebb5a77`). On the way: `exec --reset` failed with "Broken pipe" on a Core
   Module r1, whose console is the chip's own USB and goes away in a reset; `tower` now waits for
   the port to come back and opens it again (`tower_host::port`). Three runs of three on the r1,
-  1.3 to 2.4 s each; the sleeping group of the bench checks it on an r2. 2026-12-30.
+  1.3 to 2.4 s each; the sleeping group of the bench checks it on an r2. 2026-12-30
+  (456d2ab).
 
 - **T37. The host bridge as libraries** (`crates/host`, `crates/mqtt`, `crates/rules`): the CLI
   was a binary only, so the console's host side (`port`, `session`, `mgmt`, `term`, and a new
