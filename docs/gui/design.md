@@ -76,13 +76,14 @@ per active condition, in this order:
 
 | Condition | Level | Text (the idea) | Actions |
 |---|---|---|---|
-| `not_found` | info | Plug the Radio Dongle into USB | Devices; "Try the demo" when nothing was ever paired |
+| `asking`, no dongle on USB | warning | Plug the Radio Dongle into USB | "Try the demo" when nothing was ever paired |
+| `asking`, dongles on USB | warning | Choose the Radio Dongle for the gateway: each one's port and serial number | "Use as the gateway" per dongle |
 | `permission_denied` | error | No access to the port; on Linux the udev rule as a `CopyBlock` the back end supplies | Retry |
 | `busy` | warning | Another program holds the port (`tower gateway`?) | Retry |
 | `wrong_firmware` | warning | The dongle runs {firmware}; the gateway needs `radio_gateway` | "Flash the gateway firmware" (Devices) |
 | `schema_mismatch` | error | Both tag pairs; the CLI's exit 125 situation | "Flash the matched firmware" (Devices) |
 | `failed` | error | The gateway could not start: {message} | Retry |
-| `degraded` | warning | The dongle was unplugged at {since}; reconnects by itself | |
+| `degraded` (remote mode) | warning | The remote gateway's dongle was unplugged; reconnects by itself | |
 | broker `error` | error | The port {port} is taken | "Change the port" (Settings) |
 | broker `external` not connected | warning | Cannot reach {address}: {error} | Settings |
 | `api` error | error | The API port is taken | Settings |
@@ -91,13 +92,42 @@ per active condition, in this order:
 
 Settings save failures keep tower-bridge's sticky strip at the top of Settings.
 
-The first run: nothing paired and no dongle: the `not_found` banner and a "Getting started" card
+The first run: nothing paired and no dongle: the `asking` banner and a "Getting started" card
 with three numbered steps (plug the dongle; if it is new, flash `radio_gateway` on the Devices
 page; pair a node on the Nodes page) and "Try the demo"; the dongle online and no nodes: "No
 nodes yet" with "Pair a node" (opens the Nodes page's pairing panel). "Try the demo" relaunches
 the app in the simulated mode (`tower_hub::simulate`: a fake dongle driving the real engine and
 broker; data in `<data>/simulated/`); the same mode serves CI's end-to-end run and the
 maintainer's screenshots, and a scenario file sets what it plays ([simulate.md](simulate.md)).
+
+## The gateway's dongle
+
+One saved choice, `gateway.dongle` (a USB serial number), which only the user changes. The gateway
+runs on that Radio Dongle whenever it is plugged in, in any socket, and never picks another one by
+itself, not even the only one there is (the supervisor, `tower_hub`).
+
+| State | When | Leaves it |
+|---|---|---|
+| `asking` | nothing is chosen, or the chosen dongle is not plugged in | the user chooses one, or the chosen one is plugged in |
+| `starting` | the gateway starts on the chosen dongle, or resumes on it | it runs, or `refused` / `busy` / `lost` |
+| `running` | the gateway runs on the chosen dongle | it is unplugged: `asking`, with its nodes still shown; another one is chosen: it stops, then `starting` |
+| `refused` | the chosen dongle has other firmware, or two dongles have its number | the USB ports change, or it was flashed |
+| `busy` | another program has its port | tried every second |
+| `lost` | anything else (the broker's port taken, a crashed engine) | tried every 10 s; a wrong setting once it changes |
+| `off` | remote mode | the mode changes |
+
+- **"Use as the gateway"** (`UseAsGateway`) is on a Radio Dongle's card on the Devices page, when it
+  answers as this app's gateway firmware, and next to each dongle in the `asking` banner. When
+  another dongle is already chosen, plugged in or not, it asks once, inline, as that one's nodes go
+  out of sight; otherwise one click does. In remote mode it is not offered.
+- **A choice is checked first**: plugged in, no second dongle with its number, not being flashed,
+  the gateway firmware of this app. While a node is being paired (an open window, by cable) it is
+  refused. A refused choice shows its reason, saves nothing, and the gateway runs on.
+- **A choice holds.** The previous dongle plugged in again changes nothing, and a chosen dongle that
+  fails after the previous gateway stopped stays chosen.
+- Another prefix, mode or reset on attach also starts the gateway again at once. Only the embedded
+  broker's own settings wait for the app's next start: it cannot stop, and MQTT clients stay
+  connected to it over a change of the dongle.
 
 ## The pages
 
@@ -174,9 +204,8 @@ contract below.
   `pair_by_cable`, `reboot_gateway`, `get_gateway_log`, `send_shell`, `drop_queued`, `list_queue`,
   `reveal_key`, `set_property`; the events `pairing`, `nodes`, `node-state`, `node-event`, `shell-response`,
   `shell-pending`, `cable-pairing-progress`, `gateway-state`.
-- **Playground mapping**: the port select and Connect / Disconnect are gone: the dongle is found
-  by its FTDI serial (dongle-only, as the feedback asked; a manual port choice in Settings for
-  several dongles); connection failures are banners with the reason; pairing stops on a join;
+- **Playground mapping**: the port select and Connect / Disconnect are gone: the dongle chosen once
+  and found by its USB serial number (*The gateway's dongle*); connection failures are banners with the reason; pairing stops on a join;
   copy buttons, "Just paired" and the inline delete confirm are kept.
 
 ### Rules
@@ -271,7 +300,8 @@ contract below.
   the port (mono, copy), the serial, what it runs (`Describe` when the port is free, which takes
   a board that was just plugged in three to four seconds; asked again every 10 s while the answer
   is not TOWER firmware, so a board out of its bootloader shows without Refresh, and every second
-  while its port does not open; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
+  while its port does not open; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable,
+  "Use as the gateway" (*The gateway's dongle*); a chip
   "built from another version" on a schema tag mismatch.
 - **`FlashWizard`**: (1) firmware from the bundled matched set (the images CI builds from the
   same commit: radio_button, radio_climate, radio_motion, radio_control, radio_thermostat,
@@ -333,7 +363,7 @@ refused value (the `broker_access` policy) shows the CLI's own error text under 
 - **General**: Language (System + the list), Theme (System / Light / Dark), Date, Time and
   Decimal formats, Open at login (the window opens at login; closing it still quits, see
   *Closing the window*), Check for updates.
-- **Gateway**: Serial port (Automatic, or one dongle by its serial), Topic prefix, Reset the
+- **Gateway**: Radio Dongle (the chosen one's serial number; *The gateway's dongle*), Topic prefix, Reset the
   dongle on attach.
 - **Broker**: Mode Embedded / External. Embedded: Listen on Loopback only / Every interface,
   Port, Login, Password, TLS identity file (`pick_file {kind: p12}`) + password, "Allow plain
@@ -496,9 +526,9 @@ in `api.ts`).
 
 ### Types (a sketch of `lib/types.ts`)
 
-- `GatewayState`: `searching` | `error {kind: not_found | permission_denied | busy |
-  wrong_firmware | schema_mismatch | failed, message, port?, firmware?, udev_rule?, tags?}` |
-  `online {gateway}` | `degraded {gateway, since_ts}`.
+- `GatewayState`: `off` | `asking {dongles: {port, usb_serial}[]}` | `starting {port, usb_serial}` |
+  `running {port, usb_serial, addr}` | `refused {port, reason}` | `busy {port, error}` | `lost
+  {error}`.
 - `GatewayInfo {addr, firmware, firmware_version, session_id, serial_port, band, channel,
   schema, uptime_ms, uplinks, queued, rssi}`.
 - `BrokerState`: `embedded {address, tls, login}` | `external {address, connected, error}` |
@@ -536,7 +566,7 @@ in `api.ts`).
   {filter}`; `clear_mqtt_log`; `export_mqtt_log {format}`.
 - Rules: `get_rules`; `save_rule {rule} -> Rule`; `delete_rule {id}`; `set_rule_enabled {id,
   enabled}`; `test_rule_actions {actions} -> {results}`; `get_rule_log {limit}`.
-- Devices: `list_devices`; `list_bundled_firmware -> {name, size, description_key, fits}[]`;
+- Devices: `list_devices`; `choose_dongle {usb_serial}` (*The gateway's dongle*); `list_bundled_firmware -> {name, size, description_key, fits}[]`;
   `flash_firmware {port, source: {bundled} | {file}, run} -> {bytes, elapsed_ms}`;
   `cancel_flash`; `reset_device {port, bootloader}`; `open_console {port}`; `close_console`;
   `console_send {line} -> {id}`; `console_complete {partial} -> {completions}`.
@@ -552,7 +582,8 @@ state answers at once.
 A command fails with `{code?, message}`. The code is the service's own
 (`tower_hub::Error::code()`): `link_down`, `link_lost`, `timeout`, `failed` (the gateway's
 refusal, in its words), `retain_forbidden`, `invalid`, `io`, `stopped`, and a board's (`busy`,
-`held_by_gateway`, `unplugged`, `no_bootloader`, `gateway`, ...); or the app's `not_started`
+`held_by_gateway`, `unplugged`, `no_bootloader`, `gateway`, `not_a_gateway`, `same_number`, ...),
+`pairing` (a change that would stop the gateway while a node is being paired); or the app's `not_started`
 when the service did not start (another instance holds the data folder), which every command
 that needs the service answers, `get_gateway_log` included. The window translates the codes it
 has a text for (`errors.<code>`) and shows the message otherwise.
@@ -618,8 +649,8 @@ follows the setting.
 
 `preview.html` + `src/preview.ts`: `mockIPC` with `shouldMockEvents`, no Rust needed. Query
 parameters: `tab`, `node=<addr>`, `rule=new`, `console=1`, `lang`, `theme`, `date`, `time`,
-`decimal`, `gateway` (online | searching | degraded | not_found | permission | busy |
-wrong_firmware | mismatch | failed), `nodes` (all | 0 | 16 | a list; `unknown=1`, `silent=1`),
+`decimal`, `gateway` (running | asking | busy | refused | lost | off), `dongles` (0..2: the free ones on USB),
+`choose=fail`, `nodes` (all | 0 | 16 | a list; `unknown=1`, `silent=1`),
 `pairing` (idle | open | joined | expired | failed; `pair=auto`), `pending=1` (`confirm=1`,
 `unconfirmed=1`), `broker` (embedded | external | external_down | port_taken), `api` (off | on |
 error), `history` (14d | 0 | gap=<hours>), `events=stream`, `mqtt=stream | empty`, `rules` (3 |

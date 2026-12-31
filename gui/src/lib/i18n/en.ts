@@ -51,7 +51,7 @@ export const en = {
   },
   status: {
     off: "Remote gateway",
-    searching: "Looking for the Radio Dongle",
+    asking: "Waiting for the Radio Dongle",
     starting: "Starting the gateway",
     online: "Gateway online",
     degraded: "Dongle unplugged",
@@ -62,8 +62,10 @@ export const en = {
   banners: {
     simulatedTitle: "Simulated mode",
     simulatedBody: "A simulated Radio Dongle and its nodes; no hardware, its data in a folder of its own.",
-    notFoundTitle: "Plug the Radio Dongle into USB",
-    notFoundBody: "TOWER Playground finds it by itself. {reason}",
+    plugTitle: "Plug the Radio Dongle into USB",
+    plugBody: "The gateway needs a Radio Dongle on this computer's USB.",
+    chooseTitle: "Choose the Radio Dongle for the gateway",
+    chooseBody: "The gateway will run on the one you choose.",
     busyTitle: "Another program holds the Radio Dongle",
     busyBody: "Close it (tower gateway, tower console, a terminal); TOWER Playground tries again by itself. {error}",
     refusedTitle: "The Radio Dongle cannot be the gateway as it is",
@@ -139,6 +141,12 @@ export const en = {
     failed: "Pairing failed: {error}",
     needsGateway: "Pairing needs the gateway online.",
   },
+  useAsGateway: {
+    button: "Use as the gateway",
+    confirm:
+      "Move the gateway to this Radio Dongle? The nodes of the current one stay paired with it, but are not shown until you switch back.",
+    checking: "Checking the Radio Dongle…",
+  },
   gateway: {
     title: "Gateway",
     address: "Address",
@@ -171,6 +179,9 @@ export const en = {
     unknown_chip: "This chip is not one the app can flash.",
     bad_image: "The firmware image is not usable.",
     wrong_board: "This board is the wrong kind for that: the gateway's firmware runs on a Radio Dongle, a node's on a Core Module.",
+    not_a_gateway: "This Radio Dongle does not run the gateway's firmware: flash radio_gateway onto it on the Devices page first.",
+    same_number: "Two Radio Dongles have the same USB serial number, so the app cannot tell them apart: unplug one of them.",
+    pairing: "A node is being paired, and this change stops the gateway: finish or cancel the pairing first.",
     not_a_node: "The board does not run node firmware: flash a node's firmware first.",
     no_answer: "The board does not answer: it runs no TOWER firmware. Flash a node's firmware first.",
     mismatch: "The board runs TOWER firmware from another version: flash it again from here.",

@@ -55,10 +55,23 @@ describe("the board helpers", () => {
   };
 
   it("offers what a board can do", () => {
-    expect(actions(core, node)).toEqual({ flash: true, pair: true, reset: true });
-    expect(actions(core, { state: "silent" })).toEqual({ flash: true, pair: false, reset: true });
-    expect(actions({ ...core, gateway: true }, null)).toEqual({ flash: false, pair: false, reset: false });
-    expect(actions({ ...core, board: "core_module_r1" }, node).flash).toBe(false);
+    const nothing = { flash: false, pair: false, reset: false, gateway: false };
+    expect(actions(core, node, "local")).toEqual({ ...nothing, flash: true, pair: true, reset: true });
+    expect(actions(core, { state: "silent" }, "local")).toEqual({ ...nothing, flash: true, reset: true });
+    expect(actions({ ...core, gateway: true }, null, "local")).toEqual(nothing);
+    expect(actions({ ...core, board: "core_module_r1" }, node, "local").flash).toBe(false);
+  });
+
+  it("offers a free dongle with the gateway firmware as the gateway", () => {
+    const dongle: Device = { ...core, board: "radio_dongle", usb_serial: "bc-usb-dongle-1" };
+    const gateway: Described = { ...node, role: "gateway", firmware: "radio_gateway" };
+    expect(actions(dongle, gateway, "local").gateway).toBe(true);
+    expect(actions(dongle, gateway, "remote").gateway).toBe(false);
+    expect(actions({ ...dongle, gateway: true }, gateway, "local").gateway).toBe(false);
+    expect(actions({ ...dongle, usb_serial: null }, gateway, "local").gateway).toBe(false);
+    expect(actions(dongle, node, "local").gateway).toBe(false);
+    expect(actions(dongle, null, "local").gateway).toBe(false);
+    expect(actions({ ...core, usb_serial: "hio-core-module-1" }, gateway, "local").gateway).toBe(false);
   });
 
   it("knows node images and sizes", () => {

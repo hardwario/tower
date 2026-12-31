@@ -219,7 +219,7 @@ pub async fn clear_mqtt_log(state: State<'_, AppState>) -> CmdResult<()> {
     blocking(state, |handle| handle.clear_mqtt_log()).await
 }
 
-/// The TOWER boards on USB, the gateway's port marked.
+/// The TOWER boards on USB, the gateway's marked.
 #[tauri::command]
 pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<Device>> {
     blocking(state, |handle| handle.list_devices()).await
@@ -229,6 +229,12 @@ pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<Device>> 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn describe_device(state: State<'_, AppState>, port: String) -> CmdResult<Described> {
     blocking(state, move |handle| handle.describe_device(&port)).await
+}
+
+/// Run the gateway on this Radio Dongle from now on (checked first, up to some seconds).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn choose_dongle(state: State<'_, AppState>, usb_serial: String) -> CmdResult<()> {
+    blocking(state, move |handle| handle.choose_dongle(&usb_serial)).await
 }
 
 /// Reset a board into its application.

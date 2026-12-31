@@ -19,8 +19,8 @@ export function overall(
   simulated: boolean,
 ): Overall {
   switch (gateway.state) {
-    case "searching":
-      return { tone: "idle", key: "searching" };
+    case "asking":
+      return { tone: "warn", key: "asking" };
     case "starting":
       return { tone: "idle", key: "starting" };
     case "refused":

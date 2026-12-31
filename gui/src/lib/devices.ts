@@ -1,7 +1,7 @@
 // The Devices page's pure helpers (docs/gui/design.md, *Devices*): which images fit a board,
 // the progress of a flash as one bar, and what a board can do. Unit-tested.
 
-import type { BoardKind, Described, Device, FirmwareImage, FlashStep } from "./types";
+import type { BoardKind, Described, Device, FirmwareImage, FlashStep, Settings } from "./types";
 
 /** The order the wizard lists images in: the products, then the example. */
 const ORDER = [
@@ -141,12 +141,22 @@ export function describeDue(known: LastAnswer | undefined, usb: string | null, n
   return known.described?.state !== "tower" && now - known.at >= RECHECK_EVERY_MS;
 }
 
-/** What a board offers: flash (not the gateway's port, not an r1), pair (a node), reset. */
-export function actions(device: Device, described: Described | null) {
+/**
+ * What a board offers: flash (not the gateway's board, not an r1), pair (a node), reset, and to run
+ * the gateway (another Radio Dongle that answers as one; in remote mode no board here does).
+ */
+export function actions(device: Device, described: Described | null, mode: Settings["gateway"]["mode"]) {
   const free = !device.gateway;
   return {
     flash: free && device.board !== "core_module_r1",
     pair: free && described?.state === "tower" && described.role === "node",
     reset: free,
+    gateway:
+      free &&
+      mode === "local" &&
+      device.board === "radio_dongle" &&
+      device.usb_serial !== null &&
+      described?.state === "tower" &&
+      described.role === "gateway",
   };
 }

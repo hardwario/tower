@@ -43,6 +43,8 @@ export const api = {
   clearMqttLog: () => invoke<void>("clear_mqtt_log"),
   listDevices: () => invoke<Device[]>("list_devices"),
   describeDevice: (port: string) => invoke<Described>("describe_device", { port }),
+  /** Run the gateway on this Radio Dongle from now on; rejects with the reason it cannot. */
+  chooseDongle: (usbSerial: string) => invoke<void>("choose_dongle", { usb_serial: usbSerial }),
   resetDevice: (port: string) => invoke<void>("reset_device", { port }),
   listFirmware: () => invoke<FirmwareSet>("list_firmware"),
   flashFirmware: (port: string, image: string) => invoke<void>("flash_firmware", { port, image }),

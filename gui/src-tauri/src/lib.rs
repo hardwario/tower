@@ -57,6 +57,7 @@ pub fn run() {
             commands::clear_mqtt_log,
             commands::list_devices,
             commands::describe_device,
+            commands::choose_dongle,
             commands::reset_device,
             commands::list_firmware,
             commands::flash_firmware,

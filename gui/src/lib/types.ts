@@ -6,12 +6,18 @@ export type DateFormat = "auto";
 export type TimeFormat = "auto";
 export type DecimalSeparator = "auto" | "point" | "comma";
 
+/** A Radio Dongle on USB, one to choose as the gateway's. */
+export interface SeenDongle {
+  port: string;
+  usb_serial: string;
+}
+
 /** The local gateway (`tower_hub::state::GatewayState`). */
 export type GatewayState =
   | { state: "off" }
-  | { state: "searching"; reason: string; dongles: { port: string; usb_serial: string | null }[] }
-  | { state: "starting"; port: string }
-  | { state: "running"; port: string; addr: string; serial_up: boolean }
+  | { state: "asking"; dongles: SeenDongle[] }
+  | { state: "starting"; port: string; usb_serial: string }
+  | { state: "running"; port: string; usb_serial: string; addr: string }
   | { state: "refused"; port: string | null; reason: string }
   | { state: "busy"; port: string | null; error: string }
   | { state: "lost"; error: string };
@@ -119,7 +125,7 @@ export interface Settings {
   version: number;
   theme: ThemePref;
   language: LanguagePref;
-  gateway: { mode: "local" | "remote"; port: string; reset_on_attach: boolean };
+  gateway: { mode: "local" | "remote"; dongle: string | null; reset_on_attach: boolean };
   broker: {
     bind: string;
     username: string;

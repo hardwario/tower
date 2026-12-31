@@ -57,7 +57,7 @@ export const cs: Messages = {
   },
   status: {
     off: "Vzdálená brána",
-    searching: "Hledám Radio Dongle",
+    asking: "Čekám na Radio Dongle",
     starting: "Spouštím bránu",
     online: "Brána je online",
     degraded: "Dongle je odpojený",
@@ -68,8 +68,10 @@ export const cs: Messages = {
   banners: {
     simulatedTitle: "Simulovaný režim",
     simulatedBody: "Simulovaný Radio Dongle a jeho uzly; žádný hardware, data ve vlastní složce.",
-    notFoundTitle: "Připojte Radio Dongle do USB",
-    notFoundBody: "TOWER Playground ho najde sám. {reason}",
+    plugTitle: "Připojte Radio Dongle do USB",
+    plugBody: "Brána potřebuje Radio Dongle připojený k USB tohoto počítače.",
+    chooseTitle: "Vyberte Radio Dongle pro bránu",
+    chooseBody: "Na vybraném poběží brána.",
     busyTitle: "Radio Dongle drží jiný program",
     busyBody: "Zavřete ho (tower gateway, tower console, terminál); TOWER Playground to pak zkusí sám znovu. {error}",
     refusedTitle: "Radio Dongle teď nemůže být bránou",
@@ -145,6 +147,12 @@ export const cs: Messages = {
     failed: "Párování selhalo: {error}",
     needsGateway: "Párování potřebuje bránu online.",
   },
+  useAsGateway: {
+    button: "Použít jako bránu",
+    confirm:
+      "Přesunout bránu na tento Radio Dongle? Uzly toho současného s ním zůstanou spárované, ale neuvidíte je, dokud se k němu nevrátíte.",
+    checking: "Ověřuji Radio Dongle…",
+  },
   gateway: {
     title: "Brána",
     address: "Adresa",
@@ -177,6 +185,9 @@ export const cs: Messages = {
     unknown_chip: "Tento čip aplikace naprogramovat neumí.",
     bad_image: "Soubor s firmwarem nelze použít.",
     wrong_board: "Tato deska pro to není určená: firmware brány patří na Radio Dongle, firmware uzlu na Core Module.",
+    not_a_gateway: "Tento Radio Dongle nemá firmware brány: nejprve na něj na stránce Zařízení nahrajte radio_gateway.",
+    same_number: "Dvě zařízení Radio Dongle mají stejné sériové číslo USB, takže je aplikace nerozliší: jedno z nich odpojte.",
+    pairing: "Právě se páruje uzel a tato změna by bránu zastavila: nejprve párování dokončete nebo zrušte.",
     not_a_node: "Na desce neběží firmware uzlu: nejprve nahrajte firmware uzlu.",
     no_answer: "Deska neodpovídá: neběží na ní firmware TOWER. Nejprve nahrajte firmware uzlu.",
     mismatch: "Na desce běží firmware TOWER z jiné verze: nahrajte ho znovu odsud.",

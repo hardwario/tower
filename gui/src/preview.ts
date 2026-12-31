@@ -3,7 +3,10 @@
 // (scripts/ui-smoke.ts) drives the same page.
 //
 // Query parameters:
-//   ?gateway=running|searching|busy|refused|lost|off   the local gateway (running by default)
+//   ?gateway=running|asking|busy|refused|lost|off   the local gateway (running by default)
+//   &dongles=0..2                                        how many free Radio Dongles are on USB (1 by default)
+//   &chosen=none                                         no dongle chosen yet (the gateway's by default)
+//   &choose=fail                                         a dongle that cannot be the gateway
 //   &link=connected|connecting|failed|mismatch          the broker link (connected by default)
 //   &nodes=0..5                                          how many nodes (5 by default)
 //   &pairing=open|joined                                 a pairing window open, or a join to confirm
@@ -30,6 +33,7 @@ import type {
   Node,
   PairingResult,
   PairingState,
+  SeenDongle,
   Settings,
   Snapshot,
   ThemePref,
@@ -39,11 +43,18 @@ import pkg from "../package.json";
 const params = new URLSearchParams(location.search);
 const now = () => Math.floor(Date.now() / 1000);
 const PORT = "/dev/cu.usbmodem14101";
+const DONGLE = "bc-usb-dongle-1.0-0001";
+
+/** The Radio Dongles that can become the gateway; the one it runs on is not among them. */
+const FREE_DONGLES: SeenDongle[] = [
+  { port: "/dev/cu.usbmodem14201", usb_serial: "bc-usb-dongle-1.0-0002" },
+  { port: "/dev/cu.usbmodem14301", usb_serial: "bc-usb-dongle-1.0-0003" },
+].slice(0, Number(params.get("dongles") ?? 1));
 
 function gateway(): GatewayState {
   switch (params.get("gateway")) {
-    case "searching":
-      return { state: "searching", reason: "no Radio Dongle on USB: plug one in", dongles: [] };
+    case "asking":
+      return { state: "asking", dongles: FREE_DONGLES };
     case "busy":
       return { state: "busy", port: PORT, error: "Resource busy" };
     case "refused":
@@ -53,7 +64,7 @@ function gateway(): GatewayState {
     case "off":
       return { state: "off" };
     default:
-      return { state: "running", port: PORT, addr: "0x00a1b2c3", serial_up: true };
+      return { state: "running", port: PORT, usb_serial: DONGLE, addr: "0x00a1b2c3" };
   }
 }
 
@@ -110,7 +121,11 @@ const settings: Settings = {
   version: 1,
   theme: (params.get("theme") as ThemePref | null) ?? "system",
   language: (params.get("lang") as LanguagePref | null) ?? "en",
-  gateway: { mode: "local", port: "", reset_on_attach: true },
+  gateway: {
+    mode: params.get("gateway") === "off" ? "remote" : "local",
+    dongle: params.get("chosen") === "none" ? null : DONGLE,
+    reset_on_attach: true,
+  },
   broker: {
     bind: "127.0.0.1:1883",
     username: "",
@@ -129,11 +144,12 @@ const settings: Settings = {
   autostart: false,
 };
 
-const g = gateway();
+let g = gateway();
 const l = link();
-const online = g.state === "running" && l.state === "connected";
+const isOnline = () => g.state === "running" && l.state === "connected";
 
 function snapshot(): Snapshot {
+  const online = isOnline();
   return {
     app: {
       version: pkg.version,
@@ -155,7 +171,7 @@ function snapshot(): Snapshot {
           firmware_version: pkg.version,
           session_id: 7,
           wire: "f00d",
-          serial_port: PORT,
+          serial_port: g.state === "running" ? g.port : PORT,
           serial_up: true,
         }
       : null,
@@ -280,16 +296,30 @@ if (mqttMode !== "empty") {
 /** The boards on USB: the dongle the gateway holds, a paired button node, a board without TOWER firmware. */
 const NODE_PORT = "/dev/cu.usbserial-14140";
 const BLANK_PORT = "/dev/cu.usbserial-14130";
-const devices: Device[] =
+const devices = (): Device[] =>
   params.get("devices") === "0"
     ? []
     : [
-        { port: PORT, board: "radio_dongle", usb_serial: "bc-usb-dongle-1.0-0001", gateway: g.state === "running" },
+        ...[...(g.state === "asking" ? [] : [{ port: PORT, usb_serial: DONGLE }]), ...FREE_DONGLES].map((d) => ({
+          ...d,
+          board: "radio_dongle" as const,
+          gateway: g.state === "running" && g.usb_serial === d.usb_serial,
+        })),
         { port: NODE_PORT, board: "core_module", usb_serial: "hio-core-module-0002", gateway: false },
         { port: BLANK_PORT, board: "core_module", usb_serial: "hio-core-module-0003", gateway: false },
       ];
+const GATEWAY: Described = {
+  state: "tower",
+  role: "gateway",
+  firmware: "radio_gateway",
+  version: pkg.version,
+  addr: "0x00a1b2c3",
+  provisioned: true,
+  paired_to: null,
+};
 const described: Record<string, Described> = {
-  [PORT]: { state: "tower", role: "gateway", firmware: "radio_gateway", version: pkg.version, addr: "0x00a1b2c3", provisioned: true, paired_to: null },
+  [PORT]: GATEWAY,
+  ...Object.fromEntries(FREE_DONGLES.map((d) => [d.port, GATEWAY])),
   [NODE_PORT]: {
     state: "tower",
     role: "node",
@@ -320,6 +350,23 @@ const IMAGES: FirmwareImage[] = [
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The gateway changes over to a free dongle, which has one node of its own. */
+async function chooseDongle(usbSerial: string): Promise<null> {
+  await sleep(300);
+  const dongle = devices().find((d) => d.usb_serial === usbSerial);
+  if (!dongle) throw { code: "unplugged", message: `no Radio Dongle ${usbSerial} is plugged in` };
+  if (params.get("choose") === "fail") throw { code: "not_a_gateway", message: "the Radio Dongle runs other firmware" };
+  settings.gateway.dongle = usbSerial;
+  g = { state: "running", port: dongle.port, usb_serial: usbSerial, addr: "0x00a1b2c3" };
+  nodes = [node(0xbe01, "climate", "greenhouse", true, 3)];
+  const { status, stats } = snapshot();
+  await emit("settings-changed", settings);
+  await emit("gateway-state", g);
+  await emit("gateway-status", { status, stats });
+  await emit("nodes", nodes);
+  return null;
+}
+
 /** A flash in about two seconds, with the steps the flasher reports. */
 async function flash(port: string, image: string): Promise<null> {
   const size = IMAGES.find((i) => i.name === image)?.size ?? 100_000;
@@ -342,7 +389,7 @@ async function flash(port: string, image: string): Promise<null> {
   }
   await step({ phase: "starting" });
   described[port] = image === "radio_gateway"
-    ? { state: "tower", role: "gateway", firmware: image, version: pkg.version, addr: "0x00a1b2c3", provisioned: true, paired_to: null }
+    ? GATEWAY
     : { state: "tower", role: image === "blinky" ? "other" : "node", firmware: image, version: pkg.version, addr: "0x0000ee01", provisioned: false, paired_to: null };
   return null;
 }
@@ -395,7 +442,7 @@ mockIPC(
         if (retain && directionOf(topic) === "to_gateway") {
           throw { code: "retain_forbidden", message: "retained request" };
         }
-        if (!online) throw { code: "link_down", message: "the MQTT link is down" };
+        if (!isOnline()) throw { code: "link_down", message: "the MQTT link is down" };
         pushMqtt(mqttMessage(topic, String(a.payload), { retained: false, ours: true, qos: Number(a.qos) }));
         return null;
       }
@@ -403,10 +450,12 @@ mockIPC(
         mqtt = [];
         return null;
       case "list_devices":
-        return devices;
+        return devices();
       case "describe_device":
         await sleep(300);
         return described[String(a.port)] ?? { state: "silent" };
+      case "choose_dongle":
+        return chooseDongle(String(a.usb_serial));
       case "reset_device":
         return null;
       case "list_firmware":

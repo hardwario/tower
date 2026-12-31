@@ -91,20 +91,34 @@ First PR, the groundwork:
 
 Second PR, the switch:
 
-- [ ] `tower-hub`, settings: `gateway.dongle` replaces `gateway.port`; the choice is checked in the
+- [x] `tower-hub`, settings: `gateway.dongle` replaces `gateway.port`; the choice is checked in the
   settings save, so MCP passes the same check; `choose_dongle` for the window
-- [ ] `tower-hub`, supervisor: one loop for the life of the service, which starts, stops and
+- [x] `tower-hub`, supervisor: one loop for the life of the service, which starts, stops and
   starts again on new settings; a crashed engine again after 10 s (#32); the start claims the
   dongle's port (#33); a fresh MQTT client id per start; the prefix, the mode and the reset on
   attach apply at once, the embedded broker's own settings at the app's next start (#35)
-- [ ] `tower-hub`, state: `Asking` replaces `Searching`; `Starting` and `Running` carry the serial
+- [x] `tower-hub`, state: `Asking` replaces `Searching`; `Starting` and `Running` carry the serial
   number; the wait after `Refused` compares numbers as well as port names (two dongles can share a
   COM name)
-- [ ] The app: "Use as the gateway" on the Devices page and in the asking banner, with one inline
-  question while a gateway runs; the texts in both languages
-- [ ] `docs/mcp.md`, `docs/gui/design.md`
-- [ ] Tried on hardware: the switch and back, unplugging, another socket, a dongle with other
-  firmware, a choice during pairing, an MQTT client watching; `tower gateway` unchanged; Windows
+- [x] The app: "Use as the gateway" on the Devices page and in the asking banner, with one inline
+  question when another dongle is already chosen; the texts in both languages
+- [x] Tested on fake dongles through the whole service: the switch while one is unplugged and back,
+  a refused choice, a choice during pairing, two dongles with one number, a dongle that fails after
+  the switch, a crash, a changed prefix, local to remote and back
+- [x] `docs/mcp.md`, `docs/gui/design.md`
+- [x] Tried on macOS with two dongles (2026-12-31): the switch while one is unplugged and back, the
+  switch while the gateway runs, another socket, a choice during pairing, a restart of the app
+- [x] Tried on Windows with two dongles (2026-12-31): the question at the first start, the switch while
+  the gateway runs, the active dongle unplugged and plugged back in next to the other one
+- [x] Tried on macOS again on the final code and its firmware (2026-12-31): two nodes paired, the switch
+  both ways while the gateway runs, the first dongle plugged back in after the other was chosen
+- [x] `tower gateway` tried on a dongle next to the running app (2026-12-31): its start and stop, the
+  full screen, an MQTT client listening, `tower nodes` and `tower net`, a busy port refused
+- [x] The three issues tried on macOS with real dongles and an MQTT client listening (2026-12-31): the
+  dongle unplugged and back three times (#32), flashed and reset while the gateway starts on it (#33),
+  the prefix and the mode changed while it runs (#35); a dongle with other firmware refused, and the
+  question before a switch while the chosen dongle is unplugged
+- [ ] Still to try on hardware: Linux
 
 ### T53. A simulation set by a scenario file and driven at run time
 
@@ -412,8 +426,8 @@ change it. The images of a development build come from the checkout (`just gui f
       resources; a dev build downloads the release's `tower-firmware-v<version>.zip`)
   - [x] Development builds: `just gui firmware` builds the release's set into
         `gui/src-tauri/firmware/` (not committed), which a debug build reads
-- [ ] The gateway pause while its dongle is flashed (`Gateway::stop` lets the port go; the hub
-      does not use it yet, T54); the `wrong_firmware` / `schema_mismatch` banner actions
+- [ ] The gateway pause while its dongle is flashed (the hub can stop the gateway
+      and start it again, T54, but does not for a flash yet); the `wrong_firmware` / `schema_mismatch` banner actions
 - [ ] The first-run card's "flash `radio_gateway`" step wired to the wizard
 
 **Done when.** A fresh Core Module becomes a `radio_climate` node from the app alone and is
