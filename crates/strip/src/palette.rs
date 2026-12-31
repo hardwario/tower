@@ -19,6 +19,7 @@ impl Palette {
     }
 
     /// The colour at `index` (0..=255), blended between neighbouring entries.
+    #[inline(always)] // per pixel (lib.rs, Speed)
     pub fn color(&self, index: u8) -> Rgb {
         self.color16(u16::from_be_bytes([index, index])) // 255 -> 65535: the very end
     }

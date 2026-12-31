@@ -32,6 +32,7 @@ const fn sin_taylor(x: f64) -> f64 {
 
 /// A quarter turn of sine: `p` in `0..=256` (0 to pi/2) gives `0..=255`, linearly interpolated
 /// between the 65 table steps. `p` above 256 counts as 256.
+#[inline(always)] // per pixel (lib.rs, Speed)
 pub fn quarter_sine(p: u32) -> u8 {
     let p = p.min(256);
     let (k, f) = ((p >> 2) as usize, p & 3);
@@ -42,6 +43,7 @@ pub fn quarter_sine(p: u32) -> u8 {
 
 /// Half a sine wave, the positive hump: `p` in `0..512` gives `0..=255..=0` (sin over `0..pi`).
 /// Wraps every 512.
+#[inline(always)] // per pixel (lib.rs, Speed)
 pub fn half_sine(p: u32) -> u8 {
     let p = p % 512;
     quarter_sine(if p <= 256 { p } else { 512 - p })

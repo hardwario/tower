@@ -244,13 +244,14 @@ debug = 2
 codegen-units = 1
 
 # `radio_thermostat` and `radio_climate` are built at "z" (this profile, picked per app by the
-# justfile's `z_apps`): about 15 KB less, which is what lets the thermostat carry its LCD screen
-# next to the radio (TASKS.md, D14) and the climate node its module drivers on the r1 board (D15).
+# justfile's `z_apps`): about 7 KB less (15 KB before the inline threshold in .cargo/config.toml),
+# which is what lets the thermostat carry its LCD screen next to the radio (TASKS.md, D14); the
+# climate node needed it for its module drivers on the r1 board (D15).
 # Not every app: under fat LTO the whole image takes the "z" pipeline (a
 # per-package override can't keep a crate at "s"), which slows the LED strip's effects up to 2.2
 # times and lets its DMA refill run late (bench, D14 and T18). A cargo command for the thermostat
 # outside `just` needs `--profile release-z`: at `--release` it overflows the flash (the climate
-# node still fits there, with 2.4 KB to spare on the r1).
+# node fits there, with 10 KB to spare on the r1).
 [profile.release-z]
 inherits = "release"
 opt-level = "z"

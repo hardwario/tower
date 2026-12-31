@@ -472,9 +472,36 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
+### T68. RAM headroom of the radio nodes
+
+Status: open, before T67. `radio_control` and `radio_thermostat` on the r2 stand 128 B and 232 B above
+the 8 KB of stack that `tools/check_ram_budget.py` keeps, and the floor is real: a pairing over the air
+takes 6.7 KB of it in `radio_control` (2026-12-31), 7.1 KB in the thermostat with its screen
+(2026-11-09). Measured in a scratch copy, 2026-12-31:
+
+| Change | `radio_control` | `radio_thermostat` |
+|---|---|---|
+| The last crash's text kept once, where it survived the reset, not copied (`crashlog::LAST`) | 200 B | 208 B |
+| A remote shell reply in windows of 64 B, a radio frame's worth, not 256 B; the handler runs again for each window, as today | 192 B | 192 B |
+| The same for the console's shell | 192 B | 192 B |
+| `node::start` polled in a stack frame of its own (`#[inline(never)]`): the loop's frame no longer holds the start's temporaries | 1424 B of the peak | 1184 B of the peak |
+
+Together, on an r2 board: `radio_control` has 712 B above the floor, not 128 B, and its peak after a
+pairing over the air is 5228 B, not 6712 B; the sets, the remote shell and the strip as before. They cost about 1 KB of flash. The whole loop's stages in frames of their own
+would give 32 B more for 2.7 KB of flash: not worth it.
+
+Further, not tried: `Net`'s LBT + AFA state (136 B), which no product app uses, in one place with the hop
+schedule's (256 B), as only one of them is ever on; the board's parts, stored twice in the main task (64 B);
+the console's queue (1536 B): smaller loses log lines in a burst.
+
+- [ ] The four changes, each measured; the console's windows only if `help` and `system settings
+      print` stay as quick
+- [ ] `just check`; on the bench the stack's peak after a pairing in `radio_control` and the
+      thermostat, `system crash print` after a panic and a watchdog reset
+
 ### T67. The node keys are renewed
 
-Status: open; the flash first (T32, phase D). D37: a stolen key must not open the traffic recorded
+Status: open; the RAM first (T68; the flash is there, T32). D37: a stolen key must not open the traffic recorded
 before the last renewal. It changes the radio protocol, so it belongs before the first users (T14).
 
 What it has to keep to:
@@ -643,11 +670,11 @@ justfile.
 
 ### T32. Flash headroom of `radio_control`
 
-Status: in progress (2026-12-31): phases A to C done 2026-12-08; phase D (below), which makes the
-room for T67, is measured and waits for the maintainer's word and a board. With it the two ideas at
-the end of phase C are not needed; with a Radio Dongle the HIL groups and an MQTT soak are left
+Status: waiting (a Radio Dongle for the HIL groups and an MQTT soak, the end of phase C): phases A to
+C done 2026-12-08, phase D (below), which makes the room for T67, 2026-12-31. With it the two ideas at
+the end of phase C are not needed. The RAM goes on in T68
 
-**2026-12-31, phase D, measured in a scratch copy: inline less.** LLVM copies a function into its
+**2026-12-31, phase D: inline less.** LLVM copies a function into its
 callers up to a threshold: 50 at "s", 5 at "z". `-C llvm-args=-inline-threshold=13` in
 `firmware/.cargo/config.toml` instead, for both profiles, and `#[inline(always)]` on the six small
 helpers the strip's effects call for every pixel (`quarter_sine`, `half_sine`, `Rng::next_u32`,
@@ -673,9 +700,12 @@ back; `opt-level = "z"` for the dependencies alone, 4 KB worse; no jump tables, 
 the `log` crate's compile-time level, nothing. Known and left: 1.8 KB of the chip library's texts for
 clocks that are off, 1.4 KB of soft-float (D20).
 
-- [ ] The setting and the marks; `just check`
-- [ ] On an r2 board: `strip status` of all 18 effects against the baseline of phase C with 0
-      underruns, `crypto_x25519_kat`'s time, the stack's peak, pairing, a burst of sets, remote shell
+- [x] The setting and the marks; `just check` green
+- [x] On an r2 board, today's `radio_control` and the new one after each other: `strip status` of all
+      18 effects the same to 0.1 ms, 0 underruns in both; then pairing over the air (4.6 s in both),
+      three sets at once during `fire`, `twinkle` and `plasma`, remote `strip status` and `help`: no
+      underrun, no crash. The stack's peak 6712 B (6888 B before), both from the pairing
+- [x] `crypto_x25519_kat`: all checks PASS, 1178 ms a scalar multiplication (1175 ms before)
 
 **2026-12-31:** 5180 B free and 144 B above the RAM floor after T58 (Rust 1.101, the packages),
 T59 (the pairing without the commitment round and the code) and T61's retry spread, past the 4 KB

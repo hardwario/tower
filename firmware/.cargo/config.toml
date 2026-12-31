@@ -28,4 +28,11 @@ runner = "probe-rs run --chip STM32L083CZTx"
 # test-sha2-compact`, CI's host job), and crypto_x25519_kat checks the handshake golden on the
 # board. A `RUSTFLAGS` environment variable would replace this list, so set the cfg there too if
 # you use one.
-rustflags = ["--cfg", 'sha2_backend_soft="compact"']
+#
+# `-inline-threshold=13`: LLVM copies a function into its callers while that costs less than this
+# (its own values: 50 at opt-level "s", 5 at "z"). Both are far from the smallest image: 13 frees
+# 2.5 to 9 KB of flash in every app (TASKS.md, T32, phase D). What has to stay in place for speed
+# says so itself, `#[inline(always)]`: the helpers the LED strip's effects call for every pixel
+# (crates/strip/src/lib.rs). An LLVM option, not a stable one of rustc: measure again when the
+# toolchain moves.
+rustflags = ["--cfg", 'sha2_backend_soft="compact"', "-C", "llvm-args=-inline-threshold=13"]

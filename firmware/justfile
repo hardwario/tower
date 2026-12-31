@@ -168,8 +168,8 @@ examples:
 # The apps built at `opt-level = "z"` (cargo profile `release-z`, firmware/Cargo.toml) instead of
 # "s": those short of flash that drive no LED strip ("z" slows the strip's effects and lets its DMA
 # refill run late; TASKS.md, D14): the thermostat with its screen, the climate node with its
-# module drivers (2.4 KB free on the r1 at "s", 14 KB at "z"). Every other app is in `s_apps`; `just lists` checks that the two
-# lists hold exactly the apps. The recipes pick the profile per app.
+# module drivers (10 KB free on the r1 at "s", 16 KB at "z"). Every other app is in `s_apps`; `just
+# lists` checks that the two lists hold exactly the apps. The recipes pick the profile per app.
 z_apps := "radio_climate radio_thermostat"
 s_apps := "lcd_games led_strip radio_button radio_control radio_gateway radio_motion"
 _bins_s := replace_regex(s_apps, '(\S+)', '--bin $1')

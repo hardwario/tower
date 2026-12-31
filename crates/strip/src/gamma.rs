@@ -45,6 +45,7 @@ impl Gamma {
     /// Intent x brightness `value` in 8.8 fixed point (`0..=65280` = `0.0..=255.0`) to linear
     /// light in the same 8.8 scale, keeping the fraction (for the dithering). Values above
     /// `65280` count as `65280`.
+    #[inline(always)] // per pixel (lib.rs, Speed)
     pub fn light(self, value: u32) -> u32 {
         let value = value.min(65280);
         let table = match self {

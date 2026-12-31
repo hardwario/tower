@@ -24,6 +24,11 @@
 //! `elapsed_ms / 20`) rather than counting frames, so an effect's speed does not depend on how
 //! long a frame takes to send.
 //!
+//! **Speed.** The firmware is built to be small: its compiler copies little into the callers
+//! (`-inline-threshold`, `firmware/.cargo/config.toml`). The small helpers an effect calls for every
+//! pixel are `#[inline(always)]` for that reason: without it `running` takes half as long again,
+//! `rainbow` a third. A new helper in a per-pixel loop gets the mark too.
+//!
 //! **Direction.** Pixel 0 is the input end (where the data line enters). Moving effects travel
 //! away from it; [`Render::reversed`] flips the whole strip for one mounted the other way.
 //!

@@ -204,7 +204,7 @@ at the least); everything goes again with the heartbeat. CO2 is measured every `
 (300 s) in the first round after it: the charging starts 5 s before that round (a minute before
 the first measurement), and the reading is compensated with the round's pressure. `climate print`
 (USB console and remote shell) shows the sensors found and their last values. The app is built at
-opt-level "z" (the drivers cost 14 KB at "s", which leaves the r1 board 2.4 KB; TASKS.md, D15).
+opt-level "z" (the drivers cost 14 KB at "s", which left the r1 board 2.4 KB; TASKS.md, D15).
 
 **`radio_control`** looks for the Relay Module at start and every 10 s while it is missing. When
 it is found its relay is pulsed to the `relay-boot` state (`off`, `on`, or `last` from EEPROM),

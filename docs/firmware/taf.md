@@ -210,7 +210,8 @@ writes): 4.7 KB `radio_motion`, 5.2 KB `radio_control`, 6.2 KB `radio_thermostat
 on the r1), 7.1 KB `radio_thermostat` with its screen (r2, opt-level "z", OTA pairing from the
 menu, 2026-11-09); 2026-11-10: 5.3 KB `radio_climate` with the Climate and CO2 Modules (r2, "z",
 after sets over the radio), 5.3 KB `radio_control` with the Relay Module and on the US 915 hop
-schedule (of the 8.2 KB it has left). So the floor is real margin, not slack. What keeps an app
+schedule (of the 8.2 KB it has left); 2026-12-31: 6.7 KB `radio_control` after a pairing over the
+air (the X25519 on top of the main task). So the floor is real margin, not slack. What keeps an app
 small:
 
 - **A task argument is stored twice** in its future (the argument and the local it moves into):
@@ -241,11 +242,15 @@ small:
   `variant Suspend<n>` is one await, with the locals it keeps.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
-them; the tightest are `radio_control` on the r2 (3.4 KB of its 192 KB free, 2026-12-08, see
-TASKS.md, T32) and `radio_thermostat` on the r2 (5.0 KB at opt-level "z", with the screen).
+them; the tightest are `radio_thermostat` on the r2 (7.0 KB of its 192 KB free, at opt-level "z",
+with the screen) and `radio_control` on the r2 (12.2 KB; 2026-12-31, TASKS.md, T32).
 `just fw ci` prints every bin's free flash and warns under 2 KB (`tools/check_ram_budget.py`).
 Lessons from winning it back:
 
+- **Inline less.** LLVM copies a function into its callers up to a threshold, 50 at "s" and 5 at
+  "z". `-inline-threshold=13` for every image (`firmware/.cargo/config.toml`) gave 9 KB back in
+  `radio_control` and 2.5 to 8 KB in the others. What is called for every pixel or byte and
+  must not become a call is marked `#[inline(always)]` (`crates/strip/src/lib.rs`, *Speed*).
 - **Relative source paths in the image**: every panic location keeps its file's path in flash,
   and from absolute paths (`~/.cargo/registry/...`, the checkout) that was 2.1 to 3.1 KB per
   image. The justfile remaps them (docs/firmware/sdk.md, "Build / flash / logs"), so measure
@@ -255,14 +260,14 @@ Lessons from winning it back:
   firmware code: each can panic, and the panic's message Debug-formats a `char`, which links
   about 4.5 KB of Unicode tables into every app. Use `s.get(a..b)`, `split_at_checked`,
   `split_once`, `rfind` with a `char`. Removing the last such site freed 5.7 KB.
-- **`opt-level = "z"` per app, never for a strip app.** It frees about 15 KB, but it slows the LED
-  strip's effects up to 2.2 times and lets the strip's DMA refill run late (underruns on the
-  bench, T18 and D14). Under fat LTO the whole image takes the final crate's pipeline, so a
-  crate can't be kept at "s" by a per-package override (measured: the effects stay slow, and the
+- **`opt-level = "z"` per app, never for a strip app.** It frees about 7 KB (15 KB before the inline
+  threshold above), but it slows the LED strip's effects up to 2.2 times and lets the strip's DMA
+  refill run late (underruns on the bench, T18 and D14). Under fat LTO the whole image takes the
+  final crate's pipeline, so a crate can't be kept at "s" by a per-package override (measured: the effects stay slow, and the
   dependencies alone at "z" make the image bigger). So the apps short of flash that drive no
   strip are built with the `release-z` profile, the rest at "s": the justfile's `z_apps`
-  (`radio_thermostat`, and `radio_climate` for its module drivers: 2.4 KB free on the r1 at "s",
-  14 KB at "z") and `s_apps`, picked by `just fw build`, the budget check and the release
+  (`radio_thermostat`, and `radio_climate` for its module drivers: 10 KB free on the r1 at "s",
+  16 KB at "z") and `s_apps`, picked by `just fw build`, the budget check and the release
   bundle.
 - **No serde for a fixed record**: postcard's code for the thermostat's weekly program (arrays of
   options) cost 2.2 KB; `Week::encode` / `decode` by hand cost a few hundred bytes.
