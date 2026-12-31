@@ -149,7 +149,7 @@ const MOD_LEN: usize = 24;
 /// (`tower_protocol::MAX_PAYLOAD`; a [`ShellResponse`] header is ≤ 10 bytes) so a frame never
 /// fails to encode (asserted below). A response of any length goes out as a run of these
 /// frames (`chunk`-numbered, `last` on the final one) that the host reassembles by `cmd_id`;
-/// the shell pages it ([`crate::shell`]'s console sink), so nothing here caps its length.
+/// the shell pages it ([`crate::shell`]), so nothing here caps its length.
 pub(crate) const SHELL_CHUNK: usize = 192;
 // cmd_id (≤3) + result (1) + chunk (≤3) + last (1) + the text's length varint (2) + the text.
 const _: () = assert!(3 + 1 + 3 + 1 + 2 + SHELL_CHUNK <= MAX_PAYLOAD);
@@ -306,7 +306,7 @@ static MGMT_RX: Channel<CriticalSectionRawMutex, Vec<u8, RX_COPY>, 1> = Channel:
 /// Whether the console is up (a host link is there and [`writer_loop`] is draining: on the r2
 /// board USB present and the UART built, on the rev 1.3 board the USB device configured and a
 /// host program holding the port open). Set by [`manager`] around the writer's lifetime, through
-/// [`set_console_up`]. The "async, never dropped" producers ([`event`], [`shell_response_frame`],
+/// [`set_console_up`]. The "async, never dropped" producers ([`event`], [`ShellFrame::send`],
 /// …) apply queue backpressure only while this is true; while it is false they fall back to
 /// drop-newest, so a task emitting events on a battery node with USB unplugged is never parked
 /// forever on a full queue that has no writer to drain it.
@@ -407,7 +407,7 @@ fn try_enqueue<T: Serialize>(msg_type: MsgType, payload: &T) {
 }
 
 /// Queue a message for the "async, never dropped" producers ([`event`],
-/// [`shell_response_frame`], [`shell_completions`], ...).
+/// [`ShellFrame::send`], [`shell_completions`], ...).
 ///
 /// While the console is up ([`CONSOLE_UP`]) this applies real backpressure, awaiting room in the
 /// ring so a burst is never dropped. While it is **down** it falls back to non-blocking
@@ -449,7 +449,7 @@ async fn enqueue(e: Option<&Encoded>) {
 }
 
 /// `s` clipped to at most `n` bytes, at a char boundary.
-fn clip_str(s: &str, n: usize) -> &str {
+pub(crate) fn clip_str(s: &str, n: usize) -> &str {
     let mut end = s.len().min(n);
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
@@ -960,23 +960,35 @@ pub fn event_now(name: &str, fields: &[(&str, &str)]) {
     );
 }
 
-/// Send one frame of a shell command response: `text` (at most [`SHELL_CHUNK`] bytes, clipped
-/// past that) as frame number `chunk`, `last` on the final one, whose `result` is the
-/// authoritative one. Async: backpressured while USB is present (a shell command only arrives
-/// over a live console, so the writer is up to drain it). Used by the shell engine's console
-/// sink ([`crate::shell`]), which pages and splits a response of any length.
-pub(crate) async fn shell_response_frame(cmd_id: u16, result: u8, chunk: u16, last: bool, text: &str) {
-    let e = Encoded::new(
-        MsgType::ShellResponse,
-        &ShellResponse {
-            cmd_id,
-            result,
-            chunk,
-            last,
-            text: clip_str(text, SHELL_CHUNK),
-        },
-    );
-    enqueue(e.as_ref()).await;
+/// One frame of a shell command response, encoded: `text` (at most [`SHELL_CHUNK`] bytes, clipped
+/// past that) as frame number `chunk`, `last` on the final one, whose `result` is the authoritative
+/// one. Used by the shell engine ([`crate::shell`]), which pages a response of any length.
+pub(crate) struct ShellFrame(Option<Encoded>);
+
+impl ShellFrame {
+    pub(crate) fn new(cmd_id: u16, result: u8, chunk: u16, last: bool, text: &str) -> Self {
+        Self(Encoded::new(
+            MsgType::ShellResponse,
+            &ShellResponse {
+                cmd_id,
+                result,
+                chunk,
+                last,
+                text: clip_str(text, SHELL_CHUNK),
+            },
+        ))
+    }
+
+    /// Queue it if there is room now; `false`: there is not, [`send`](Self::send) it.
+    pub(crate) fn try_send(&self) -> bool {
+        self.0.as_ref().is_none_or(push)
+    }
+
+    /// Queue it. Async: backpressured while USB is present (a shell command only arrives over a
+    /// live console, so the writer is up to drain it).
+    pub(crate) async fn send(&self) {
+        enqueue(self.0.as_ref()).await;
+    }
 }
 
 /// Send a completion result. Async: never dropped. Used by the shell engine. Encoded before the

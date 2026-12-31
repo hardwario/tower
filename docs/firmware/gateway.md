@@ -477,10 +477,10 @@ see below):
    at-least-once de-dup) and `QueuePush`es it to the gateway.
 2. The gateway holds it; the next uplink's ACK advertises the pending flag.
 3. The node opens a short RX window, decodes the `NodeCmd`, and runs `line` through
-   `shell::stream_line` (the same command tree the console uses, but streamed): it re-runs the
-   handler once per output window so an unbounded reply (`export`, `system settings print`) is
-   never truncated at a fixed buffer. The reply streams back as `NodeMsg::Shell` chunks (each
-   reply's ACK re-flags pending, chaining the queue).
+   `shell::remote_page` (the same command tree the console uses): it runs the handler again for each
+   page of the output, so an unbounded reply (`help`, `export`, `system settings print`) is never
+   truncated at a fixed buffer. The reply streams back as `NodeMsg::Shell` chunks (each reply's ACK
+   re-flags pending, chaining the queue).
 4. The gateway forwards the chunks as `Uplink` frames and reports delivery via `RadioStat::Tx`.
    A chunk proves the command delivered: if the gateway has not reported it so (the node's ACK of
    the downlink was lost), the host drops the item from the gateway's queue (`QueueDrop`), or the

@@ -472,36 +472,9 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T68. RAM headroom of the radio nodes
-
-Status: open, before T67. `radio_control` and `radio_thermostat` on the r2 stand 128 B and 232 B above
-the 8 KB of stack that `tools/check_ram_budget.py` keeps, and the floor is real: a pairing over the air
-takes 6.7 KB of it in `radio_control` (2026-12-31), 7.1 KB in the thermostat with its screen
-(2026-11-09). Measured in a scratch copy, 2026-12-31:
-
-| Change | `radio_control` | `radio_thermostat` |
-|---|---|---|
-| The last crash's text kept once, where it survived the reset, not copied (`crashlog::LAST`) | 200 B | 208 B |
-| A remote shell reply in windows of 64 B, a radio frame's worth, not 256 B; the handler runs again for each window, as today | 192 B | 192 B |
-| The same for the console's shell | 192 B | 192 B |
-| `node::start` polled in a stack frame of its own (`#[inline(never)]`): the loop's frame no longer holds the start's temporaries | 1424 B of the peak | 1184 B of the peak |
-
-Together, on an r2 board: `radio_control` has 712 B above the floor, not 128 B, and its peak after a
-pairing over the air is 5228 B, not 6712 B; the sets, the remote shell and the strip as before. They cost about 1 KB of flash. The whole loop's stages in frames of their own
-would give 32 B more for 2.7 KB of flash: not worth it.
-
-Further, not tried: `Net`'s LBT + AFA state (136 B), which no product app uses, in one place with the hop
-schedule's (256 B), as only one of them is ever on; the board's parts, stored twice in the main task (64 B);
-the console's queue (1536 B): smaller loses log lines in a burst.
-
-- [ ] The four changes, each measured; the console's windows only if `help` and `system settings
-      print` stay as quick
-- [ ] `just check`; on the bench the stack's peak after a pairing in `radio_control` and the
-      thermostat, `system crash print` after a panic and a watchdog reset
-
 ### T67. The node keys are renewed
 
-Status: open; the RAM first (T68; the flash is there, T32). D37: a stolen key must not open the traffic recorded
+Status: open; the flash (T32) and the RAM (T68) for it are there. D37: a stolen key must not open the traffic recorded
 before the last renewal. It changes the radio protocol, so it belongs before the first users (T14).
 
 What it has to keep to:
@@ -1535,6 +1508,19 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T68. RAM headroom of the radio nodes**, before T67. `radio_control` and `radio_thermostat` on the r2
+  have 1.0 and 1.1 KB above the 8 KB floor of stack, not 0.1 and 0.2 KB, and a pairing over the air
+  takes 5.3 KB of `radio_control`'s, not 6.7 KB. The last crash's text stays where it survived the
+  reset instead of in a copy; a shell reply is made a page at a time in plain functions, not in the
+  task's future (the prototype's 64 B windows would have garbled a status whose numbers move
+  between two runs; `system settings print` on the console 0.23 s, before 0.28 s); the node's start
+  is polled in a stack frame of its own. It gave 3.7 KB and 2.4 KB
+  of flash back, too. On the r2 board: pairing, sets, the remote shell, the strip, the thermostat's
+  program over the radio, the crash record after a panic and a watchdog reset. Not tried, for the day it
+  is needed: `Net`'s LBT + AFA state in one place with the hop schedule's (136 B), the board's parts,
+  stored twice in the main task (64 B); the LCD on the r1's thermostat, which now has 2.0 KB above the
+  floor. 2026-12-31.
 
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values

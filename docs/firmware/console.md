@@ -280,10 +280,10 @@ in the shift register can't prefix and corrupt the frame. `tower logs` shows the
 message + location like any other error.
 
 It then **resets** (it does not halt). Before resetting it writes the crash text into a
-reset-surviving `.uninit` RAM breadcrumb (`crashlog`, zero EEPROM wear); the next boot
-re-reports it as a `crash`-module ERROR frame and via `system crash print`, so a
-battery node that faults **with USB unplugged** still surfaces its crash, after it has
-already recovered. The record is `<message> @ <path>:<line>`: message first and clipped
+reset-surviving `.uninit` RAM breadcrumb (`crashlog`, zero EEPROM wear; the text stays there, with
+no second copy of it in RAM); the next boot re-reports it as a `crash`-module ERROR frame and via
+`system crash print`, so a battery node that faults **with USB unplugged** still surfaces its
+crash, after it has already recovered. The record is `<message> @ <path>:<line>`: message first and clipped
 (never dropped), and a dependency's long absolute `~/.cargo/registry/...` path cut to its
 last ~48 bytes; a plain bounded `write!` of the whole panic info used to lose the message
 whenever the location alone nearly filled the 192-byte record. Crash loops are bounded by
@@ -471,7 +471,7 @@ the tree, the command and its arguments, `system settings set name=value`; there
 `/`, and a value may contain one (`identity=lab/room-1`).
 
 **Console-only commands.** The same command tree also serves the **radio remote shell**
-(`shell::stream_line`, e.g. a gateway-queued `NodeCmd::Shell`: anything that can publish a
+(`shell::remote_page`, e.g. a gateway-queued `NodeCmd::Shell`: anything that can publish a
 downlink over MQTT). Operations that are destructive or cut the radio link therefore refuse
 remote lines with result **5 (`R_DENIED`)** and run only from the USB console:
 `system eeprom wipe` (built with `Entry::cmd_console_only`) and `system settings set` of an
@@ -480,10 +480,11 @@ address setting (`Kind::Addr`, i.e. `addr`). Everything else (including `system 
 App commands opt in with `Entry::cmd_console_only(..)`; a handler that is only partly
 sensitive checks `ctx.is_remote()` itself.
 
-A response of any length reaches the host whole: the shell pages it out 256 bytes per handler
-run (`shell::RESP_CAP`, the handler re-run with an advancing window, the same on the console and
-over the radio) as 192-byte `chunk`/`last` frames that the host reassembles; `export` and
-`system settings print` are the long ones.
+A response of any length reaches the host whole: the shell runs the handler again for each page of
+it, with an advancing window, and sends the page before the next run. On the console a page is 512
+bytes (`CONSOLE_PAGE`), sent as `chunk`/`last` frames of 192, over the radio 224 bytes (four radio
+chunks of 56); the host puts them together. `help`, `export` and `system settings print` are the long
+ones.
 
 ---
 
@@ -802,7 +803,9 @@ the host; the crate itself is `no_std` and also builds for `thumbv6m`.) The firm
   `crates/protocol/AGENTS.md`); there is nothing to bump. Both ends build the change together;
   then reflash the board and reinstall the `tower` CLI, or the stale side's frames carry
   another schema tag and are refused (`SchemaMismatch`).
-- **A handler whose output can exceed one 256-byte window runs once per window**: the shell
-  pages long responses by re-running the handler, so such a handler must be deterministic and
-  free of side effects (the SDK's long ones, `export`, `system settings print` and `system
-  resource print`, are read-only; commands that change state print a few bytes and run once).
+- **A handler whose output can exceed one page (512 bytes on the console, 224 over the radio) runs
+  once per page**: the shell pages long responses by running the handler again, so such a handler
+  must be deterministic and free of side effects (the SDK's long ones, `help`, `export`, `system
+  settings print` and `system resource print`, are read-only; commands that change state print a
+  few bytes and run once). A page is no smaller than that because a status whose numbers move
+  (`strip status`) reads right only as far as one run wrote it.

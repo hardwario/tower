@@ -210,9 +210,9 @@ writes): 4.7 KB `radio_motion`, 5.2 KB `radio_control`, 6.2 KB `radio_thermostat
 on the r1), 7.1 KB `radio_thermostat` with its screen (r2, opt-level "z", OTA pairing from the
 menu, 2026-11-09); 2026-11-10: 5.3 KB `radio_climate` with the Climate and CO2 Modules (r2, "z",
 after sets over the radio), 5.3 KB `radio_control` with the Relay Module and on the US 915 hop
-schedule (of the 8.2 KB it has left); 2026-12-31: 6.7 KB `radio_control` after a pairing over the
-air (the X25519 on top of the main task). So the floor is real margin, not slack. What keeps an app
-small:
+schedule. 2026-12-31, each after a pairing over the air (the X25519 on top of the main task), sets
+and a remote shell: 5.3 KB of 9.2 KB `radio_control` (6.7 KB of 8.3 KB before T68), 5.2 KB of 9.4 KB
+`radio_thermostat` headless. So the floor is real margin, not slack. What keeps an app small:
 
 - **A task argument is stored twice** in its future (the argument and the local it moves into):
   build big things (a strip, a driver) inside the task.
@@ -223,6 +223,15 @@ small:
   received it.
 - **Fewer tasks**: a task's future is resident for good. `console::event_now` sends an event
   without a waiting future. The runtime's sensor task is 200 B.
+- **Nothing in a future that a function can hold on the stack**: the shell parses a command line,
+  runs its handler and encodes the console frame in plain functions, so its tasks keep only the
+  line, the place in the reply and the bytes that wait to be sent (2026-12-31, T68: with the crash
+  text no longer copied, 0.9 KB back in every taf app).
+- **A stack frame of its own for what runs once** (`node.rs`, `Outlined`): the compiler puts an
+  awaited future's poll into the caller's, so the runtime's start (the radio's bring-up, the
+  store's reads) kept its 1.5 KB of temporaries in the main task's frame, under everything the
+  node did later. `#[inline(never)]` on the poll ends that. Worth it for the start alone: the same
+  for the loop's stages gave 32 B more for 2.7 KB of flash.
 - **Fewer await sites**: each one is code in the task's poll function and can be RAM in its
   future. `radio_control` drives the Relay Module from one place in its loop (the three places
   that wanted to switch it set a flag): about 0.6 KB of flash less than three calls, and a
@@ -242,8 +251,8 @@ small:
   `variant Suspend<n>` is one await, with the locals it keeps.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
-them; the tightest are `radio_thermostat` on the r2 (7.0 KB of its 192 KB free, at opt-level "z",
-with the screen) and `radio_control` on the r2 (12.2 KB; 2026-12-31, TASKS.md, T32).
+them; the tightest are `radio_thermostat` on the r2 (9.5 KB of its 192 KB free, at opt-level "z",
+with the screen) and `radio_control` on the r2 (15.9 KB; 2026-12-31, TASKS.md, T32 and T68).
 `just fw ci` prints every bin's free flash and warns under 2 KB (`tools/check_ram_budget.py`).
 Lessons from winning it back:
 
@@ -277,7 +286,7 @@ Lessons from winning it back:
 8 KB stack floor. `radio_thermostat` uses page mode instead (`lcd::init_paged`,
 `docs/firmware/hmi.md`, *Page mode*): no frame, the screen drawn band by band as it is sent, about
 1.5 KB of statics. Its UI lives in the regulator task (one task, the state in one place) and draws
-from a `static` the task updates. On the r2 that leaves 8.3 KB of stack; the measured peak with
-the screen is 7.1 KB (OTA pairing from the menu; 6.6 KB after a remote shell
-command with an EEPROM write). The r1 has 0.9 KB above the floor, too little even for page mode: its build stays
-headless.
+from a `static` the task updates. On the r2 that leaves 9.4 KB of stack; the measured peak with
+the screen was 7.1 KB before T68 (OTA pairing from the menu; 6.6 KB after a remote shell command
+with an EEPROM write). The r1's build is headless: it had 0.9 KB above the floor, too little even
+for page mode. Since T68 it has 2.0 KB, so page mode might fit there now (not tried).

@@ -5,7 +5,9 @@
 //! uplink backoff, the US 915 hop-schedule handling. What was the button app's own (its events,
 //! its sensors) is the app's task now; everything else is here, the same for every app.
 
+use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::task::{Context, Poll};
 
 use embassy_futures::select::{Either4, select4};
 use embassy_stm32::gpio::{Level, Output, Speed};
@@ -29,7 +31,7 @@ use crate::radio::net::{
     PAIRING_WINDOW, Received, RetrySpread, SendResult, commit_step, gateway_network_key, is_reserved_addr,
     peer_addr_valid,
 };
-use crate::shell::{self, Setting, ShellSink};
+use crate::shell::{self, Setting};
 use crate::storage::{self, APP_NODE_PROVISION, NS_APP, NS_SHELL, Nv};
 use crate::{button, console, led, watchdog};
 
@@ -203,11 +205,28 @@ struct Node {
 pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) -> ! {
     // Built in its own future: a local `Net` moved into the `Node` here would keep its storage for
     // the life of the loop below (measured: 1 KB of this app's RAM twice).
-    let mut node = start(base, kind, settings).await;
+    // Polled in a stack frame of its own, too: what the start needs on the stack (the radio's
+    // bring-up, the store's reads) would otherwise be room the loop's frame keeps for good, under
+    // everything the node ever does (measured in `radio_control`: 3.5 KB, not 2.1 KB).
+    let mut node = Outlined(start(base, kind, settings)).await;
     if kind.class == Class::Listening {
         node.listen().await
     } else {
         node.sleep_loop().await
+    }
+}
+
+/// A future polled in a stack frame of its own, which is gone between its polls and after it: the
+/// compiler otherwise puts its poll, and all that poll has on the stack, into the caller's frame.
+struct Outlined<F>(F);
+
+impl<F: Future> Future for Outlined<F> {
+    type Output = F::Output;
+
+    #[inline(never)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: the pin is projected to the only field, which is never moved out.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
     }
 }
 
@@ -1486,128 +1505,110 @@ static LAST_REMOTE_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::At
 /// 0 if the last command's reply all went up, else its first undelivered chunk + 1.
 static LAST_REMOTE_LOST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// The text of a remote reply that one run of its handler gives ([`shell::remote_page`]): whole radio
+/// chunks, so that none goes up part full, and enough of them for a status to come from one run.
+const REPLY_PAGE: usize = 4 * RADIO_SHELL_CHUNK;
+
 /// Run one remote-shell line (de-duplicated against the gateway's re-deliveries) and stream its
 /// reply.
 async fn remote_shell(net: &mut Net<NODE_PEERS>, gw: u32, epoch: u32, cmd_id: u16, line: &str) {
     use core::sync::atomic::Ordering::Relaxed;
-    let mut sink = RadioSink::new(net, gw, cmd_id);
+    let mut reply = Reply {
+        net,
+        gw,
+        cmd_id,
+        chunk: 0,
+        lost: None,
+    };
     let last = LAST_REMOTE_CMD.load(Relaxed);
     if last & (1 << 24) != 0 && (last & 0xFFFF) as u16 == cmd_id && LAST_REMOTE_EPOCH.load(Relaxed) == epoch {
         let result = ((last >> 16) & 0xFF) as u8;
         let lost = LAST_REMOTE_LOST.load(Relaxed);
         if lost == 0 {
             info!(target: "node", "remote shell: command {} repeated, not run again", cmd_id);
-            sink.done(result).await;
+            reply.send("", Some(result)).await;
             return;
         }
         // The first run's reply never all went up: number the repeat past the lost chunk (and the
         // one after it), so the host sees a gap and reports the reply truncated.
         warn!(target: "node", "remote shell: command {} repeated, its reply was lost", cmd_id);
-        sink.chunk = (lost as u16).wrapping_add(1);
-        let _ = sink
-            .push("(reply lost on the air: ran once, not run again)\r\n")
+        reply.chunk = (lost as u16).wrapping_add(1);
+        reply
+            .send(
+                "(reply lost on the air: ran once, not run again)\r\n",
+                Some(result),
+            )
             .await;
-        sink.done(result).await;
         return;
     }
     info!(target: "node", "remote shell: {}", line);
-    let (result, reboot) = shell::stream_line(line, &mut sink).await;
+    let mut text = heapless::String::<REPLY_PAGE>::new();
+    let mut skip = 0usize;
+    let (result, reboot) = loop {
+        let page = shell::remote_page(line, skip, &mut text);
+        let end = page.next.is_none().then_some(page.result);
+        let sent = reply.send(&text, end).await;
+        match page.next {
+            Some(next) if sent => skip = next,
+            _ => break (page.result, page.reboot),
+        }
+    };
     LAST_REMOTE_EPOCH.store(epoch, Relaxed);
-    LAST_REMOTE_LOST.store(sink.lost.map_or(0, |c| u32::from(c) + 1), Relaxed);
+    LAST_REMOTE_LOST.store(reply.lost.map_or(0, |c| u32::from(c) + 1), Relaxed);
     LAST_REMOTE_CMD.store((1 << 24) | ((result as u32) << 16) | cmd_id as u32, Relaxed);
     if reboot {
         cortex_m::peripheral::SCB::sys_reset();
     }
 }
 
-/// Streams a remote-shell reply as `NodeShellChunk` uplinks (≤ [`RADIO_SHELL_CHUNK`] bytes each,
-/// confirmed), so a reply of any length goes through one chunk-sized buffer.
-struct RadioSink<'a> {
+/// A remote-shell reply on its way up, as `NodeShellChunk` uplinks (at most [`RADIO_SHELL_CHUNK`]
+/// bytes each, confirmed), numbered on from one [`send`](Reply::send) to the next.
+struct Reply<'a> {
     net: &'a mut Net<NODE_PEERS>,
     gw: u32,
     cmd_id: u16,
+    /// The next chunk's number.
     chunk: u16,
-    buf: heapless::String<RADIO_SHELL_CHUNK>,
-    ok: bool,
+    /// The first chunk that was not delivered.
     lost: Option<u16>,
 }
 
-impl<'a> RadioSink<'a> {
-    fn new(net: &'a mut Net<NODE_PEERS>, gw: u32, cmd_id: u16) -> Self {
-        Self {
-            net,
-            gw,
-            cmd_id,
-            chunk: 0,
-            buf: heapless::String::new(),
-            ok: true,
-            lost: None,
-        }
-    }
-
-    async fn flush(&mut self, last: bool, result: u8) -> bool {
-        let msg = NodeMsg::Shell(NodeShellChunk {
-            cmd_id: self.cmd_id,
-            result,
-            chunk: self.chunk,
-            last,
-            text: self.buf.as_str(),
-        });
-        let mut wire = [0u8; MAX_RADIO_PAYLOAD];
-        let Ok(n) = encode_node_msg(&msg, &mut wire) else {
-            self.ok = false;
-            self.lost.get_or_insert(self.chunk);
-            return false;
-        };
-        let delivered = matches!(
-            radio_send(self.net, self.gw, &wire[..n], CHUNK_REPS).await,
-            SendResult::Delivered
-        );
-        self.buf.clear();
-        self.chunk = self.chunk.wrapping_add(1);
-        if !delivered {
-            warn!(target: "node", "remote shell: response chunk {} not delivered, rest dropped", self.chunk - 1);
-            self.ok = false;
-            self.lost.get_or_insert(self.chunk - 1);
-        }
-        delivered
-    }
-}
-
-impl ShellSink for RadioSink<'_> {
-    async fn push(&mut self, text: &str) -> bool {
-        if !self.ok {
-            return false;
-        }
+impl Reply<'_> {
+    /// Send `text`; `end` is the command's result, with the reply's last text (which may be empty).
+    /// `false` once a chunk is not delivered: the rest is not sent, and the reply is over.
+    async fn send(&mut self, text: &str, end: Option<u8>) -> bool {
         let mut rest = text;
-        while !rest.is_empty() {
-            let space = RADIO_SHELL_CHUNK - self.buf.len();
-            let mut take = rest.len().min(space);
-            while take > 0 && !rest.is_char_boundary(take) {
-                take -= 1;
+        loop {
+            let head = console::clip_str(rest, RADIO_SHELL_CHUNK);
+            rest = rest.get(head.len()..).unwrap_or("");
+            let result = end.filter(|_| rest.is_empty());
+            if head.is_empty() && result.is_none() {
+                return true;
             }
-            if take == 0 {
-                if !self.flush(false, 0).await {
-                    return false;
-                }
-                continue;
-            }
-            let Some((head, tail)) = rest.split_at_checked(take) else {
-                break;
+            let mut wire = [0u8; MAX_RADIO_PAYLOAD];
+            let msg = NodeMsg::Shell(NodeShellChunk {
+                cmd_id: self.cmd_id,
+                result: result.unwrap_or(0),
+                chunk: self.chunk,
+                last: result.is_some(),
+                text: head,
+            });
+            let delivered = match encode_node_msg(&msg, &mut wire) {
+                Ok(n) => matches!(
+                    radio_send(self.net, self.gw, &wire[..n], CHUNK_REPS).await,
+                    SendResult::Delivered
+                ),
+                Err(_) => false,
             };
-            let _ = self.buf.push_str(head);
-            rest = tail;
-            if self.buf.len() == RADIO_SHELL_CHUNK && !self.flush(false, 0).await {
+            if !delivered {
+                warn!(target: "node", "remote shell: response chunk {} not delivered, rest dropped", self.chunk);
+                self.lost.get_or_insert(self.chunk);
                 return false;
             }
+            self.chunk = self.chunk.wrapping_add(1);
+            if result.is_some() {
+                return true;
+            }
         }
-        true
-    }
-
-    async fn done(&mut self, result: u8) -> bool {
-        if !self.ok {
-            return false;
-        }
-        self.flush(true, result).await
     }
 }

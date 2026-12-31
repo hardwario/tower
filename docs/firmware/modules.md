@@ -229,10 +229,9 @@ is [results/2026-11-10.md](results/2026-11-10.md).
   warning.
 - **Over the radio**: every value on its MQTT `state` topic; with each delta at its minimum one
   uplink per round, carrying what moved.
-- **Budget**: `radio_climate` peaks at 5.3 KB of its 10.0 KB of stack (r2, "z") and leaves
-  27 KB of flash (13 KB on the r1); `radio_control` peaks at 5.3 KB of 8.2 KB (the RAM floor
-  leaves it 24 B to spare); the module took 2.6 KB of its flash, and with the night's other work
-  it is down to 1.0 KB (TASKS.md, T32).
+- **Budget** (2026-12-31): `radio_climate` peaks at 5.1 KB of its 11.0 KB of stack (r2, "z") and
+  leaves 32.4 KB of flash (18.4 KB on the r1); `radio_control`, which drives the Relay Module,
+  peaks at 5.3 KB of 9.2 KB and leaves 15.9 KB of flash.
 - **HIL**: `hil/tests/modules.rs` repeats the first three on the bench (`just hil bench
   modules_`).
 

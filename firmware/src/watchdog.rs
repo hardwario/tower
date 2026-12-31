@@ -168,7 +168,7 @@ async fn feeder(mut wdg: IndependentWatchdog<'static, IWDG>, interval: Duration)
             if withheld {
                 // The loop recovered before the IWDG fired; retract the breadcrumb so a later,
                 // unrelated reset isn't blamed on a wedge that never happened.
-                crate::crashlog::clear_kind(crate::crashlog::Kind::Watchdog);
+                crate::crashlog::retract_wedge();
                 withheld = false;
             }
         } else {
@@ -178,10 +178,7 @@ async fn feeder(mut wdg: IndependentWatchdog<'static, IWDG>, interval: Duration)
             // trusts a `watchdog` record when the reset really was the IWDG).
             log::error!(target: "watchdog", "main loop unresponsive, letting the IWDG reset");
             if !withheld {
-                crate::crashlog::record_unless_fault(
-                    crate::crashlog::Kind::Watchdog,
-                    "main loop unresponsive (liveness check-ins stale) - IWDG reset",
-                );
+                crate::crashlog::record_wedge();
                 withheld = true;
             }
         }

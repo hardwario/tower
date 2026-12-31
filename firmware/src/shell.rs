@@ -43,6 +43,7 @@ use core::fmt::{self, Write};
 
 use embassy_executor::Spawner;
 use embassy_time::Instant;
+use heapless::string::StringView;
 use heapless::{String, Vec};
 use tower_protocol::msg::{Candidate, CandidateKind, ShellCommand, ShellComplete, ShellCompletions};
 use tower_protocol::{CONSOLE_TAG, MsgType, decode_frame};
@@ -55,9 +56,6 @@ const MAX_LINE: usize = 96;
 /// Max whitespace-separated tokens a command line may hold. An over-long line is rejected
 /// rather than having its tail silently dropped (see [`tokenize`] and the `ShellCommand` handler).
 const MAX_TOKENS: usize = 8;
-/// The paging window: a response is captured [`RESP_CAP`] bytes per handler run and paged out
-/// window by window (see [`stream_line`]), so no response is ever cut at this size.
-pub const RESP_CAP: usize = 256;
 /// Largest value (bytes) a setting can hold (and a `Str` setting's `max`).
 pub const MAX_SETTING: usize = 64;
 
@@ -67,7 +65,7 @@ pub const R_NOT_FOUND: u8 = 1;
 pub const R_BAD_ARG: u8 = 2;
 pub const R_STORAGE: u8 = 3;
 /// Refused because the line arrived over a **remote** transport (the radio remote shell,
-/// [`stream_line`]) and the command (or, for `settings set`, an address
+/// [`remote_page`]) and the command (or, for `settings set`, an address
 /// setting) is **console-only**: destructive or link-breaking operations (a factory wipe,
 /// re-addressing a node) need physical access to the cable, never just a queued MQTT command.
 /// See [`Entry::cmd_console_only`] and [`Ctx::is_remote`].
@@ -214,18 +212,17 @@ impl Outcome {
 /// (Ctx is [`core::fmt::Write`]); persistent state is `ctx.kv` / `ctx.settings`.
 ///
 /// A handler always writes its **whole** response, obliviously: the `Ctx` keeps only the one
-/// [`Window`] `[skip, skip+RESP_CAP)` its driver asked for and discards the rest (while still
-/// counting the total). Both transports re-run the handler with an advancing `skip` to page the
-/// whole response out (see [`stream_line`]).
+/// [`Window`] its transport asked for and discards the rest (while still counting the total). Both
+/// transports run the handler again with an advancing window to page the whole response out (see
+/// [`remote_page`]).
 pub struct Ctx<'a> {
     /// The shell's namespace-scoped EEPROM handle (`NS_SHELL`); settings are keyed by `u8` local.
     pub kv: Scoped,
     /// The merged settings table (SDK base + app).
     pub settings: SettingsTable,
-    out: &'a mut String<RESP_CAP>,
-    /// The captured window of this pass: `feed` keeps only its `[skip, skip+RESP_CAP)` slice into
-    /// `out`, and its [`total`](Window::total)/[`more`](Window::more) drive truncation (console)
-    /// and re-run paging (streaming).
+    out: &'a mut StringView,
+    /// The captured window of this run: `feed` keeps only its slice for `out`, and
+    /// [`more`](Window::more) says whether the reply goes on past it.
     window: Window,
     /// Which transport the line arrived on (see [`is_remote`](Self::is_remote)).
     origin: Origin,
@@ -241,21 +238,22 @@ enum Origin {
 
 impl<'a> Ctx<'a> {
     /// A context that captures the window starting at byte `skip` of the handler's output into the
-    /// (cleared) `out` buffer. `out` is `RESP_CAP`-sized and the window cap is `RESP_CAP`, so every
-    /// captured segment fits; the `push_str`s below never lose bytes.
+    /// (cleared) `out` buffer. The window is as large as `out`, so every captured segment fits; the
+    /// `push_str`s below never lose bytes.
     fn new(
         kv: Scoped,
         settings: SettingsTable,
-        out: &'a mut String<RESP_CAP>,
+        out: &'a mut StringView,
         skip: usize,
         origin: Origin,
     ) -> Self {
         out.clear();
+        let window = Window::new(skip, out.capacity());
         Self {
             kv,
             settings,
             out,
-            window: Window::new(skip, RESP_CAP),
+            window,
             origin,
         }
     }
@@ -525,11 +523,40 @@ async fn handle(kv: Scoped, app: &'static [Entry], settings: SettingsTable, inne
     }
 }
 
+/// The part of a console reply that one run of its handler gives ([`page`]): a few frames, held on
+/// the stack while they are queued. More than most replies are, as each further run costs what the
+/// first did: `system settings print` reads every setting from the EEPROM again (0.1 s).
+const CONSOLE_PAGE: usize = 512;
+
+/// Run one console command line and send its reply, page by page ([`page`]).
 async fn dispatch(kv: Scoped, app: &'static [Entry], settings: SettingsTable, cmd_id: u16, line: &str) {
-    // Paged like the radio transport (see `stream_line`): a response of any length reaches the
-    // host whole, one RESP_CAP window per handler run.
-    let mut sink = ConsoleSink { cmd_id, chunk: 0 };
-    let (_, reboot) = stream_with(kv, app, settings, line, &mut sink, Origin::Console).await;
+    let mut skip = 0usize;
+    let mut chunk = 0u16;
+    let reboot = loop {
+        // The text is on the stack: its frames go to the console's queue at once, as far as there
+        // is room, and only the one that has to wait for it is kept in the task. What comes after
+        // that one is asked for again.
+        let (frame, end) = {
+            let mut text = String::<CONSOLE_PAGE>::new();
+            let page = page(kv, app, settings, line, Origin::Console, skip, &mut text);
+            let mut rest = text.as_str();
+            loop {
+                let head = console::clip_str(rest, console::SHELL_CHUNK);
+                rest = rest.get(head.len()..).unwrap_or("");
+                let last = rest.is_empty() && page.next.is_none();
+                let frame = console::ShellFrame::new(cmd_id, page.result, chunk, last, head);
+                skip += head.len();
+                chunk = chunk.wrapping_add(1);
+                if rest.is_empty() || !frame.try_send() {
+                    break (frame, last.then_some(page.reboot));
+                }
+            }
+        };
+        frame.send().await;
+        if let Some(reboot) = end {
+            break reboot;
+        }
+    };
     if reboot {
         // Wait for the response to actually leave the wire before resetting, instead of a
         // fixed sleep shorter than a full TX queue at 115200 baud (which truncated the
@@ -543,120 +570,90 @@ async fn dispatch(kv: Scoped, app: &'static [Entry], settings: SettingsTable, cm
     }
 }
 
-/// An async sink for a **streamed** shell response, so a large reply (`export`, `settings
-/// print`) is never truncated at [`RESP_CAP`]: the console's `ConsoleSink` and the radio
-/// remote shell's sink (in the product apps) both implement it. The producer
-/// calls [`push`](ShellSink::push) for body text of any length and [`done`](ShellSink::done)
-/// exactly once; the sink owns chunk framing (numbering + the `last` flag). Either
-/// returns `false` on a transport error, and streaming stops.
-///
-/// `async fn` in a trait is fine here: the executor is single-threaded (embassy), so
-/// the returned futures need no `Send` bound (the reason the lint fires).
-#[allow(async_fn_in_trait)]
-pub trait ShellSink {
-    /// Append response text; the sink transmits full frames as they fill.
-    async fn push(&mut self, text: &str) -> bool;
-    /// Flush the remainder as the final frame, carrying the authoritative `result`.
-    async fn done(&mut self, result: u8) -> bool;
+/// One window of a command line's reply, captured by one run of its handler ([`remote_page`]).
+pub struct Page {
+    /// The command's result (an `R_*` code): the reply's, on its last page.
+    pub result: u8,
+    /// The command asks for a reset, once the whole reply is out.
+    pub reboot: bool,
+    /// Where the next page starts; `None` after the reply's end.
+    pub next: Option<usize>,
 }
 
-/// Stream one command line's response through `sink`, with **no `RESP_CAP` ceiling** and **no
-/// per-command knowledge**. It streams *every* command
-/// uniformly by **windowed re-run**: run the handler capturing one `RESP_CAP`-wide output
-/// [`Window`], push it, and if the handler wrote more, re-run with `skip` advanced to the next
-/// window, until the whole response has been paged out. A terse response (the common case)
-/// fits one window and runs exactly once; a big dump (`export`, `settings print` with many app
-/// settings) re-executes a handful of times, which is fine; those commands are rare.
+/// Run `line` as it came over a **remote** transport (the radio remote shell) and keep the part of
+/// its reply that starts at byte `skip` and fits `out`: page by page, with **no ceiling** on the
+/// reply and **no per-command knowledge**. A terse reply (the common case) fits one page and its
+/// handler runs exactly once; for a long one (`help`, `export`, `system settings print`) call again
+/// with `skip` at the page's [`next`](Page::next) until there is none: the handler runs again and
+/// the next window of the same output is kept, which is fine, as those commands are rare.
 ///
-/// **Purity contract:** a handler whose output can exceed one window MUST be deterministic and
-/// side-effect-free, because it is re-run per window (re-running must reproduce the identical
-/// byte stream). All such SDK handlers are read-only (`export`, `settings print`, `resource`,
-/// `eeprom print`, `crash print`); the mutating handlers (`set`, `wipe`, `reboot`) emit a few
-/// bytes and so never re-run. App handlers that stream long output must follow the same rule.
+/// The caller sends each page and acts on a [`reboot`](Page::reboot) only after the last one has
+/// left (the reply must be on the air before a reset).
 ///
-/// Returns `(result, reboot)`; the caller acts on a reboot only after the sink has flushed its
-/// final chunk (the response must be on the air before a reset).
+/// **Purity contract:** a handler whose output can exceed one page runs again for each, so it MUST
+/// reproduce the identical byte stream and change nothing in the runs after the first. The SDK's
+/// long ones are read-only (`help`, `export`, `settings print`, `resource`, `eeprom print`, `crash
+/// print`); the mutating handlers (`set`, `wipe`, `reboot`) emit a few bytes and so never run
+/// again. App handlers must follow the same rule. For the same reason **keep the page a few hundred
+/// bytes long, not a frame's 56**: a status whose numbers change from one run to the next (`strip
+/// status`) reads right only as long as it comes from one run.
 ///
-/// This is the **remote** (radio) transport: [console-only](Entry::cmd_console_only) commands
-/// (`system eeprom wipe`) and `settings set` of an address setting (`addr`) are refused with
-/// [`R_DENIED`]; everything else (including `system reboot`) runs as on the console.
-pub async fn stream_line<S: ShellSink>(line: &str, sink: &mut S) -> (u8, bool) {
-    let Some((kv, app_commands, app_settings)) = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get())
-    else {
-        sink.push("no shell served").await;
-        sink.done(R_NOT_FOUND).await;
-        return (R_NOT_FOUND, false);
+/// [Console-only](Entry::cmd_console_only) commands (`system eeprom wipe`) and `settings set` of an
+/// address setting (`addr`) are refused with [`R_DENIED`]; everything else (including `system
+/// reboot`) runs as on the console.
+pub fn remote_page(line: &str, skip: usize, out: &mut StringView) -> Page {
+    let Some((kv, app, app_settings)) = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get()) else {
+        out.clear();
+        let _ = out.push_str("no shell served");
+        return Page {
+            result: R_NOT_FOUND,
+            reboot: false,
+            next: None,
+        };
     };
     let settings = SettingsTable {
         base: BASE_SETTINGS,
         app: app_settings,
     };
-    stream_with(
-        kv.scope(NS_SHELL),
-        app_commands,
-        settings,
-        line,
-        sink,
-        Origin::Remote,
-    )
-    .await
+    page(kv.scope(NS_SHELL), app, settings, line, Origin::Remote, skip, out)
 }
 
-/// The console transport's [`ShellSink`]: every pushed piece goes out at once as
-/// [`console::SHELL_CHUNK`]-sized frames numbered on from the previous ones, and
-/// [`done`](ShellSink::done) sends a final empty frame carrying `last` and the result (the
-/// host reads the result on `last` only). No buffering: the shell's paging window is the only
-/// copy of the text.
-struct ConsoleSink {
-    cmd_id: u16,
-    /// The next frame's number.
-    chunk: u16,
-}
-
-impl ShellSink for ConsoleSink {
-    async fn push(&mut self, text: &str) -> bool {
-        let mut rest = text;
-        while !rest.is_empty() {
-            let mut take = rest.len().min(console::SHELL_CHUNK);
-            while !rest.is_char_boundary(take) {
-                take -= 1;
-            }
-            let Some((head, tail)) = rest.split_at_checked(take) else {
-                break;
-            };
-            console::shell_response_frame(self.cmd_id, R_OK, self.chunk, false, head).await;
-            self.chunk = self.chunk.wrapping_add(1);
-            rest = tail;
-        }
-        true
-    }
-
-    async fn done(&mut self, result: u8) -> bool {
-        console::shell_response_frame(self.cmd_id, result, self.chunk, true, "").await;
-        true
-    }
-}
-
-/// [`stream_line`] against explicit shell state, for either transport (`origin` decides what a
-/// remote line may not do).
-async fn stream_with<S: ShellSink>(
+/// One run of `line` for either transport (`origin` decides what a remote line may not do). The
+/// line is parsed anew in each run, so nothing of it outlives the call (RAM: the callers are
+/// futures). `skip` is char-aligned (a previous page's [`next`](Page::next)) as long as the handler
+/// reproduces its output; if a concurrent change drifted it between runs (the radio is awaited
+/// between pages), the Window skips the partial char instead of panicking and paging still
+/// terminates.
+fn page(
     kv: Scoped,
-    app_commands: &'static [Entry],
+    app: &'static [Entry],
     settings: SettingsTable,
     line: &str,
-    sink: &mut S,
     origin: Origin,
-) -> (u8, bool) {
+    skip: usize,
+    out: &mut StringView,
+) -> Page {
+    let mut ctx = Ctx::new(kv, settings, out, skip, origin);
+    let outcome = run_line(&mut ctx, app, line);
+    Page {
+        result: outcome.result,
+        reboot: outcome.reboot,
+        next: ctx.window.more().then(|| skip + ctx.window.consumed()),
+    }
+}
+
+/// Parse `line` and run its command, or say what is wrong with it.
+fn run_line(ctx: &mut Ctx<'_>, app: &'static [Entry], line: &str) -> Outcome {
+    let mut refuse = |text: &str, result: u8| {
+        let _ = ctx.write_str(text);
+        Outcome::code(result)
+    };
     // Reject an over-long line or too many tokens rather than run a silently truncated one.
     if line.len() > MAX_LINE {
-        sink.push("line too long").await;
-        sink.done(R_BAD_ARG).await;
-        return (R_BAD_ARG, false);
+        return refuse("line too long", R_BAD_ARG);
     }
     if line.split_whitespace().count() > MAX_TOKENS {
-        sink.push("too many arguments").await;
-        sink.done(R_BAD_ARG).await;
-        return (R_BAD_ARG, false);
+        return refuse("too many arguments", R_BAD_ARG);
     }
     let mut toks = tokenize(line);
     if let Some(first) = toks.first_mut()
@@ -664,37 +661,14 @@ async fn stream_with<S: ShellSink>(
     {
         *first = HELP;
     }
-    let Resolved::Cmd(cmd, arg_start) = resolve(&toks, app_commands) else {
-        sink.push("no such command (help lists them)").await;
-        sink.done(R_NOT_FOUND).await;
-        return (R_NOT_FOUND, false);
+    let Resolved::Cmd(cmd, arg_start) = resolve(&toks, app) else {
+        return refuse("no such command (help lists them)", R_NOT_FOUND);
     };
-    if cmd.console_only && origin == Origin::Remote {
-        sink.push(DENIED_MSG).await;
-        sink.done(R_DENIED).await;
-        return (R_DENIED, false);
+    if cmd.console_only && ctx.is_remote() {
+        let _ = ctx.write_str(DENIED_MSG);
+        return Outcome::code(R_DENIED);
     }
-    // Page the response out one RESP_CAP window per handler run. `skip` is char-aligned (a
-    // previous window's `skip + consumed`) as long as the handler reproduces its output; if a
-    // concurrent change drifted it between passes (we await the radio between windows), the
-    // Window skips the partial char instead of panicking and paging still terminates.
-    let mut out = String::<RESP_CAP>::new();
-    let mut skip = 0usize;
-    loop {
-        let (outcome, window) = {
-            let mut ctx = Ctx::new(kv, settings, &mut out, skip, origin);
-            let outcome = (cmd.run)(&mut ctx, &toks[arg_start..]);
-            (outcome, ctx.window)
-        };
-        if !sink.push(&out).await {
-            return (outcome.result, outcome.reboot); // transport aborted mid-stream
-        }
-        if !window.more() {
-            sink.done(outcome.result).await;
-            return (outcome.result, outcome.reboot);
-        }
-        skip += window.consumed();
-    }
+    (cmd.run)(ctx, &toks[arg_start..])
 }
 
 /// Reply text for a [console-only](Entry::cmd_console_only) command refused over a remote link.
@@ -797,13 +771,13 @@ fn cmd_resource(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
     // the radio tag every radio envelope leads with): a host or node built from another checkout
     // shows other values. Multi-line summary (spans more than one wire frame, which exercises
     // chunking).
-    // Lines kept terse so the whole summary fits the shell response buffer (`RESP_CAP` = 256 B)
-    // even at worst case: a 32-char firmware name + 10-digit session + the 35-byte wire line + a
-    // 9-digit uptime in seconds (31 years) + the one-line MCU summary + `uid:`, the MCU's 96-bit
-    // factory ID (`board::UniqueId`) + the longest `rng:` label = 251 B. `rng:` names the source
-    // behind `addr=random` and the pairing ephemerals: the hardware TRNG, or the
-    // non-cryptographic fallback if the TRNG failed to come up (`board::rand_source`; probes once
-    // if nothing has drawn yet, then stays cached).
+    // Lines kept terse: 251 B at worst case (a 32-char firmware name + 10-digit session + the
+    // 35-byte wire line + a 9-digit uptime in seconds (31 years) + the one-line MCU summary +
+    // `uid:`, the MCU's 96-bit factory ID (`board::UniqueId`) + the longest `rng:` label), and the
+    // uptime, the one value that differs from one run of the handler to the next, on the first page
+    // of either transport (`remote_page`). `rng:` names the source behind `addr=random` and the
+    // pairing ephemerals: the hardware TRNG, or the non-cryptographic fallback if the TRNG failed to
+    // come up (`board::rand_source`; probes once if nothing has drawn yet, then stays cached).
     let _ = write!(
         ctx,
         "firmware: {} {}\r\n\
@@ -941,7 +915,7 @@ erases the WHOLE store (keys, peers, settings) and reboots"
 
 /// One setting's line for `print` (`name = value`) or `export` (`system settings
 /// set name=value`), trailing CRLF included. Shared by the sync handlers below and the
-/// streaming path ([`stream_line`]) so the two formats can never drift.
+/// paged replies ([`remote_page`]) so the two formats can never drift.
 fn write_setting(kv: Scoped, s: &Setting, export: bool, out: &mut impl Write) {
     let mut val = String::<MAX_SETTING>::new();
     // `get`/`print` show an unset address as the *effective* UID-derived value, but
