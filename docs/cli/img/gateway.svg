@@ -69,7 +69,7 @@
 <text x="571.2" y="67.5" fill="#fab219" textLength="310.8" xml:space="preserve">↓ 2 commands wait for its next report</text>
 <text x="1100.4" y="67.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="85.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="25.2" y="85.5" fill="#f07878" textLength="8.4" xml:space="preserve">●</text>
+<text x="25.2" y="85.5" fill="#f07878" textLength="8.4" xml:space="preserve">○</text>
 <text x="42.0" y="85.5" fill="#ececf1" font-weight="bold" textLength="134.4" xml:space="preserve">greenhouse-mon:0</text>
 <text x="226.8" y="85.5" fill="#c0c0ca" textLength="84.0" xml:space="preserve">greenhouse</text>
 <text x="394.8" y="85.5" fill="#f07878" textLength="8.4" xml:space="preserve">▂</text>
@@ -81,10 +81,11 @@
 <text x="579.6" y="85.5" fill="#c0c0ca" textLength="201.6" xml:space="preserve">Temperature, climate    </text>
 <text x="781.2" y="85.5" fill="#ececf1" font-weight="bold" textLength="42.0" xml:space="preserve">21.48</text>
 <text x="823.2" y="85.5" fill="#92929e" textLength="25.2" xml:space="preserve"> °C</text>
+<text x="932.4" y="85.5" fill="#6cabf0" textLength="84.0" xml:space="preserve">▁▁▁▂▄▅▆▇▇▇</text>
 <text x="1066.8" y="85.5" fill="#92929e" textLength="25.2" xml:space="preserve">now</text>
 <text x="1100.4" y="85.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="103.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="25.2" y="103.5" fill="#92929e" textLength="8.4" xml:space="preserve">●</text>
+<text x="25.2" y="103.5" fill="#92929e" textLength="8.4" xml:space="preserve">·</text>
 <text x="42.0" y="103.5" fill="#ececf1" font-weight="bold" textLength="84.0" xml:space="preserve">0x00010203</text>
 <text x="226.8" y="103.5" fill="#c0c0ca" textLength="58.8" xml:space="preserve">unknown</text>
 <text x="394.8" y="103.5" fill="#474754" textLength="33.6" xml:space="preserve">▂▄▆█</text>
@@ -94,6 +95,7 @@
 <text x="579.6" y="103.5" fill="#c0c0ca" textLength="201.6" xml:space="preserve">Humidity                </text>
 <text x="781.2" y="103.5" fill="#ececf1" font-weight="bold" textLength="33.6" xml:space="preserve">44.5</text>
 <text x="814.8" y="103.5" fill="#92929e" textLength="16.8" xml:space="preserve"> %</text>
+<text x="932.4" y="103.5" fill="#6cabf0" textLength="84.0" xml:space="preserve">▁▁▁▃▄▆▇▇▇▇</text>
 <text x="1066.8" y="103.5" fill="#92929e" textLength="25.2" xml:space="preserve">now</text>
 <text x="1100.4" y="103.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="121.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
@@ -109,6 +111,7 @@
 <text x="579.6" y="121.5" fill="#c0c0ca" textLength="201.6" xml:space="preserve">Illuminance             </text>
 <text x="781.2" y="121.5" fill="#ececf1" font-weight="bold" textLength="42.0" xml:space="preserve">312.0</text>
 <text x="823.2" y="121.5" fill="#92929e" textLength="25.2" xml:space="preserve"> lx</text>
+<text x="932.4" y="121.5" fill="#6cabf0" textLength="84.0" xml:space="preserve">▁▁▇▇▇▇▇▇▇▇</text>
 <text x="1066.8" y="121.5" fill="#92929e" textLength="25.2" xml:space="preserve">now</text>
 <text x="1100.4" y="121.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="139.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
@@ -117,6 +120,7 @@
 <text x="579.6" y="139.5" fill="#c0c0ca" textLength="201.6" xml:space="preserve">CO2                     </text>
 <text x="781.2" y="139.5" fill="#ececf1" font-weight="bold" textLength="25.2" xml:space="preserve">812</text>
 <text x="806.4" y="139.5" fill="#92929e" textLength="33.6" xml:space="preserve"> ppm</text>
+<text x="932.4" y="139.5" fill="#6cabf0" textLength="84.0" xml:space="preserve">▁▁▁▂▄▅▇▇▆▆</text>
 <text x="1066.8" y="139.5" fill="#92929e" textLength="25.2" xml:space="preserve">now</text>
 <text x="1100.4" y="139.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="157.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
@@ -125,6 +129,7 @@
 <text x="579.6" y="157.5" fill="#c0c0ca" textLength="201.6" xml:space="preserve">Temperature, system     </text>
 <text x="781.2" y="157.5" fill="#ececf1" font-weight="bold" textLength="33.6" xml:space="preserve">23.9</text>
 <text x="814.8" y="157.5" fill="#92929e" textLength="25.2" xml:space="preserve"> °C</text>
+<text x="932.4" y="157.5" fill="#6cabf0" textLength="84.0" xml:space="preserve">▄▄▄▄▄▄▄▄▄▄</text>
 <text x="1066.8" y="157.5" fill="#92929e" textLength="25.2" xml:space="preserve">now</text>
 <text x="1100.4" y="157.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="175.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>

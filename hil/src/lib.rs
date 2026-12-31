@@ -79,6 +79,9 @@ pub fn firmware_dir() -> Result<PathBuf, String> {
 pub struct Bench {
     pub core: Board,
     pub dongle: Board,
+    /// Optional: a third board that attacks the other two (`tests/rogue.rs`).
+    #[serde(default)]
+    pub rogue: Option<Board>,
     pub ppk2: Ppk2Config,
 }
 
@@ -100,6 +103,9 @@ pub struct Board {
     /// slots apart, only the exact serial number does.
     #[serde(default)]
     pub core_module: bool,
+    /// `[rogue]` only: cargo features its firmware needs (`core-module-r1` for a Core Module r1.x).
+    #[serde(default)]
+    pub features: String,
 }
 
 /// PPK2 supply/measure configuration.
@@ -226,27 +232,7 @@ fn resolve_board(role: Role, board: &Board, live: &[LivePort]) -> Result<String,
                 }
             ));
         }
-        let mut hits: Vec<&LivePort> = live
-            .iter()
-            .filter(|p| p.usb_serial.as_deref() == Some(sn))
-            .collect();
-        // One device = one hit after folding the macOS tty./cu. twins (prefer the cu. node).
-        hits.sort_by_key(|p| p.path.starts_with("/dev/tty."));
-        hits.dedup_by(|a, b| same_device(&a.path, &b.path));
-        return match hits.as_slice() {
-            [one] => Ok(one.path.clone()),
-            [] => Err(format!(
-                "{r}: no port with USB serial {sn} (fixture path hint {})",
-                board.serial
-            )),
-            many => Err(format!(
-                "{r}: USB serial {sn} matches several devices ({}): ambiguous, refusing to guess",
-                many.iter()
-                    .map(|p| p.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
-        };
+        return resolve_pinned(r, sn, &board.serial, live);
     }
     let Some(port) = live.iter().find(|p| same_device(&p.path, &board.serial)) else {
         return Err(format!("{r}: fixture serial {} not present", board.serial));
@@ -280,6 +266,51 @@ fn resolve_board(role: Role, board: &Board, live: &[LivePort]) -> Result<String,
             Ok(board.serial.clone())
         }
     }
+}
+
+/// The port of the board with exactly the USB serial number `sn`, for the slot `r`; `hint` is the
+/// fixture's path, for the message.
+fn resolve_pinned(r: &str, sn: &str, hint: &str, live: &[LivePort]) -> Result<String, String> {
+    let mut hits: Vec<&LivePort> = live
+        .iter()
+        .filter(|p| p.usb_serial.as_deref() == Some(sn))
+        .collect();
+    // One device = one hit after folding the macOS tty./cu. twins (prefer the cu. node).
+    hits.sort_by_key(|p| p.path.starts_with("/dev/tty."));
+    hits.dedup_by(|a, b| same_device(&a.path, &b.path));
+    match hits.as_slice() {
+        [one] => Ok(one.path.clone()),
+        [] => Err(format!(
+            "{r}: no port with USB serial {sn} (fixture path hint {hint})"
+        )),
+        many => Err(format!(
+            "{r}: USB serial {sn} matches several devices ({}): ambiguous, refusing to guess",
+            many.iter()
+                .map(|p| p.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The `[rogue]` slot: any TOWER board, so its serial number has to say which, and it is neither of
+/// the two under attack.
+fn resolve_rogue(bench: &Bench, live: &[LivePort]) -> Result<String, String> {
+    let Some(board) = &bench.rogue else {
+        return Err("rogue: no [rogue] board in the fixture".to_string());
+    };
+    let Some(sn) = &board.usb_serial else {
+        return Err("rogue: pin the board, usb_serial = \"...\" under [rogue]".to_string());
+    };
+    let path = resolve_pinned("rogue", sn, &board.serial, live)?;
+    for (slot, other) in [("core", &bench.core), ("dongle", &bench.dongle)] {
+        if same_device(&path, &other.serial) {
+            return Err(format!(
+                "rogue: {path} is the {slot} board; the rogue is a third one"
+            ));
+        }
+    }
+    Ok(path)
 }
 
 impl Bench {
@@ -357,8 +388,28 @@ impl Bench {
     pub fn flash(&self, role: Role, bin: &Path) -> Result<(), String> {
         let path = resolve_board(role, self.board(role), &live_ports())
             .map_err(|e| format!("HIL: refusing to flash: {e}"))?;
+        Self::flash_port(&path, bin)
+    }
+
+    /// Build the hostile firmware (`examples/net_rogue.rs`) for the `[rogue]` board, flash it and
+    /// return the board's port, looked up again: a Core Module r1.x comes back as a new device.
+    pub fn flash_rogue(&self) -> Result<String, String> {
+        let features = self.rogue.as_ref().map_or("", |b| b.features.as_str());
+        let bin = build_image("example", "net_rogue", features)?;
+        let path = resolve_rogue(self, &live_ports()).map_err(|e| format!("HIL: refusing to flash: {e}"))?;
+        Self::flash_port(&path, &bin)?;
+        let give_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            match resolve_rogue(self, &live_ports()) {
+                Err(_) if Instant::now() < give_up => std::thread::sleep(Duration::from_millis(200)),
+                found => return found,
+            }
+        }
+    }
+
+    fn flash_port(path: &str, bin: &Path) -> Result<(), String> {
         let out = Command::new("tower")
-            .args(["-d", &path, "flash"])
+            .args(["-d", path, "flash"])
             .arg(bin)
             .output()
             .map_err(|e| format!("HIL: spawn `tower flash`: {e}"))?;
@@ -1671,6 +1722,7 @@ mod tests {
             serial: path.to_string(),
             usb_serial: sn.map(str::to_string),
             core_module: false,
+            features: String::new(),
         }
     }
 
@@ -1754,6 +1806,7 @@ mod tests {
         let mut same = Bench {
             core: board("", Some(PEER_SN)),
             dongle: peer(Some(PEER_SN)),
+            rogue: None,
             ppk2: Ppk2Config { supply_mv: 1800 },
         };
         assert!(same.resolve_against(&live).unwrap_err().contains("both resolve"));
@@ -1765,6 +1818,7 @@ mod tests {
         let mut bench = Bench {
             core: board("/dev/cu.usbserial-140", Some(CORE_SN)),
             dongle: board("/dev/tty.usbserial-120", None),
+            rogue: None,
             ppk2: Ppk2Config { supply_mv: 1800 },
         };
         bench.resolve_against(&live).expect("resolves");
@@ -1776,11 +1830,39 @@ mod tests {
         let mut same = Bench {
             core: board("", Some("FT8X1234")),
             dongle: board("", Some("FT8X1234")),
+            rogue: None,
             ppk2: Ppk2Config { supply_mv: 1800 },
         };
         let err = same.resolve_against(&live).unwrap_err();
         assert!(err.contains("both resolve"), "{err}");
         assert!(err.contains(CORE_SN), "roster lists USB serials: {err}");
+    }
+
+    /// The hostile firmware goes only to the board the fixture names, and never to a board under test.
+    #[test]
+    fn the_rogue_is_a_pinned_third_board() {
+        const ROGUE_SN: &str = "hio-core-module-r1-1147";
+        let mut live = mac_roster();
+        live.push(port("/dev/cu.usbmodem1201", Some(ROGUE_SN)));
+        let bench = |rogue| Bench {
+            core: board("/dev/cu.usbserial-2110", Some(CORE_SN)),
+            dongle: board("/dev/cu.usbserial-120", None),
+            rogue,
+            ppk2: Ppk2Config { supply_mv: 1800 },
+        };
+        assert_eq!(
+            resolve_rogue(&bench(Some(board("", Some(ROGUE_SN)))), &live).unwrap(),
+            "/dev/cu.usbmodem1201"
+        );
+        for (rogue, why) in [
+            (None, "no [rogue] board"),
+            (Some(board("/dev/cu.usbmodem1201", None)), "pin the board"),
+            (Some(board("", Some("hio-core-module-0"))), "no port with"),
+            (Some(board("", Some(CORE_SN))), "is the core board"),
+        ] {
+            let err = resolve_rogue(&bench(rogue), &live).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        }
     }
 
     // --- Console bookkeeping (H7/H8) ------------------------------------------------------

@@ -520,6 +520,10 @@ fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
         }
         Some(gw) => {
             let _ = write!(ctx, ", gateway 0x{gw:08x}");
+            let unanswered = node::unanswered();
+            if unanswered > 0 {
+                let _ = write!(ctx, " (no answer to the last {unanswered})");
+            }
         }
     }
     match local_time() {

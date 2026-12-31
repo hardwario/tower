@@ -2,6 +2,7 @@
 //! which rows the Values pane has. The tables are the bridge's own (`tower_protocol::props`), so
 //! a property added there shows here by itself.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use ratatui::style::{Color, Modifier, Style};
@@ -9,7 +10,7 @@ use ratatui::text::Span;
 use tower_protocol::props::{self, Access, Kind, Prop, Type};
 
 use super::{App, Node};
-use crate::ui::theme;
+use crate::ui::{self, theme};
 
 /// The `heartbeat` setting's default (`tower_protocol::props::COMMON`), in seconds.
 const HEARTBEAT_DEFAULT: u64 = 900;
@@ -214,6 +215,17 @@ pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<
             spans
         }
     }
+}
+
+/// The course of a measured value over its last reports, `""` for what is not measured (a switch, a
+/// setting, a colour) or was reported too few times to show one. One per cent of the value fills the
+/// scale at least: less is noise.
+pub(super) fn trend(prop: Option<&Prop>, values: &VecDeque<f64>) -> String {
+    let measured = prop.is_some_and(|p| p.access == Access::State && matches!(p.ty, Type::Number { .. }));
+    let Some(last) = values.back().filter(|_| measured && values.len() >= 3) else {
+        return String::new();
+    };
+    ui::trend(values.iter().copied(), last.abs() / 100.0)
 }
 
 /// The value for the node table: the room's temperature, or the board's own.

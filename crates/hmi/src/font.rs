@@ -169,6 +169,28 @@ mod tests {
     }
 
     #[test]
+    fn a_block_counts_its_glyphs() {
+        assert_eq!((DENSE.len(), SPARSE.len()), (3, 2));
+        assert!(!DENSE.is_empty() && !SPARSE.is_empty());
+        assert!(Block::sparse(&[], &[]).is_empty());
+    }
+
+    /// The lookup is a binary search: codes out of order would hide glyphs.
+    #[test]
+    #[should_panic(expected = "sorted and unique")]
+    fn codes_out_of_order_are_refused() {
+        static CODES: [u16; 3] = [1, 3, 2];
+        let _ = Block::sparse(&CODES, &DATA);
+    }
+
+    #[test]
+    fn measure_a_real_font() {
+        let f = &crate::fonts::SPLEEN_8X16;
+        assert_eq!(f.text_width("abc"), 24);
+        assert_eq!(f.text_size("ab\nabcd"), (32, 32));
+    }
+
+    #[test]
     fn measure() {
         assert_eq!(TINY.text_width("ABC"), 3);
         assert_eq!(TINY.text_size("AB\nABCD\n"), (4, 3));

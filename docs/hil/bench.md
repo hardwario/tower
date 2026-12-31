@@ -146,6 +146,18 @@ supply_mv = 1800
 TOWER_HIL_FIXTURE=~/bench-home.toml just hil bench
 ```
 
+**A third board, the attacker** (`tests/rogue.rs`): any other TOWER board with the same radio, pinned
+by its serial number. `features` is for a Core Module r1.x, which needs an image of its own; leave it
+out for every other board. The group flashes `examples/net_rogue.rs` to it; without a `[rogue]`
+entry the group is skipped.
+
+```toml
+[rogue]
+serial = "/dev/cu.usbmodem1201"
+usb_serial = "hio-core-module-r1-<id>"
+features = "core-module-r1"
+```
+
 ## Running
 
 ```sh

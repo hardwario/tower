@@ -235,8 +235,14 @@ a sleeping node still listens after its uplink, and the gateway hears nobody whi
 whose last two uplinks nobody acknowledged keeps the short spread as well: with no gateway there the
 wide one only makes each send longer, and a listening node's button waits for it. The random
 sequence starts from the node's address and its counter, so two nodes switched on together
-do not repeat the draw that made them collide the last time. `net_collide` measures both spreads on
-three boards.
+do not repeat the draw that made them collide the last time.
+
+Measured on three boards by `net_collide` (2026-12-31, [results](results/2026-12-31.md)): two equal
+nodes heard within 1 dB of each other, both sending in the same millisecond, three tries each. No first
+try got through. The short spread then delivered 74 of 100 frames, the wide one 100 of 100, in about
+the same time (0.57 and 0.64 s on average). When the gateway hears one node some 3 dB better, that one
+gets through at its first try and the other at its second with either spread, about 0.2 s later with
+the wide one.
 
 **A key's counter history moves with the key.** The TX counter belongs to the device, the key does
 not: a key a gateway exports (`NodeRevealKey`) and a gateway at the same address imports after its
@@ -276,7 +282,9 @@ genuine uplinks. The default stays *on* so the single-link `net_*` examples work
 under the **same key**; a re-add under a new key (a re-paired or factory-reset node whose
 counter restarted) starts fresh at 0 instead of having every frame dropped as a replay. A new
 peer takes a never-written lane local before it evicts a removed peer's record, so remove A →
-add B → re-add A keeps A's replay window. A lane record of any other length is invalid and
+add B → re-add A keeps A's replay window. The record is brought up to date when its peer is removed:
+otherwise up to `P` of the peer's last frames would be accepted once more after a re-add under the
+same key (found by the attacker on the bench, `hil/tests/rogue.rs`). A lane record of any other length is invalid and
 reads as absent. A key on trial (`try_peer_key`, a node's commit round) writes no lane record: if
 the pairing fails, or a reset cuts it off, the peer goes on under its old key with the lane it had,
 and nothing recorded under that key becomes fresh again. Replays dropped from a registered peer are logged (`net` target, rate-limited
@@ -691,6 +699,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `net_keyed_join` | gateway / node | keyed join (E4) under a per-node key both ends hold |
 | `net_star` | gateway / node[,node-2] | star: per-node keys + per-node replay lanes |
 | `net_collide` | gateway / node[,node-2], three boards | two nodes send in the same millisecond: how many frames get through with each retry spread |
+| `net_rogue` | a third board | a hostile board without a key: records, replays, forges, sends noise, asks to pair in a node's name, makes up acknowledgements (`hil/tests/rogue.rs` runs it against the product apps) |
 | `net_p2p` | role-peer-a / role-peer-b | P2P bidirectional confirmed exchange |
 | `net_channel` | node / gateway | secured link on a non-default channel (VCO recal) |
 | `radio_band` | node / gateway | runtime 868↔915 switching via `set_band` (live retune) |

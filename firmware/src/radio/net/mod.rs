@@ -517,16 +517,23 @@ impl<const P: usize> Net<P> {
         let Some(i) = self.peer_slot(peer_addr) else {
             return false;
         };
-        let p = self.peers[i].as_mut().unwrap();
-        if p.lane.raise(seen) {
-            let (local, key) = (p.lane_local, p.key);
-            let kcv = self.ccm.key_check(&key);
-            let _ = self
-                .kv
-                .scope(NS_NET)
-                .set_bytes(local, &lane_record(peer_addr, seen, kcv));
+        if self.peers[i].as_mut().unwrap().lane.raise(seen) {
+            self.store_lane(i);
         }
         true
+    }
+
+    /// Store the replay lane of the peer in slot `i` as it is now. `false` = the write failed.
+    fn store_lane(&mut self, i: usize) -> bool {
+        let p = self.peers[i].as_ref().unwrap();
+        let (addr, local, seen, key) = (p.addr, p.lane_local, p.lane.last_seen(), p.key);
+        // The KCV is recomputed (one AES block per record written) rather than kept resident:
+        // 4 B × MAX_PEERS of statics is stack the gateway can't spare.
+        let kcv = self.ccm.key_check(&key);
+        self.kv
+            .scope(NS_NET)
+            .set_bytes(local, &lane_record(addr, seen, kcv))
+            .is_ok()
     }
 
     /// Current last-seen counter on the default lane (single-link diagnostics).
@@ -573,12 +580,7 @@ impl<const P: usize> Net<P> {
                 let stored = p.key != key && p.lane.last_seen() != 0;
                 (p.key, p.lane) = (key, lane);
                 if stored {
-                    let local = p.lane_local;
-                    let kcv = self.ccm.key_check(&key);
-                    let _ = self
-                        .kv
-                        .scope(NS_NET)
-                        .set_bytes(local, &lane_record(trial.peer_addr, lane.last_seen(), kcv));
+                    self.store_lane(i);
                 }
             }
             (slot, _) => {
@@ -612,11 +614,7 @@ impl<const P: usize> Net<P> {
                 }
             }
             if changed && store {
-                let local = self.peers[i].as_ref().unwrap().lane_local;
-                let _ = self
-                    .kv
-                    .scope(NS_NET)
-                    .set_bytes(local, &lane_record(peer_addr, 0, kcv));
+                self.store_lane(i);
             }
             return true;
         }
@@ -659,13 +657,18 @@ impl<const P: usize> Net<P> {
         true
     }
 
-    /// Remove a peer. Returns whether it was present. (Its persisted last-seen record is
-    /// left in EEPROM tagged with its addr and key-check value; re-adding the *same* peer under
-    /// the *same* key (even into a different slot) resumes its replay window, while a re-add
-    /// under a new key, or a different peer, starts fresh at 0. A new peer takes a never-written
-    /// lane local before it evicts a removed peer's record. See [`add_peer`](Self::add_peer).)
+    /// Remove a peer. Returns whether it was present. (Its last-seen record stays in EEPROM,
+    /// tagged with its addr and key-check value; re-adding the *same* peer under the *same* key
+    /// (even into a different slot) resumes its replay window, while a re-add under a new key, or
+    /// a different peer, starts fresh at 0. A new peer takes a never-written lane local before it
+    /// evicts a removed peer's record. See [`add_peer`](Self::add_peer).)
     pub fn remove_peer(&mut self, peer_addr: u32) -> bool {
         if let Some(i) = self.peer_slot(peer_addr) {
+            // The record is up to `P` accepts old, and the RAM's count goes now: without this, a
+            // node added again under its key would have its last frames accepted once more.
+            if self.peers[i].as_ref().unwrap().lane.last_seen() != 0 {
+                self.store_lane(i);
+            }
             self.peers[i] = None;
             true
         } else {
@@ -775,15 +778,8 @@ impl<const P: usize> Net<P> {
         match self.peer_slot(src) {
             Some(i) => {
                 let p = self.peers[i].as_mut().unwrap();
-                if p.lane.accept_every(counter, every) {
-                    let (peer_addr, local, key) = (p.addr, p.lane_local, p.key); // addr-bound local
-                    // The KCV is recomputed (one AES block per P accepts) rather than kept
-                    // resident: 4 B × MAX_PEERS of statics is stack the gateway can't spare.
-                    let kcv = self.ccm.key_check(&key);
-                    let record = lane_record(peer_addr, counter, kcv);
-                    if self.kv.scope(NS_NET).set_bytes(local, &record).is_err() {
-                        self.peers[i].as_mut().unwrap().lane.persist_failed();
-                    }
+                if p.lane.accept_every(counter, every) && !self.store_lane(i) {
+                    self.peers[i].as_mut().unwrap().lane.persist_failed();
                 }
             }
             None => {

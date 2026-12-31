@@ -76,10 +76,11 @@ pub enum Error {
     /// or the identified chip's flash ([`target::max_flash_size`](crate::target::max_flash_size),
     /// checked right after `Get ID`, before any page is erased).
     #[error(
-        "firmware is {size} bytes, exceeding the {max} byte ({max_kib} KiB) {}",
+        "firmware is {size} bytes, exceeding the {max} byte ({} KiB) {}",
+        .max / 1024,
         flash_limit_desc(.max)
     )]
-    FirmwareTooLarge { size: usize, max: u32, max_kib: u32 },
+    FirmwareTooLarge { size: usize, max: u32 },
 
     /// The file is an ELF or Intel HEX image (detected by extension *or* by content), not
     /// the raw binary written at the flash base.
@@ -221,5 +222,33 @@ fn flash_limit_desc(max: &u32) -> &'static str {
         "maximum for any STM32L0 device"
     } else {
         "flash of the connected chip"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_say_the_numbers_and_the_stage() {
+        let max = crate::target::MAX_FLASH_SIZE;
+        assert_eq!(
+            Error::FirmwareTooLarge { size: 200_000, max }.to_string(),
+            "firmware is 200000 bytes, exceeding the 196608 byte (192 KiB) maximum for any STM32L0 device"
+        );
+        let max = 64 * 1024;
+        assert_eq!(
+            Error::FirmwareTooLarge { size: 70_000, max }.to_string(),
+            "firmware is 70000 bytes, exceeding the 65536 byte (64 KiB) flash of the connected chip"
+        );
+        for (stage, says) in [
+            (NackStage::Command, "(command stage)"),
+            (NackStage::Payload, "(payload stage)"),
+            (NackStage::Operation, "(operation stage)"),
+        ] {
+            let context = "Write Memory".to_string();
+            let nack = Error::Nack { context, stage }.to_string();
+            assert!(nack.ends_with(says), "{nack}");
+        }
     }
 }

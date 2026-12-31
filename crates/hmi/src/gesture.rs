@@ -244,6 +244,95 @@ mod tests {
         assert_eq!(d.finish(), Some(Gesture::Right));
     }
 
+    /// The figures of a short gesture, worked out by hand.
+    #[test]
+    fn trace_by_hand() {
+        let mut d = Decoder::new();
+        for x in [
+            s(110, 10, 40, 40), // not every channel above the threshold of 10
+            s(60, 60, 60, 20),
+            s(10, 110, 40, 40),
+            s(30, 90, 20, 60),
+        ] {
+            d.push(x);
+        }
+        let t = d.trace();
+        assert_eq!((t.samples, t.valid, t.peak), (4, 2, 110));
+        // Centers (sixteenths of a sample): up 100, 50, 0, 20 -> 110/170, down 0, 50, 100, 80 ->
+        // 490/230, left 30, 50, 30, 10 -> 140/120, right 30, 10, 30, 50 -> 220/120.
+        assert_eq!(t.lag_ud, (10 - 34) * 1000 / 64);
+        assert_eq!(t.lag_lr, (18 - 29) * 1000 / 64);
+        // Balances of the second and the last sample: 0 and -50 %, 50 and -50 %.
+        assert_eq!((t.ud, t.lr), (-50, -100));
+        // One channel at the threshold is enough to leave a sample out of the balances.
+        for x in [
+            s(10, 90, 90, 90),
+            s(90, 10, 90, 90),
+            s(90, 90, 10, 90),
+            s(90, 90, 90, 10),
+        ] {
+            let mut d = Decoder::new();
+            d.push(x);
+            assert_eq!((d.trace().samples, d.trace().valid), (1, 0), "{x:?}");
+        }
+    }
+
+    /// A photodiode that saw nothing counts as one that saw the hand in the middle.
+    #[test]
+    fn a_silent_channel_sits_in_the_middle() {
+        let mut d = Decoder::new();
+        d.push(s(0, 110, 0, 0));
+        for _ in 0..3 {
+            d.push(s(0, 0, 0, 0));
+        }
+        let t = d.trace();
+        assert_eq!((t.lag_ud, t.lag_lr), (500, 0));
+    }
+
+    /// Each limit is the least that is still a swipe, and a reset keeps them.
+    #[test]
+    fn the_limits_are_inclusive_and_outlive_a_reset() {
+        let down = [s(20, 90, 50, 50), s(50, 50, 50, 50), s(90, 20, 50, 50)];
+        let run = |d: &mut Decoder| {
+            let _ = down.map(|x| d.push(x));
+            let lag = d.trace().lag_ud;
+            (d.finish(), lag)
+        };
+        let mut d = Decoder {
+            threshold: 5,
+            min_lag: 1,
+            min_samples: 3,
+            min_peak: 90,
+            ..Decoder::new()
+        };
+        let (got, lag) = run(&mut d);
+        assert_eq!(got, Some(Gesture::Down));
+        assert_eq!((d.threshold, d.min_lag, d.min_samples, d.min_peak), (5, 1, 3, 90));
+        for (min_lag, min_samples, min_peak, want) in [
+            (lag, 3, 90, Some(Gesture::Down)),
+            (lag + 1, 3, 90, None),
+            (lag, 4, 90, None),
+            (lag, 3, 91, None),
+        ] {
+            let mut d = Decoder {
+                min_lag,
+                min_samples,
+                min_peak,
+                ..d
+            };
+            assert_eq!(run(&mut d).0, want, "{min_lag} {min_samples} {min_peak}");
+        }
+    }
+
+    #[test]
+    fn directions_by_name() {
+        use Gesture::*;
+        assert_eq!(
+            [Up, Down, Left, Right].map(|g| std::format!("{g}")),
+            ["up", "down", "left", "right"]
+        );
+    }
+
     #[test]
     fn saturation_and_imbalance_dont_hide_the_direction() {
         // Saturated in the middle, and the right side reading half the left's level throughout:

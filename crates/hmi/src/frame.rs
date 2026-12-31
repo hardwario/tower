@@ -219,6 +219,40 @@ mod tests {
         assert_eq!(f.dirty_rows().count(), 4);
     }
 
+    /// Rows on both sides of a word of the bit set.
+    #[test]
+    fn a_row_is_marked_and_cleared_alone() {
+        let mut f: Frame<2, 40> = Frame::new();
+        f.set_rotation(Rotation::R90);
+        assert_eq!(f.rotation(), Rotation::R90);
+        f.mark_all_dirty();
+        assert_eq!(f.dirty_rows().count(), 40);
+        for y in [3, 31, 32, 39] {
+            f.clear_dirty(y);
+            assert!(!f.is_dirty(y));
+        }
+        assert_eq!(f.dirty_rows().count(), 36);
+        f.clear_dirty(3);
+        assert!(!f.is_dirty(3), "cleared twice is cleared");
+    }
+
+    /// A frame that is not square has no quarter turn in place: it stays as it is, and clean.
+    #[test]
+    fn only_a_square_frame_turns_in_place() {
+        let mut f: Frame<2, 8> = Frame::new();
+        f.canvas().pixel(3, 1, Color::Black);
+        f.clear_all_dirty();
+        let before = f.bytes().to_vec();
+        f.turn_quarters(1);
+        assert!(f.bytes() == before && !f.any_dirty());
+        // And a square one turned by none, or by four, is not touched either.
+        let mut f: Frame<1, 8> = Frame::new();
+        f.turn_quarters(4);
+        assert!(!f.any_dirty());
+        f.turn_quarters(5);
+        assert!(f.any_dirty());
+    }
+
     #[test]
     fn signature_differs() {
         assert_ne!(

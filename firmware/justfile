@@ -138,6 +138,7 @@ examples:
     @echo net_p2p
     @echo net_pairing
     @echo net_persist
+    @echo net_rogue
     @echo net_secure_ping
     @echo net_star
     @echo pir

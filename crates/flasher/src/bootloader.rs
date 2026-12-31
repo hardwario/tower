@@ -567,14 +567,13 @@ pub(crate) mod tests {
     fn write_and_read_block_reject_bad_lengths() {
         let mut t = ScriptedTransport::new();
         let mut bl = Bootloader::new(&mut t);
-        assert!(matches!(
-            bl.write_block(0, &[]),
-            Err(Error::InvalidArgument { .. })
-        ));
-        assert!(matches!(
-            bl.write_block(0, &[0u8; 257]),
-            Err(Error::InvalidArgument { .. })
-        ));
+        for len in [0, 257] {
+            let refused = bl.write_block(target::FLASH_BASE, &vec![0u8; len]);
+            assert!(
+                matches!(refused, Err(Error::InvalidArgument { context }) if context.contains("256")),
+                "{len} bytes"
+            );
+        }
         assert!(matches!(bl.read_block(0, 0), Err(Error::InvalidArgument { .. })));
         assert!(matches!(
             bl.read_block(0, 257),
@@ -770,6 +769,8 @@ pub(crate) mod tests {
     fn parse_chip_id_l0() {
         // STM32L0x3 Get ID payload: 0x04 0x47
         assert_eq!(parse_chip_id(&[0x04, 0x47]), 0x447);
+        // Not an answer of this family, but no reason to panic.
+        assert_eq!(parse_chip_id(&[]), 0);
     }
 
     #[test]
@@ -779,5 +780,8 @@ pub(crate) mod tests {
         assert_eq!(&f[..f.len() - 1], &[0x00, 0x02, 0, 0, 0, 1, 0, 2]);
         let cs = f[..f.len() - 1].iter().fold(0u8, |a, &b| a ^ b);
         assert_eq!(*f.last().unwrap(), cs);
+        // More than 256 pages: the count is big-endian as well.
+        let pages: Vec<u16> = (0..0x0123).collect();
+        assert_eq!(erase_frame(&pages)[..2], [0x01, 0x22]);
     }
 }

@@ -730,7 +730,6 @@ pub fn flash<T: Transport>(
         return Err(Error::FirmwareTooLarge {
             size: firmware.len(),
             max: dfu.flash_size(),
-            max_kib: dfu.flash_size() / 1024,
         });
     }
     refuse_if_protected(dfu, "flashing", progress)?;
@@ -877,7 +876,35 @@ mod tests {
     }
 
     #[test]
+    fn every_unit_and_the_edges_of_a_segment() {
+        let units = Layout::parse("@Any  /0x08000000/2*64Bg,3*1Kg,1*2Mg").unwrap();
+        let sizes: Vec<u32> = units.segments.iter().map(|s| s.page_size).collect();
+        assert_eq!(sizes, [64, 1024, 2 * 1024 * 1024]);
+        assert_eq!(units.size(), 128 + 3 * 1024 + 2 * 1024 * 1024);
+
+        assert_eq!(units.page_at(0x07FF_FFFF), None);
+        assert_eq!(units.page_at(0x0800_0000), Some((0x0800_0000, 64)));
+        assert_eq!(units.page_at(0x0800_007F), Some((0x0800_0040, 64)));
+        assert_eq!(
+            units.page_at(0x0800_0080),
+            Some((0x0800_0080, 1024)),
+            "the next segment"
+        );
+        let end = 0x0800_0000 + units.size() as u32;
+        assert_eq!(units.page_at(end - 1), Some((0x0800_0C80, 2 * 1024 * 1024)));
+        assert_eq!(units.page_at(end), None);
+    }
+
+    #[test]
     fn a_layout_that_is_not_main_flash_is_refused() {
+        for (broken, why) in [
+            ("0*128 g", "no pages"),
+            ("16*0 g", "pages of nothing"),
+            ("1*128 g/0x08000100/1*128 g", "a gap"),
+        ] {
+            let layout = Layout::parse(&format!("@Internal Flash  /0x08000000/{broken}")).unwrap();
+            assert!(layout.check_main_flash().is_err(), "{why}");
+        }
         let wrong = Layout::parse("@Data EEPROM /0x08080000/06*1Kg").unwrap();
         assert!(matches!(
             Dfu::new(FakeDfu::new(), wrong, 2048, 0x2200),
@@ -1115,13 +1142,195 @@ mod tests {
         assert!(dfu.into_transport().ops.is_empty());
     }
 
+    /// The limits of one write and one read: what fits exactly passes, a byte more is refused, and
+    /// a refusal sends nothing.
+    #[test]
+    fn a_transfer_ends_at_the_end_of_flash_and_at_the_transfer_size() {
+        const LAST: u32 = 0x0803_0000 - 2048;
+        let mut dfu = open(FakeDfu::new());
+        assert_eq!((dfu.transfer_size(), dfu.bootloader_version()), (2048, 0x2200));
+        for addr in [0x0800_0000, LAST] {
+            dfu.write(addr, &[0x5A; 2048]).unwrap();
+            assert_eq!(dfu.read(addr, 2048).unwrap(), [0x5A; 2048]);
+        }
+        dfu.t.requests.clear();
+        for (addr, len, why) in [
+            (LAST + 8, 2048, "past the end"),
+            (0x07FF_FFF8, 16, "from before the start"),
+            (0x0800_0800, 0, "nothing"),
+            (0x0800_0800, 2056, "more than a transfer"),
+        ] {
+            let write = dfu.write(addr, &vec![0; len]);
+            assert!(matches!(write, Err(Error::InvalidArgument { .. })), "write {why}");
+            let read = dfu.read(addr, len);
+            assert!(matches!(read, Err(Error::InvalidArgument { .. })), "read {why}");
+        }
+        assert_eq!(dfu.t.requests, [], "nothing on the wire");
+    }
+
     #[test]
     fn a_busy_device_is_polled_until_done() {
         let mut fake = FakeDfu::new();
         fake.busy_polls = 3;
         let mut dfu = open(fake);
+        assert_eq!(dfu.t.requests, [DFU_GETSTATUS], "idle already: nothing to abort");
         dfu.erase_page(0x0800_0000).unwrap();
         assert!(dfu.into_transport().sleeps >= 3);
+    }
+
+    #[test]
+    fn a_device_that_stays_busy_is_given_up() {
+        // The first `dfuDNBUSY` starts the operation, the last poll sees it done.
+        for (busy_polls, ok) in [(MAX_BUSY_POLLS - 1, true), (MAX_BUSY_POLLS, false)] {
+            let mut fake = FakeDfu::new();
+            fake.busy_polls = busy_polls;
+            let mut dfu = open(fake);
+            let erased = dfu.erase_page(0x0800_0000);
+            assert_eq!(erased.is_ok(), ok, "{busy_polls} polls");
+            if let Err(e) = erased {
+                assert!(
+                    matches!(
+                        e,
+                        Error::Dfu {
+                            state: STATE_DNBUSY,
+                            ..
+                        }
+                    ),
+                    "{e}"
+                );
+            }
+            assert_eq!(dfu.t.sleeps, MAX_BUSY_POLLS);
+        }
+    }
+
+    /// Done is `dfuDNLOAD-IDLE` *and* status OK.
+    #[test]
+    fn a_download_that_ends_in_another_state_failed() {
+        /// Answers every status request alike, and takes everything else.
+        struct Says(u8, u8);
+        impl Transport for Says {
+            fn control_out(&mut self, _: u8, _: u16, _: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            fn control_in(&mut self, _: u8, _: u16, _: u16) -> Result<Vec<u8>> {
+                Ok(vec![self.0, 0, 0, 0, self.1, 0])
+            }
+        }
+        let mut dfu = Dfu::new(
+            Says(STATUS_OK, STATE_DFU_IDLE),
+            Layout::parse(L0_LAYOUT).unwrap(),
+            2048,
+            0x2200,
+        )
+        .unwrap();
+        for (status, state, ok) in [
+            (STATUS_OK, STATE_DNLOAD_IDLE, true),
+            (STATUS_OK, STATE_DFU_IDLE, false),
+            (0x06, STATE_DNLOAD_IDLE, false),
+        ] {
+            dfu.t = Says(status, state);
+            assert_eq!(
+                dfu.finish_download("a test").is_ok(),
+                ok,
+                "status {status}, state {state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_start_is_reported_as_it_is() {
+        let mut fake = FakeDfu::new();
+        fake.refuse_leave = Some(0x0A);
+        let mut dfu = open(fake);
+        let refused = dfu.leave().unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                Error::Dfu {
+                    context: "leaving DFU",
+                    status: 0x0A,
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+        assert_eq!(dfu.into_transport().left, None);
+    }
+
+    /// The progress a front end draws, from the layout to the start: every total is the image's, and
+    /// each count ends at its total.
+    #[test]
+    fn progress_adds_up() {
+        let run = |len: usize, opts: &FlashOptions| {
+            let mut seen = Vec::new();
+            let mut dfu = open(FakeDfu::new());
+            flash(&mut dfu, &image(len), opts, &mut |p| seen.push(format!("{p:?}"))).unwrap();
+            let reads = dfu
+                .t
+                .ops
+                .iter()
+                .filter(|o| matches!(o, Op::Read(_, n) if *n > 4))
+                .count();
+            (seen, reads)
+        };
+        let count = |what: &str, done: usize, total: usize| match what {
+            "Erase" => format!("Erase {{ pages_done: {done}, pages_total: {total} }}"),
+            _ => format!("{what} {{ bytes_done: {done}, bytes_total: {total} }}"),
+        };
+        let mut want = vec![
+            "DfuLayout { name: \"Internal Flash\", flash_size: 196608 }".to_string(),
+            "ReadoutProbed { readout_protected: false }".to_string(),
+        ];
+        want.extend((0..=40).map(|n| count("Erase", n, 40)));
+        // The first transfer goes last: the vector table.
+        want.extend([0, 2048, 2952].map(|n| count("Write", n, 5000)));
+        want.extend([0, 2048, 2952].map(|n| count("Verify", n, 5000)));
+        want.push(count("Write", 5000, 5000));
+        want.extend([2952, 5000].map(|n| count("Verify", n, 5000)));
+        want.push("Starting".to_string());
+        assert_eq!(run(5000, &FlashOptions::default()), (want, 3));
+
+        // One transfer in all: nothing to verify before it.
+        let (seen, reads) = run(2048, &FlashOptions::default());
+        let after_erase: Vec<&String> = seen.iter().skip_while(|p| !p.starts_with("Write")).collect();
+        let (write, verify) = (count("Write", 0, 2048), count("Verify", 0, 2048));
+        assert_eq!(after_erase[..3], [&write, &count("Write", 2048, 2048), &verify]);
+        assert_eq!(reads, 1);
+
+        let unverified = FlashOptions {
+            verify: false,
+            ..FlashOptions::default()
+        };
+        let (seen, reads) = run(5000, &unverified);
+        assert!(reads == 0 && !seen.iter().any(|p| p.starts_with("Verify")));
+    }
+
+    #[test]
+    fn an_image_may_fill_the_flash() {
+        let fw = image(192 * 1024);
+        let mut dfu = open(FakeDfu::new());
+        flash(&mut dfu, &fw, &FlashOptions::default(), &mut no_progress).unwrap();
+        assert!(dfu.into_transport().mem == fw);
+    }
+
+    #[test]
+    fn every_status_state_and_request_has_a_name() {
+        let distinct = |names: Vec<&'static str>, unknown: &str| {
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), names.len(), "{names:?}");
+            assert!(!names.contains(&unknown) && !names.contains(&""));
+        };
+        distinct((0..=0x0F).map(status_name).collect(), status_name(0x10));
+        distinct((0..=10).map(state_name).collect(), state_name(11));
+        let requests = [DFU_DNLOAD, DFU_UPLOAD, DFU_GETSTATUS, DFU_CLRSTATUS, DFU_ABORT];
+        distinct(requests.map(request_name).to_vec(), request_name(0));
+        assert!(status_name(STATUS_ERR_VENDOR).contains("readout protection"));
+        assert_eq!(
+            (state_name(STATE_DNBUSY), state_name(STATE_ERROR)),
+            ("dfuDNBUSY", "dfuERROR")
+        );
     }
 
     /// The command bytes this module can put on the wire: Set Address Pointer and Erase, each

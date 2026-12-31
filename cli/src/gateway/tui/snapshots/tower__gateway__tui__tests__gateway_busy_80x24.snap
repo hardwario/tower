@@ -15,11 +15,11 @@ expression: frame
 ╭ 2 Values  3 Shell  4 Messages  5 Log  6 Radio ─ kitchen, climate, 0x0000ab12 ╮
 │ ● Reporting, heard now                                              ▂▄▆█ -67 │
 │ ↓ 2 commands wait for its next report                                        │
-│  Temperature, climate          21.48 °C                                  now │
-│  Humidity                      44.5 %                                    now │
-│  Illuminance                   312.0 lx                                  now │
-│  CO2                           812 ppm                                   now │
-│  Temperature, system           23.9 °C                                   now │
+│  Temperature, climate          21.48 °C                  ▁▁▁▂▄▅▆▇▇▇      now │
+│  Humidity                      44.5 %                    ▁▁▁▃▄▆▇▇▇▇      now │
+│  Illuminance                   312.0 lx                  ▁▁▇▇▇▇▇▇▇▇      now │
+│  CO2                           812 ppm                   ▁▁▁▂▄▅▇▇▆▆      now │
+│  Temperature, system           23.9 °C                   ▄▄▄▄▄▄▄▄▄▄      now │
 │  Button                        click  ×42                                now │
 │ Settings ──────────────────────────────────────────────────────────────────  │
 │  Heartbeat                     900 s                                     now │
@@ -40,11 +40,11 @@ gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 viiitttttttiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiviiiiiiiiiiiiiiiiiiiiiiiiiiiiiiv
 vjwwjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjwwwviiiijv
 vjxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttttiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
-vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuttttiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
-vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttttiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
-vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttiiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
-vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuttttiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
+vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttttiiijjjjjjjjjjjjjjjjjjggggggggggjjjjjjiiijv
+vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuttttiijjjjjjjjjjjjjjjjjjjjggggggggggjjjjjjiiijv
+vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttttiiijjjjjjjjjjjjjjjjjjggggggggggjjjjjjiiijv
+vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttiiiijjjjjjjjjjjjjjjjjjjggggggggggjjjjjjiiijv
+vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuttttiiijjjjjjjjjjjjjjjjjjjggggggggggjjjjjjiiijv
 vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttttiiiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv
 vjiiiiiiiiivvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvjjv
 vjjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuutttiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiijv

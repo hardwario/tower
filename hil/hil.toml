@@ -33,6 +33,13 @@ usb_serial = "DO00DEFS"
 # usb_serial = "hio-core-module-…"
 # core_module = true
 
+# A third board that attacks the other two (tests/rogue.rs; docs/hil/bench.md, "Roster"). Without it the group is
+# skipped.
+# [rogue]
+# serial = "/dev/cu.usbserial-…"
+# usb_serial = "hio-core-module-…"
+# features = "core-module-r1"     # a Core Module r1.x only
+
 # Nordic PPK2 source-measure. The bench standardises on 1.8 V: the documented true STOP floor is 5.1 µA @ 1.8 V
 # (6.1 µA @ 3.0 V: ordinary CMOS leakage, honest at both rails; firmware examples/lowpower.rs), and one pinned
 # rail keeps runs comparable (see confounder #2 in ppk2d.py).

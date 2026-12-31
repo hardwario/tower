@@ -205,7 +205,8 @@ The temperature is measured every `report-period` and sent when it changed or th
 due. While uplinks go undelivered (the gateway switched off, out of range, the node removed),
 the period doubles per consecutive miss up to `heartbeat`, so an orphaned node no longer spends
 a confirmed uplink with every retransmission and ACK window on every period, forever. A delivery,
-a button press, a management request on the cable or a new pairing ends the backoff. Motion
+a button press, a downlink from the gateway, a management request on the cable or a new pairing ends
+the backoff. Motion
 uplinks go out at most once per 10 s: continuous motion (a node carried around) raises about two
 tilt events a second, which emptied the EU duty budget in about 30 minutes and then got every
 button uplink refused; motion inside the 10 s is coalesced and its latest face is sent when they

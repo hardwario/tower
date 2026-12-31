@@ -29,7 +29,7 @@ mod keys;
 mod tests;
 mod values;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -194,7 +194,13 @@ struct Reading {
     at: Instant,
     /// An event's running count; `None` for a state.
     count: Option<u32>,
+    /// What a measured value was in its last reports, this one included, oldest first; empty for
+    /// anything else.
+    trend: VecDeque<f64>,
 }
+
+/// How many reports of a value the Values pane shows the course of.
+const TREND: usize = 16;
 
 /// A live cable-pairing worker: its progress feed, and the return path for the engine RPC
 /// responses it is waiting on (`tui-cbl-*` ids are forwarded here).
@@ -614,10 +620,18 @@ impl App {
             known.remove(prop);
             return;
         };
+        let mut trend = known.remove(prop).map(|r| r.trend).unwrap_or_default();
+        if let Some(value) = state.value.as_f64() {
+            if trend.len() == TREND {
+                trend.pop_front();
+            }
+            trend.push_back(value);
+        }
         let reading = Reading {
             json: state.value,
             at: Instant::now(),
             count: None,
+            trend,
         };
         known.insert(prop.to_string(), reading);
         self.wanted.retain(|(a, p), _| (*a, *p) != (addr, prop));
@@ -629,6 +643,7 @@ impl App {
                 json: ev.value,
                 at: Instant::now(),
                 count: Some(ev.count),
+                trend: VecDeque::new(),
             };
             self.readings
                 .entry(addr)

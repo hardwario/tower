@@ -19,7 +19,7 @@ expression: frame
 │  H│                                                                      │ow │
 │  I│   Enter  Stop it  Esc  Keep it running                               │ow │
 │  C╰──────────────────────────────────────────────────────────────────────╯ow │
-│  Temperature, system           23.9 °C                                   now │
+│  Temperature, system           23.9 °C                   ▄▄▄▄▄▄▄▄▄▄      now │
 │  Button                        click  ×42                                now │
 │ Settings ──────────────────────────────────────────────────────────────────  │
 │  Heartbeat                     900 s                                     now │

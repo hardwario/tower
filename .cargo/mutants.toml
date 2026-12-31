@@ -1,5 +1,5 @@
-# cargo-mutants (https://mutants.rs): mutation testing of the security kernels, `just mutants`
-# (tower-net, tower-kv, tower-protocol). How it is run, what it found and the results are in
+# cargo-mutants (https://mutants.rs): mutation testing of the security kernels (tower-net, tower-kv,
+# tower-protocol) and the other hardware-free crates, `just mutants`. How it is run, what it found and the results are in
 # docs/test-strategy.md (layer 6).
 #
 # This file is read by every `cargo mutants` run from the repo root; nothing else reads it (cargo
@@ -81,4 +81,15 @@ exclude_re = [
     # `1 << 0` and `1 >> 0` are both 1: the green LED's pin (the red one's, `1 << 1`, is pinned
     # by value).
     'crates/modules/src/relay\.rs:\d+:29: replace << with >>$',
+
+    # tower-flasher (`just mutants flasher`). The USB transport itself (`dfu/usb.rs`) talks to a
+    # real device: the bench runs it (`hil/`), the tests put a simulated chip in its place. The
+    # wait between two status requests is real time only on that transport.
+    'crates/flasher/src/dfu/usb\.rs:',
+    'crates/flasher/src/dfu\.rs:\d+:\d+: replace Transport::sleep with \(\)$',
+    # `|` and `^` of two bytes shifted to their places are the same value.
+    'crates/flasher/src/bootloader\.rs:\d+:\d+: replace \| with \^ in parse_chip_id$',
+    # `erase_page`: an address at the flash's end is on no page of the layout, so the match has
+    # refused it before `addr < flash_end` could with `<=`.
+    'crates/flasher/src/dfu\.rs:\d+:66: replace < with <= in Dfu<T>::erase_page$',
 ]

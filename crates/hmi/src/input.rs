@@ -164,7 +164,10 @@ impl Recognizer {
         {
             at(self.next_repeat);
         }
-        if let Some((_, t)) = self.pending {
+        // While its second press is down, the release or the hold decides, not the window.
+        if let Some((_, t)) = self.pending
+            && self.stable == 0
+        {
             at(t);
         }
         d
@@ -379,6 +382,106 @@ mod tests {
         let ev = run(cfg, &[(0, L), (80, 0), (150, R), (230, 0)], 1000);
         let k = kinds(&ev);
         assert!(k.contains(&(L, Kind::Click)) && k.contains(&(R, Kind::Click)));
+    }
+
+    /// A driver may sleep until an input edge or `next_deadline` instead of sampling all the time:
+    /// both see the same events at the same times, whatever the buttons do.
+    #[test]
+    fn sleeping_until_the_deadline_misses_nothing() {
+        let mut rng = 1u32;
+        let mut random = move |below: u32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            u64::from(rng % below)
+        };
+        for round in 0..400 {
+            let cfg = Config {
+                repeat_ms: (round & 1 != 0).then_some(150),
+                double_click_ms: (round & 2 != 0).then_some(250),
+                ..Config::default()
+            };
+            // Up to a dozen edges on three buttons, from bounces to long holds.
+            let mut edges = Vec::new();
+            let mut at = 0;
+            for _ in 0..3 + random(10) {
+                at += [1, 12, 60, 220, 1100][random(5) as usize] + random(40);
+                edges.push((at, random(8) as u8));
+            }
+            edges.push((at + 100, 0));
+            let end = at + 2000;
+            let raw = |t| {
+                let last = edges.iter().rev().find(|(at, _)| *at <= t);
+                last.map_or(0, |(_, m)| *m)
+            };
+
+            let (mut polled, mut slept) = (Vec::new(), Vec::new());
+            let mut r = Recognizer::new(cfg);
+            for t in 0..=end {
+                r.update(t, raw(t), &mut |e| polled.push((t, e.buttons, e.kind)));
+            }
+            let mut r = Recognizer::new(cfg);
+            let mut t = 0;
+            while t <= end {
+                r.update(t, raw(t), &mut |e| slept.push((t, e.buttons, e.kind)));
+                assert_eq!(r.pressed() != 0 || raw(t) != r.pressed(), r.needs_polling());
+                if r.waiting_for_release() {
+                    assert_eq!(r.next_deadline(), None, "only a release can come next");
+                }
+                let edge = edges.iter().map(|(at, _)| *at).find(|at| *at > t);
+                let next = [edge, r.next_deadline()].into_iter().flatten().min();
+                let Some(next) = next else { break };
+                assert!(next > t, "a deadline in the past at {t}: {edges:?}");
+                t = next;
+            }
+            assert_eq!(polled, slept, "{cfg:?} {edges:?}");
+            assert_eq!(r.pressed(), 0);
+        }
+    }
+
+    /// A press that lasts exactly `click_ms` is a click, a longer one is nothing (until the hold).
+    #[test]
+    fn a_long_press_is_neither_a_click_nor_a_hold() {
+        let cfg = Config {
+            click_ms: 300,
+            ..Config::default()
+        };
+        let last = |ms| kinds(&run(cfg, &[(0, L), (ms, 0)], 1500)).last().copied();
+        assert_eq!(last(300), Some((L, Kind::Click)));
+        assert_eq!(last(305), Some((L, Kind::Release)));
+        // The buttons of the whole press count, also the one let go first.
+        let ev = run(cfg, &[(0, L | R), (60, R), (120, R | 4), (180, 0)], 800);
+        assert_eq!(kinds(&ev).last(), Some(&(L | R | 4, Kind::Click)));
+    }
+
+    /// The second press of a double click held too long: the first one was a click of its own.
+    #[test]
+    fn a_click_then_a_hold_are_both() {
+        let cfg = Config {
+            double_click_ms: Some(300),
+            ..Config::default()
+        };
+        let ev = run(cfg, &[(0, L), (80, 0), (200, L), (1500, 0)], 2500);
+        assert_eq!(
+            kinds(&ev)[2..],
+            [
+                (L, Kind::Press),
+                (L, Kind::Click),
+                (L, Kind::Hold),
+                (L, Kind::Release)
+            ]
+        );
+        assert_eq!(ev[3].0, 220 + 800, "decided by the hold");
+    }
+
+    #[test]
+    fn events_by_name() {
+        use Kind::*;
+        let names = [Press, Release, Click, DoubleClick, Hold, Repeat].map(|k| std::format!("{k}"));
+        assert_eq!(
+            names,
+            ["press", "release", "click", "double click", "hold", "repeat"]
+        );
     }
 
     #[test]

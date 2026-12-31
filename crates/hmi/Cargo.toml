@@ -11,3 +11,7 @@ description = "no_std, hardware-free core of the HARDWARIO TOWER HMI framework: 
 
 # Pure logic only: no dependencies, no_std, host-testable with plain `cargo test`.
 [dependencies]
+
+[dev-dependencies]
+# The menus, as pictures (`tests/menu.rs`).
+insta.workspace = true

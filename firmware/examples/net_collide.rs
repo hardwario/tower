@@ -9,7 +9,9 @@
 //! report) in the same millisecond. Their first tries collide, so what the round measures is the
 //! retries. The rounds alternate between the two spreads of `Net::set_retry_spread`; the nodes tell
 //! them apart by the pause since the last start (4 s: `Quick`, 5 s: `Wide`), so one run compares
-//! both under the same conditions. Each node prints its totals every 10 rounds.
+//! both under the same conditions. Each node prints its totals every 10 rounds: how many frames got
+//! through, how many of them at the first try (no collision, or the stronger of the two), and how long
+//! a send took.
 //!
 //! Of two frames that collide the gateway still hears the one that is some 10 dB stronger, and the
 //! other node's retry is then alone on the air. The hard case is two nodes heard equally well, so the
@@ -48,6 +50,10 @@ const KEY: [u8; 16] = [0xC0; 16];
 
 const QUICK_PAUSE: Duration = Duration::from_secs(4);
 const WIDE_PAUSE: Duration = Duration::from_secs(5);
+
+/// A send that took less was acknowledged at the first try: the ACK window alone is 200 ms.
+#[cfg(feature = "role-node")]
+const ONE_TRY: Duration = Duration::from_millis(200);
 
 /// The transmit power of a node: the top of the PA ramp (`Net::set_tx_power`), 7 is full power.
 const POWER: u8 = 0x10;
@@ -136,10 +142,16 @@ async fn run(b: Board) {
     {
         let name = if addr == NODE_A { 'A' } else { 'B' };
         info!(target: "collide", "node {name}: waiting for a start");
-        // Sent and delivered, `Quick` and `Wide`.
+        // `Quick` and `Wide`: sent, delivered, delivered by the first try, and the time of them all.
         let (mut sent, mut delivered) = ([0u32; 2], [0u32; 2]);
+        let (mut first, mut took_ms) = ([0u32; 2], [0u32; 2]);
         let mut last: Option<Instant> = None;
         loop {
+            // Before the start: an EEPROM read takes longer on the fuller store, and would keep the
+            // two nodes from sending in the same millisecond.
+            if let Err(e) = net.set_tx_power(settings.get(u16::from(POWER)) as u8).await {
+                error!(target: "collide", "tx power: {e}");
+            }
             // The other node's retries end `recv` too: listen only from when a start can come.
             if let Some(last) = last {
                 Timer::at(last + QUICK_PAUSE - Duration::from_millis(100)).await;
@@ -162,18 +174,28 @@ async fn run(b: Board) {
             } else {
                 RetrySpread::Quick
             });
-            if let Err(e) = net.set_tx_power(settings.get(u16::from(POWER)) as u8).await {
-                error!(target: "collide", "tx power: {e}");
-            }
+            let begin = Instant::now();
             let result = net.send(GW_ADDR, b"a usual report, 18", true, 3).await;
-            sent[usize::from(wide)] += 1;
-            delivered[usize::from(wide)] += u32::from(matches!(result, SendResult::Delivered));
+            let took = begin.elapsed();
+            let i = usize::from(wide);
+            sent[i] += 1;
+            took_ms[i] += took.as_millis() as u32;
+            if matches!(result, SendResult::Delivered) {
+                delivered[i] += 1;
+                first[i] += u32::from(took < ONE_TRY);
+            }
             if (sent[0] + sent[1]).is_multiple_of(10) {
-                info!(
-                    target: "collide",
-                    "node {name}: quick {} of {} delivered, wide {} of {}",
-                    delivered[0], sent[0], delivered[1], sent[1]
-                );
+                for i in 0..2 {
+                    info!(
+                        target: "collide",
+                        "node {name}, {}: {} of {} delivered, {} by the first try, {} ms on average",
+                        ["quick", "wide"][i],
+                        delivered[i],
+                        sent[i],
+                        first[i],
+                        took_ms[i] / sent[i].max(1)
+                    );
+                }
             }
         }
     }

@@ -119,5 +119,6 @@ mod tests {
         assert_eq!(ARROW.row(1), &[0b0100_0000, 0b1000_0000]);
         assert_eq!(ARROW.row(2), &[0b0011_1111, 0b0000_0000]);
         assert!(ARROW.pixel(9, 0) && !ARROW.pixel(8, 0) && !ARROW.pixel(10, 0) && !ARROW.pixel(-1, 0));
+        assert!(ARROW.pixel(2, 2) && !ARROW.pixel(2, 3) && !ARROW.pixel(2, -1));
     }
 }

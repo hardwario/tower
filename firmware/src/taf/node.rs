@@ -108,6 +108,11 @@ const UNACKED_HINT: u8 = 8;
 /// ([`Node::uplink`]).
 const UNACKED_QUICK: u8 = 2;
 static UNACKED: AtomicU8 = AtomicU8::new(0);
+
+/// How many uplinks in a row the gateway has not acknowledged (`node status`).
+pub(super) fn unanswered() -> u8 {
+    UNACKED.load(Ordering::Relaxed)
+}
 /// This node's kind is a listening one: for [`radio_send`], which holds no `Node`.
 static LISTENING: AtomicBool = AtomicBool::new(false);
 /// A listening node's receive slice: the longest a local event (a button, a report, the cable)
@@ -550,10 +555,9 @@ impl Node {
         if self.provision.is_none() {
             // Someone is at the node: show the unpaired cue again.
             self.show_unpaired();
-        } else if self.misses > 0 {
-            // Someone is at the node: end the backoff.
-            self.misses = 0;
-            self.reports_after = Instant::MIN;
+        } else {
+            // Someone is at the node.
+            self.end_backoff();
         }
         super::button_event(ev, &mut self.presses);
         let _ = super::BUTTON.try_send(ev);
@@ -822,10 +826,19 @@ impl Node {
         ok
     }
 
-    fn note(&mut self, delivered: bool) {
-        if delivered {
+    /// Report again as if nothing had been lost: what is due goes at once, and the heartbeat, which
+    /// the misses may have put off by up to a day, comes within its period.
+    fn end_backoff(&mut self) {
+        if self.misses > 0 {
             self.misses = 0;
             self.reports_after = Instant::MIN;
+            self.next_heartbeat = self.next_heartbeat.min(Instant::now() + self.heartbeat_period());
+        }
+    }
+
+    fn note(&mut self, delivered: bool) {
+        if delivered {
+            self.end_backoff();
         } else {
             self.misses = self.misses.saturating_add(1);
             let period = super::param(props::common::REPORT_PERIOD).clamp(5, 86_400) as u64;
@@ -993,6 +1006,10 @@ impl Node {
     /// One command from the gateway; whether it decoded (a sleeping node keeps chaining).
     async fn on_downlink(&mut self, data: &[u8]) -> bool {
         let Some(gw) = self.gw() else { return false };
+        // The gateway is there and knows this node: a set must not wait for its confirmation until
+        // the backoff of lost uplinks ends (up to the heartbeat).
+        UNACKED.store(0, Ordering::Relaxed);
+        self.end_backoff();
         match decode_node_cmd(data) {
             Ok(NodeCmd::Shell { epoch, cmd_id, line }) => {
                 remote_shell(&mut self.net, gw, epoch, cmd_id, line).await;
@@ -1259,7 +1276,7 @@ impl Node {
     async fn on_cable(&mut self, cable: Option<Cable>) {
         let Some(cable) = cable else { return };
         self.handle_mgmt(cable).await;
-        self.misses = 0;
+        self.end_backoff();
         if self.provision.is_some() {
             self.led.set_background(None);
             self.cue_until = None;

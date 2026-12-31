@@ -96,4 +96,13 @@ mod tests {
             Rect::new(1, 2, 4, 6)
         );
     }
+
+    #[test]
+    fn moved_shrunk_and_its_center() {
+        let r = Rect::new(3, 5, 9, 14);
+        assert_eq!(r.inset(2), Rect::new(5, 7, 5, 10));
+        assert_eq!(r.inset(-1), Rect::new(2, 4, 11, 16));
+        assert_eq!(r.offset(4, -7), Rect::new(7, -2, 9, 14));
+        assert_eq!(r.center(), Point::new(7, 12));
+    }
 }

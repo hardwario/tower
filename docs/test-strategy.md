@@ -5,12 +5,12 @@ off. Written 2026-10-18 after a three-board bench campaign; each item says why i
 cite a bug that the missing layer would have caught), what to set up, what to automate and when
 it passes. The per-test catalogue of the firmware stays in
 [docs/firmware/test-plan.md](firmware/test-plan.md); bench results go to
-`firmware/tools/hwtest/RESULTS-<date>.md`.
+[docs/firmware/results/](firmware/results/).
 
-Updated 2026-11-10: the layers that need no hardware are in place, mutation testing (6) and
-the host side's MQTT contract and TUI snapshots (8). Each of those sections now says what
-exists and what is still to do; the others wait for the bench (a self-hosted runner, a
-power-switching USB hub, the PPK2, a board for the rogue firmware).
+Updated 2026-12-31: the layers that need no hardware are in place, mutation testing (6) and
+the host side's MQTT contract, TUI snapshots and end-to-end runs (8), and so is the attacker on the
+bench (5). Each of those sections says what exists and what is still to do; the others wait for the bench (a self-hosted runner, a
+power-switching USB hub, the PPK2).
 
 ## What exists
 
@@ -27,7 +27,7 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |
 | Supply chain: `cargo audit` on every lockfile, pinned actions | `.github/workflows` | CI |
-| HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
+| HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, an attacker in range (a third board), the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
 | HIL power group (PPK2 + J-Link) | `just hil bench-power` | by hand |
 | Manual product checks and the remaining examples | `docs/firmware/test-plan.md`, `tools/hwtest` | by hand |
 
@@ -90,11 +90,18 @@ more than 10 % worse than its recorded baseline.
 **Why.** The fuzzers cover the pure kernels, not the device's receive path as a whole (SPIRIT1
 driver, network layer, app); the security model's claims (replay, forgery, join-as-victim,
 duty-budget exhaustion) are tested only as unit logic.
-**Setup.** A third board in the HIL roster with a "rogue" firmware: capture and replay, forged,
-truncated and oversized frames, ACK floods, JOIN requests as a registered address, random frames.
-**Automate.** A HIL group running each attack against the product gateway and node.
-**Passes when.** No replay is delivered, nothing crashes or wedges, the duty budget survives,
-and every refusal is logged within its rate limit.
+**In place** (2026-12-31): `firmware/examples/net_rogue.rs`, a board with the same radio and no key,
+and the HIL group `hil/tests/rogue.rs`, which runs its attacks against the product gateway and a
+listening node: a recording sent again, forged variants of it (flipped bits, higher counters, swapped
+addresses, other types, cut and padded), noise, pairing requests in the node's name with the
+gateway's window closed and open, made-up acknowledgements, and the recording once more after the
+node was removed and added again under its key. Nothing may be accepted, a real `set` has to work
+right after each attack, neither board may restart, the refusals are logged within their rate limit.
+Its first run found a gap: a removed node's replay counter came back up to 32 frames old
+(docs/firmware/results/2026-12-31.md).
+**To add.** An attack over hours (the duty budget under a steady flood of retransmits), the same on
+US 915 (forged beacons, a rogue that follows the hop schedule), and an active attacker inside the
+pairing window, which the pairing does not claim to detect (docs/security-model.md, risk 1).
 
 ## Making the existing tests stronger
 

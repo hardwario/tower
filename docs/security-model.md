@@ -457,3 +457,4 @@ run node shell lines, publish on the broker.
 | The app's local API (MCP) | `crates/hub/src/api`, `crates/hub/src/mcp` | `docs/mcp.md` |
 | MQTT gateway | `crates/mqtt` (the bridge, the broker, TLS, the RPC client), `cli/src/gateway`, `cli/src/client` (their flags and front ends) | `docs/cli/cli.md` |
 | Fuzzing | `fuzz/` | `docs/fuzzing.md` |
+| An attacker in range, on real boards | `firmware/examples/net_rogue.rs`, `hil/tests/rogue.rs` | `docs/test-strategy.md`, layer 5 |

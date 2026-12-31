@@ -435,6 +435,9 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
     }
 }
 
+/// The longest usual age (`119 min`).
+const AGE_WIDTH: usize = 7;
+
 fn value_line(
     app: &App,
     addr: u32,
@@ -471,11 +474,20 @@ fn value_line(
     } else if row.prop.is_some_and(|p| p.access == Access::LocalParam) {
         spans.push(Span::styled("  over USB only", t.muted()));
     }
-    // The age at the right edge, where there is room.
+    // At the right edge, where there is room: the course of a measured value, and its age.
     if let Some(r) = reading {
         let age = ui::ago(r.at.elapsed().as_secs());
         let used: usize = spans.iter().map(Span::width).sum();
-        let room = usize::from(width).saturating_sub(used + age.chars().count());
+        let mut room = usize::from(width).saturating_sub(used + age.chars().count());
+        let trend = values::trend(row.prop, &r.trend);
+        let wide = trend.chars().count();
+        // The ages differ in length: the courses end in one column all the same.
+        let after = AGE_WIDTH.saturating_sub(age.chars().count()) + 2;
+        if wide > 0 && room >= wide + after + 2 {
+            spans.push(Span::raw(" ".repeat(room - wide - after)));
+            spans.push(Span::styled(trend, Style::new().fg(t.info)));
+            room = after;
+        }
         if room >= 1 {
             spans.push(Span::raw(" ".repeat(room)));
             spans.push(Span::styled(age, t.muted()));

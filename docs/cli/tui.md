@@ -88,7 +88,7 @@ access options are in [cli.md](cli.md#gateway--mqtt-bridge), the scenario file o
 | Pane | What it shows |
 |---|---|
 | 1 Nodes | Every paired node: its name, its signal, when it was heard, how many commands wait for it (`↓2`) |
-| 2 Values | What the selected node measures and reports, and below it its settings |
+| 2 Values | What the selected node measures and reports, and below it its settings. A small graph shows the course of a measured value over its last 16 reports (since the gateway started) |
 | 3 Shell | A command line on the selected node. A sleeping node gets the command after its next report |
 | 4 Messages | The MQTT traffic (▲ published, ▼ received); `F` shows only the selected node's |
 | 5 Log | What the gateway says about its work |

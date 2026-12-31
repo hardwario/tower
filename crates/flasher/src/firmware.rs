@@ -162,7 +162,6 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>> {
         return Err(Error::FirmwareTooLarge {
             size: meta.len().max(data.len() as u64) as usize,
             max: target::MAX_FLASH_SIZE,
-            max_kib: target::MAX_FLASH_SIZE / 1024,
         });
     }
     Ok(data)
@@ -348,6 +347,11 @@ mod tests {
             img[..4].copy_from_slice(&sp.to_le_bytes());
             assert_eq!(validate(&img).is_ok(), ok, "sp 0x{sp:08X}");
         }
+
+        // The smallest image there is: the two words alone, the reset vector on the first byte.
+        let mut img = image(8);
+        img[4..8].copy_from_slice(&(target::FLASH_BASE + 1).to_le_bytes());
+        assert_eq!(validate(&img), Ok(()));
 
         // Reset vector: must be odd (Thumb) and inside [FLASH_BASE, FLASH_BASE + len).
         let len = 32u32;

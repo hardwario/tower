@@ -6323,6 +6323,9 @@ dependencies = [
 [[package]]
 name = "tower-hmi"
 version = "0.0.0"
+dependencies = [
+ "insta",
+]
 
 [[package]]
 name = "tower-host"

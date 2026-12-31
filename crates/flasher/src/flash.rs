@@ -115,11 +115,10 @@ pub(crate) fn check_firmware_len(len: usize) -> Result<()> {
             context: "firmware image is empty (nothing to flash)",
         });
     }
-    if len as u32 > target::MAX_FLASH_SIZE {
+    if len as u64 > u64::from(target::MAX_FLASH_SIZE) {
         return Err(Error::FirmwareTooLarge {
             size: len,
             max: target::MAX_FLASH_SIZE,
-            max_kib: target::MAX_FLASH_SIZE / 1024,
         });
     }
     Ok(())
@@ -139,11 +138,7 @@ fn check_fits_chip(len: usize, id: u16) -> Result<()> {
         });
     };
     if len as u64 > u64::from(max) {
-        return Err(Error::FirmwareTooLarge {
-            size: len,
-            max,
-            max_kib: max / 1024,
-        });
+        return Err(Error::FirmwareTooLarge { size: len, max });
     }
     Ok(())
 }
@@ -202,7 +197,7 @@ fn erase_range<T: Transport>(bl: &mut Bootloader<T>, start: usize, end: usize) -
 /// a plain "stop at the first NACKed chunk" leaves up to `ERASE_CHUNK - 1` valid
 /// pages at the density boundary un-erased on every STM32L0 density except the
 /// 192 KiB part whose boundary happens to fall on a chunk edge. Bisecting the
-/// failing chunk and re-erasing the valid prefix fixes that.
+/// failing chunk fixes that: each trial that succeeds has erased its pages.
 fn bisect_erase_boundary<T: Transport>(bl: &mut Bootloader<T>, start: usize, end: usize) -> Result<usize> {
     // Invariant: erasing [start..start+good) is known to succeed (good may be
     // 0); erasing [start..start+bad) is known to fail. Narrow until adjacent.
@@ -219,11 +214,7 @@ fn bisect_erase_boundary<T: Transport>(bl: &mut Bootloader<T>, start: usize, end
             Err(e) => return Err(e),
         }
     }
-    // The last trial above may have ended on a failing range, so re-erase the
-    // known-good prefix to guarantee those pages are actually wiped.
-    if good > 0 {
-        erase_range(bl, start, start + good)?;
-    }
+    // `good` is only ever the length of a range that has just been erased: nothing is left to do.
     Ok(start + good)
 }
 
@@ -769,12 +760,47 @@ mod tests {
         let mut bl = Bootloader::new(&mut t);
         let err = erase_chip(&mut bl, 0x447, &mut no_progress).unwrap_err();
         match err {
-            Error::PartialErase { erased, id, .. } => {
-                assert_eq!(erased, 200, "erase stopped at the WRP boundary");
+            Error::PartialErase { erased, kib, id } => {
+                assert_eq!((erased, kib), (200, 25), "erase stopped at the WRP boundary");
                 assert_eq!(id, 0x447);
             }
             other => panic!("expected PartialErase, got {other:?}"),
         }
+    }
+
+    /// Wherever in a chunk the flash ends, the search finds that page, and has erased all before it
+    /// and none after.
+    #[test]
+    fn the_boundary_is_found_at_every_page_of_a_chunk() {
+        for boundary in 80..160 {
+            let mut t = ScriptedTransport::new();
+            t.set_erase_boundary(boundary);
+            let found = bisect_erase_boundary(&mut Bootloader::new(&mut t), 80, 160).unwrap();
+            assert_eq!(found, boundary);
+            let mut erased = t.erased_pages().to_vec();
+            erased.sort_unstable();
+            erased.dedup();
+            assert_eq!(erased, page_list(80..boundary), "up to page {boundary}");
+        }
+    }
+
+    /// Not even the first pages can be erased: that is no small part but a refusal, passed on as it
+    /// came.
+    #[test]
+    fn a_refused_first_chunk_is_no_boundary() {
+        let mut t = ScriptedTransport::new();
+        t.set_erase_boundary(0);
+        let err = erase_chip(&mut Bootloader::new(&mut t), 0x447, &mut no_progress).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Nack {
+                    stage: NackStage::Payload,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
     }
 
     /// A boundary that is a valid density but is larger than the identified
@@ -1079,6 +1105,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An image of one block has nothing to verify before the vector table, and nothing is read back
+    /// when the verification is off.
+    #[test]
+    fn a_verify_reads_only_what_there_is() {
+        let run = |len: usize, verify: bool| {
+            let (mut port, state) = device_port(FakeStm32::new(0x447, 192));
+            let opts = FlashOptions {
+                verify,
+                ..FlashOptions::default()
+            };
+            let mut seen = Vec::new();
+            flash(&mut port, &image(len), &opts, &mut |p| seen.push(p)).unwrap();
+            let st = state.lock().unwrap();
+            let ops = &st.device.as_ref().unwrap().ops;
+            let reads = ops
+                .iter()
+                .filter(|o| matches!(o, Op::Read { len, .. } if *len > 4))
+                .count();
+            (data_events(&seen), reads)
+        };
+        let block = target::MAX_BLOCK;
+        let one = vec![
+            ('W', 0, block),
+            ('W', block, block),
+            ('V', 0, block),
+            ('V', block, block),
+            ('S', 0, 0),
+        ];
+        assert_eq!(run(block, true), (one, 1));
+        let (seen, reads) = run(3 * block, false);
+        assert!(
+            reads == 0 && seen.iter().all(|(kind, ..)| *kind != 'V'),
+            "{seen:?}"
+        );
     }
 
     /// What `flash` sends an open, blank chip for a `len`-byte image with the default options:

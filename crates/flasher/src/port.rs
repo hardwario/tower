@@ -229,9 +229,7 @@ impl Port {
         self.pulse_reset_into_app().inspect_err(|_| {
             let _ = self.set_lines(true, true);
         })?;
-        if !settle.is_zero() {
-            sleep(settle);
-        }
+        sleep(settle);
         Ok(())
     }
 
@@ -402,6 +400,11 @@ pub(crate) mod tests {
         /// and `read_fill` are unused), and a read with no reply pending times out, like a real
         /// port in front of a silent device.
         pub(crate) device: Option<FakeStm32>,
+        /// What the next `read`s return before anything above: an error of a kind, or (`None`) the
+        /// zero bytes of an unplugged device.
+        pub(crate) read_faults: VecDeque<Option<io::ErrorKind>>,
+        /// Which buffers were cleared, in order.
+        pub(crate) cleared: Vec<ClearBuffer>,
     }
 
     /// A scriptable in-memory [`SerialPort`] for exercising `Port`'s timeout
@@ -449,6 +452,11 @@ pub(crate) mod tests {
                 return Ok(0);
             }
             let mut s = self.state.lock().unwrap();
+            match s.read_faults.pop_front() {
+                Some(Some(kind)) => return Err(kind.into()),
+                Some(None) => return Ok(0),
+                None => {}
+            }
             if let Some(device) = s.device.as_mut() {
                 buf[0] = device
                     .reply()
@@ -540,8 +548,10 @@ pub(crate) mod tests {
             Ok(0)
         }
         fn clear(&self, buffer: ClearBuffer) -> serialport::Result<()> {
+            let mut s = self.state.lock().unwrap();
+            s.cleared.push(buffer);
             if matches!(buffer, ClearBuffer::Input | ClearBuffer::All)
-                && let Some(device) = self.state.lock().unwrap().device.as_mut()
+                && let Some(device) = s.device.as_mut()
             {
                 device.clear_replies();
             }
@@ -563,6 +573,77 @@ pub(crate) mod tests {
 
     fn port_with(state: Arc<Mutex<FakeState>>) -> Port {
         Port::from_handle(Box::new(FakePort::new(state)))
+    }
+
+    /// A port whose next `read` meets `fault` (see [`FakeState::read_faults`]), then answers 0x79.
+    fn faulty_port(fault: Option<io::ErrorKind>) -> Port {
+        let (port, state) = fake_port(&[0x79]);
+        state.lock().unwrap().read_faults.push_back(fault);
+        port
+    }
+
+    /// The monitor's read: an idle line and a signal are no data, an unplugged device is an end
+    /// (or its loop would spin), everything else is an error.
+    #[test]
+    fn a_stream_tells_an_idle_line_from_an_unplugged_device() {
+        use io::ErrorKind::*;
+        let read = |fault| {
+            let mut buf = [0u8; 4];
+            let n = faulty_port(fault).read_available(&mut buf)?;
+            Ok::<_, Error>(buf[..n].to_vec())
+        };
+        for idle in [TimedOut, Interrupted] {
+            assert_eq!(read(Some(idle)).unwrap(), [], "{idle:?}");
+        }
+        for gone in [None, Some(BrokenPipe), Some(NotConnected), Some(UnexpectedEof)] {
+            let err = read(gone).unwrap_err();
+            assert!(matches!(err, Error::Disconnected { .. }), "{gone:?}: {err:?}");
+        }
+        assert!(matches!(read(Some(PermissionDenied)), Err(Error::Io(_))));
+
+        let mut port = fake_port(&[0x79]).0;
+        let mut buf = [0u8; 4];
+        assert_eq!(port.read_stream(&mut buf, "reading").unwrap(), 1);
+        assert_eq!(buf[0], 0x79);
+    }
+
+    /// An exact read goes on after a signal, and says what it waited for when nothing came.
+    #[test]
+    fn an_exact_read_survives_a_signal_and_no_other_fault() {
+        use io::ErrorKind::*;
+        assert_eq!(
+            faulty_port(Some(Interrupted)).read_byte("the reply").unwrap(),
+            0x79
+        );
+        for silent in [None, Some(TimedOut)] {
+            let err = faulty_port(silent).read_byte("the reply").unwrap_err();
+            assert!(
+                matches!(&err, Error::Timeout { context } if context == "the reply"),
+                "{err:?}"
+            );
+        }
+        assert!(matches!(
+            faulty_port(Some(BrokenPipe)).read_byte("the reply"),
+            Err(Error::Io(_))
+        ));
+    }
+
+    /// What the bootloader engine does to its transport reaches the port itself.
+    #[test]
+    fn the_engine_s_transport_is_the_port() {
+        use crate::bootloader::Transport;
+        let (mut port, state) = fake_port(&[]);
+        Transport::clear_input(&mut port).unwrap();
+        assert_eq!(state.lock().unwrap().cleared, [ClearBuffer::Input]);
+        port.clear_buffers().unwrap();
+        assert_eq!(
+            state.lock().unwrap().cleared[1..],
+            [ClearBuffer::Input, ClearBuffer::Output]
+        );
+        Transport::set_timeout(&mut port, Duration::from_secs(9)).unwrap();
+        assert_eq!(state.lock().unwrap().timeout, Duration::from_secs(9));
+        Transport::reset_timeout(&mut port).unwrap();
+        assert_eq!(state.lock().unwrap().timeout, DEFAULT_TIMEOUT);
     }
 
     /// A `Port` over the in-memory `FakePort` with `replies` scripted as the device's answers

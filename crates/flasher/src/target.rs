@@ -99,3 +99,27 @@ pub fn chip_name(id: u16) -> &'static str {
 pub fn is_known(id: u16) -> bool {
     chip_name(id) != "unknown"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_density_is_that_many_pages_of_128_bytes() {
+        assert_eq!(FLASH_DENSITIES_PAGES, [128, 256, 512, 1024, 1536]);
+        assert!(FLASH_DENSITIES_PAGES.into_iter().all(is_valid_density_pages));
+        assert!(![0, 127, 200, 1535, 1537].into_iter().any(is_valid_density_pages));
+    }
+
+    /// Every chip the flasher knows has a name, a flash size, and one of the family's densities.
+    #[test]
+    fn a_known_chip_has_a_flash_size() {
+        for id in 0..=0xFFF {
+            assert_eq!(is_known(id), max_flash_size(id).is_some(), "{id:#x}");
+            if let Some(size) = max_flash_size(id) {
+                assert!(is_valid_density_pages(size as usize / PAGE_SIZE), "{id:#x}");
+            }
+        }
+        assert_eq!(max_flash_size(0x447), Some(MAX_FLASH_SIZE));
+    }
+}

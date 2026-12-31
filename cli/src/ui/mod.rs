@@ -409,6 +409,23 @@ pub(crate) fn signal_spans(rssi: Option<i16>) -> Vec<Span<'static>> {
     spans
 }
 
+/// `▂▂▃▅▇▆`: how `values` moved, oldest first, a column each. The scale is theirs, but never finer
+/// than `least` from bottom to top, so that a value which stands still looks like it.
+pub(crate) fn trend(values: impl Iterator<Item = f64> + Clone, least: f64) -> String {
+    const LEVELS: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
+    let low = values.clone().fold(f64::INFINITY, f64::min);
+    let high = values.clone().fold(f64::NEG_INFINITY, f64::max);
+    let span = (high - low).max(least).max(f64::MIN_POSITIVE);
+    // What does not fill the scale lies in its middle.
+    let bottom = (low + high - span) / 2.0;
+    values
+        .map(|v| {
+            let level = ((v - bottom) / span * LEVELS.len() as f64) as usize;
+            LEVELS[level.min(LEVELS.len() - 1)]
+        })
+        .collect()
+}
+
 /// How long ago, in the one unit that matters: `now`, `42 s`, `7 min`, `3 h`, `2 d`.
 pub(crate) fn ago(seconds: u64) -> String {
     match seconds {
@@ -770,6 +787,18 @@ mod tests {
         assert_eq!(pressed(&buttons, 6, 0), Some(below));
         assert_eq!(pressed(&buttons, 9, 0), None);
         assert_eq!(pressed(&buttons, 5, 1), None);
+    }
+
+    #[test]
+    fn a_trend_fills_its_scale_and_no_more() {
+        let of = |values: &[f64], least| trend(values.iter().copied(), least);
+        assert_eq!(of(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 1.0), "▁▂▃▄▅▆▇");
+        assert_eq!(of(&[-7.0, 0.0], 1.0), "▁▇");
+        // Standing still, or as good as: a flat line in the middle.
+        assert_eq!(of(&[21.5, 21.5, 21.5], 0.2), "▄▄▄");
+        assert_eq!(of(&[0.0, 0.0], 0.0), "▄▄");
+        assert_eq!(of(&[21.5, 21.6], 1.0), "▄▄");
+        assert_eq!(of(&[], 1.0), "");
     }
 
     #[test]

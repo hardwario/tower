@@ -19,6 +19,26 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T63. An attacker on the bench
+
+Status: in progress (2026-12-31, overnight). Layer 5 of docs/test-strategy.md: what the security
+model says a radio attacker without a key cannot do, tried by a third board against the product
+firmware.
+
+- [x] The hostile firmware, `firmware/examples/net_rogue.rs`: record, replay, forge, noise, pairing
+      requests in a node's name, made-up acknowledgements; within the band's duty cycle
+- [x] The harness: an optional third board, `[rogue]`; the group `hil/tests/rogue.rs`
+- [x] `node status` says how many uplinks in a row the gateway did not answer
+- [ ] The run on three boards, and what it finds. The first run (2026-12-31): every replay, forgery,
+      noise frame, pairing request and made-up acknowledgement refused; one gap, fixed: a node
+      removed from the gateway and added again under the same key got a replay counter back that
+      was up to 32 frames old, so frames recorded just before were accepted once more
+      (`Net::remove_peer` stores the counter now). The second run found a slow confirmation: a
+      node that had lost reports kept to its backoff although the gateway had just sent it a
+      `set`, so the set could stay unconfirmed for up to a heartbeat (15 min); a downlink ends
+      the backoff now, as a button press does
+- [ ] The docs: test strategy, security model, the record
+
 ### T61. The radio tests on two Core Modules, before and after
 
 Status: in progress (2026-12-30, overnight). The whole HIL bench on today's `main` first, then
@@ -29,10 +49,12 @@ one r1, no Radio Dongle, no PPK2.
       (`core_module = true`), and `TOWER_HIL_FIXTURE` names another bench's file
 - [x] The baseline: `main` at 3fcb725: all 22 tests passed (42 min)
 - [x] The same groups on the night's firmware: all 22 passed (42 min)
-- [ ] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
-      the backoff), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
-      model in its tests (three tries bring 38 % of such frames through today, over 95 % with a
-      spread of 8, then 16 exchanges), measured by the example `net_collide` on three boards
+- [x] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
+      "Retries"), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
+      model in its tests, measured by the example `net_collide` on three boards. Two equal nodes
+      heard equally well: 74 of 100 frames delivered with the spread TOWER had, 100 of 100 with the
+      new one (8, then 16 exchanges), in about the same time. With one node 3 dB stronger both
+      deliver everything and the new one takes 0.2 s more for the weaker node
 - [x] An independent review of the night's radio code (2026-12-31): eight findings, all fixed.
       The ones that matter: a counter watermark whose EEPROM write reports success and did not take
       let the next boot repeat up to 1024 nonces (older than tonight; it is read back now, and
@@ -65,6 +87,7 @@ without the documentation.
       a word typed ahead or pasted could remove a node (`x` asks, Enter agrees), and a command typed
       for a node that left the network went to its neighbour. A dialog takes an answer only once it
       could be read, a paste is a line of the shell and never keys, a selection stays on its entry
+- [x] The course of each measured value next to it, as a small graph of its last 16 reports
 - [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over
       the cable and over the radio. Completing a fixed value (`strip effect fire`) no longer adds
       a `=`, which made the command fail
@@ -727,9 +750,10 @@ Status: waiting: phases A to C done 2026-12-08 (flash 3300 B free, about 700 B s
 4 KB; RAM 128 B above the floor, past the 100 B); left are the two ideas at the end of phase C
 and, with a Radio Dongle, the HIL groups and an MQTT soak
 
-**2026-12-30:** 5180 B free and 144 B above the RAM floor after T58 (Rust 1.101, the packages),
-T59 (the pairing without the commitment round and the code) and T61's retry spread: past the 4 KB
-the task asked for. postcard 1.2.0 would take about 1.75 KB of it and leave it short again.
+**2026-12-31:** 5180 B free and 144 B above the RAM floor after T58 (Rust 1.101, the packages),
+T59 (the pairing without the commitment round and the code) and T61's retry spread, past the 4 KB
+the task asked for; 3344 B after the rest of the night (`help` on every board, the review's fixes, the
+key trial). postcard 1.2.0 would take about 1.75 KB of it.
 
 **2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
 0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB; held at 1.1.3 (phase B below,

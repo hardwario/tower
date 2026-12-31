@@ -182,6 +182,25 @@ fn busy() -> App {
     let status =
         r#"{"state":"online","schema":6,"gateway":"0x00000001","firmware":"radio_gateway","serial_up":true}"#;
     app.on_event(message(MqttDir::Out, "gateway/status", status, true));
+    // The reports before the last one: a room that someone came into.
+    for (celsius, percent, lux, ppm) in [
+        (20.12, 41.0, 2.0, 540),
+        (20.1, 41.1, 2.0, 538),
+        (20.15, 41.0, 280.0, 552),
+        (20.4, 42.2, 305.0, 610),
+        (20.72, 43.1, 310.0, 702),
+        (20.98, 43.9, 318.0, 791),
+        (21.2, 44.6, 322.0, 866),
+        (21.31, 45.0, 320.0, 905),
+        (21.4, 44.8, 315.0, 851),
+    ] {
+        state(&mut app, KITCHEN, "temperature/climate", &celsius.to_string());
+        state(&mut app, KITCHEN, "humidity", &percent.to_string());
+        state(&mut app, KITCHEN, "illuminance", &lux.to_string());
+        state(&mut app, KITCHEN, "co2", &ppm.to_string());
+        state(&mut app, KITCHEN, "temperature/system", "23.9");
+        state(&mut app, KITCHEN, "heartbeat", "900");
+    }
     for (prop, json) in [
         ("temperature/climate", "21.48"),
         ("humidity", "44.5"),

@@ -74,10 +74,8 @@ predicates = "3"
 # The scenario file of the network commands' test (`tests/network.rs`).
 tempfile = "3"
 # Snapshots of both TUIs, rendered into ratatui's `TestBackend` (`src/snapshot.rs`, the `.snap`
-# files next to the TUI sources). No default features: `colors` only tints insta's own diff
-# output, and the snapshots are plain text. Reviewing a changed snapshot needs nothing else
-# (docs/cli/cli.md, *Tests*); `cargo insta` is optional.
-insta = { version = "1.49", default-features = false }
+# files next to the TUI sources; docs/cli/cli.md, *Tests*).
+insta.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Only used to restore the default SIGPIPE disposition at startup (see main()). Rust's

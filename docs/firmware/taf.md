@@ -78,7 +78,8 @@ What every taf app does, so a user meets the same device whatever it measures:
   pairing, whoever started it (`taf::pairing`): "pairing" while the node looks for a window, then
   "paired" or "pairing failed".
 - **USB console**: logs, the shell and the management channel, always. Every app has
-  `node status`, `node pair` (console only) and `button simulate <ms>` (console only: a press of
+  `node status` (the address, the kind, the gateway and how many uplinks in a row it left
+  unanswered, the clock), `node pair` (console only) and `button simulate <ms>` (console only: a press of
   that length, for tests without hands; where a module owns the Core button it refuses and names
   the module's own command, `lcd press core <ms>`).
 - **Sensors**: every node reports the Core Module's temperature (`temperature/system`, sampled

@@ -59,6 +59,10 @@ getrandom = { version = "0.4", features = ["std"] }
 # `use-rustls`, and the rustls versions rumqttc and rumqttd build against fail `cargo audit`
 # (crates/mqtt/Cargo.toml has the whole story). Never enable a rustls feature.
 rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
+# Snapshot tests (the TUIs, the LCD menus). No default features: `colors` only tints insta's own
+# diff output, and the snapshots are plain text. Reviewing a changed one needs nothing else, it is
+# a text file; `cargo insta` is optional.
+insta = { version = "1.49", default-features = false }
 serde_json = "1"
 serde-saphyr = "3"
 tokio = { version = "1", default-features = false }

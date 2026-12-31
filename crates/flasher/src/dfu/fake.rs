@@ -54,6 +54,10 @@ pub(super) struct FakeDfu {
     /// Where the zero-length `DFU_DNLOAD` jumped (the address pointer), once DFU was left.
     pub left: Option<u32>,
     pub sleeps: u32,
+    /// Every class request, as it came.
+    pub requests: Vec<u8>,
+    /// Refuse the jump to the application with this status.
+    pub refuse_leave: Option<u8>,
     pointer: u32,
     pending: Option<Pending>,
     result: u8,
@@ -74,6 +78,8 @@ impl FakeDfu {
             commands: Vec::new(),
             left: None,
             sleeps: 0,
+            requests: Vec::new(),
+            refuse_leave: None,
             pointer: 0,
             pending: None,
             result: STATUS_OK,
@@ -151,6 +157,7 @@ impl FakeDfu {
 
 impl Transport for FakeDfu {
     fn control_out(&mut self, request: u8, value: u16, data: &[u8]) -> Result<()> {
+        self.requests.push(request);
         match request {
             DFU_DNLOAD => {
                 if self.state != STATE_DFU_IDLE && self.state != STATE_DNLOAD_IDLE {
@@ -185,6 +192,7 @@ impl Transport for FakeDfu {
     }
 
     fn control_in(&mut self, request: u8, value: u16, length: u16) -> Result<Vec<u8>> {
+        self.requests.push(request);
         match request {
             DFU_GETSTATUS => {
                 match self.state {
@@ -201,6 +209,10 @@ impl Transport for FakeDfu {
                             self.state = STATE_ERROR;
                             self.status = self.result;
                         }
+                    }
+                    STATE_MANIFEST_SYNC if self.refuse_leave.is_some() => {
+                        self.state = STATE_ERROR;
+                        self.status = self.refuse_leave.unwrap();
                     }
                     STATE_MANIFEST_SYNC => {
                         self.left = Some(self.pointer);
