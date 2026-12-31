@@ -68,6 +68,8 @@ fn devices_runs_with_no_hardware() {
     // Enumerating ports must succeed (exit 0) even when none are present; it's the one
     // command that touches the serial subsystem but never opens a port.
     tower().arg("devices").assert().success();
+    // Its other name; without it the parser's tip for `ports` is `protect`.
+    tower().arg("ports").assert().success();
 }
 
 #[test]

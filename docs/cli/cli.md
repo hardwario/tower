@@ -126,7 +126,7 @@ command then exits `1` when the link drops.
 
 The device is selected with `-d`/`--device`. Without it `tower` takes the one board connected
 (`tower gateway` the one Radio Dongle among several boards); with several it lists them and asks
-which one. A script (no terminal to ask on) gets an error naming them instead.
+which one, saying what each runs. A script (no terminal to ask on) gets an error naming them instead.
 List what's connected with `tower devices`, the boards before the computer's other ports: the path
 first, then for a USB port what it is (a TOWER board is recognised by its USB serial number) and
 that serial number:
@@ -134,6 +134,16 @@ that serial number:
 ```
 /dev/cu.usbserial-2110  Core Module     hio-core-module-2416969388
 /dev/cu.usbserial-2120  Radio Dongle    bc-usb-dongle-r1.0-6435252593b5
+```
+
+`tower devices --ask` asks each board which firmware it runs, all of them at once (it takes up to
+some four seconds for a board that does not answer). A port that a running gateway or a console
+holds is said to be in use:
+
+```
+/dev/cu.usbserial-2110  Core Module     radio_climate v0.1.0, node 0x5a1f0c27 of gateway 0x3b9e7d10
+/dev/cu.usbserial-2120  Radio Dongle    in use by another program (a running gateway, a console)
+/dev/cu.usbmodem1201    Core Module r1  blinky v0.1.0
 ```
 
 On macOS each port appears once, as its `/dev/cu.*` call-out node (the `/dev/tty.*` dial-in

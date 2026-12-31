@@ -122,6 +122,11 @@ without the documentation.
       could not be taken back, a second quick Tab was lost, and a changed filter let go of a view
       that was held
 - [x] `tower completion`: Tab completes `tower`'s own commands in zsh, bash, fish and PowerShell
+- [x] `tower devices --ask`: which firmware each connected board runs, and which node or gateway it
+      is, all boards asked at once; tried on the bench with a node, a busy gateway and a board
+      without the management channel. The question "Which one?" with several boards connected says
+      it too. `tower ports` is `tower devices` too (the parser's tip for it
+      was `protect`)
 - [x] The manuals are held to the program (`cli/src/manuals.rs`): a test parses every `tower` command
       line they print and follows every link between the pages (one command of some 200 was wrong)
 - [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over

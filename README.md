@@ -90,7 +90,7 @@ git clone https://github.com/hardwario/tower.git
 cd tower
 
 cargo install --locked --path cli  # the `tower` CLI on your PATH (= just install-cli)
-tower devices                      # attached serial devices
+tower devices --ask                # the connected boards, and what each one runs
 
 just fw examples                   # firmware example names
 just fw flash example blinky       # build + flash over the UART bootloader (board attached)

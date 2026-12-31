@@ -189,7 +189,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// List the connected boards and serial ports.
-    Devices,
+    #[command(alias = "ports")]
+    Devices {
+        /// Ask each board which firmware it runs, and which node or gateway it is.
+        #[arg(long)]
+        ask: bool,
+    },
     /// Print the board's log as it comes.
     Logs {
         /// When to colorize output.
@@ -442,7 +447,7 @@ fn usb_permission_denied(e: &anyhow::Error) -> bool {
 /// above); an `Err` here becomes `EXIT_ERROR`. A bare `tower` (no subcommand) opens the TUI.
 fn run(cli: Cli) -> Result<u8> {
     match cli.cmd.unwrap_or(Cmd::Console { reset: false }) {
-        Cmd::Devices => devices().map(|()| EXIT_OK),
+        Cmd::Devices { ask } => devices(ask).map(|()| EXIT_OK),
         Cmd::Logs {
             color,
             json,
