@@ -239,8 +239,8 @@ Module, where `lcd press core <ms>` presses it.
   and the node pairs (X25519 key agreement, docs/firmware/radio.md "OTA pairing") with any gateway
   that has a window open. A listener learns nothing from it; an active attacker during the window
   is not detected (the cable is the way where that matters). With no gateway answering, a request
-  goes out every ~1.9 s (one TRNG ephemeral serves them all, so the button stays responsive); a
-  whole handshake takes ~2.6 s. Without a working hardware TRNG the node refuses to pair
+  goes out every ~0.65 s (one TRNG ephemeral serves them all, so the button stays responsive); a
+  whole handshake takes ~0.6 s. Without a working hardware TRNG the node refuses to pair
   (logged).
 - **Commit round**: the new key is provisional (RAM only) until the gateway acknowledges an
   uplink under it: the node sends its `NodeInfo` confirmed (500 ms after the handshake, then up
@@ -381,7 +381,7 @@ send to.
 
 - **OTA**: host sends `PairingOpen{window}` (no key: the link key is derived by the X25519 key
   agreement); the gateway fixes the window's end (`window` after the request's arrival),
-  precomputes its first ephemeral (~1.2 s; no hardware TRNG → `UNSUPPORTED` and an error log),
+  precomputes its first ephemeral (~0.2 s; no hardware TRNG → `UNSUPPORTED` and an error log),
   opens the radio window, and on a completed handshake (a valid JOIN_CONFIRM under the derived
   key) commits the registry entry (flags `UNNAMED` until the host auto-names it from the first
   `NodeInfo` via `NodeUpdate`), logs `gateway: node 0x… paired` and answers the *delayed*
@@ -397,7 +397,7 @@ send to.
   docs/firmware/radio.md) is ACKed and forwarded like any uplink. While a window is open the gateway listens
   only for pairing frames (registered nodes' uplinks wait for the window to end; a node retries
   them like any unacknowledged uplink), which is why a window closes as soon as it served its
-  purpose. A JOIN_REQ is answered only while a whole handshake (~3.4 s) still fits before the
+  purpose. A JOIN_REQ is answered only while a whole handshake (~1.0 s) still fits before the
   window's end (`net: pairing: join request from 0x… refused: the window closes before a
   handshake could finish`), so no node is committed after the host was told the window expired. A commit can
   still take a few seconds past the window (its registry write may absorb a synchronous EEPROM

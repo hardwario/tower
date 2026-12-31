@@ -33,7 +33,8 @@ What it has to keep to:
   comes back with either key and is understood. That is a second key for each of the 16 nodes.
 - The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
   is compacted), else nothing is gained.
-- Both ends compute for about 2.4 s, so the renewals of a network are spread out, one at a time.
+- Both ends compute for about 0.4 s (T69; 2.4 s before it), so the renewals of a network are spread
+  out, one at a time.
 
 The plan:
 - [x] The frames and the states: `tower_net::renewal` (golden values from an independent script),
@@ -1518,6 +1519,18 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T69. A faster X25519**, before T67. The Core Module computes a shared secret in 202 ms, not 1175 ms,
+  with hand-written Cortex-M0+ assembly in place of the compiled x25519-dalek (x25519-cm0 by Thomas
+  Pornin, MIT; `crates/net/src/x25519.rs`), and a pairing over the air takes 1.6 to 1.8 s from the
+  command to the named node, not 4.4 to 4.6 s. The price is 0.9 to 1.4 KB of flash (8.1 KB are free in
+  `radio_thermostat`, the fullest); the calculation needs 0.65 KB of stack, not 2.4 KB. The waits of
+  the pairing are cut to match (`PEER_KEX_TIME` 300 ms), so both ends need this firmware: a gateway
+  or a node from before does not pair with a new one. Checked: the instructions are the original's;
+  64,000 inputs equal x25519-dalek's results and 72,000 a plain reference's, in an emulator; the field
+  arithmetic on inputs solved for the rare carries (`just x25519`, in CI; it finds 259 of 261 planted
+  mistakes, the other two change no result); on the board the RFC 7748 vectors and the same 3,230,808
+  cycles for six very unlike inputs; 12 pairings of 12. 2026-12-31.
 
 - **T68. RAM headroom of the radio nodes**, before T67. `radio_control` and `radio_thermostat` on the r2
   have 1.0 and 1.1 KB above the 8 KB floor of stack, not 0.1 and 0.2 KB, and a pairing over the air

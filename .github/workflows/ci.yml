@@ -86,6 +86,11 @@ jobs:
         env:
           RUSTFLAGS: --cfg sha2_backend="soft" --cfg sha2_backend_soft="compact"
           CARGO_TARGET_DIR: target/sha2-compact
+      # The host tests run x25519-dalek; the module runs hand-written assembly (`just x25519`).
+      - name: the module's X25519 on an emulated Cortex-M0
+        run: |
+          sudo apt-get install -y qemu-system-arm
+          python3 crates/net/tools/x25519_cm0.py test
       # The bench tests are #[ignore]d: this proves every HIL group (incl. power) compiles.
       - name: HIL harness compiles (incl. power, no hardware)
         run: cargo test -p tower-hil --features power --no-run --locked

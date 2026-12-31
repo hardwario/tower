@@ -39,7 +39,7 @@ prefixed packages; the Rust crate name is `tower_X`).
 |------|---------|------------|
 | `crates/protocol` | `tower-protocol` | The wire contract (`no_std`): COBS + CRC-32 framing, the postcard console / management / radio schemas, the taf apps' property tables (`props`), the schema tags derived from them; plus the device console's TX ring of encoded payloads (`ring`). |
 | `crates/kv` | `tower-kv` | Power-loss-safe EEPROM key-value codec behind the SDK's `tower::storage::Kv` (`no_std`, hardware-free). |
-| `crates/net` | `tower-net` | Decision kernels of the radio network layer's security invariants (replay, TX-counter watermark, ACK, FHSS epoch, pairing, CCM nonce), and the hop-slot plan of a listening node (`slot`). Not the network layer itself (`tower::radio::net`). |
+| `crates/net` | `tower-net` | Decision kernels of the radio network layer's security invariants (replay, TX-counter watermark, ACK, FHSS epoch, pairing, CCM nonce), the X25519 of the pairing (on the module: x25519-cm0, MIT, `LICENSE-x25519-cm0`, assembly made by `tools/x25519_cm0.py`), and the hop-slot plan of a listening node (`slot`). Not the network layer itself (`tower::radio::net`). |
 | `crates/radio` | `tower-radio` | Radio timing / CCM / compliance logic (duty token buckets, time-on-air, FHSS hop permutation). Not the SPIRIT1 driver (`tower::radio`). |
 | `crates/gateway` | `tower-gateway` | Decision core of the Radio Dongle gateway firmware (node-registry codec, downlink queue). Not the host `tower gateway` MQTT bridge (that is `crates/mqtt`). |
 | `crates/shell` | `tower-shell` | Pure kernels behind the device shell (`addr` parser + PRNG, pagination window, TAB completion). Not the shell itself (`tower::shell`). |
@@ -115,6 +115,7 @@ just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just fuzz <target> [secs]      # cargo-fuzz one target (nightly + cargo-fuzz; docs/fuzzing.md), `just fuzz-all` = all
 just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not in check; docs/test-strategy.md)
+just x25519                    # the module's X25519 assembly on an emulated Cortex-M0 (QEMU; crates/net/tools/x25519_cm0.py)
 just mosquitto                 # the MQTT bridge against a real Mosquitto: TLS, logins, a restart (tools/mosquitto.py)
 just notices [--check]         # regenerate THIRD-PARTY-NOTICES.md after a dependency change (tools/notices.py)
 ```

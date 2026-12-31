@@ -155,7 +155,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     println!("before the pairing the node lost a report: {lost}");
 
     // The window's reply comes when a node joined (or the window ended): sent, not awaited. The
-    // gateway computes the window's first ephemeral before it listens (about 1.2 s) and says so.
+    // gateway computes the window's first ephemeral before it listens (about 0.2 s) and says so.
     gw.mgmt_send(3, &MgmtOp::PairingOpen { window: 45 })
         .expect("send PairingOpen");
     let open = gw

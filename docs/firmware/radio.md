@@ -387,41 +387,42 @@ on it with a logged reason). Every payload fits the 74-byte MTU.
   one for every JOIN_REQ it answers (whether or not that handshake completes); the node keeps its
   own while nothing answers, and draws a new one after the first answer it gets. Secrets, the
   shared secret and the HKDF output are zeroized after use.
-- **Timing.** One X25519 scalar multiplication takes **1175 ms** on the Core Module (16 MHz M0+,
-  no 32x32→64 multiply; measured by `crypto_x25519_kat`), the handshake's critical path (shared
-  secret + key schedule) 1185 ms. Each side computes its own public key ahead (the host when the
-  window opens and again after each answered request, the node before transmitting), so exactly
-  one scalar multiplication per side sits on the exchange: the host's between the JOIN_REQ and its
+- **Timing.** One X25519 scalar multiplication takes **202 ms** on the Core Module (3,230,808
+  cycles at 16 MHz, the same for every input; measured by `crypto_x25519_kat`), the handshake's
+  critical path (shared secret + key schedule) 212 ms. The multiplication is x25519-cm0 by Thomas
+  Pornin, hand-written ARMv6-M assembly (`crates/net/src/x25519.rs`): the M0+ has no 32x32→64
+  multiply, and what a compiler makes of x25519-dalek took 1175 ms (TASKS.md, T69). Each side
+  computes its own public key ahead (the host when the window opens and again after each answered
+  request, the node before transmitting), so exactly one scalar multiplication per side sits on the exchange: the host's between the JOIN_REQ and its
   JOIN_RESP, the node's between the JOIN_RESP and its JOIN_CONFIRM. Each waits 300 ms +
-  `PEER_KEX_TIME` (1.5 s, ~27 % over the measurement) for the other. With no host answering, the
-  node sends a request every ~1.9 s (the request, then that wait), so a one-minute window
-  (`PAIRING_WINDOW`) gives it ~30 attempts; a whole handshake takes ~2.6 s. One ephemeral serves
+  `PEER_KEX_TIME` (300 ms, ~40 % over the measurement) for the other. With no host answering, the
+  node sends a request every ~0.65 s (the request, then that wait), so a one-minute window
+  (`PAIRING_WINDOW`) gives it ~90 attempts; a whole handshake takes ~0.6 s. One ephemeral serves
   the requests until a host answers (only its public key has been on air), then that handshake
-  alone: the ~1.2 s of curve arithmetic per ephemeral holds the executor, and drawing one per
-  attempt kept it busy ~80 % of the window, so the button missed presses. Too short a wait fails
-  every pairing, too long only slows a retry: re-tune `PEER_KEX_TIME` from the KAT's `timing:`
+  alone: the ~0.2 s of curve arithmetic per ephemeral holds the executor (the button and the
+  console stall), so it is not spent on every attempt. Too short a wait fails every pairing, too long only slows a retry: re-tune `PEER_KEX_TIME` from the KAT's `timing:`
   line if it moves.
 - **The host's window has a fixed end.** `PairingHost::prepare(window)` fixes it before it draws
-  the first ephemeral (~1.2 s), so the window closes `window` after the request that opened it.
+  the first ephemeral (~0.2 s), so the window closes `window` after the request that opened it.
   `open_pairing` takes a listen slice, never listens past the window, and answers a JOIN_REQ only
   while the whole host handshake still fits (`HOST_HANDSHAKE_TIME`: its own shared secret, one
-  turnaround, one frame and the confirm wait, ~3.4 s; `tower_net::pairing::handshake_fits`), refusing it
+  turnaround, one frame and the confirm wait, ~1.0 s; `tower_net::pairing::handshake_fits`), refusing it
   otherwise with `pairing: join request from 0x… refused: the window closes before a handshake
   could finish`. A handshake therefore never commits after the window closed, when the operator's
   tooling may already have reported a timeout. One `open_pairing` call lasts at most its slice
-  plus one handshake plus one ephemeral (~7 s for the gateway's 2 s slices).
+  plus one handshake plus one ephemeral (~3.3 s for the gateway's 2 s slices).
 - **Framing.** `JOIN_FRAME_KEY` is public and never used for anything else: it only gives the
   two frames before the link key a CCM format, so a corrupted frame fails its tag and is
   dropped (its bytes still spell `v2`, so an older node's JOIN_REQ opens and is refused on its
   handshake byte). Duty mode only: under LBT+AFA or FHSS both sides refuse (a fixed-channel
   exchange).
-- **Cost.** Roughly 16 KB of flash per image (X25519 + SHA-256 + HKDF + HMAC + the exchange),
+- **Cost.** Roughly 17 KB of flash per image (X25519 + SHA-256 + HKDF + HMAC + the exchange),
   9 KB less than it would be without sha2's compact software backend (the `sha2_backend_soft =
   "compact"` cfg in `firmware/.cargo/config.toml`), whose rounds run as a loop instead of
-  unrolled; pairing does not feel the speed difference next to the 1.2 s scalar multiplication. Stack: the shared-secret
-  computation needs ~2.5 KB below its caller (static estimate; `crypto_x25519_kat` reports the
-  measured high-water), and it runs in non-inlined functions so that frame exists only while
-  it computes.
+  unrolled; the key schedule's 10 ms do not matter next to the scalar multiplication. The assembly is
+  0.9 to 1.4 KB larger than the compiled code was. Stack: 0.65 KB for the multiplication (the
+  compiled one took 2.4 KB), and it runs in non-inlined functions so that frame exists only while it
+  computes.
 
 **OTA pairing only adds new peers.** The host sends no JOIN_RESP for a JOIN_REQ whose address
 is already a registered peer, reserved, or the host's own (a warning, at most one per 10 s with
@@ -734,7 +735,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `crypto_aes_kat` | 1 | AES-128 ECB FIPS-197 known-answer test |
 | `crypto_ccm_kat` | 1 | AES-128-CCM RFC 3610 vector + tamper test |
 | `crypto_frame_loopback` | 1 | frame codec + nonce + CCM round-trip |
-| `crypto_x25519_kat` | 1 | pairing-v4 crypto: X25519 vs RFC 7748, the handshake golden (key, tags), timing, stack high-water |
+| `crypto_x25519_kat` | 1 | pairing-v4 crypto: X25519 vs RFC 7748, the same cycles for every input, the handshake golden (key, tags), timing, stack high-water |
 | `net_secure_ping` | node / gateway | one CCM-sealed DATA frame end-to-end |
 | `net_confirmed` | node / gateway | confirmed delivery + ACK + retransmit |
 | `net_persist` | 1 | TX-counter reserve-ahead survives reboot |
@@ -809,7 +810,7 @@ separate ~20 ms deaf window.
 | Max bulk / chunk index | 1 GiB (`MAX_BULK_LEN`: 2²⁴ chunks × 64 B, all a 24-bit index addresses; both ends refuse a longer transfer) / 24-bit |
 | Bulk idle timeout | 30 s |
 | Star nodes / P2P peers | ≤ 16 / ≤ 8 |
-| OTA pairing: window / peer computation budget / host handshake | 60 s (`PAIRING_WINDOW`) / 1.5 s (`PEER_KEX_TIME`) / ≈ 3.4 s (`HOST_HANDSHAKE_TIME`, the least window left to answer a JOIN_REQ) |
+| OTA pairing: window / peer computation budget / host handshake | 60 s (`PAIRING_WINDOW`) / 300 ms (`PEER_KEX_TIME`) / ≈ 1.0 s (`HOST_HANDSHAKE_TIME`, the least window left to answer a JOIN_REQ) |
 | OTA pairing: joiner commit round | 500 ms settle, then ≤ 6 confirmed sends 2 s apart (`COMMIT_SETTLE_MS` / `COMMIT_ATTEMPTS` / `COMMIT_RETRY_MS`) |
 | Reserved IDs | `0x00000000`, `0xFFFFFFFF` (never a node/gateway/peer address; a peer at our own address is refused too) |
 | Frame format marker | 1 (`bits[7:5]` of the first byte; fixed, not a version) |

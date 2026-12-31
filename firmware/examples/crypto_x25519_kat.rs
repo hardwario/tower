@@ -9,11 +9,13 @@
 //! Then the pairing-v4 handshake between those two keys (node = Alice, gateway = Bob): the
 //! link key and both confirmation tags must equal the golden values `crates/net` pins against an
 //! independent reference (so the on-target SHA-256 / HMAC / HKDF agree with the host's), and both
-//! sides must agree. It times one scalar multiplication and the key schedule (SHA-256 +
+//! sides must agree. Six scalar multiplications of very different inputs must take the same number of
+//! CPU cycles, give or take the reading of the counter: a time that depended on the secret would give
+//! it away. It times one scalar multiplication and the key schedule (SHA-256 +
 //! HKDF-SHA256 + two HMACs) with `embassy_time::Instant` (the RTC-backed 32.768 kHz tick, ~31 µs
 //! resolution), compares the handshake's critical path (shared secret + schedule, the work inside
-//! the JOIN_RESP and JOIN_CONFIRM waits) with the `PEER_KEX_TIME` budget, and reports the stack high-water mark
-//! (`tower::stack`, painted at boot).
+//! the JOIN_RESP and JOIN_CONFIRM waits) with the `PEER_KEX_TIME` budget, and reports the stack
+//! high-water mark (`tower::stack`, painted at boot).
 //!
 //! The verdict line `x25519: all checks PASS (...)` (or an `error!` ending `some checks FAIL`) is
 //! re-emitted every 5 s with the measurements, so a `tower logs` attached late still sees it.
@@ -23,6 +25,7 @@
 #![no_std]
 #![no_main]
 
+use cortex_m::peripheral::{SYST, syst::SystClkSource};
 use embassy_time::{Duration, Instant, Timer};
 use log::{error, info};
 use tower::radio::net::PEER_KEX_TIME;
@@ -97,9 +100,37 @@ fn check(pass: &mut bool, what: &str, ok: bool, words: [&str; 2]) {
     *pass &= ok;
 }
 
+/// Secrets and points as unlike each other as they get, for the comparison of their times. None of
+/// the points is of small order: a refused result ends in another branch.
+const UNLIKE: [([u8; 32], [u8; 32]); 6] = [
+    ([0; 32], BASEPOINT),
+    ([0xFF; 32], BASEPOINT),
+    ([0; 32], [0xFF; 32]),
+    ([0xFF; 32], [0xFF; 32]),
+    ([0x55; 32], [0xAA; 32]),
+    (ALICE_SK, BOB_PK),
+];
+
+/// The CPU cycles of one shared secret, with the interrupts off so that nothing else is counted.
+fn cycles(secret: &[u8; 32], peer: &[u8; 32]) -> u32 {
+    // SAFETY: nobody else uses the SysTick (embassy keeps the time with the RTC).
+    let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
+    syst.set_clock_source(SystClkSource::Core);
+    syst.set_reload(0x00FF_FFFF); // counts down, 1.05 s at 16 MHz to the wrap
+    syst.clear_current();
+    syst.enable_counter();
+    let taken = cortex_m::interrupt::free(|_| {
+        let start = SYST::get_current();
+        core::hint::black_box(shared_secret(secret, peer));
+        start.wrapping_sub(SYST::get_current()) & 0x00FF_FFFF
+    });
+    syst.disable_counter();
+    taken
+}
+
 async fn run(_b: Board) {
     let mut pass = true;
-    info!(target: "x25519", "running RFC 7748 vectors (each scalar multiplication takes ~1 s)");
+    info!(target: "x25519", "running RFC 7748 vectors");
     // Let the boot backlog drain first: the computations below block the executor.
     Timer::after_millis(200).await;
 
@@ -192,6 +223,23 @@ async fn run(_b: Board) {
         &mut pass,
         "handshake: both sides agree on the key, accept each other's tag",
         agree,
+        PROPERTY,
+    );
+
+    // The console's DMA takes bus cycles of its own: let it finish first.
+    let (mut least, mut most) = (u32::MAX, 0);
+    for (secret, peer) in &UNLIKE {
+        tower::console::flush().await;
+        Timer::after_millis(5).await;
+        let taken = cycles(secret, peer);
+        least = least.min(taken);
+        most = most.max(taken);
+    }
+    info!(target: "x25519", "cycles: {} to {} over {} inputs", least, most, UNLIKE.len());
+    check(
+        &mut pass,
+        "time: the same for every input",
+        most - least <= 16,
         PROPERTY,
     );
 

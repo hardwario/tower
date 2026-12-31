@@ -95,21 +95,18 @@ pub const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 const JOIN_STEP_WINDOW: Duration = Duration::from_millis(300);
 /// The peer's computation inside the JOIN_RESP and JOIN_CONFIRM waits: one X25519 scalar
 /// multiplication plus the HKDF / HMAC key schedule, on a Cortex-M0+ at 16 MHz (HSI16, no wait
-/// states). Measured on a Core Module by `crypto_x25519_kat`: 1175 ms per scalar
-/// multiplication, 1185 ms for the whole handshake critical path (shared secret + schedule,
-/// measured with sha2's unrolled SHA-256; the compact backend the firmware now builds costs a
-/// few ms more over the ~20 compressions of a schedule), so 1.5 s leaves ~25 % margin. (The estimate before the measurement: the curve25519-dalek u32
-/// ladder executes ~12.0 M instructions, counted in an instruction-accurate emulator; v6-M has
-/// no 32x32→64 multiply, so every limb product is a library call.) Err long: too short fails
-/// every pairing (the answer lands after the wait closed), too long only slows a retry. Re-tune
-/// from the KAT's `timing:` line if a toolchain or crate change moves it.
-pub const PEER_KEX_TIME: Duration = Duration::from_millis(1500);
+/// states). Measured on a Core Module by `crypto_x25519_kat`: 202 ms per scalar multiplication
+/// (3,230,808 cycles for every input: hand-written assembly, `crates/net/src/x25519.rs`), 212 ms
+/// for the whole handshake critical path (shared secret + schedule), so 300 ms leaves ~40 %
+/// margin. Err long: too short fails every pairing (the answer lands after the wait closed), too
+/// long only slows a retry. Re-tune from the KAT's `timing:` line if a change moves it.
+pub const PEER_KEX_TIME: Duration = Duration::from_millis(300);
 /// One listen slice of the host's pairing window between JOIN_REQ polls.
 const PAIR_RX_SLICE: Duration = Duration::from_millis(500);
 /// The host's whole handshake, from an accepted JOIN_REQ to the end of its JOIN_CONFIRM wait: our
 /// own shared secret (the same computation the peer's [`PEER_KEX_TIME`] bounds), one turnaround
 /// and one frame on air (the JOIN_RESP, bounded by the radio's `TX_TIMEOUT`) and the JOIN_CONFIRM
-/// wait: ~3.4 s. A JOIN_REQ is answered only while this much of the window remains, so a
+/// wait: ~1.0 s. A JOIN_REQ is answered only while this much of the window remains, so a
 /// handshake never runs past the window's end (`tower_net::pairing::handshake_fits`).
 pub const HOST_HANDSHAKE_TIME: Duration = Duration::from_ticks(
     PEER_KEX_TIME.as_ticks()
@@ -146,9 +143,9 @@ pub struct PairingHost {
 
 impl PairingHost {
     /// Open a window of `window` and draw its first ephemeral from the hardware TRNG (one X25519
-    /// scalar multiplication, about a second on the M0+). The window's end is fixed **before**
+    /// scalar multiplication, 0.2 s on the M0+). The window's end is fixed **before**
     /// that draw, so it closes `window` after the request that opened it (the moment the
-    /// requester counts from), not ~1.2 s later. `None` (logged) when the TRNG is unavailable:
+    /// requester counts from), not 0.2 s later. `None` (logged) when the TRNG is unavailable:
     /// pairing is refused rather than keyed from the software fallback.
     #[must_use]
     pub fn prepare(window: Duration) -> Option<Self> {
@@ -180,7 +177,7 @@ impl PairingHost {
 /// A fresh X25519 ephemeral from the hardware TRNG ([`ENTROPY_LEN`] bytes, hashed into the
 /// secret; one scalar multiplication for the public key). `None` when the TRNG cannot deliver:
 /// pairing refuses rather than derive key material from the software fallback (logged when
-/// `log`). Not inlined: the curve arithmetic's ~2.4 KB of stack must exist only while it runs,
+/// `log`). Not inlined: the arithmetic's stack (~0.7 KB) must exist only while it runs,
 /// never inside an async poll frame that every poll of the caller would carry.
 #[inline(never)]
 fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
@@ -317,9 +314,9 @@ impl<const P: usize> Net<P> {
     ///
     /// Bounds: the listening stops at the slice's end or the window's, whichever is first, but a
     /// JOIN_REQ answered before then runs its handshake to the end (at most
-    /// [`HOST_HANDSHAKE_TIME`], ~3.4 s, and never past the window); after a spent handshake the
-    /// next ephemeral costs ~1.2 s. One call therefore lasts at most `slice` + one handshake + one
-    /// ephemeral, ~7 s for the gateway's 2 s slices (its watchdog check-in budget counts on that).
+    /// [`HOST_HANDSHAKE_TIME`], ~1.0 s, and never past the window); after a spent handshake the
+    /// next ephemeral costs ~0.2 s. One call therefore lasts at most `slice` + one handshake + one
+    /// ephemeral, ~3.3 s for the gateway's 2 s slices (its watchdog check-in budget counts on that).
     pub async fn open_pairing(&mut self, host: &mut PairingHost, slice: Duration) -> Option<PairedPeer> {
         let deadline = Instant::now().checked_add(slice)?.min(host.window_end);
         if self.txc.locked() {
@@ -393,7 +390,7 @@ impl<const P: usize> Net<P> {
             // `None`) slot of the long-lived window state, where the moved value's
             // zeroize-on-drop cannot reach them. Wipe the slot.
             host.eph.zeroize();
-            // The handshake: one scalar multiplication (~1.2 s, the joiner's JOIN_RESP wait covers
+            // The handshake: one scalar multiplication (~0.2 s, the joiner's JOIN_RESP wait covers
             // it), then our public key with the tag that proves we hold the link key.
             let Some(session) = handshake(&eph, &buf[1..REQ_LEN], Role::Gateway, peer_addr, self.addr) else {
                 log::warn!(target: "net", "pairing: join request from 0x{:08x} refused (low-order key)", peer_addr);
@@ -466,10 +463,10 @@ impl<const P: usize> Net<P> {
     /// A reserved `addr` (`0` / broadcast) can never join.
     ///
     /// An unanswered request is repeated after its response wait ([`JOIN_STEP_WINDOW`] +
-    /// [`PEER_KEX_TIME`], 1.8 s: the host computes its shared secret before it answers); a whole
-    /// handshake takes ~2.6 s.
+    /// [`PEER_KEX_TIME`], 0.6 s: the host computes its shared secret before it answers); a whole
+    /// handshake takes ~0.6 s.
     ///
-    /// One ephemeral (~1.2 s of curve arithmetic, which holds the single-threaded executor:
+    /// One ephemeral (~0.2 s of curve arithmetic, which holds the single-threaded executor:
     /// the button and the console stall meanwhile) serves every request until a host answers:
     /// until then only its public key has been on air. Once a host answers, the ephemeral serves
     /// that handshake only, and the next attempt draws a fresh one.

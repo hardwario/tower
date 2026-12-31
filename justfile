@@ -76,6 +76,13 @@ audit:
 mosquitto *args:
     python3 tools/mosquitto.py {{args}}
 
+# The module computes X25519 with hand-written assembly, which no host test runs: this one does, on an
+# emulated Cortex-M0, against RFC 7748 and a plain reference (crates/net/tools/x25519_cm0.py). Needs
+# qemu-system-arm, so it is not part of `check`; CI runs it on Linux.
+# Test the module's X25519 assembly in QEMU (`--pairs N`, `--seed N`).
+x25519 *args:
+    python3 crates/net/tools/x25519_cm0.py test {{args}}
+
 # THIRD-PARTY-NOTICES.md lists every crate and npm package the app and the CLI ship, with the
 # license texts (tools/notices.py). Its npm half builds the front end's bundle to see what is in
 # it, so it needs the front end's packages (`just gui install`); `check` runs it after

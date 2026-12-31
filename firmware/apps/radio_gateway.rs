@@ -405,8 +405,8 @@ async fn run(b: Board) {
     // older than that is gone, not busy. The loop checks in at its top, after the management
     // requests and after each pairing slice, so no stretch stacks two long steps: the requests
     // (two at most: a synchronous EEPROM compaction, ~5.2 s worst case, plus a PairingOpen's
-    // ~1.2 s ephemeral: ~6.5 s), one pairing slice (2 s + a handshake that started inside it,
-    // ~3.4 s, + the next ephemeral, ~1.2 s: ~7 s, see `Net::open_pairing`), the pairing commit
+    // ~0.2 s ephemeral: ~5.5 s), one pairing slice (2 s + a handshake that started inside it,
+    // ~1.0 s, + the next ephemeral, ~0.2 s: ~3.3 s, see `Net::open_pairing`), the pairing commit
     // (a registry write that may absorb that compaction: ~5.5 s), a receive slice with a
     // downlink retry tail (~1 s, or the compaction again). One iteration used to chain the
     // ephemeral, a slice overrun and the commit's compaction past 10 s.
@@ -1116,7 +1116,7 @@ async fn handle_mgmt(
                 respond_empty(req_id, mgmt::MGMT_FULL).await;
                 return;
             }
-            // The window's first ephemeral (one X25519 scalar multiplication, ~1.2 s): done now,
+            // The window's first ephemeral (one X25519 scalar multiplication, ~0.2 s): done now,
             // so answering a JOIN_REQ costs only the shared secret. The window's end is fixed
             // before it, so the window closes `window` after this request, as the host counts.
             // No TRNG, no pairing: an ephemeral from the software fallback would be guessable

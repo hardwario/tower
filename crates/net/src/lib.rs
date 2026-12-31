@@ -38,3 +38,4 @@ pub mod renewal;
 pub mod replay;
 pub mod slot;
 pub mod txctr;
+mod x25519;

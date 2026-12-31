@@ -155,8 +155,11 @@ registered address by design (an authenticated host action: the re-provision pat
    lost confirm leaves neither end half-paired. Until then the new key is on trial: nothing of it is
    in the EEPROM, and a pairing that fails, or that a reset cuts off, leaves the node's present
    key with its replay lane as it was (`Net::try_peer_key`). Cost on the Core Module: one X25519 scalar
-   multiplication per side during the exchange (measured 1175 ms at the firmware's clock; RFC 7748
-   vectors verified on hardware by `crypto_x25519_kat`).
+   multiplication per side during the exchange: 202 ms at the firmware's clock, in hand-written
+   assembly by Thomas Pornin (`crates/net/src/x25519.rs`), whose instructions are the original's. It
+   takes the same 3,230,808 cycles for every secret and point (`crypto_x25519_kat`, on the board,
+   with the RFC 7748 vectors); `just x25519` holds it and the field arithmetic in it against an
+   independent reference in an emulator, on inputs that reach the rare carries, on every push.
 3. **Keyed join** (E4): a node that already holds its per-node key (cable or factory
    provisioned, or a replacement gateway that imported the node keys with their counter floors,
    section 4.1) finds its gateway with two frames sealed under that key; both ends prove the key,
@@ -339,9 +342,9 @@ run node shell lines, publish on the broker.
    it, for a minute by default, and it closes on the first join. A node that joined without being
    asked for shows in the registry and in the logs, unless it took the address of the node that was
    waiting (it is in the clear in its request): then the only sign is that the real node's pairing
-   fails. While a window is open, every request costs the gateway up to ~4.2 s of its time (the
+   fails. While a window is open, every request costs the gateway up to ~1.1 s of its time (the
    shared secret, the wait for the confirm, a new ephemeral), so somebody sending them can keep the
-   window busy; a forged answer costs the node ~2.4 s, in which it misses the real one. Outside a
+   window busy; a forged answer costs the node ~0.4 s, in which it misses the real one. Outside a
    window neither listens. Where that is not enough, use cable
    provisioning (`tower nodes add --port`) or the keyed join: a random symmetric key from the PC,
    nothing to agree on air, and nothing in it for a quantum computer either (X25519 recordings

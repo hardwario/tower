@@ -52,8 +52,9 @@
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
-use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 use zeroize::Zeroize;
+
+use crate::x25519::{BASEPOINT, x25519};
 
 /// Handshake identifier, the first payload byte of every pairing frame. A peer built from a
 /// checkout with another handshake is refused on it with a logged reason, instead of failing
@@ -152,7 +153,7 @@ impl Ephemeral {
     pub fn from_secret(secret: &[u8; 32]) -> Self {
         Self {
             secret: *secret,
-            public: x25519(*secret, X25519_BASEPOINT_BYTES),
+            public: x25519(secret, &BASEPOINT),
         }
     }
 
@@ -281,7 +282,7 @@ impl Drop for Session {
 /// is the RFC 7748 §6.1 "MAY check" made mandatory.
 #[must_use]
 pub fn shared_secret(secret: &[u8; 32], peer: &[u8; PUBLIC_LEN]) -> Option<[u8; 32]> {
-    let mut k = x25519(*secret, *peer);
+    let mut k = x25519(secret, peer);
     if k.iter().fold(0u8, |acc, &b| acc | b) == 0 {
         k.zeroize();
         return None;
@@ -397,9 +398,9 @@ mod tests {
     /// and 1000 iterations (the 1,000,000-iteration value is too slow for a unit test).
     #[test]
     fn rfc7748_5_2_iterated() {
-        let (mut k, mut u) = (X25519_BASEPOINT_BYTES, X25519_BASEPOINT_BYTES);
+        let (mut k, mut u) = (BASEPOINT, BASEPOINT);
         for i in 1..=1000 {
-            let next = x25519(k, u);
+            let next = x25519(&k, &u);
             u = k;
             k = next;
             if i == 1 {
