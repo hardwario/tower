@@ -37,6 +37,12 @@ state gets a frame of its own, at 80x24 too. Keep a frame reproducible: no wall 
 pictures in `docs/cli/img/` are drawn by the tests: `TOWER_PICTURES=1 cargo test -p tower-cli
 pictures`.
 
+## The manuals
+
+`src/manuals.rs` runs every `tower` command line of the repository's pages (`docs/`, the READMEs, the
+`AGENTS.md` files) through the CLI's own parser and follows the links between the pages: after
+renaming a command, an option or a heading, its failures are the list of what to change.
+
 ## Checks
 
 From the repo root (`just check` runs every gate):

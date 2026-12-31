@@ -8,18 +8,18 @@ expression: frame
 ╭ 1 Nodes ──────────────────────────────────────────────────────────────────────────────── 4 nodes ╮╭ 2 Values ────────────────────────────────────────────────────────── kitchen, climate, 0x0000ab12 ╮
 │    NAME                                         TYPE       READING  ADDRESS    SIGNAL    HEARD   ││ ● Reporting, heard now                                                                  ▂▄▆█ -67 │
 │ ▌● kitchen ↓2                                   climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report                                                            │
-│  ○ greenhouse-mon:0                             greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     ││  Temperature, climate          21.48 °C                                      ▁▁▁▂▄▅▆▇▇▇      now │
-│  · 0x00010203                                   unknown             0x00010203 ▂▄▆█      not yet ││  Humidity                      44.5 %                                        ▁▁▁▃▄▆▇▇▇▇      now │
-│  ● lights                                       control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     ││  Illuminance                   312.0 lx                                      ▁▁▇▇▇▇▇▇▇▇      now │
-│                                                                                                  ││  CO2                           812 ppm                                       ▁▁▁▂▄▅▇▇▆▆      now │
-│                                                                                                  ││  Temperature, system           23.9 °C                                       ▄▄▄▄▄▄▄▄▄▄      now │
-│                                                                                                  ││  Button                        click  ×42                                                    now │
+│  ○ greenhouse-mon:0                             greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     ││  Temperature, climate  21.48 °C                                              ▁▁▁▂▄▅▆▇▇▇      now │
+│  · 0x00010203                                   unknown             0x00010203 ▂▄▆█      not yet ││  Humidity              44.5 %                                                ▁▁▁▃▄▆▇▇▇▇      now │
+│  ● lights                                       control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     ││  Illuminance           312.0 lx                                              ▁▁▇▇▇▇▇▇▇▇      now │
+│                                                                                                  ││  CO2                   812 ppm                                               ▁▁▁▂▄▅▇▇▆▆      now │
+│                                                                                                  ││  Temperature, system   23.9 °C                                               ▄▄▄▄▄▄▄▄▄▄      now │
+│                                                                                                  ││  Button                click  ×42                                                            now │
 │                                                                                                  ││ Settings ──────────────────────────────────────────────────────────────────────────────────────  │
-│                                                                                                  ││  Heartbeat                     900 s                                                         now │
-│                                                                                                  ││  Report period                 60 s                                                          now │
-│                                                                                                  ││  LED                           ● on                                                          now │
-│                                                                                                  ││  Band                          eu868  over USB only                                          now │
-│                                                                                                  ││  Accel                         medium                                                        now │
+│                                                                                                  ││  Heartbeat             900 s                                                                 now │
+│                                                                                                  ││  Report period         60 s                                                                  now │
+│                                                                                                  ││  LED                   ● on                                                                  now │
+│                                                                                                  ││  Band                  eu868  over USB only                                                  now │
+│                                                                                                  ││  Accel                 medium                                                                now │
 │                                                                                                  ││                                                                                                  │
 │                                                                                                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯╭ 3 Shell ──────────────────────────────────────────────────────────────────────────────── kitchen ╮
@@ -29,12 +29,12 @@ expression: frame
 │     │                                                                                            ││ ❯ system eeprom wipe                                                                             │
 │     │              ██                                                 ▄▄                         ││ ✖ result 5: denied (console-only command)                                                        │
 │ -70 │              ██                                                 ██                         ││ ❯ led on                                                                                         │
-│     │              ██ ██ ▄▄                                           ██ ██ ██                   ││ ✖ queue TTL expired without a confirmed delivery                                                 │
+│     │              ██ ██ ▄▄                                           ██ ██ ██                   ││ ✖ the node did not confirm it in time                                                            │
 │     │  ▄▄ ██    ▄▄ ██ ██ ██    ▄▄ ▄▄ ██    ▄▄ ▄▄ ▄▄       ▄▄ ▄▄ ██    ██ ██ ██       ▄▄ ▄▄ ██    ││                                                                                                  │
 │ -110│  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ││ ↓ system settings set report-period=30  waiting                                                  │
 │     └─────────────────────────────────────────────────────────────────────────────────────────── ││ ↓ led blink  waiting                                                                             │
-│  -15s                                            -8s                                         now ││ ❯ a command for this node                                                                        │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│  -15s                                            -8s                                         now ││ ❯ press 3 to type a command for this node                                                        │
+╰ ▂ quiet ▅ busy █ loud ▪ received ▀ sent (top) ───────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ 4 Messages ──────────────────────────────────────────────────────────────────────────────────────────────────── MQTT ╮╭ 5 Log ───────────────────────────────────────────────────────────────────────╮
 │ 12:34:56 ▲ nodes/0x0000ab12/state/accel (kept)  {"value":"medium","ts":1700000003}                                   ││ 12:34:56 gateway 0x00000001 on /dev/ttyTEST (16 node slots)                  │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/band (kept)  {"value":"eu868","ts":1700000003}                                     ││ 12:34:56 auto-naming node 0x0000cd34 "greenhouse-mon:0"                      │
@@ -48,24 +48,24 @@ expression: frame
 │ 12:34:56 ▲ nodes/0x00000077 (kept)  (cleared)                                                                        ││                                                                              │
 │ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,"ts":1700000004}        ││                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
- Enter  Shell  P  Pair a node  W  Waiting  R  Rename  X  Remove  K  Key  Tab  Next pane  Z  Zoom  M  Select text                                                                       ?  Help  Q  Quit
+ Enter  Shell  P  Pair a node  W  Waiting  Tab  Next pane  R  Rename  X  Remove  K  Key  Z  Zoom  M  Select text                                                                       ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
 ghhhhhhhhhggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggiiiiiiiiigjiiikkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiiiiiiiiiiiiiiiiiiiiiiij
 gliiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiilgjlmmllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllmmmjiiiilj
 glnopqqqqqqqrrrpppppppppppppppppppppppppppppppppppsssssssppppqqqqqqqppttttttttttpooouttttppssspppplgjlvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
-gllwlkkkkkkkkkkkkkkkklllllllllllllllllllllllllllllxxxxxxxxxxlllllllllliiiiiiiiiilwjjjiiiiilxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiillllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
-gllilkkkkkkkkkklllllllllllllllllllllllllllllllllllxxxxxxxllllllllllllliiiiiiiiiiljjjjllllllxxxxxxxlgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkiillllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
-gllmlkkkkkklllllllllllllllllllllllllllllllllllllllxxxxxxxllllkkkkkkklliiiiiiiiiilmmmmiiiillxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiillllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkiiiilllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkiiilllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllwlkkkkkkkkkkkkkkkklllllllllllllllllllllllllllllxxxxxxxxxxlllllllllliiiiiiiiiilwjjjiiiiilxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkkiiillllllllllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
+gllilkkkkkkkkkklllllllllllllllllllllllllllllllllllxxxxxxxllllllllllllliiiiiiiiiiljjjjllllllxxxxxxxlgjllxxxxxxxxxxxxxxxxxxxxxxkkkkiillllllllllllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
+gllmlkkkkkklllllllllllllllllllllllllllllllllllllllxxxxxxxllllkkkkkkklliiiiiiiiiilmmmmiiiillxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkkiiillllllllllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkiiiilllllllllllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkiiilllllllllllllllllllllllllllllllllllllllllllllllgggggggggglllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
 gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjliiiiiiiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjllj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkiillllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxmmkklllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiiiiiiiiiiiilllllllllllllllllllllllllllllllllllllllllliiilj
-gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkklllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxmmkklllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiiiiiiiiiiiilllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxkkkkkklllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
 gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
 ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggjiiikkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiij
@@ -75,12 +75,12 @@ jllllljzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
 jllllljzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzljjliiyyyyyylyyyyyylvvvvlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jllllljzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzDDzzzzzzzzzzzzzzzzzzzzzzzzljjlwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jliiiljzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzljjliiyyylvvlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
-jllllljzzzzzzzzzzzzzzCCzEEzFFzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzCCzGGzEEzzzzzzzzzzzzzzzzzzljjlwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwlllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzzzzzzzzzzzzzCCzEEzFFzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzCCzGGzEEzzzzzzzzzzzzzzzzzzljjlwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jllllljzzFFzGGzzzzFFzCCzEEzGGzzzzFFzFFzGGzzzzFFzFFzFFzzzzzzzFFzFFzGGzzzzCCzGGzEEzzzzzzzHHzFFzGGzzzljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jliiiijzzGGzGGzGGzGGzCCzEEzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzCCzGGzEEzGGzGGzGGzGGzGGzGGljjlvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvviiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllj
 jllllljjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjljjlvvvvvvvvvvviiiiiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
-jlliiiilllllllllllllllllllllllllllllllllllllllllllliiillllllllllllllllllllllllllllllllllllllllliiiljjlIIiiiiiiiiiiiiiiiiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
-jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+jlliiiilllllllllllllllllllllllllllllllllllllllllllliiillllllllllllllllllllllllllllllllllllllllliiiljjlIIiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jjjjiiiiiiyyiiiiiwwiiiiimmiiiiiiiiivviiiiiiiiiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
 jiiikkkkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiijjiiikkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
 jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkiiiiiiilliyyyyyyyimmmmmmmmiyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllllljjliiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkiiiiiiilliyyyyyyyimmmmmmmiyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllllllljjliiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
@@ -94,7 +94,7 @@ jliiiiiiiiiKKxxxxxxxxxxxxxxxxxkkkkkkkkklliyyyyimmmmmmmiyyyyyyimmmmmmmmilllllllll
 jliiiiiiiiiJJxxxxxxxxxxxxxxxxiiiiiiilliiiiiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jliiiiiiiiiJJkkkkkkkklliyyyyyyimmmmmmmmmmmmiyyyyyyiBiyyyyyyyyyimmmmmmmmmmmmmmmiyyyyyyyyyyivvvviyyyyiBBBBBBBBBBilllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
 jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
-qqqqqqqffffffdqqqffffffffffffdqqqffffffffdqqqfffffffdqqqfffffffdqqqffffdqqqqqffffffffffdqqqfffffdqqqffffffffffffddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddqqqfffffdqqqfffffd
+qqqqqqqffffffdqqqffffffffffffdqqqffffffffdqqqqqffffffffffdqqqfffffffdqqqfffffffdqqqffffdqqqfffffdqqqffffffffffffddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddqqqfffffdqqqfffffd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

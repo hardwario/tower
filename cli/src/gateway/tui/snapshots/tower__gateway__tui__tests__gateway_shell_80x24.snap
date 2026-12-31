@@ -19,7 +19,7 @@ expression: frame
 │ ❯ system eeprom wipe                                                         │
 │ ✖ result 5: denied (console-only command)                                    │
 │ ❯ led on                                                                     │
-│ ✖ queue TTL expired without a confirmed delivery                             │
+│ ✖ the node did not confirm it in time                                        │
 │                                                                              │
 │                                                                              │
 │ ↓ system settings set report-period=30  waiting                              │
@@ -27,7 +27,7 @@ expression: frame
 │ ❯ system settings set heartbeat=600                                          │
 │ The node sleeps: a command runs when it reports next.                        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- Enter  Run  ↑  History  Ctrl-R  Search  PgUp  Scroll       F1  Help  F10  Quit
+ Enter  Run  Esc  Nodes  Tab  Complete  ↑  History          F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
 ghhhiiiiiigggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhhhhg
@@ -44,7 +44,7 @@ vjzzzzzhhhuuuuuuuuuuuuuuuuuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjhhxxxxxxjxxxxxxjyyyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjsssssssssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjhhxxxjyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjssssssssssssssssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjsssssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
@@ -52,7 +52,7 @@ vjyyyyyyyyyyyhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjAAxxxxxxjxxxxxxxxjyyyjzzzzzzzzzhuuuBjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjv
 vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-nnnnnnnffffdnnnffffffffdnnnnnnnnfffffffdnnnnnnfffffffddddddnnnnfffffdnnnnnfffffd
+nnnnnnnffffdnnnnnffffffdnnnnnfffffffffdnnnffffffffdddddddddnnnnfffffdnnnnnfffffd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

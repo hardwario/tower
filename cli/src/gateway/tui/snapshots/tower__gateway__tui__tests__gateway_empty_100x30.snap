@@ -24,7 +24,7 @@ expression: frame
 │ -110│                                          ││                                                │
 │     └───────────────────────────────────────── ││                                                │
 │   -7s                  -3s                 now ││                                                │
-╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╰ ▂ quiet ▅ busy █ loud ▪ received ▀ sent (top) ─╯╰────────────────────────────────────────────────╯
 ╭ 4 Messages  5 Log ───────────────────────────────────────────────────────────────────────── MQTT ╮
 │                                                                                                  │
 │                       Every message to and from the MQTT broker shows here.                      │
@@ -55,7 +55,7 @@ hkiiikhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
 hkiiiihnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
 hkkkkkhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
 hkkkiiikkkkkkkkkkkkkkkkkkiiikkkkkkkkkkkkkkkkkiiikhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhiiiiiiooiiiiippiiiiiqqiiiiiiiiirriiiiiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 hiiijjjjjjjjjiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiih
 hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
 hkkkkkkkkkkkkkkkkkkkkkkklllllllllllllllllllllllllllllllllllllllllllllllllllllkkkkkkkkkkkkkkkkkkkkkkh
@@ -64,7 +64,7 @@ hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
 hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
 hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-oooppppppppppppcmmmmmeeeeeeeeeecmmmeeeeecmmmeeeeeeeeeeeeccccccccccccccccccccccccccmmmeeeeecmmmeeeeec
+sssttttttttttttcmmmmmeeeeeeeeeecmmmeeeeecmmmeeeeeeeeeeeeccccccccccccccccccccccccccmmmeeeeecmmmeeeeec
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -80,5 +80,9 @@ k: text on bg
 l: soft on bg
 m: text on raised BOLD
 n: text
-o: bg on warn BOLD
-p: warn on surface BOLD
+o: cyan on bg
+p: bad on bg
+q: good on bg
+r: warn on bg
+s: bg on warn BOLD
+t: warn on surface BOLD

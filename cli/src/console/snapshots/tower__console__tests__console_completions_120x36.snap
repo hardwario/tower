@@ -39,7 +39,7 @@ expression: frame
 │                                                                ││  resource  eeprom    reboot                        │
 │                                                                ││ ❯ system settings                                  │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
- Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search  Esc  Logs  PgUp  Scroll  F3  Zoom           F1  Help  F10  Quit
+ Enter  Run  Tab  Complete  Esc  Close  ↑  History  Ctrl-R  Search  PgUp  Scroll  F3  Zoom          F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeecccccccccccccccc
 fggghhhhhffffffffffffffffffffffffffffffffffffffffffffffffffffffffffggghhhhhhhfffffffffffffffffffffffffffffffffffffffffff
@@ -76,7 +76,7 @@ fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrixxxxxxyyyyzz
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrixxxxxxxxxxxxxxxxxxyyAAAAAAAAyyyyyyyyyyyyyyyyyyyyyyir
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrijjttttttiuuuuuuuuBiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
-CCCCCCCccccdDDDDDEEEEEEEEEdCCCccccccccdCCCCCCCCcccccccdCCCCCcccccdCCCCCCcccccccdCCCCcccccddddddddddCCCCcccccdCCCCCcccccd
+CCCCCCCccccdDDDDDEEEEEEEEEdCCCCCccccccdCCCccccccccdCCCCCCCCcccccccdCCCCCCcccccccdCCCCcccccdddddddddCCCCcccccdCCCCCcccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

@@ -280,31 +280,24 @@ impl Session {
         Ok(got)
     }
 
-    /// A node (canonical hex or friendly name) with what the broker retains of it: the last value
-    /// of every property it reported, by name. The session stays subscribed to them, so every
-    /// report that comes after this returned is a new one.
+    /// Subscribe to `filters` and hand every message the broker retains there to `take`; the
+    /// answer is the gateway's registry. The session stays subscribed: what comes after this
+    /// returned is new.
     ///
-    /// The retained values come right after the subscription and nothing says which is the last
+    /// The retained messages come right after the subscription and nothing says which is the last
     /// one: the registry's answer, asked for after it, marks the end, plus a moment of silence for
     /// a broker that hands the two out side by side.
-    pub fn read_node(&mut self, arg: &str) -> Result<(Node, BTreeMap<String, State>)> {
+    pub fn gather(&mut self, filters: &[String], mut take: impl FnMut(&Publish)) -> Result<Vec<Node>> {
         const SILENCE: Duration = Duration::from_millis(150);
-        let addr = self.resolve_node(arg)?;
-        let base = topics::node_state(&self.prefix, addr, "");
-        let mut states = BTreeMap::new();
-        let mut take = |p: &Publish| {
-            if let Some(prop) = p.topic.strip_prefix(&base)
-                && let Ok(state) = serde_json::from_slice::<State>(&p.payload)
-            {
-                states.insert(prop.to_string(), state);
-            }
-        };
-        self.client
-            .subscribe(format!("{base}#"), QoS::AtLeastOnce)
-            .context("subscribing to the node's values")?;
-        let rsp = self.rpc_beside("node_list", serde_json::Value::Null, &mut take)?;
-        let registry = granted(rsp)?;
-        loop {
+        for filter in filters {
+            self.client
+                .subscribe(filter, QoS::AtLeastOnce)
+                .with_context(|| format!("subscribing to {filter}"))?;
+        }
+        let nodes = granted(self.rpc_beside("node_list", serde_json::Value::Null, &mut take)?)?;
+        // A busy network is never silent.
+        let end = Instant::now() + 5 * SILENCE;
+        while Instant::now() < end {
             match self.connection.recv_timeout(SILENCE) {
                 Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => take(&p),
                 Ok(Ok(_)) => continue,
@@ -312,7 +305,23 @@ impl Session {
                 Err(_) => break,
             }
         }
-        let nodes: Vec<Node> = serde_json::from_value(registry)?;
+        Ok(serde_json::from_value(nodes)?)
+    }
+
+    /// A node (canonical hex or friendly name) with what the broker retains of it: the last value
+    /// of every property it reported, by name. Every report that comes after this returned is a
+    /// new one ([`gather`](Self::gather)).
+    pub fn read_node(&mut self, arg: &str) -> Result<(Node, BTreeMap<String, State>)> {
+        let addr = self.resolve_node(arg)?;
+        let base = topics::node_state(&self.prefix, addr, "");
+        let mut states = BTreeMap::new();
+        let nodes = self.gather(&[format!("{base}#")], |p| {
+            if let Some(prop) = p.topic.strip_prefix(&base)
+                && let Ok(state) = serde_json::from_slice::<State>(&p.payload)
+            {
+                states.insert(prop.to_string(), state);
+            }
+        })?;
         match nodes.into_iter().find(|n| n.addr == topics::node_hex(addr)) {
             Some(node) => Ok((node, states)),
             None => bail!("no node {} on this gateway", topics::node_hex(addr)),

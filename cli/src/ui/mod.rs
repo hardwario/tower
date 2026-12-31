@@ -5,13 +5,15 @@
 //!
 //! - The **key bar** at the bottom shows the keys that work where the focus is, as buttons a
 //!   click presses; `?` (F1 while typing) lists every key.
-//! - A pane's title carries its **number**: that key goes to it. Tab walks through them.
+//! - A pane's title carries its **number**: that key goes to it. Tab walks through them, but
+//!   completes a command that is begun.
 //! - Letters are commands everywhere but in a line being typed; what must work there too has a
 //!   function key as well.
 //! - A thing done is confirmed by a **notice** above the key bar, a thing that cannot be undone
 //!   is asked about in a **dialog**.
 
 mod feed;
+mod field;
 mod prompt;
 mod theme;
 
@@ -29,7 +31,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
 pub(crate) use feed::Feed;
-pub(crate) use prompt::{Prompt, ShellLine, Typed};
+pub(crate) use field::Field;
+pub(crate) use prompt::{Prompt, ShellLine, Typed, is_goodbye};
 pub(crate) use theme::theme;
 
 /// Take the terminal: the screen, the keys, the mouse, a paste as one piece ([`leave`] gives it
@@ -337,6 +340,46 @@ pub(crate) fn pane(title: Vec<Span<'static>>, focused: bool) -> Block<'static> {
         .padding(Padding::horizontal(1))
 }
 
+/// The first of `texts` that fits next to the title of a pane `width` wide, as a note at the right
+/// end of its upper edge: a note never covers a tab.
+pub(crate) fn aside_beside(
+    title: &[Span],
+    width: u16,
+    texts: impl IntoIterator<Item = String>,
+) -> Line<'static> {
+    // The corners, and a space each side of the note.
+    let taken = title.iter().map(Span::width).sum::<usize>() + 4;
+    let room = usize::from(width).saturating_sub(taken);
+    texts
+        .into_iter()
+        .find(|text| Span::raw(text.as_str()).width() <= room)
+        .map(aside)
+        .unwrap_or_default()
+}
+
+/// How many rows of a pane at `area` are out of sight, on its lower edge: `↑ 2, ↓ 5 more`.
+pub(crate) fn more(f: &mut Frame, area: Rect, above: usize, below: usize) {
+    let text = match (above, below) {
+        (0, 0) => return,
+        (above, 0) => format!("↑ {above} more"),
+        (0, below) => format!("↓ {below} more"),
+        (above, below) => format!("↑ {above}, ↓ {below} more"),
+    };
+    if area.width > 2 && area.height > 1 {
+        let edge = Rect::new(area.x + 1, area.bottom() - 1, area.width - 2, 1);
+        f.render_widget(aside(text), edge);
+    }
+}
+
+/// The keys of the bar while a shell's history is searched.
+pub(crate) fn search_keys() -> [Key; 3] {
+    [
+        Key::new("Enter", "Run", KeyCode::Enter),
+        Key::new("Esc", "Cancel", KeyCode::Esc),
+        Key::new("↑", "Older match", KeyCode::Up),
+    ]
+}
+
 /// A note at the right end of a pane's upper edge.
 pub(crate) fn aside(text: impl Into<String>) -> Line<'static> {
     Line::from(Span::styled(format!(" {} ", text.into()), theme().muted())).right_aligned()
@@ -535,18 +578,6 @@ pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
         width: w,
         height: h,
     }
-}
-
-/// A field being typed in: `text` with the cursor at its end, in a strip `width` wide.
-pub(crate) fn field(text: &str, width: usize) -> Line<'static> {
-    let t = theme();
-    let strip = t.strong().bg(t.raised);
-    let pad = width.saturating_sub(text.chars().count() + 2);
-    Line::from(vec![
-        Span::styled(format!(" {text}"), strip),
-        Span::styled(" ", t.cursor()),
-        Span::styled(" ".repeat(pad), strip),
-    ])
 }
 
 /// An entry of a list with one selected: the mark, and the row raised over `width` columns.

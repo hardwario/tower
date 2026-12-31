@@ -15,15 +15,15 @@ expression: frame
 ╭ 2 Value│  P, F2           pair a node                               │000ab12 ╮
 │ ● Repor│  M, F9           mouse off, to select text                 │▄▆█ -67 │
 │ ↓ 2 com│  ?, F1           this help                                 │        │
-│  Temper│  Q, F10          quit (Ctrl-C without asking)              │    now │
-│  Humidi│                                                            │    now │
-│  Illumi│  Nodes                                                     │    now │
-│  CO2   │  ↑ ↓             choose a node                             │    now │
-│  Temper│  Enter           its shell                                 │    now │
-│  Button│  R, F6           rename it                                 │    now │
-│ Setting│  X, Del          remove it                                 │──────  │
-│  Heartb│  W               the commands waiting for it               │    now │
-│  Report│  K, F4           show its radio key                        │    now │
+│  Temper│  Q, F10          quit (asks first)                         │    now │
+│  Humidi│  Ctrl-C          end what is open, then quit               │    now │
+│  Illumi│                                                            │    now │
+│  CO2   │  Nodes                                                     │    now │
+│  Temper│  ↑ ↓             choose a node                             │    now │
+│  Button│  Enter           its shell                                 │    now │
+│ Setting│  R, F6           rename it                                 │──────  │
+│  Heartb│  X, Del          remove it (asks first)                    │    now │
+│  Report│  W               what waits for it; X takes back           │    now │
 │  LED   │                                                            │    now │
 │  Band  │   ↑ ↓  More  Esc  Close                                    │    now │
 ╰────────╰────────────────────────────────────────────────────────────╯ 1 more ╯
@@ -40,15 +40,15 @@ ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffdddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffffdddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffdddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
-ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffffffffffffddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffdddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffffdddddddddddddddhggggggggg
 ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddjjjjjdddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffdddddddddddddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
-ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
-ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffffdddddddddddddddhggggggggg
-ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffffffddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffffffffdddddddddddhggggggggg
 ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddkkkkkllllldmmmmmffffffddddddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhggggggggg

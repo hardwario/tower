@@ -15,7 +15,7 @@ use tower_mqtt::topics;
 use tower_protocol::props::{self, Access, Kind, Prop};
 
 use super::Session;
-use crate::props::{ordered, plain, range, text};
+use crate::props::{ordered, parse, takes, text, typed};
 use crate::ui::ago;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
 
@@ -49,7 +49,10 @@ pub(super) fn show(s: &mut Session, node: &str, property: Option<&str>, json: bo
     };
     match states.get(property) {
         Some(state) if json => println!("{}", serde_json::to_string_pretty(state)?),
-        Some(state) => println!("{}", sanitize_line(&plain(&state.value))),
+        Some(state) => {
+            let prop = kind.and_then(|k| k.prop_named(property));
+            println!("{}", sanitize_line(&typed(prop, &state.value)));
+        }
         None => {
             if let Some(kind) = kind
                 && kind
@@ -99,7 +102,7 @@ fn table(kind: Option<&'static Kind>, states: &BTreeMap<String, State>, now: u64
             sanitize_line(name).into_owned(),
             state.map_or("-".into(), |s| sanitize_line(&text(prop, &s.value)).into_owned()),
             state.map_or("-".into(), |s| ago(now.saturating_sub(s.ts))),
-            prop.map(takes).unwrap_or_default(),
+            prop.map(takes_here).unwrap_or_default(),
         ]
     }));
     let width = |column: usize| lines.iter().map(|l| l[column].chars().count()).max().unwrap_or(0);
@@ -115,10 +118,9 @@ fn table(kind: Option<&'static Kind>, states: &BTreeMap<String, State>, now: u64
 }
 
 /// What can be set, and to what; nothing for what the node only reports.
-fn takes(prop: &Prop) -> String {
+fn takes_here(prop: &Prop) -> String {
     match prop.access {
-        Access::Control | Access::Param if prop.name == "color" => "0xRRGGBB".into(),
-        Access::Control | Access::Param => range(&prop.ty),
+        Access::Control | Access::Param => takes(prop),
         Access::LocalParam => "(over the node's USB cable only)".into(),
         Access::State | Access::Event => String::new(),
     }
@@ -165,11 +167,11 @@ fn check(node: &Node, property: &str, value: &str) -> Result<(&'static Prop, i32
             settable()
         ),
     }
-    match payload::parse_set(&prop.ty, value.as_bytes()) {
-        Ok(wire) => Ok((prop, wire)),
-        Err(_) => bail!(
+    match parse(prop, value) {
+        Some(wire) => Ok((prop, wire)),
+        None => bail!(
             "{property} takes {}, not \"{}\"",
-            range(&prop.ty),
+            takes(prop),
             sanitize_line(value)
         ),
     }

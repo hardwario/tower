@@ -6,8 +6,6 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long             ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
 ╭ 1 Nodes  2 Values  3 Shell  4 Messages  5 Log  6 Radio ──────────────────────────── only kitchen ╮
-│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,"ts":1700000003}                │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/climate (kept)  {"value":21.31,"ts":1700000003}    │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/humidity (kept)  {"value":45,"ts":1700000003}                  │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":320,"ts":1700000003}              │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":905,"ts":1700000003}                      │
@@ -32,13 +30,13 @@ expression: frame
 │ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,"counter":1234,            │
 │            "ts":1700000000}                                                                      │
 │ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                            │
+│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,    │
+│            "ts":1700000004}                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────── held ╯
- F  Only this node  Space  Held  PgUp  Scroll  C  Clear  Tab  Next pane  Z  Zoom   ?  Help  Q  Quit
+ F  Only this node  Space  Held  Esc  All panes  Tab  Next pane  PgUp  Scroll      ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
 ghhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiiiiiiiihhhhhhhhhhhhhhhhgggggggggggggggggggggggggggghhhhhhhhhhhhhhg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohnnnnhoooooooooohjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjg
@@ -63,8 +61,10 @@ gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqhnnnnhooooooooo
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmjjhnnnnnnnhqqqqqqqhnnnnnnnhoohnnnnnnnnnhoooohjjjjjjjjjjjjg
 gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhrrlllllllllllllllllmmmmmmmmmjjhnnnnhqqqqqqqhnnnnnnhqqqqqqqqhjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkkmmmmmmmmjjhnnnnnnhqqqqqqqqqqqqhnnnnnnhohnnnnnnnnnhqqqqqqqqqqqqqqqhnnnnnnnnnnhpppphjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggssssssg
-tttuuuuuuuuuuuuuuudtttttttuuuuudvvvvvvfffffffdvvvffffffdvvvvvffffffffffdtttuuuuuddvvvfffffdvvvfffffd
+tttuuuuuuuuuuuuuuudtttttttuuuuudvvvvvffffffffffdvvvvvffffffffffdvvvvvvfffffffdddddvvvfffffdvvvfffffd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

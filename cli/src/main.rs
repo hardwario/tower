@@ -30,6 +30,8 @@ mod gateway;
 mod help;
 mod highlight;
 mod history;
+#[cfg(test)]
+mod manuals;
 mod notices;
 mod props;
 mod render;
@@ -358,7 +360,7 @@ enum Cmd {
     },
     /// Run the network: its screen, and the bridge to MQTT.
     Gateway(gateway::GatewayOpts),
-    /// List, pair, rename and command the nodes of a running gateway.
+    /// List and pair the nodes of a running gateway, read and set them.
     Nodes {
         #[command(subcommand)]
         cmd: client::nodes::NodesCmd,

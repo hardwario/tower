@@ -30,6 +30,7 @@ fn asked(req_id: u16, at: Instant) -> PendingReq {
         cursor: 0,
         sent: at,
         idle_since: at,
+        again: false,
     }
 }
 
@@ -561,6 +562,15 @@ fn a_start_names_the_firmware() {
     assert!(text.contains("app test started, session 2"), "{text}");
     app.boot_wait = Instant::now().checked_sub(BOOT_LIMIT);
     assert!(render(&mut app).contains("silent for 8 s"));
+
+    // A board that was running already did not start because somebody looked.
+    let mut app = test_app();
+    handle_frame(&mut app, &hello_inner());
+    let text = render(&mut app);
+    assert!(
+        text.contains("Connected to app test, session 2") && !text.contains("started"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -686,6 +696,7 @@ fn a_nonsensical_completion_is_ignored() {
         apply_completion(
             &mut app,
             &completions(start, "", &[("system", CandidateKind::Command)]),
+            false,
         );
         assert_eq!(app.prompt.line, line);
     }
@@ -700,7 +711,7 @@ fn a_single_completion_is_put_in_with_what_follows_it() {
     ] {
         let mut app = test_app();
         type_in(&mut app, "sys");
-        apply_completion(&mut app, &completions(0, "system", &[("system", kind)]));
+        apply_completion(&mut app, &completions(0, "system", &[("system", kind)]), false);
         assert_eq!((app.prompt.line.as_str(), app.prompt.cursor), (want, want.len()));
     }
 }
@@ -713,7 +724,7 @@ fn several_completions_are_a_list_tab_walks_through() {
     let mut app = test_app();
     app.sp = Some(Box::new(IdlePort));
     type_in(&mut app, "system r");
-    apply_completion(&mut app, &completions(7, "r", &kinds));
+    apply_completion(&mut app, &completions(7, "r", &kinds), false);
     let text = render(&mut app);
     assert!(text.contains(" radio ") && text.contains(" reboot "), "{text}");
     assert_eq!(app.prompt.line, "system r");
@@ -728,11 +739,11 @@ fn several_completions_are_a_list_tab_walks_through() {
     assert!(app.completions.is_none());
     assert_eq!(app.prompt.line, "system reboot ");
 
-    apply_completion(&mut app, &completions(14, "", &kinds));
+    apply_completion(&mut app, &completions(14, "", &kinds), false);
     press(&mut app, KeyCode::Esc);
     assert!(app.completions.is_none() && app.focus == Pane::Shell);
 
-    apply_completion(&mut app, &completions(14, "", &kinds));
+    apply_completion(&mut app, &completions(14, "", &kinds), false);
     render(&mut app);
     let (place, _) = app.places.completions[1];
     click(&mut app, place.x + 1, place.y);
@@ -806,19 +817,57 @@ fn letters_are_text_in_the_shell_and_commands_elsewhere() {
 }
 
 #[test]
-fn ctrl_c_and_f10_quit_from_anywhere() {
-    for (code, mods) in [
-        (KeyCode::Char('c'), KeyModifiers::CONTROL),
-        (KeyCode::F(10), KeyModifiers::NONE),
-    ] {
-        for modal in [None, Some(Modal::Restart)] {
-            let mut app = test_app();
-            app.modal = modal;
-            on_key(&mut app, code, mods);
-            assert!(app.quit);
-            assert_eq!(app.prompt.line, "");
-        }
+fn f10_quits_from_anywhere() {
+    for modal in [None, Some(Modal::Restart)] {
+        let mut app = test_app();
+        app.modal = modal;
+        press(&mut app, KeyCode::F(10));
+        assert!(app.quit);
     }
+}
+
+/// Ctrl-C ends what is at hand first: the dialog, the search, the line; then the program.
+#[test]
+fn ctrl_c_ends_one_thing_at_a_time() {
+    let mut app = test_app();
+    let interrupt = |app: &mut App| on_key(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    app.modal = Some(Modal::Restart);
+    interrupt(&mut app);
+    assert!(app.modal.is_none());
+    app.set_focus(Pane::Logs);
+    press(&mut app, KeyCode::Char('/'));
+    type_in(&mut app, "net");
+    interrupt(&mut app);
+    assert!(!app.finding && app.filter.text.is_empty());
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "hel");
+    interrupt(&mut app);
+    assert_eq!((app.quit, app.prompt.line.as_str()), (false, ""));
+    // The list that Tab opens on an empty line.
+    app.completions = Some(offered());
+    interrupt(&mut app);
+    assert!(!app.quit && app.completions.is_none());
+    interrupt(&mut app);
+    assert!(app.quit);
+}
+
+/// Tab pressed twice before the board answered: the first one finishes the word, the second asks
+/// what may follow it.
+#[test]
+fn a_second_tab_is_not_lost() {
+    let mut app = test_app();
+    app.sp = Some(Box::new(IdlePort));
+    type_in(&mut app, "sys");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    let first = app.pending_req.take().unwrap();
+    assert!(first.again);
+    let system = [("system", CandidateKind::Menu)];
+    apply_completion(&mut app, &completions(0, "system", &system), first.again);
+    assert_eq!(app.prompt.line, "system ");
+    let second = app.pending_req.as_ref().unwrap();
+    assert_eq!((second.line.as_str(), second.again), ("system ", false));
+    assert_ne!(second.req_id, first.req_id);
 }
 
 /// Restarting is asked about; Esc does not, Enter does and the header counts.
@@ -1062,6 +1111,18 @@ fn the_logs_are_filtered_by_level_and_text() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(seen(&mut app), [1, 1, 1, 1, 1, 1], "Esc takes the search back");
     assert_eq!(app.focus, Pane::Events);
+    // That the board started is a line like the others to the search, but has no severity.
+    app.push_log(LogLine::Note(Tone::Info, "app started".into()));
+    app.set_focus(Pane::Logs);
+    type_in(&mut app, "/zzz");
+    let text = render(&mut app);
+    assert!(
+        !text.contains("app started") && text.contains("records lost"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Esc);
+    (0..3).for_each(|_| press(&mut app, KeyCode::Char('l')));
+    assert!(render(&mut app).contains("app started"));
 }
 
 #[test]

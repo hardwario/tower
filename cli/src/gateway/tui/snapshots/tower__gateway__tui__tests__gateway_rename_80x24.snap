@@ -18,14 +18,14 @@ expression: frame
 │  T│   pantry                                                             │ow │
 │  H│                                                                      │ow │
 │  I│  6 of 16 bytes                                                       │ow │
-│  C│                                                                      │ow │
-│  T│   Enter  Save  Esc  Leave it as it is                                │ow │
-│  B╰──────────────────────────────────────────────────────────────────────╯ow │
-│ Settings ──────────────────────────────────────────────────────────────────  │
-│  Heartbeat                     900 s                                     now │
-│  Report period                 60 s                                      now │
-│  LED                           ● on                                      now │
-│  Band                          eu868  over USB only                      now │
+│  C│  Type a new one, or press ← to change this one.                      │ow │
+│  T│                                                                      │ow │
+│  B│   Enter  Save  Esc  Leave it as it is                                │ow │
+│ Se╰──────────────────────────────────────────────────────────────────────╯─  │
+│  Heartbeat             900 s                                             now │
+│  Report period         60 s                                              now │
+│  LED                   ● on                                              now │
+│  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
 
 --- styles ---
@@ -40,13 +40,13 @@ ggggeddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddiiddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
-ggggeddjjjjjjjkjjjjjjjjjjjjddddddddddddddddddddddddddddddddddddddddddddddddegggg
+ggggeddjkkkkkkjjjjjjjjjjjjjddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddllllllllllllldddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
+ggggeddllllllllllllllllllllllllllllllllllllllllllllllddddddddddddddddddddddegggg
 ggggeddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddegggg
 ggggeddmmmmmmmnnnnndjjjjjffffffffffffffffffddddddddddddddddddddddddddddddddegggg
 ggggeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeegggg
-gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg

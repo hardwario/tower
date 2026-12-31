@@ -2,7 +2,6 @@
 //! which rows the Values pane has. The tables are the bridge's own (`tower_protocol::props`), so
 //! a property added there shows here by itself.
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use ratatui::style::{Color, Modifier, Style};
@@ -10,8 +9,8 @@ use ratatui::text::Span;
 use tower_protocol::props::{self, Access, Prop, Type};
 
 use super::{App, Node};
-pub(super) use crate::props::{label, ordered, plain, range, unit};
-use crate::ui::{self, theme};
+pub(super) use crate::props::{is_color, label, ordered, parse, plain, takes, text, typed, unit};
+use crate::ui::theme;
 
 /// The `heartbeat` setting's default (`tower_protocol::props::COMMON`), in seconds.
 const HEARTBEAT_DEFAULT: u64 = 900;
@@ -145,11 +144,11 @@ pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<
             Span::styled("on", t.strong()),
         ],
         serde_json::Value::Bool(false) => vec![Span::styled("○ ", t.muted()), Span::styled("off", t.text())],
-        serde_json::Value::Number(n) if prop.is_some_and(|p| p.name == "color") => {
+        serde_json::Value::Number(n) if prop.is_some_and(is_color) => {
             let rgb = n.as_u64().unwrap_or(0) as u32;
-            let color = Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
             vec![
-                Span::styled("██ ", Style::new().fg(color)),
+                swatch(rgb),
+                Span::raw(" "),
                 Span::styled(format!("0x{rgb:06x}"), t.strong()),
             ]
         }
@@ -164,15 +163,15 @@ pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<
     }
 }
 
-/// The course of a measured value over its last reports, `""` for what is not measured (a switch, a
-/// setting, a colour) or was reported too few times to show one. One per cent of the value fills the
-/// scale at least: less is noise.
-pub(super) fn trend(prop: Option<&Prop>, values: &VecDeque<f64>) -> String {
-    let measured = prop.is_some_and(|p| p.access == Access::State && matches!(p.ty, Type::Number { .. }));
-    let Some(last) = values.back().filter(|_| measured && values.len() >= 3) else {
-        return String::new();
-    };
-    ui::trend(values.iter().copied(), last.abs() / 100.0)
+/// A colour, shown.
+pub(super) fn swatch(rgb: u32) -> Span<'static> {
+    let color = Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    Span::styled("██", Style::new().fg(color))
+}
+
+/// Whether the node measures it: a number it reports, and neither a switch nor a setting.
+pub(super) fn is_measured(prop: &Prop) -> bool {
+    prop.access == Access::State && matches!(prop.ty, Type::Number { .. })
 }
 
 /// The value for the node table: the room's temperature, or the board's own.
@@ -206,11 +205,11 @@ mod tests {
         assert_eq!(text(control.prop_named("color"), 0xff00.into()), "██ 0x00ff00");
         assert_eq!(text(None, "click".into()), "click");
         assert_eq!(
-            range(&climate.prop_named("humidity-delta").unwrap().ty),
+            takes(climate.prop_named("humidity-delta").unwrap()),
             "0.1 to 50 %, one decimal"
         );
         assert_eq!(
-            range(&climate.prop_named("heartbeat").unwrap().ty),
+            takes(climate.prop_named("heartbeat").unwrap()),
             "60 to 86400 s, whole"
         );
     }

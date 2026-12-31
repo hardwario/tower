@@ -30,11 +30,13 @@ client and the topic names at hand.
 - [x] `tower nodes set <node> <property> <value>`: checked by the bridge's own tables (the bridge
       refuses a wrong set only in its own log), done when the node reports the value, 124 when it
       does not in time
+- [x] `tower nodes watch [node] [--json | --csv]`: what the nodes report, as it comes, across a
+      broker restart
 - [x] Found on the way, both older: `tower nodes shell --no-wait` said `sent` and sent nothing (the
       process ended before the connection moved), and a long `--timeout` of `shell` was also how
       long a gateway that is not there was waited for
 - [x] The tests (`cli/tests/network.rs`), the docs (docs/cli/cli.md, docs/cli/mqtt-api.md)
-- [ ] On the bench, with a listening and a sleeping node
+- [ ] On the bench, all night: the soak of T61 is driven with `set`, `shell` and `watch`
 
 ### T63. An attacker on the bench
 
@@ -80,6 +82,10 @@ one r1, no Radio Dongle, no PPK2.
       (it leaves 5 s after the node's last commit frame now); with no gateway in range the wider
       retry spread made a listening node's button slower (the short spread after two unanswered
       uplinks); a pairing whose key cannot be saved fails instead of lasting until the next reboot
+- [x] US 915 on the same boards: the groups `listening`, `sleeping` and `gateway`; the last one
+      clicked before a node can have found the hop schedule and waits for it now
+- [ ] A soak until the morning: the gateway, `radio_climate`, sets and remote shell lines all the
+      time, in its second half with the attacker of T63 in range
 - [ ] The record: docs/firmware/results/2026-12-31.md
 
 ### T60. The terminal interface: clearer and better looking
@@ -104,8 +110,20 @@ without the documentation.
       a word typed ahead or pasted could remove a node (`x` asks, Enter agrees), and a command typed
       for a node that left the network went to its neighbour. A dialog takes an answer only once it
       could be read, a paste is a line of the shell and never keys, a selection stays on its entry
-- [x] The course of each measured value next to it, as a small graph of its last 16 reports
+- [x] The course of each measured value next to it, as a small graph of its last 16 reports; Enter
+      opens it as a chart
+- [x] Tried by somebody who had never seen the screens (2026-12-31): nine of ten tasks done without
+      the manual, and what tripped them fixed, each with a test. The worst: Backspace on a value
+      offered to remove the node, a typed number was added to the old one (6030 for 30), Tab in a
+      command that was begun left the line and its next letters were commands, the count of waiting
+      commands went stale, and a value counted as set before the node had it
+- [x] A second first-time user, on the corrected screens (2026-12-31): their findings fixed too, each
+      with a test. The worst: Ctrl-C ended the gateway from the middle of a line, a value once set
+      could not be taken back, a second quick Tab was lost, and a changed filter let go of a view
+      that was held
 - [x] `tower completion`: Tab completes `tower`'s own commands in zsh, bash, fish and PowerShell
+- [x] The manuals are held to the program (`cli/src/manuals.rs`): a test parses every `tower` command
+      line they print and follows every link between the pages (one command of some 200 was wrong)
 - [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over
       the cable and over the radio. Completing a fixed value (`strip effect fire`) no longer adds
       a `=`, which made the command fail
@@ -976,11 +994,11 @@ ea3eab6, 2026-12-12): until D28 names its successor, the rounds are by hand
       at the boards of the day for the run only): the Radio Dongle on `radio_gateway` and a Core
       Module on `radio_button`, both built on 1.100.1 with sha2 0.11.3; OTA pairing in 4.5 s, one
       SAS on both ends, a queued `set` delivered on the node's next uplink. Pass
-- [ ] serde 1.0.229, in all three lockfiles, was yanked; 1.0.230 (2026-12-08) is inside the
+- [x] serde 1.0.229, in all three lockfiles, was yanked; 1.0.230 (2026-12-08) is inside the
       cooldown until 2026-12-15, 1.0.228 the newest older one. `cargo audit` only warns. The
       maintainer chose to wait for Dependabot to offer 1.0.230 (2026-12-11); with Dependabot
       gone, take it by hand in all three after 2026-12-15 (the schema tags must not move:
-      serde is under postcard's derive)
+      serde is under postcard's derive). Taken with T58, 2026-12-30; the tags did not move
 - [x] Dependabot removed by the maintainer (ea3eab6, 2026-12-12; the organization turns it off):
       GitHub closed its open PRs the same day (#22, #25, #27, #28, #29); postcard 1.2.0 stays on
       the "Not taken" list below. Its successor is D28
@@ -1054,8 +1072,9 @@ reason, not skipped silently.
       the radio to MQTT, the console on both boards. Still to run: the strip's timing (underruns
       over the effect sweep; no strip on the bench), the PIR bit-bang read (the r1's PIR did
       not answer that night, with the firmware of the day before either: not seated, or not
-      there), the HIL radio groups (they need the Dongle), the STOP floor (a PPK2). ctutils 0.4.8 (under the pairing handshake): an OTA
-      pairing passed. nusb 0.2.9: a DFU flash of the r1 passed
+      there; its driver passed on 2026-12-30, T56), the STOP floor (a PPK2). The HIL radio groups
+      passed on 2026-12-31 with a second Core Module as the gateway (T61). ctutils 0.4.8 (under
+      the pairing handshake): an OTA pairing passed. nusb 0.2.9: a DFU flash of the r1 passed
 - [ ] The release dry run again (it needs the commits pushed: D18)
 - [x] The docs and comments that name a version: serialport 4.10 in four HIL comments, the
       free-flash figures in docs/firmware/taf.md; the rest did not move

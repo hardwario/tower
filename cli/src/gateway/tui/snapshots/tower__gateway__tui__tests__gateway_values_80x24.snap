@@ -15,19 +15,19 @@ expression: frame
 ╭ 2 Values  3 Shell  4 Messages  5 Log  6 Radio ─ kitchen, climate, 0x0000ab12 ╮
 │ ● Reporting, heard now                                              ▂▄▆█ -67 │
 │ ↓ 2 commands wait for its next report                                        │
-│  Temperature, climate          21.48 °C                  ▁▁▁▂▄▅▆▇▇▇      now │
-│  Humidity                      44.5 %                    ▁▁▁▃▄▆▇▇▇▇      now │
-│  Illuminance                   312.0 lx                  ▁▁▇▇▇▇▇▇▇▇      now │
-│  CO2                           812 ppm                   ▁▁▁▂▄▅▇▇▆▆      now │
-│  Temperature, system           23.9 °C                   ▄▄▄▄▄▄▄▄▄▄      now │
-│  Button                        click  ×42                                now │
+│  Temperature, climate  21.48 °C                          ▁▁▁▂▄▅▆▇▇▇      now │
+│  Humidity              44.5 %                            ▁▁▁▃▄▆▇▇▇▇      now │
+│  Illuminance           312.0 lx                          ▁▁▇▇▇▇▇▇▇▇      now │
+│  CO2                   812 ppm                           ▁▁▁▂▄▅▇▇▆▆      now │
+│  Temperature, system   23.9 °C                           ▄▄▄▄▄▄▄▄▄▄      now │
+│  Button                click  ×42                                        now │
 │ Settings ──────────────────────────────────────────────────────────────────  │
-│  Heartbeat                     900 s                                     now │
-│  Report period                 60 s                                      now │
-│ ▌LED                           ● on  Enter changes it                    now │
-│  Band                          eu868  over USB only                      now │
+│  Heartbeat             900 s                                             now │
+│  Report period         60 s                                              now │
+│ ▌LED                   ● on  Enter changes it                            now │
+│  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
- Enter  Change  R  Rename  X  Remove  Tab  Next pane           ?  Help  Q  Quit
+ Enter  Change  W  Waiting  Tab  Next pane  Esc  Nodes         ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
 ghhhiiiiiigggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhhhhg
@@ -40,19 +40,19 @@ gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 vwwwwwwwwwwhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhvhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhv
 vjuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjuuughhhhjv
 vjxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjjttttttttttttttttttttttttttttttiiiiihhhjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiiiihhjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiiiiihhhjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiiihhhhjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiiiihhhjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiiiiihhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
+vjjttttttttttttttttttttttiiiiihhhjjjjjjjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
+vjjttttttttttttttttttttttiiiihhjjjjjjjjjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
+vjjttttttttttttttttttttttiiiiihhhjjjjjjjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
+vjjttttttttttttttttttttttiiihhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
+vjjttttttttttttttttttttttiiiihhhjjjjjjjjjjjjjjjjjjjjjjjjjjjvvvvvvvvvvjjjjjjhhhjv
+vjjttttttttttttttttttttttiiiiihhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
 vjhhhhhhhhhggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggjjv
-vjjttttttttttttttttttttttttttttttiiihhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
-vjjttttttttttttttttttttttttttttttiihhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
-vjkppppppppppppppppppppppppppppppllnnqqqqqqqqqqqqqqqqqqmmmmmmmmmmmmmmmmmmmmqqqjv
-vjjttttttttttttttttttttttttttttttiiiiihhhhhhhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjhhhjv
+vjjttttttttttttttttttttttiiihhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
+vjjttttttttttttttttttttttiihhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
+vjkppppppppppppppppppppppllnnqqqqqqqqqqqqqqqqqqmmmmmmmmmmmmmmmmmmmmmmmmmmmmqqqjv
+vjjttttttttttttttttttttttiiiiihhhhhhhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
 vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvhhhhhhhhhhv
-nnnnnnnfffffffdnnnfffffffdnnnfffffffdnnnnnffffffffffddddddddddnnnfffffdnnnfffffd
+nnnnnnnfffffffdnnnffffffffdnnnnnffffffffffdnnnnnffffffddddddddnnnfffffdnnnfffffd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

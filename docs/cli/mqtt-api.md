@@ -709,7 +709,7 @@ open window.
 | `addr` | string | The node (address or current name) |
 | `name` | string | The new name |
 
-Name rules (also for `node_add`): stored in Unicode NFC; 1 to 16 bytes of UTF-8 (`name is
+Name rules (also for `node_add`): stored in Unicode NFC, without the blanks around it; 1 to 16 bytes of UTF-8 (`name is
 empty`, `name is <n> bytes, at most 16 (a letter such as č or ů takes 2)`), printable, without
 control or bidirectional override characters
 (`name must be printable text (no control characters)`), not shaped like an address
@@ -981,6 +981,9 @@ mosquitto_sub -h 127.0.0.1 -t 'tower/nodes/+/state/temperature/+' -v
 # tower/nodes/0x0000cd34/state/temperature/climate {"value":20.68,"ts":1700000003}
 mosquitto_sub -h 127.0.0.1 -t 'tower/nodes/0x0000cd34/state/#' -v
 ```
+
+Without an MQTT client at hand, `tower nodes values <node>` and `tower nodes watch` read the same
+topics (docs/cli/cli.md).
 
 **An RPC** (subscribe first, then publish the request; the response topic ends with the id):
 

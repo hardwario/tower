@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear};
 use tower_protocol::msg::{CandidateKind, Level};
 
-use super::keys::level_name;
+use super::keys::{level_name, live};
 use super::{App, BOOT_LIMIT, EventLine, LogLine, Modal, Pane, Places};
 use crate::history::SEARCH_HINT;
 use crate::ui::{self, Dialog, Key, Tone, theme};
@@ -30,7 +30,8 @@ pub(super) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("F8", "clear the pane (Shift-F8: all)"),
             ("F9", "mouse off, to select text"),
             ("F1", "this help"),
-            ("F10, Ctrl-C", "quit"),
+            ("F10", "quit"),
+            ("Ctrl-C", "end what is open, then quit"),
         ],
     ),
     (
@@ -201,14 +202,25 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
         ];
         return ui::key_bar(f, area, &keys, &[], &mut app.places.buttons);
     }
+    if app.prompt.search.is_some() && app.focus == Pane::Shell {
+        return ui::key_bar(f, area, &ui::search_keys(), &[], &mut app.places.buttons);
+    }
     let zoom = Key::new("F3", "Zoom", KeyCode::F(3)).lit(app.zoom);
     if app.focus == Pane::Shell {
         let keys = [
             Key::new("Enter", "Run", KeyCode::Enter),
             Key::new("Tab", "Complete", KeyCode::Tab).lit(app.completions.is_some()),
+            Key::new(
+                "Esc",
+                match (&app.completions, app.shell.live()) {
+                    (Some(_), _) => "Close",
+                    (None, true) => app.feed.name(),
+                    (None, false) => "Follow",
+                },
+                KeyCode::Esc,
+            ),
             Key::new("↑", "History", KeyCode::Up),
             Key::new("Ctrl-R", "Search", KeyCode::Char('r')).with(KeyModifiers::CONTROL),
-            Key::new("Esc", app.feed.name(), KeyCode::Esc),
             Key::new("PgUp", "Scroll", KeyCode::PageUp),
             zoom,
             Key::new("F4", "Restart", KeyCode::F(4)),
@@ -230,8 +242,18 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
         Pane::Logs => app.logs.held(),
         _ => app.events.held(),
     };
+    // Esc undoes one thing at a time (`on_feed_key`): the bar says which is next.
+    let back = if !app.filter.text.is_empty() {
+        "Show all"
+    } else if !live(app, app.focus) {
+        "Follow"
+    } else if app.zoom {
+        "All panes"
+    } else {
+        "Shell"
+    };
     let mut keys = vec![
-        Key::new("Esc", "Shell", KeyCode::Esc),
+        Key::new("Esc", back, KeyCode::Esc),
         Key::new("Space", if held { "Held" } else { "Hold" }, KeyCode::Char(' ')).lit(held),
         letter("F", "Find").lit(!app.filter.text.is_empty()),
     ];
@@ -449,10 +471,13 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         ui::empty(f, past, lines);
     }
     app.shell.draw(f, past, |_| true, |l| (l.draw(), 2));
+    if app.shell.live() {
+        ui::more(f, area, app.shell.above(), 0);
+    }
     let example = if focused {
         "a command (help lists them)"
     } else {
-        "a command for the board"
+        "press 3 to type a command for the board"
     };
     f.render_widget(app.prompt.draw(focused, example, prompt.width), prompt);
     if searching {

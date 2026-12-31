@@ -18,7 +18,10 @@ They are built from the same parts and work alike:
   scrolls what is under the pointer. F9 gives the mouse back to the terminal, to select and copy
   text.
 - A pane that scrolls **holds still** while you read back (its corner says how much came
-  meanwhile); End follows the newest line again.
+  meanwhile), also when you change what it shows; End follows the newest line again. A list longer
+  than its pane says so on its edge (`↑ 2, ↓ 6 more`).
+- **Esc goes one step back**, and the bottom row says to what. **Ctrl-C** ends what is open (a
+  search, the line being typed, a dialog); with nothing open it quits.
 - In the **shell**, letters are text. In the other panes they are commands (`P` pairs, `Q` quits).
   The F-keys work from every pane and leave the line being typed as it is.
 - A **paste** goes into the shell's line from any pane (or into the field of an open dialog), its
@@ -42,7 +45,8 @@ tower console --reset         # restart it on connect, to see it boot
 ![The console: logs on the left, events and the shell on the right](img/console.svg)
 
 The header names the firmware and its version (once the board has introduced itself, which it does
-when it starts and when its USB is plugged in), says when the link is down, and shows the port with
+when it starts and when its USB is plugged in; the logs tell the two apart, "started" and "Connected
+to"), says when the link is down, and shows the port with
 a lamp. A board flashed from another checkout is refused with a message saying so.
 
 | Key in the shell | What it does |
@@ -50,7 +54,7 @@ a lamp. A board flashed from another checkout is refused with a message saying s
 | Enter | Run the command |
 | Tab | Complete it (the board itself knows the names and the values); again: the next candidate |
 | Up, Down | The commands before |
-| Ctrl-R | Search them |
+| Ctrl-R | Search them: Up and Down go through the matches, Left or Right take one into the line, Esc gives the line back |
 | PgUp, PgDn | Scroll the output |
 | Ctrl-L | Clear it |
 | Esc | To the logs |
@@ -67,7 +71,7 @@ a lamp. A board flashed from another checkout is refused with a message saying s
 | R (or F4) | Restart the board (asks first) |
 | M (or F9) | The mouse off and on |
 | Esc | Back to the shell |
-| Q (or F10, Ctrl-C) | Quit |
+| Q (or F10) | Quit |
 
 ## The gateway
 
@@ -88,32 +92,40 @@ access options are in [cli.md](cli.md#gateway--mqtt-bridge), the scenario file o
 | Pane | What it shows |
 |---|---|
 | 1 Nodes | Every paired node: its name, its signal, when it was heard, how many commands wait for it (`↓2`) |
-| 2 Values | What the selected node measures and reports, and below it its settings. A small graph shows the course of a measured value over its last 16 reports (since the gateway started) |
+| 2 Values | What the selected node measures and reports, and below it its settings. A small graph shows the course of a measured value over its last 16 reports (since the gateway started); Enter shows it large |
 | 3 Shell | A command line on the selected node. A sleeping node gets the command after its next report |
 | 4 Messages | The MQTT traffic (▲ published, ▼ received); `F` shows only the selected node's |
 | 5 Log | What the gateway says about its work |
-| 6 Radio | The noise on the channel and the frames received and sent |
+| 6 Radio | The noise on the channel (quiet, busy, loud) and the frames received and sent; its lower edge explains the signs |
 
 | Key | What it does |
 |---|---|
 | Tab, Shift-Tab, 1 to 6 | Another pane |
 | Up, Down | Choose a node, a value (in the shell: the commands before) |
-| Alt-Up, Alt-Down | In the shell: the same on another node |
-| Enter | On a node: its shell. On a value: change it (a switch at once, a setting from a list or a field) |
+| Alt-Up, Alt-Down | In the shell: another node's |
+| Tab | In a command that is begun: complete it with the newest one run before that begins the same, or with what the node's `help` listed |
+| Enter | On a node: its shell. On a value: change it (a switch at once, a setting from a list or a field); on a measured one: its chart |
 | P (or F2) | Pair a node |
 | R (or F6) | Rename the node |
-| X, Del | Remove the node (asks first) |
-| W | The commands waiting for the node; X in the list drops one |
+| X, Del | In the nodes: remove the node (asks first; Y removes, Enter keeps it) |
+| W | What waits for the node: commands and values set; X in the list takes one back |
 | K (or F4) | Show the node's radio key (asks first) |
-| F (or F7) | Messages of the selected node only |
+| F (or F7) | Messages of the selected node only, with the radio's frames from and to it |
 | Space (or F5) | Hold the messages, the log or the radio chart still; nothing is lost |
 | C (or F8) | Clear the pane |
 | Z (or F3) | Zoom the pane, and back |
 | Esc | Back to the nodes |
-| Q (or F10) | Quit (asks first; Ctrl-C does not) |
+| Q (or F10) | Quit (asks first; Ctrl-C twice does it too) |
 
 A changed value shows an arrow to the new one (`off → on`) until the node confirms it with its
-report.
+report, which a notice tells; a sleeping node takes it at its next report. In a field, what you type
+replaces the value that is there; the left arrow keeps it, to change a part of it. A colour is
+`0xRRGGBB` or `#RRGGBB`. Until the node has taken a value it can be taken back (W, then X).
+
+![The chart of a temperature over an hour and a half](img/gateway-chart.svg)
+
+The chart holds the last 600 reports since the gateway started, and moves on while it is open; Up
+and Down go on to the other measured values.
 
 ### Pairing
 

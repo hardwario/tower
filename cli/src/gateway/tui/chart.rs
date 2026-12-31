@@ -8,8 +8,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
-use ratatui::text::Span;
-use ratatui::widgets::{Axis, Chart, Dataset, GraphType, LegendPosition};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Axis, Chart, Dataset, GraphType};
 use tower_mqtt::engine::RadioSample;
 
 use crate::ui::theme;
@@ -67,6 +67,25 @@ fn push<T>(deque: &mut VecDeque<T>, item: T) {
         deque.pop_front();
     }
     deque.push_back(item);
+}
+
+/// What the chart shows, for the pane's lower edge. Each sign says it without its colour too: the
+/// noise by its height, a frame sent by its place (`push`).
+pub(super) fn legend() -> Line<'static> {
+    let t = theme();
+    let entries = [
+        (t.line, '▂', "quiet"),
+        (t.cyan, '▅', "busy"),
+        (t.bad, '█', "loud"),
+        (t.good, '▪', "received"),
+        (t.warn, '▀', "sent (top)"),
+    ];
+    let mut spans = vec![Span::raw(" ")];
+    for (color, sign, name) in entries {
+        spans.push(Span::styled(format!("{sign} "), Style::new().fg(color)));
+        spans.push(Span::styled(format!("{name} "), t.muted()));
+    }
+    Line::from(spans)
 }
 
 impl RadioChart {
@@ -176,7 +195,7 @@ impl RadioChart {
         };
         let rx = marks(&self.rx);
         let tx = marks(&self.tx);
-        // Unnamed: the level buckets are one visual series; the legend is for rx/tx.
+        // Unnamed: the legend is on the pane's edge (`legend`), where it covers nothing.
         fn trace(data: &[(f64, f64)], color: Color) -> Dataset<'_> {
             Dataset::default()
                 .marker(symbols::Marker::HalfBlock)
@@ -189,8 +208,8 @@ impl RadioChart {
             trace(&quiet, t.line),
             trace(&busy, t.cyan),
             trace(&hot, t.bad),
-            trace(&rx, t.good).name("received").style(mark(t.good)),
-            trace(&tx, t.warn).name("sent").style(mark(t.warn)),
+            trace(&rx, t.good).style(mark(t.good)),
+            trace(&tx, t.warn).style(mark(t.warn)),
         ];
         let dim = |s: String| Span::styled(s, t.muted());
         // One reading per BAR_STRIDE columns; the time labels come from the MEASURED cadence, so
@@ -208,7 +227,7 @@ impl RadioChart {
             }
         };
         let chart = Chart::new(datasets)
-            .legend_position(Some(LegendPosition::TopLeft))
+            .legend_position(None)
             .x_axis(
                 Axis::default()
                     .style(Style::new().fg(t.line))

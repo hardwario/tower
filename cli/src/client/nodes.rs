@@ -67,6 +67,17 @@ pub(crate) enum NodesCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print what the nodes report as it comes: measured values, switches, buttons.
+    Watch {
+        /// Only this node: its id (0xHHHHHHHH) or name.
+        node: Option<String>,
+        /// Print one JSON object per report.
+        #[arg(long, conflicts_with = "csv")]
+        json: bool,
+        /// Print comma-separated values under a header, for a spreadsheet.
+        #[arg(long)]
+        csv: bool,
+    },
     /// Set a property of a node and wait until the node reports it (a listening node takes it at once, a sleeping one when it wakes).
     Set {
         /// Node id (0xHHHHHHHH) or name.
@@ -216,6 +227,15 @@ fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
         NodesCmd::Values { node, property, json } => {
             super::values::show(&mut s, &node, property.as_deref(), json)
         }
+        NodesCmd::Watch { node, json, csv } => super::watch::run(
+            &mut s,
+            node.as_deref(),
+            match (json, csv) {
+                (true, _) => super::watch::Form::Json,
+                (_, true) => super::watch::Form::Csv,
+                _ => super::watch::Form::Text,
+            },
+        ),
         NodesCmd::Set {
             node,
             property,
@@ -330,7 +350,10 @@ fn add_ota(s: &mut Session, window: u16, name: Option<&str>) -> Result<u8> {
     s.timeout = saved;
     let data = match rsp {
         Ok(r) if r.ok => r.data,
-        Ok(r) => bail!("{}", r.error.unwrap_or_else(|| "gateway refused".into())),
+        Ok(r) => {
+            let why = r.error.unwrap_or_else(|| "gateway refused".into());
+            bail!("{}", super::registry_error(&why));
+        }
         Err(e) => return Err(e),
     };
     match data.get("joined").and_then(|v| v.as_str()) {
@@ -444,7 +467,7 @@ fn shell(s: &mut Session, node: &str, line: &str, ttl: u16, timeout: Duration, n
                     continue; // someone else's dialog with the same node
                 }
                 if let Some(err) = &rsp.error {
-                    eprintln!("[tower] {}", sanitize_line(err));
+                    eprintln!("[tower] {}", sanitize_line(super::shell_error(err)));
                     return Ok(EXIT_ERROR);
                 }
                 let text = shell_chunk_text(&mut held_cr, &rsp.text, rsp.done);

@@ -18,14 +18,14 @@ expression: frame
 │  T│  the commands waiting for it. It has to be paired again to come      │ow │
 │  H│  back.                                                               │ow │
 │  I│                                                                      │ow │
-│  C│   Enter  Remove it  Esc  Keep it                                     │ow │
+│  C│   Y  Remove it  Enter  Keep it                                       │ow │
 │  T╰──────────────────────────────────────────────────────────────────────╯ow │
-│  Button                        click  ×42                                now │
+│  Button                click  ×42                                        now │
 │ Settings ──────────────────────────────────────────────────────────────────  │
-│  Heartbeat                     900 s                                     now │
-│  Report period                 60 s                                      now │
-│  LED                           ● on                                      now │
-│  Band                          eu868  over USB only                      now │
+│  Heartbeat             900 s                                             now │
+│  Report period         60 s                                              now │
+│  LED                   ● on                                              now │
+│  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
 
 --- styles ---
@@ -43,7 +43,7 @@ ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
 ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
 ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
 ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
-ggggcddiiiiiiijjjjjjjjjjdkkkkkffffffffdddddddddddddddddddddddddddddddddddddcgggg
+ggggcddiiiffffffffffdjjjjjjjkkkkkkkkdddddddddddddddddddddddddddddddddddddddcgggg
 ggggccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccgggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
@@ -62,7 +62,7 @@ e: good on surface
 f: soft on surface
 g: line on bg
 h: bg on bad BOLD
-i: bg on warn BOLD
-j: warn on surface BOLD
-k: text on raised BOLD
+i: text on raised BOLD
+j: bg on warn BOLD
+k: warn on surface BOLD
 l: on surface

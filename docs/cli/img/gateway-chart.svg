@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1109 720" font-size="14" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace">
+<rect width="100%" height="100%" fill="#121216"/>
+<rect x="0.0" y="0.0" width="59.1" height="18.3" fill="#e4002b"/>
+<text x="0.0" y="13.5" fill="#ffffff" font-weight="bold" textLength="58.8" xml:space="preserve"> TOWER </text>
+<rect x="58.8" y="0.0" width="84.3" height="18.3" fill="#1f1f27"/>
+<text x="58.8" y="13.5" fill="#ececf1" font-weight="bold" textLength="84.0" xml:space="preserve"> Gateway  </text>
+<rect x="142.8" y="0.0" width="185.1" height="18.3" fill="#1f1f27"/>
+<text x="142.8" y="13.5" fill="#f07878" textLength="184.8" xml:space="preserve">1 node silent for long</text>
+<rect x="327.6" y="0.0" width="378.3" height="18.3" fill="#1f1f27"/>
+<rect x="705.6" y="0.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<text x="705.6" y="13.5" fill="#46c55a" textLength="16.8" xml:space="preserve">● </text>
+<rect x="722.4" y="0.0" width="134.7" height="18.3" fill="#1f1f27"/>
+<text x="722.4" y="13.5" fill="#c0c0ca" textLength="134.4" xml:space="preserve">Dongle ttyTEST  </text>
+<rect x="856.8" y="0.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<text x="856.8" y="13.5" fill="#46c55a" textLength="16.8" xml:space="preserve">● </text>
+<rect x="873.6" y="0.0" width="235.5" height="18.3" fill="#1f1f27"/>
+<text x="873.6" y="13.5" fill="#c0c0ca" textLength="235.2" xml:space="preserve">MQTT 127.0.0.1:1883 tower/  </text>
+<text x="0.0" y="31.5" fill="#474754" textLength="1108.8" xml:space="preserve">╭ 1 Nodes ────────────────────────────────────────────── 4 nodes ╮╭ 2 Values ──────────────────────── kitchen, climate, 0x0000ab12 ╮</text>
+<text x="0.0" y="49.5" fill="#474754" textLength="1108.8" xml:space="preserve">│    NAME                  TYPE       READING  SIGNAL    HEARD   ││ ● Reporting, heard now                                ▂▄▆█ -67 │</text>
+<text x="0.0" y="67.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ ▌● kitchen ↓2            climate    21.5 °C  ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report                          │</text>
+<text x="0.0" y="85.5" fill="#474754" textLength="1108.8" xml:space="preserve">│  ○ greenhouse-mon:0      greenhouse          ▂▄▆█ -101 2 h     ││  Temperature, climate  21.48 °C      ▇▇▇▆▆▅▅▄▄▃▃▂▂▁▁▁      now │</text>
+<text x="0.0" y="103.5" fill="#474754" textLength="1108.8" xml:space="preserve">│  · 0x00010203            unknown             ▂▄▆█      not yet ││  Humidity              44.5 %              ▁▁▁▃▄▆▇▇▇▇      now │</text>
+<text x="0.0" y="121.5" fill="#474754" textLength="1108.8" xml:space="preserve">│  ● lights                control    25.1 °C  ▂▄▆█ -48  now     ││  Illuminance           312.0 lx            ▁▁▇▇▇▇▇▇▇▇      now │</text>
+<text x="0.0" y="139.5" fill="#474754" textLength="1108.8" xml:space="preserve">│                                                                ││  CO2                   812 ppm             ▁▁▁▂▄▅▇▇▆▆      now │</text>
+<text x="0.0" y="157.5" fill="#474754" textLength="1108.8" xml:space="preserve">│                                                                ││  Temperature, system   23.9 °C             ▄▄▄▄▄▄▄▄▄▄      now │</text>
+<text x="0.0" y="175.5" fill="#474754" textLength="1108.8" xml:space="preserve">│                                                                ││  Button                click  ×42                          now │</text>
+<text x="0.0" y="193.5" fill="#474754" textLength="1108.8" xml:space="preserve">│                                                                ││ Settings ────────────────────────────────────────────────────  │</text>
+<text x="0.0" y="211.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="198.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="211.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">╭</text>
+<rect x="260.4" y="198.0" width="185.1" height="18.3" fill="#6cabf0"/>
+<text x="260.4" y="211.5" fill="#121216" font-weight="bold" textLength="184.8" xml:space="preserve"> Temperature, climate </text>
+<rect x="445.2" y="198.0" width="411.9" height="18.3" fill="#1f1f27"/>
+<text x="445.2" y="211.5" fill="#6cabf0" textLength="411.6" xml:space="preserve">────────────────────────────────────────────────╮</text>
+<text x="856.8" y="211.5" fill="#474754" textLength="252.0" xml:space="preserve">                         now │</text>
+<text x="0.0" y="229.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="216.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="229.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="216.0" width="588.3" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="216.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="229.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="229.5" fill="#474754" textLength="252.0" xml:space="preserve">                         now │</text>
+<text x="0.0" y="247.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="234.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="247.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="234.0" width="588.3" height="18.3" fill="#1f1f27"/>
+<text x="260.4" y="247.5" fill="#ececf1" textLength="588.0" xml:space="preserve">  On kitchen:                                                         </text>
+<rect x="848.4" y="234.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="247.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="247.5" fill="#474754" textLength="252.0" xml:space="preserve">                         now │</text>
+<text x="0.0" y="265.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="252.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="265.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="252.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="252.0" width="378.3" height="18.3" fill="#1f1f27"/>
+<text x="277.2" y="265.5" fill="#92929e" textLength="378.0" xml:space="preserve">20.91 to 23.40 °C in 90 reports, 20.91 °C now</text>
+<rect x="655.2" y="252.0" width="193.5" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="252.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="265.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="265.5" fill="#474754" textLength="252.0" xml:space="preserve"> USB only                now │</text>
+<text x="0.0" y="283.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="270.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="283.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="270.0" width="588.3" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="270.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="283.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="283.5" fill="#474754" textLength="252.0" xml:space="preserve">─────────────────── ↓ 1 more ╯</text>
+<text x="0.0" y="301.5" fill="#474754" textLength="252.0" xml:space="preserve">│                             </text>
+<rect x="252.0" y="288.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="301.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="288.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="288.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<text x="277.2" y="301.5" fill="#92929e" textLength="50.4" xml:space="preserve">23.40 </text>
+<rect x="327.6" y="288.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="301.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="288.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="301.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">                   ▄▄▄█▀▀▀▀▀▀▀▀▀▀▀█   ▄                    </text>
+<rect x="831.6" y="288.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="288.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="301.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="301.5" fill="#474754" textLength="252.0" xml:space="preserve">──────────────────── kitchen ╮</text>
+<text x="0.0" y="319.5" fill="#474754" textLength="252.0" xml:space="preserve">╰─────────────────────────────</text>
+<rect x="252.0" y="306.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="319.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="306.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="306.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="306.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="319.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="306.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="319.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">               ▄▄█▀▀              █   █▀█▄▄                </text>
+<rect x="831.6" y="306.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="306.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="319.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="319.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="337.5" fill="#474754" textLength="252.0" xml:space="preserve">╭ 6 Radio ────────────────────</text>
+<rect x="252.0" y="324.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="337.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="324.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="324.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="324.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="337.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="324.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="337.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">            ▄█▀▀                  █   █   ▀▀█▄▄            </text>
+<rect x="831.6" y="324.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="324.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="337.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="337.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="355.5" fill="#474754" textLength="252.0" xml:space="preserve">│ -30 │                       </text>
+<rect x="252.0" y="342.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="355.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="342.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="342.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<text x="277.2" y="355.5" fill="#92929e" textLength="50.4" xml:space="preserve">22.16 </text>
+<rect x="327.6" y="342.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="355.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="342.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="355.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">         ▄▄█▀                     █   █       ▀█▄          </text>
+<rect x="831.6" y="342.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="342.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="355.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="355.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="373.5" fill="#474754" textLength="252.0" xml:space="preserve">│     │                       </text>
+<rect x="252.0" y="360.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="373.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="360.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="360.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="360.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="373.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="360.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="373.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">       █▀▀                        █   █         ▀▀█▄       </text>
+<rect x="831.6" y="360.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="360.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="373.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="373.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="391.5" fill="#474754" textLength="252.0" xml:space="preserve">│     │                       </text>
+<rect x="252.0" y="378.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="391.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="378.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="378.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="378.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="391.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="378.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="391.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">    ▄█▀▀                          █   █            ▀█▄▄    </text>
+<rect x="831.6" y="378.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="378.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="391.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="391.5" fill="#474754" textLength="252.0" xml:space="preserve">ommand)                      │</text>
+<text x="0.0" y="409.5" fill="#474754" textLength="252.0" xml:space="preserve">│ -70 │                       </text>
+<rect x="252.0" y="396.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="409.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="396.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="396.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="396.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="409.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="396.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="409.5" fill="#6cabf0" textLength="495.6" xml:space="preserve"> ▄▄█▀                             ▀▀▀██               ▀█▄  </text>
+<rect x="831.6" y="396.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="396.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="409.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="409.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="427.5" fill="#474754" textLength="252.0" xml:space="preserve">│     │       ▄▄ ▄▄          ▄</text>
+<rect x="252.0" y="414.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="427.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="414.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="414.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<text x="277.2" y="427.5" fill="#92929e" textLength="50.4" xml:space="preserve">20.91 </text>
+<rect x="327.6" y="414.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="427.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
+<rect x="336.0" y="414.0" width="495.9" height="18.3" fill="#1f1f27"/>
+<text x="336.0" y="427.5" fill="#6cabf0" textLength="495.6" xml:space="preserve">█▀                                                      ▀▀█</text>
+<rect x="831.6" y="414.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="414.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="427.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="427.5" fill="#474754" textLength="252.0" xml:space="preserve">ime                          │</text>
+<text x="0.0" y="445.5" fill="#474754" textLength="252.0" xml:space="preserve">│ -110│ ██ ██ ██ ██ ██ ██ ██ █</text>
+<rect x="252.0" y="432.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="445.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="432.0" width="67.5" height="18.3" fill="#1f1f27"/>
+<rect x="327.6" y="432.0" width="504.3" height="18.3" fill="#1f1f27"/>
+<text x="327.6" y="445.5" fill="#474754" textLength="504.0" xml:space="preserve">└───────────────────────────────────────────────────────────</text>
+<rect x="831.6" y="432.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="432.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="445.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="445.5" fill="#474754" textLength="252.0" xml:space="preserve">d=30  waiting                │</text>
+<text x="0.0" y="463.5" fill="#474754" textLength="252.0" xml:space="preserve">│     └───────────────────────</text>
+<rect x="252.0" y="450.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="463.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="450.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="450.0" width="554.7" height="18.3" fill="#1f1f27"/>
+<text x="277.2" y="463.5" fill="#92929e" textLength="554.4" xml:space="preserve">       89 min ago                                              now</text>
+<rect x="831.6" y="450.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="450.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="463.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="463.5" fill="#474754" textLength="252.0" xml:space="preserve">                             │</text>
+<text x="0.0" y="481.5" fill="#474754" textLength="252.0" xml:space="preserve">│   -9s                       </text>
+<rect x="252.0" y="468.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="481.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="468.0" width="588.3" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="468.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="481.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="481.5" fill="#474754" textLength="252.0" xml:space="preserve">is node                      │</text>
+<text x="0.0" y="499.5" fill="#474754" textLength="252.0" xml:space="preserve">╰ ▂ quiet ▅ busy █ loud ▪ rece</text>
+<rect x="252.0" y="486.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="499.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<rect x="260.4" y="486.0" width="17.1" height="18.3" fill="#1f1f27"/>
+<rect x="277.2" y="486.0" width="42.3" height="18.3" fill="#33333f"/>
+<text x="277.2" y="499.5" fill="#ececf1" font-weight="bold" textLength="42.0" xml:space="preserve"> Esc </text>
+<rect x="319.2" y="486.0" width="50.7" height="18.3" fill="#1f1f27"/>
+<text x="319.2" y="499.5" fill="#c0c0ca" textLength="50.4" xml:space="preserve"> Close</text>
+<rect x="369.6" y="486.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<rect x="378.0" y="486.0" width="42.3" height="18.3" fill="#33333f"/>
+<text x="378.0" y="499.5" fill="#ececf1" font-weight="bold" textLength="42.0" xml:space="preserve"> ↑ ↓ </text>
+<rect x="420.0" y="486.0" width="143.1" height="18.3" fill="#1f1f27"/>
+<text x="420.0" y="499.5" fill="#c0c0ca" textLength="142.8" xml:space="preserve"> The other values</text>
+<rect x="562.8" y="486.0" width="285.9" height="18.3" fill="#1f1f27"/>
+<rect x="848.4" y="486.0" width="8.7" height="18.3" fill="#1f1f27"/>
+<text x="848.4" y="499.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="856.8" y="499.5" fill="#474754" textLength="252.0" xml:space="preserve">─────────────────────────────╯</text>
+<text x="0.0" y="517.5" fill="#474754" textLength="252.0" xml:space="preserve">╭ 4 Messages  5 Log ──────────</text>
+<rect x="252.0" y="504.0" width="605.1" height="18.3" fill="#1f1f27"/>
+<text x="252.0" y="517.5" fill="#6cabf0" textLength="604.8" xml:space="preserve">╰──────────────────────────────────────────────────────────────────────╯</text>
+<text x="856.8" y="517.5" fill="#474754" textLength="252.0" xml:space="preserve">─────────────────────── MQTT ╮</text>
+<text x="0.0" y="535.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ nodes/0x00f00d01/state/power-relay (kept)  {"value":true,"ts":1700000003}                                             │</text>
+<text x="0.0" y="553.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ nodes/0x00f00d01/state/color (kept)  {"value":16744448,"ts":1700000003}                                               │</text>
+<text x="0.0" y="571.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ nodes/0x00f00d01/state/temperature/system (kept)  {"value":25.1,"ts":1700000003}                                      │</text>
+<text x="0.0" y="589.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,"counter":1234,"ts":1700000000}                            │</text>
+<text x="0.0" y="607.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▼ gateway/cmd  {"id":"u1","op":"node_add","params":{"addr":"0x0000cd34","key":"&lt;redacted&gt;"}}                            │</text>
+<text x="0.0" y="625.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ gateway/rsp/u1  {"id":"u1","ok":true}                                                                                 │</text>
+<text x="0.0" y="643.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                                                            │</text>
+<text x="0.0" y="661.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ nodes/0x00000077 (kept)  (cleared)                                                                                    │</text>
+<text x="0.0" y="679.5" fill="#474754" textLength="1108.8" xml:space="preserve">│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,"ts":1700000004}                    │</text>
+<text x="0.0" y="697.5" fill="#474754" textLength="1108.8" xml:space="preserve">╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<rect x="0.0" y="702.0" width="1109.1" height="18.3" fill="#1f1f27"/>
+</svg>

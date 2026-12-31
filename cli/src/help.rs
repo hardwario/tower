@@ -36,6 +36,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "the same without any hardware, to look around",
     ),
     ("tower nodes add --ota", "pair a node with the running gateway"),
+    ("tower nodes watch", "follow what the nodes report"),
 ];
 
 pub(crate) const STYLES: Styles = Styles::styled()

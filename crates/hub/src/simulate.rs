@@ -725,18 +725,8 @@ impl FakeDongle {
                 reports(&[(id, value)])
             }
             NodeCmd::Shell { cmd_id, line, .. } => {
-                let text = match line {
-                    "help" | "?" => "a simulated node says ok to any command".into(),
-                    _ => format!("{line}: ok (simulated)"),
-                };
-                let text: String = text.chars().take(radio::RADIO_SHELL_CHUNK).collect();
-                vec![envelope(&NodeMsg::Shell(NodeShellChunk {
-                    cmd_id,
-                    result: 0,
-                    chunk: 0,
-                    last: true,
-                    text: &text,
-                }))]
+                let (result, text) = shell(line, self.nodes[i].kind);
+                shell_chunks(cmd_id, result, &text)
             }
             NodeCmd::Time { .. } => Vec::new(),
             NodeCmd::Describe => match self.nodes[i].kind {
@@ -859,6 +849,79 @@ impl Device for FakeDongle {
                     return;
                 }
             }
+        }
+    }
+}
+
+/// What the firmware's `help` lists over the radio (`cmd_help` in `firmware/src/shell.rs`); a kind's
+/// own commands follow.
+const HELP: &str = "\
+system resource print\r
+system stack print\r
+system eeprom print\r
+system crash print\r
+system settings print\r
+system settings set <name>=<value>\r
+system settings get <name>\r
+system reboot\r
+export\r
+help\r
+node status\r
+";
+
+/// A simulated node's shell: `help` is the real one's, any other command it lists is just
+/// acknowledged, and what no node knows is refused as a real one refuses it.
+fn shell(line: &str, kind: Option<&Kind>) -> (u8, String) {
+    let own = match kind.map(|k| k.name) {
+        Some("climate") => "climate print\r\n",
+        Some("thermostat") => "thermostat program\r\nthermostat point\r\nlcd stats\r\nlcd dump\r\n",
+        _ => "",
+    };
+    let known = format!("{HELP}{own}");
+    let mut words = line.split_whitespace();
+    if words.next() == Some("help") && words.next().is_none() {
+        return (0, known);
+    }
+    // A command's words, without what it takes.
+    let path = |command: &str| {
+        let words = command.split_whitespace();
+        words
+            .take_while(|w| !w.starts_with('<') && !w.contains('='))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let asked = path(line);
+    let hit = known
+        .lines()
+        .map(path)
+        .any(|c| !c.is_empty() && asked.starts_with(&c));
+    if hit {
+        (0, format!("{line}: ok (simulated)"))
+    } else {
+        (1, "no such command (help lists them)".into())
+    }
+}
+
+/// An answer as the radio carries it: cut where a packet is full, as the firmware does.
+fn shell_chunks(cmd_id: u16, result: u8, text: &str) -> Vec<Vec<u8>> {
+    let mut rest = text;
+    let mut chunks = Vec::new();
+    loop {
+        let mut end = rest.len().min(radio::RADIO_SHELL_CHUNK);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (part, after) = rest.split_at(end);
+        rest = after;
+        chunks.push(envelope(&NodeMsg::Shell(NodeShellChunk {
+            cmd_id,
+            result,
+            chunk: chunks.len() as u16,
+            last: rest.is_empty(),
+            text: part,
+        })));
+        if rest.is_empty() {
+            return chunks;
         }
     }
 }
@@ -1036,6 +1099,42 @@ mod tests {
         tx.send(request(11, &MgmtOp::PairingCancel)).unwrap();
         assert_eq!(reply_to(&rx, 10, Duration::from_secs(1)).0, mgmt::MGMT_TIMEOUT);
         assert_eq!(reply_to(&rx, 11, Duration::from_secs(1)).0, mgmt::MGMT_OK);
+    }
+
+    /// `help` answers what the prompt of every front end promises, whole, over as many packets as it
+    /// takes; what it does not list is refused.
+    #[test]
+    fn the_shell_answers_like_a_real_one() {
+        let climate = props::kind("climate");
+        let (result, help) = shell(" help ", climate);
+        assert_eq!(result, 0);
+        assert!(help.ends_with("node status\r\nclimate print\r\n"), "{help}");
+        assert_eq!(shell("system settings set led=on", climate).0, 0);
+        assert_eq!(shell("system settings", climate).0, 1);
+        assert_eq!(
+            shell("climate print", climate),
+            (0, "climate print: ok (simulated)".into())
+        );
+        assert_eq!(shell("climate print", props::kind("motion")).0, 1);
+        assert_eq!(shell("", None).0, 1);
+
+        let chunks = shell_chunks(7, 0, &help);
+        let mut whole = String::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let Ok(NodeMsg::Shell(c)) = radio::decode_node_msg(chunk) else {
+                panic!("not a shell chunk");
+            };
+            assert_eq!((c.cmd_id, c.result, usize::from(c.chunk)), (7, 0, i));
+            assert_eq!(c.last, i + 1 == chunks.len());
+            assert!(c.text.len() <= radio::RADIO_SHELL_CHUNK);
+            whole.push_str(c.text);
+        }
+        assert_eq!(whole, help);
+        assert_eq!(
+            shell_chunks(1, 0, "").len(),
+            1,
+            "an answer of nothing ends the command, too"
+        );
     }
 
     #[test]

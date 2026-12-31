@@ -128,6 +128,12 @@ impl History {
         }
     }
 
+    /// The newest entry that begins with `start` and goes on after it.
+    pub(crate) fn starting(&self, start: &str) -> Option<&str> {
+        let longer = |e: &&String| e.len() > start.len() && e.starts_with(start);
+        self.entries.iter().rev().find(longer).map(String::as_str)
+    }
+
     /// Editing the shown entry makes it a fresh line: the next Up starts from the newest again.
     pub(crate) fn stop_browsing(&mut self) {
         self.nav = None;
@@ -263,8 +269,9 @@ impl Search {
     }
 }
 
-/// The keys shown while a history search runs (both TUIs show it under the prompt).
-pub(crate) const SEARCH_HINT: &str = "Ctrl-R / ↑ older · ↓ newer · Enter run · ←/→ edit · Esc cancel";
+/// The keys shown while a history search runs (both TUIs show it under the prompt), short enough
+/// for the narrowest pane; the manual has the others.
+pub(crate) const SEARCH_HINT: &str = "↑ ↓ other matches · Enter run · Esc cancel";
 /// The prompt's label while a history search runs.
 pub(crate) const SEARCH_LABEL: &str = "search: ";
 

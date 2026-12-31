@@ -209,10 +209,20 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
         return wait_for(lambda: json.loads(broker.retained(topic).get(topic, "{}")).get("value") is on, 5)
 
     checks.check("a value set by another client comes back as the node's state", led(True) and led(False))
-    cli = run(TOWER, "nodes", "--mqtt", f"mqtts://localhost:{broker.login}", *ca, "--mqtt-user", USER, "list",
-              env={**os.environ, "TOWER_MQTT_PASSWORD": PASSWORD})
-    checks.check("`tower nodes list` over the same broker", cli.returncode == 0 and "control" in cli.stdout,
-                 cli.stdout + cli.stderr)
+    def cli(*args: str) -> "subprocess.CompletedProcess[str]":
+        return run(TOWER, "nodes", "--mqtt", f"mqtts://localhost:{broker.login}", *ca, "--mqtt-user", USER,
+                   *args, env={**os.environ, "TOWER_MQTT_PASSWORD": PASSWORD})
+
+    listed = cli("list")
+    checks.check("`tower nodes list` over the same broker", listed.returncode == 0 and "control" in listed.stdout,
+                 listed.stdout + listed.stderr)
+    # A broker of another make hands out what it retains, and the receipts, in its own order.
+    node = control.rsplit("/", 1)[1]
+    done = [cli("set", node, "led", "on"), cli("values", node, "led"), cli("set", node, "led", "off", "--no-wait")]
+    told = "".join(r.stdout for r in done)
+    sent = wait_for(lambda: cli("values", node, "led").stdout == "off\n", 5)
+    checks.check("`tower nodes set` and `values`, with and without waiting for the node",
+                 told.startswith("led on\non\nsent to ") and sent, told + "".join(r.stderr for r in done))
 
     broker.stop()
     time.sleep(2)  # some reports meet a closed port

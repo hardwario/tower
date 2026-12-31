@@ -6,23 +6,23 @@ use ratatui::crossterm::event::{self, KeyCode, KeyModifiers, MouseButton, MouseE
 use tower_mqtt::engine::{FrontendCmd, Input};
 use tower_mqtt::payload::ShellReq;
 use tower_mqtt::topics;
-use tower_protocol::props::{Access, Prop, Type};
+use tower_protocol::props::{self, Access, Prop, Type};
 
-use super::{App, Asked, Modal, Node, PAIRING_WINDOW, Pane, dialogs, poll_ports, start_cable, values};
-use crate::ui::{self, ShellLine, Tone, Typed};
+use super::{
+    App, Asked, Modal, Node, PAIRING_WINDOW, Pane, Waits, Wanted, dialogs, poll_ports, start_cable, values,
+};
+use crate::ui::{self, Field, ShellLine, Tone, Typed};
 
 pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
-    // Ctrl-C quits from anywhere, without asking.
     if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-        app.quit = true;
-        return;
+        return interrupt(app);
     }
     if let Some(modal) = app.modal.take() {
         if answers(&modal, code) && !app.seen.read(&modal) {
             app.seen.stray();
             app.modal = Some(modal);
         } else {
-            on_modal_key(app, modal, code);
+            on_modal_key(app, modal, code, mods);
             // A letter that did nothing: a word is being typed, and its Enter is no answer.
             if app.modal.as_ref().is_some_and(|m| answers(m, code))
                 && !matches!(app.modal, Some(Modal::Waiting { .. }))
@@ -35,9 +35,13 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
-    // While a line is typed the letters are its own; the function keys and Tab work anyway.
+    // While a line is typed the letters are its own; the function keys work anyway, and Tab while
+    // the line is empty: in one that is begun it completes, as in every shell. (It went on to the
+    // next pane once, where the rest of the command were single letters that do something.)
     let typing = app.focus == Pane::Shell;
     match code {
+        KeyCode::Tab if typing && app.prompt.search.is_some() => return on_shell_key(app, code, mods),
+        KeyCode::Tab if typing && !app.prompt.line.is_empty() => return complete(app),
         KeyCode::Tab => return app.set_focus(app.focus.next()),
         KeyCode::BackTab => return app.set_focus(app.focus.previous()),
         KeyCode::F(1) => return help(app),
@@ -70,14 +74,14 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('k' | 'K') => ask_key(app),
         KeyCode::Char('w' | 'W') => {
             if let Some(n) = app.selected_node() {
-                app.modal = Some(Modal::Waiting {
-                    node: n.addr(),
-                    chosen: n.view.pending.first().map(|p| p.r#ref),
-                });
+                let node = n.addr();
+                let chosen = app.waits_of(node).first().map(|w| w.0);
+                app.modal = Some(Modal::Waiting { node, chosen });
             }
         }
-        // Backspace is what macOS keyboards call "delete".
-        KeyCode::Char('x' | 'X') | KeyCode::Delete | KeyCode::Backspace => {
+        // Only where the node itself is selected: over a value "delete" would mean the value. And
+        // not Backspace, which means "correct what I typed".
+        KeyCode::Char('x' | 'X') | KeyCode::Delete if app.focus == Pane::Nodes => {
             if let Some(node) = app.selected_node().map(Node::addr) {
                 app.modal = Some(Modal::Remove(node));
             }
@@ -103,6 +107,18 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             _ => {}
         },
         _ => scroll(app, app.focus, code),
+    }
+}
+
+/// Ctrl-C ends what is at hand, as in any shell: the search, the line being typed, the dialog; with
+/// nothing at hand the program, which is asked about, as it stops the gateway for everybody. Once
+/// more agrees.
+fn interrupt(app: &mut App) {
+    match app.modal {
+        Some(Modal::Quit) => app.quit = true,
+        Some(_) => on_key(app, KeyCode::Esc, KeyModifiers::NONE),
+        None if app.focus == Pane::Shell && app.prompt.interrupt() => {}
+        None => app.modal = Some(Modal::Quit),
     }
 }
 
@@ -231,8 +247,9 @@ fn clear(app: &mut App) {
 
 /// Show only the selected node's messages, or all of them. A view: every message is kept.
 fn filter(app: &mut App) {
+    let before = app.message_filter();
     app.only_selected = !app.only_selected && app.selected.is_some();
-    app.messages.go_live(); // the view's items changed
+    app.refilter(before);
     if app.focus != Pane::Shell {
         return app.set_focus(Pane::Messages);
     }
@@ -262,8 +279,9 @@ fn ask_name(app: &mut App) {
     if let Some(n) = app.selected_node() {
         app.modal = Some(Modal::Rename {
             node: n.addr(),
-            buf: n.view.name.clone(),
+            field: Field::new(n.view.name.clone()),
             fresh: false,
+            error: None,
         });
     }
 }
@@ -274,7 +292,8 @@ fn ask_key(app: &mut App) {
     }
 }
 
-/// Enter on a value: a switch turns, a name is chosen from a list, a number typed.
+/// Enter on a value: a switch turns, a name is chosen from a list, a number typed, and what is
+/// measured shows how it moved.
 fn change_value(app: &mut App) {
     let Some(node) = app.selected_node().map(Node::addr) else {
         return;
@@ -289,6 +308,9 @@ fn change_value(app: &mut App) {
             "This node's kind is not known, so its values cannot be set",
         );
     };
+    if values::is_measured(prop) {
+        return app.modal = Some(Modal::Course { node, prop });
+    }
     match prop.access {
         Access::State | Access::Event => {
             return app.say(
@@ -312,8 +334,10 @@ fn change_value(app: &mut App) {
     }
     // What was set last counts, reported or not: a second Enter turns the switch back.
     let now = match app.wanted.get(&(node, prop.name)) {
-        Some((value, _)) => Some(value.clone()),
-        None => app.reading(node, prop.name).map(|r| values::plain(&r.json)),
+        Some(wanted) => Some(wanted.value.clone()),
+        None => app
+            .reading(node, prop.name)
+            .map(|r| values::typed(Some(prop), &r.json)),
     };
     match prop.ty {
         Type::Bool => match now {
@@ -334,30 +358,80 @@ fn change_value(app: &mut App) {
             app.modal = Some(Modal::Enter {
                 node,
                 prop,
-                buf: now.unwrap_or_default(),
+                field: Field::new(now.unwrap_or_default()),
                 error: None,
             });
         }
     }
 }
 
-/// Send the new value; the row shows it next to the old one until the node reports it.
+/// Send the new value; the row shows it next to the old one until the node reports it, and only
+/// that is told as done.
 fn set_value(app: &mut App, node: u32, prop: &'static Prop, value: &str) {
     let _ = app.input.send(Input::Frontend(FrontendCmd::Set {
         node,
         prop: prop.name.to_string(),
         value: value.as_bytes().to_vec(),
     }));
-    app.wanted
-        .insert((node, prop.name), (value.to_string(), Instant::now()));
-    let sleeping = app.node(node).is_some_and(|n| n.view.sleeping);
-    let when = if sleeping { ", when it reports next" } else { "" };
-    let text = format!(
-        "{}: {} is set to {value}{when}",
-        app.name_of(node),
-        values::label(prop.name)
-    );
-    app.say(Tone::Good, text);
+    let wanted = Wanted {
+        value: value.to_string(),
+        since: Instant::now(),
+        crossed: false,
+    };
+    let (name, what, value) = (app.name_of(node), values::label(prop.name), wanted.shown(prop));
+    app.wanted.insert((node, prop.name), wanted);
+    let text = if app.node(node).is_some_and(|n| n.view.sleeping) {
+        format!("{name}: {what} will be {value} at its next report")
+    } else {
+        format!("{name}: setting {what} to {value}")
+    };
+    app.say(Tone::Info, text);
+}
+
+/// Tab in a line that is begun: the newest command run before that begins the same, else what the
+/// node's `help` listed, as far as that is one way.
+fn complete(app: &mut App) {
+    if app.prompt.complete() {
+        return;
+    }
+    let line = app.prompt.line.clone();
+    let dialog = app.selected.and_then(|n| app.dialogs.get(&n));
+    let mut listed: Vec<&str> = dialog
+        .into_iter()
+        .flat_map(ui::Feed::iter)
+        .filter_map(|l| match l {
+            ShellLine::Text(text) => crate::highlight::listed(text),
+            _ => None,
+        })
+        .filter(|c| c.len() > line.len() && c.starts_with(&line))
+        .collect();
+    listed.sort_unstable();
+    listed.dedup();
+    let common: String = match listed[..] {
+        [] => String::new(),
+        // In their order the first and the last differ the most.
+        [first, .., last] => {
+            let same = first.chars().zip(last.chars()).take_while(|(a, b)| a == b);
+            same.map(|(a, _)| a).collect()
+        }
+        [one] => one.to_string(),
+    };
+    let text = match listed[..] {
+        [] => "Nothing listed here begins like this; help lists the commands".to_string(),
+        [_] => String::new(),
+        // They differ from here on: what each goes on with.
+        _ => {
+            let word = common.rfind(' ').map_or(0, |i| i + 1);
+            let rest: Vec<&str> = listed.iter().map(|c| &c[word..]).collect();
+            rest.join(", ")
+        }
+    };
+    if common.len() > line.len() {
+        app.prompt.take(common);
+    }
+    if !text.is_empty() {
+        app.say(Tone::Info, text);
+    }
 }
 
 fn on_shell_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
@@ -387,6 +461,10 @@ fn submit_line(app: &mut App) {
         };
         return app.say(Tone::Warn, what);
     };
+    if ui::is_goodbye(&line) {
+        app.prompt.interrupt();
+        return app.say(Tone::Info, "Esc leaves the shell, F10 stops the gateway");
+    }
     app.prompt.sent(&line);
     app.next_req += 1;
     let req = ShellReq {
@@ -407,18 +485,85 @@ fn submit_line(app: &mut App) {
 /// dialog with a field takes letters as text, and what any key closes asks nothing.
 fn answers(modal: &Modal, code: KeyCode) -> bool {
     match modal {
-        Modal::Help | Modal::Key { .. } => false,
+        Modal::Help | Modal::Key { .. } | Modal::Course { .. } => false,
         Modal::Rename { .. } | Modal::Enter { .. } => code == KeyCode::Enter,
         _ => matches!(
             code,
-            KeyCode::Enter | KeyCode::Char(_) | KeyCode::Delete | KeyCode::Backspace | KeyCode::F(_)
+            KeyCode::Enter | KeyCode::Char(_) | KeyCode::Delete | KeyCode::F(_)
         ),
     }
 }
 
+/// Why `node` cannot be called `name`, where that is known here; the bridge checks the rest.
+fn name_taken(app: &App, node: u32, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("Type a name, or press Esc.".into());
+    }
+    let same = |n: &&Node| n.addr() != node && n.view.name.to_lowercase() == name.to_lowercase();
+    let other = app.nodes.iter().find(same)?;
+    Some(format!(
+        "{} is called \"{}\" already.",
+        topics::node_hex(other.addr()),
+        other.view.name
+    ))
+}
+
+fn rename(app: &mut App, node: u32, name: &str) {
+    let old = app.name_of(node);
+    if name == old {
+        return;
+    }
+    let asked = Asked {
+        what: format!("Renaming {old}"),
+        // The old one, too: it is the only way back from a name typed by mistake.
+        done: Some(format!("Renamed {old} to {name}")),
+    };
+    app.rpc(
+        "node_rename",
+        serde_json::json!({ "addr": topics::node_hex(node), "name": name }),
+        asked,
+    );
+}
+
+/// Take back something that waits for `node`; `what` it is in words.
+fn take_back(app: &mut App, node: u32, waits: Waits, what: &str) {
+    match waits {
+        Waits::Set(prop) => {
+            let _ = app.input.send(Input::Frontend(FrontendCmd::TakeBack {
+                node,
+                prop: prop.to_string(),
+            }));
+            app.wanted.remove(&(node, prop));
+            let stays = app
+                .reading(node, prop)
+                .map(|r| values::text(known_prop(app, node, prop), &r.json));
+            let text = match stays {
+                Some(value) => format!("{}: {} stays {value}", app.name_of(node), values::label(prop)),
+                None => format!("Took back {what}"),
+            };
+            app.say(Tone::Good, text);
+        }
+        Waits::Command(item) => {
+            let asked = Asked {
+                what: format!("Taking back `{what}`"),
+                done: Some(format!("Took back `{what}`")),
+            };
+            app.rpc(
+                "queue_drop",
+                serde_json::json!({ "addr": topics::node_hex(node), "ref": item }),
+                asked,
+            );
+        }
+    }
+}
+
+fn known_prop(app: &App, node: u32, prop: &str) -> Option<&'static Prop> {
+    props::kind(&app.node(node)?.view.kind)?.prop_named(prop)
+}
+
 /// A key in an open dialog, which the caller has taken out of `app.modal`: what is not put back
 /// is closed. Esc closes every one of them.
-fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
+fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) {
     let yes = matches!(code, KeyCode::Enter | KeyCode::Char('y' | 'Y'));
     let no = matches!(code, KeyCode::Esc | KeyCode::Char('n' | 'N'));
     match modal {
@@ -433,8 +578,9 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             _ if no => {}
             _ => app.modal = Some(modal),
         },
+        // Enter keeps it: there is no way back, and a word typed without looking ends in one.
         Modal::Remove(node) => {
-            if yes {
+            if matches!(code, KeyCode::Char('y' | 'Y')) {
                 let name = app.name_of(node);
                 let asked = Asked {
                     what: format!("Removing {name}"),
@@ -445,38 +591,34 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
                     serde_json::json!({ "addr": topics::node_hex(node) }),
                     asked,
                 );
-            } else if !no {
+            } else if !no && code != KeyCode::Enter {
                 app.modal = Some(modal);
             }
         }
-        Modal::Rename { node, mut buf, fresh } => match code {
-            KeyCode::Esc => {}
-            KeyCode::Enter => {
-                if !buf.is_empty() && buf != app.name_of(node) {
-                    let asked = Asked {
-                        what: format!("Renaming {}", app.name_of(node)),
-                        done: Some(format!("Renamed to {buf}")),
-                    };
-                    app.rpc(
-                        "node_rename",
-                        serde_json::json!({ "addr": topics::node_hex(node), "name": buf }),
-                        asked,
-                    );
-                }
+        Modal::Rename {
+            node,
+            mut field,
+            fresh,
+            ..
+        } => {
+            let mut error = None;
+            match code {
+                KeyCode::Esc => return,
+                KeyCode::Enter => match name_taken(app, node, field.text().trim()) {
+                    None => return rename(app, node, field.text().trim()),
+                    why => error = why,
+                },
+                // The device's limit; the engine refuses a longer one anyway, refusing it here
+                // keeps the dialog honest.
+                _ => field.key(code, mods, 16),
             }
-            _ => {
-                match code {
-                    KeyCode::Backspace => {
-                        buf.pop();
-                    }
-                    // At most 16 *bytes* (the device's limit), printable only; the engine
-                    // refuses the rest anyway; refusing here keeps the dialog honest.
-                    KeyCode::Char(c) if buf.len() + c.len_utf8() <= 16 && !c.is_control() => buf.push(c),
-                    _ => {}
-                }
-                app.modal = Some(Modal::Rename { node, buf, fresh });
-            }
-        },
+            app.modal = Some(Modal::Rename {
+                node,
+                field,
+                fresh,
+                error,
+            });
+        }
         Modal::ConfirmReveal(node) => {
             if yes {
                 let asked = Asked {
@@ -531,40 +673,47 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             _ => app.modal = Some(Modal::PairRun { port, steps, failed }),
         },
         Modal::Waiting { node, chosen } => {
-            let pending: Vec<(u16, String)> = app
-                .node(node)
-                .map(|n| n.view.pending.iter().map(|p| (p.r#ref, p.line.clone())).collect())
-                .unwrap_or_default();
-            let at = pending.iter().position(|p| Some(p.0) == chosen);
-            let mut to = step(at, pending.len(), code);
+            let waits = app.waits_of(node);
+            let at = waits.iter().position(|w| Some(w.0) == chosen);
+            let mut to = step(at, waits.len(), code);
             match code {
                 KeyCode::Esc => return,
-                KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('x' | 'X') => {
+                KeyCode::Delete | KeyCode::Char('x' | 'X') => {
                     if let Some(at) = at {
-                        let (r, line) = &pending[at];
                         // On to the next one, or the last one left.
-                        to = if at + 1 < pending.len() {
+                        to = if at + 1 < waits.len() {
                             Some(at + 1)
                         } else {
                             at.checked_sub(1)
                         };
-                        let asked = Asked {
-                            what: format!("Taking back `{line}`"),
-                            done: Some(format!("Took back `{line}`")),
-                        };
-                        app.rpc(
-                            "queue_drop",
-                            serde_json::json!({ "addr": topics::node_hex(node), "ref": r }),
-                            asked,
-                        );
+                        take_back(app, node, waits[at].0, &waits[at].1);
                     }
                 }
                 _ => {}
             }
             app.modal = Some(Modal::Waiting {
                 node,
-                chosen: to.map(|i| pending[i].0),
+                chosen: to.map(|i| waits[i].0),
             });
+        }
+        // The arrows go on to the other measured values, everything else closes it.
+        Modal::Course { node, prop } => {
+            let (rows, _) = app.rows();
+            let measured: Vec<_> = rows
+                .iter()
+                .filter_map(|r| r.prop)
+                .filter(|p| values::is_measured(p))
+                .collect();
+            let at = measured.iter().position(|p| p.name == prop.name);
+            if matches!(code, KeyCode::Up | KeyCode::Down)
+                && let Some(to) = step(at, measured.len(), code)
+            {
+                app.value = Some(measured[to].name.to_string());
+                app.modal = Some(Modal::Course {
+                    node,
+                    prop: measured[to],
+                });
+            }
         }
         Modal::Choose { node, prop, selected } => {
             let names: &[&str] = match prop.ty {
@@ -581,25 +730,37 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             }
         }
         Modal::Enter {
-            node, prop, mut buf, ..
+            node,
+            prop,
+            mut field,
+            ..
         } => {
             let mut error = None;
             match code {
                 KeyCode::Esc => return,
-                KeyCode::Enter => match prop.ty.parse(buf.trim()) {
-                    Some(_) => return set_value(app, node, prop, buf.trim()),
-                    None => error = Some(format!("{} does not take that", values::label(prop.name))),
+                KeyCode::Enter => match values::parse(prop, field.text()) {
+                    Some(rgb) if values::is_color(prop) => {
+                        return set_value(app, node, prop, &format!("0x{rgb:06x}"));
+                    }
+                    Some(_) => {
+                        let value = field.text().trim().replace(',', ".");
+                        return set_value(app, node, prop, &value);
+                    }
+                    None => {
+                        error = Some(format!(
+                            "{} takes {}, not \"{}\"",
+                            values::label(prop.name),
+                            values::takes(prop),
+                            field.text().trim()
+                        ));
+                    }
                 },
-                KeyCode::Backspace => {
-                    buf.pop();
-                }
-                KeyCode::Char(c) if !c.is_control() && buf.len() < 16 => buf.push(c),
-                _ => {}
+                _ => field.key(code, mods, 16),
             }
             app.modal = Some(Modal::Enter {
                 node,
                 prop,
-                buf,
+                field,
                 error,
             });
         }
@@ -705,10 +866,7 @@ fn choose(app: &mut App, i: usize) {
         Some(Modal::PairPorts { selected, .. }) => *selected = Some(i),
         Some(Modal::Choose { selected, .. }) => *selected = i,
         &mut Some(Modal::Waiting { node, .. }) => {
-            let chosen = app
-                .node(node)
-                .and_then(|n| n.view.pending.get(i))
-                .map(|p| p.r#ref);
+            let chosen = app.waits_of(node).get(i).map(|w| w.0);
             app.modal = Some(Modal::Waiting { node, chosen });
         }
         _ => {}

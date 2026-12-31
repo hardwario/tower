@@ -8,6 +8,24 @@ use ratatui::text::{Line, Span};
 use super::theme::theme;
 use crate::history::{History, Search, SearchStep};
 
+/// Whether a key is a chord (with Ctrl or Alt) and not text.
+///
+/// AltGr is text, not a command. Windows reports it as Ctrl+Alt, so on CZ/DE/PL/... layouts
+/// `@ { } [ ] \ | ~ €` all arrive with both modifiers set. AltGr yields a printable character that
+/// is never a plain ASCII letter or digit (a real Ctrl+Alt+<key> chord reports the bare key), which
+/// tells the two apart.
+pub(super) fn is_chord(code: KeyCode, mods: KeyModifiers) -> bool {
+    let altgr = mods.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        && matches!(code, KeyCode::Char(c) if !c.is_control() && !c.is_ascii_alphanumeric());
+    mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !altgr
+}
+
+/// Whether a line asks for the end of a shell. The boards have no such command; it is the screen's
+/// to answer.
+pub(crate) fn is_goodbye(line: &str) -> bool {
+    matches!(line, "exit" | "quit" | "logout")
+}
+
 /// What a key did to the [`Prompt`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Typed {
@@ -61,13 +79,7 @@ impl Prompt {
     }
 
     pub(crate) fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> Typed {
-        // AltGr is text, not a command. Windows reports it as Ctrl+Alt, so on CZ/DE/PL/...
-        // layouts `@ { } [ ] \ | ~ €` all arrive with both modifiers set. AltGr yields a
-        // printable character that is never a plain ASCII letter or digit (a real Ctrl+Alt+<key>
-        // chord reports the bare key), which tells the two apart.
-        let altgr = mods.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            && matches!(code, KeyCode::Char(c) if !c.is_control() && !c.is_ascii_alphanumeric());
-        let ctrl = mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !altgr;
+        let ctrl = is_chord(code, mods);
         if self.search.is_some() {
             return self.search_key(code, ctrl);
         }
@@ -128,6 +140,35 @@ impl Prompt {
             _ => return Typed::Other,
         }
         Typed::Taken
+    }
+
+    /// Ctrl-C: end the search, or else empty the line. Whether there was either.
+    pub(crate) fn interrupt(&mut self) -> bool {
+        if self.search.is_some() {
+            self.key(KeyCode::Esc, KeyModifiers::NONE);
+            return true;
+        }
+        let any = !self.line.is_empty();
+        self.history.stop_browsing();
+        self.line.clear();
+        self.cursor = 0;
+        any
+    }
+
+    /// Take the newest command run before that begins with the line. Whether there is one.
+    pub(crate) fn complete(&mut self) -> bool {
+        let Some(line) = self.history.starting(&self.line) else {
+            return false;
+        };
+        self.take(line.to_string());
+        true
+    }
+
+    /// Make `line` the line, the cursor at its end.
+    pub(crate) fn take(&mut self, line: String) {
+        self.line = line;
+        self.cursor = self.line.len();
+        self.history.stop_browsing();
     }
 
     /// A key while the history search runs (see [`Search::key`]).
@@ -352,6 +393,23 @@ mod tests {
         type_in(&mut p, "exp");
         assert_eq!(press(&mut p, KeyCode::Enter), Typed::Run);
         assert_eq!(p.line, "export");
+    }
+
+    #[test]
+    fn a_line_is_completed_from_the_history() {
+        let mut p = prompt(&["relay set on", "relay pulse", "led on"]);
+        type_in(&mut p, "rel");
+        press(&mut p, KeyCode::Home);
+        assert!(p.complete());
+        assert_eq!((p.line.as_str(), p.cursor), ("relay pulse", 11), "the newest");
+        assert!(!p.complete(), "nothing longer");
+        p.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_in(&mut p, "relay s");
+        assert!(p.complete());
+        assert_eq!(p.line, "relay set on");
+        type_in(&mut p, "x");
+        assert!(!p.complete());
+        assert_eq!(p.line, "relay set onx", "left as it was");
     }
 
     /// The cursor is a block on its character; a line longer than its row shows the part the

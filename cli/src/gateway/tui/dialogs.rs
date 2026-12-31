@@ -12,7 +12,7 @@ use tower_mqtt::topics;
 use tower_protocol::props::Type;
 
 use super::{App, Modal, PAIRING_WINDOW, values};
-use crate::ui::{self, Dialog, Key, Tone, theme};
+use crate::ui::{self, Dialog, Field, Key, Tone, theme};
 
 /// A revealed key hides itself after this many seconds.
 pub(super) const KEY_SHOWN_FOR: u64 = 30;
@@ -48,7 +48,8 @@ pub(super) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("P, F2", "pair a node"),
             ("M, F9", "mouse off, to select text"),
             ("?, F1", "this help"),
-            ("Q, F10", "quit (Ctrl-C without asking)"),
+            ("Q, F10", "quit (asks first)"),
+            ("Ctrl-C", "end what is open, then quit"),
         ],
     ),
     (
@@ -57,20 +58,21 @@ pub(super) const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("↑ ↓", "choose a node"),
             ("Enter", "its shell"),
             ("R, F6", "rename it"),
-            ("X, Del", "remove it"),
-            ("W", "the commands waiting for it"),
+            ("X, Del", "remove it (asks first)"),
+            ("W", "what waits for it; X takes back"),
             ("K, F4", "show its radio key"),
         ],
     ),
     (
         "Values",
-        &[("↑ ↓", "choose a value"), ("Enter", "change it: switch, setting")],
+        &[("↑ ↓", "choose a value"), ("Enter", "change it, or its chart")],
     ),
     (
         "Shell",
         &[
             ("Enter", "run the command"),
             ("↑ ↓", "the commands before"),
+            ("Tab", "complete it, from them and help"),
             ("Ctrl-R", "search them"),
             ("PgUp, PgDn", "scroll the output"),
             ("Ctrl-L", "clear it"),
@@ -94,6 +96,20 @@ fn plain(text: impl Into<String>) -> Line<'static> {
 
 fn quiet(text: impl Into<String>) -> Line<'static> {
     Line::from(Span::styled(text.into(), theme().muted()))
+}
+
+fn bad(text: &str) -> Line<'static> {
+    Line::from(Span::styled(text.to_string(), Style::new().fg(theme().bad)))
+}
+
+/// What a key does in a field whose text is still selected as a whole; nothing to say once it is
+/// not.
+fn field_hint(field: &Field) -> Line<'static> {
+    quiet(if field.selected() {
+        "Type a new one, or press ← to change this one."
+    } else {
+        ""
+    })
 }
 
 /// Draw the open dialog over `body`; the key bar gives way to the dialog's own keys.
@@ -151,9 +167,14 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
                 )),
                 plain("the commands waiting for it. It has to be paired again to come back."),
             ],
-            vec![enter("Remove it"), esc("Keep it")],
+            vec![Key::new("Y", "Remove it", KeyCode::Char('y')), enter("Keep it")],
         ),
-        Modal::Rename { node, buf, fresh } => {
+        Modal::Rename {
+            node,
+            field,
+            fresh,
+            error,
+        } => {
             let mut lines = if *fresh {
                 vec![
                     Line::from(vec![
@@ -170,9 +191,13 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
             };
             lines.extend([
                 Line::default(),
-                ui::field(buf, 20),
+                field.draw(20),
                 Line::default(),
-                quiet(format!("{} of 16 bytes", buf.len())),
+                match error {
+                    Some(why) => bad(why),
+                    None => quiet(format!("{} of 16 bytes", field.text().len())),
+                },
+                field_hint(field),
             ]);
             dialog(
                 if *fresh {
@@ -315,20 +340,20 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
             }
         }
         Modal::Waiting { node, chosen } => {
-            let pending = app.node(*node).map(|n| n.view.pending.as_slice()).unwrap_or(&[]);
+            let waits = app.waits_of(*node);
             let mut lines = Vec::new();
-            if pending.is_empty() {
+            if waits.is_empty() {
                 lines.push(plain("Nothing waits for this node."));
             }
-            for (i, p) in pending.iter().enumerate() {
+            for (i, (what, text)) in waits.iter().enumerate() {
                 list.push((lines.len(), i));
-                lines.push(ui::choice(p.line.clone(), Some(p.r#ref) == *chosen, WIDTH - 6));
+                lines.push(ui::choice(text.clone(), Some(*what) == *chosen, WIDTH - 6));
             }
             let mut keys = vec![esc("Close")];
-            if !pending.is_empty() {
+            if !waits.is_empty() {
                 keys.insert(0, select());
             }
-            if pending.iter().any(|p| Some(p.r#ref) == *chosen) {
+            if waits.iter().any(|(what, _)| Some(*what) == *chosen) {
                 keys.insert(0, Key::new("X", "Take it back", KeyCode::Char('x')));
             }
             dialog(
@@ -336,6 +361,28 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
                 Tone::Info,
                 lines,
                 keys,
+            )
+        }
+        Modal::Course { node, prop } => {
+            let Type::Number { decimals, unit, .. } = prop.ty else {
+                unreachable!("only a number is measured")
+            };
+            let mut lines = vec![plain(format!("On {}:", app.name_of(*node)))];
+            let decimals = usize::from(decimals);
+            let chart = app.reading(*node, prop.name).map(|r| {
+                lines.push(quiet(r.course.summary(decimals, unit)));
+                r.course.chart(Instant::now(), decimals, usize::from(WIDTH - 6))
+            });
+            lines.push(Line::default());
+            match chart {
+                Some(chart) if !chart.is_empty() => lines.extend(chart),
+                _ => lines.push(plain("The chart begins with the next report.")),
+            }
+            dialog(
+                values::label(prop.name),
+                Tone::Info,
+                lines,
+                vec![esc("Close"), Key::new("↑ ↓", "The other values", KeyCode::Down)],
             )
         }
         Modal::Choose { node, prop, selected } => {
@@ -365,19 +412,28 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
         Modal::Enter {
             node,
             prop,
-            buf,
+            field,
             error,
         } => {
-            let mut lines = vec![
+            let mut strip = field.draw(20);
+            // A colour is seen, not read.
+            if values::is_color(prop)
+                && let Some(rgb) = values::parse(prop, field.text())
+            {
+                strip.push_span("  ");
+                strip.push_span(values::swatch(rgb as u32));
+            }
+            let lines = vec![
                 plain(format!("On {}:", app.name_of(*node))),
                 Line::default(),
-                ui::field(buf, 20),
+                strip,
                 Line::default(),
-                quiet(values::range(&prop.ty)),
+                match error {
+                    Some(why) => bad(why),
+                    None => quiet(format!("It takes {}.", values::takes(prop))),
+                },
+                field_hint(field),
             ];
-            if let Some(why) = error {
-                lines.push(Line::from(Span::styled(why.clone(), Style::new().fg(t.bad))));
-            }
             dialog(
                 values::label(prop.name),
                 Tone::Info,

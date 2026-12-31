@@ -51,11 +51,20 @@ pub(crate) fn command(line: &str) -> Vec<Span<'static>> {
     spans
 }
 
+/// The command a line of `help` lists, as far as it is typed as it stands: `system settings set `
+/// of `system settings set <name>=<value>`. `None` for a line that is none.
+pub(crate) fn listed(line: &str) -> Option<&str> {
+    let typed = line.split_once('<').map_or(line.trim_end(), |(typed, _)| typed);
+    let mut words = typed.split_whitespace().peekable();
+    (words.peek().is_some() && words.all(is_word)).then_some(typed)
+}
+
 /// Whether a response line reads as a command (an `export` line): a `key=value` argument
-/// after nothing but tree words.
+/// after nothing but tree words. The one line of `help` that has `<name>=<value>` is no command:
+/// coloured among the plain ones it looks selected.
 fn looks_like_command(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
-    match words.iter().position(|w| is_assignment(w)) {
+    match words.iter().position(|w| is_assignment(w) && !w.starts_with('<')) {
         Some(at) => at > 0 && words[..at].iter().all(|w| is_word(w)),
         None => false,
     }
@@ -140,8 +149,24 @@ mod tests {
 
     /// `export` output reads as commands; prose and `key: value` lines don't.
     #[test]
+    fn the_lines_of_help_are_commands() {
+        for (line, typed) in [
+            ("system resource print", Some("system resource print")),
+            ("system settings set <name>=<value>", Some("system settings set ")),
+            ("export\r", Some("export")),
+            ("system settings set led=on", None),
+            ("temperature 21.5", None),
+            ("<name>", None),
+            ("", None),
+        ] {
+            assert_eq!(listed(line), typed, "{line}");
+        }
+    }
+
+    #[test]
     fn response_spots_command_lines() {
         assert!(looks_like_command("system settings set identity=tower"));
+        assert!(!looks_like_command("system settings set <name>=<value>"));
         assert!(!looks_like_command("rebooting"));
         assert!(!looks_like_command("therm-period = 60"));
         assert!(!looks_like_command("uid: 01473930-36353931-00340027"));

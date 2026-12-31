@@ -1,0 +1,90 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
+╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
+│    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
+│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
+│  ○ greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
+│  · 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
+│  ● lights                   control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ 2 Values  3 Shell  4 Messages  5 Log  6 Radio ──── channel 3, noise -103 dBm ╮
+│ -30 │                                                ▄▄                ▄▄    │
+│     │                                                                        │
+│     │                                                                        │
+│     │                                                                        │
+│     │                                             ▄▄                         │
+│ -70 │                                             ▀▀                         │
+│     │                                             ██                         │
+│     │                                             ██ ██ ██                   │
+│     │██          ▄▄                         ▄▄    ██ ██ ██             ▄▄    │
+│     │██ ▄▄ ██ ██ ██ ▄▄ ▄▄ ██ ██ ▄▄ ▄▄ ██ ██ ██ ▄▄ ██ ██ ██ ▄▄ ▄▄ ▄▄ ██ ██ ▄▄ │
+│ -110│██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ │
+│     └─────────────────────────────────────────────────────────────────────── │
+│  -12s                                 -6s                                now │
+╰ ▂ quiet ▅ busy █ loud ▪ received ▀ sent (top) ───────────────────────────────╯
+ Space  Hold  Tab  Next pane  C  Clear  Z  Zoom                ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
+ghhhiiiiiigggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhhhhg
+gjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjg
+gjklmnnnnnnnooommmmmmmmmmmmmmmpppppppmmmmnnnnnnnmmqqqqqqqqqqmlllrqqqqmmpppmmmmjg
+gjjsjiiiiiiiiiiiiiiiijjjjjjjjjttttttttttjjjjjjjjjjhhhhhhhhhhjsggghhhhhjtttjjjjjg
+gjjhjiiiiiiiiiijjjjjjjjjjjjjjjtttttttjjjjjjjjjjjjjhhhhhhhhhhjggggjjjjjjtttttttjg
+gjjujiiiiiijjjjjjjjjjjjjjjjjjjtttttttjjjjiiiiiiijjhhhhhhhhhhjuuuuhhhhjjtttjjjjjg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+vhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwwwwwwwwvvvvhhhhhhhhhhhhhhhhhhhhhhhhhhhv
+vjhhhjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyxxxxxxxxxxxxxxxxyyxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxzzxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjhhhjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxAAxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxBBxxxxxxxxxxxxxxxxxxxxxxxxjv
+vjjjjjgxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxBBxCCxDDxxxxxxxxxxxxxxxxxxjv
+vjjjjjgCCxxxxxxxxxxEExxxxxxxxxxxxxxxxxxxxxxxxxEExxxxBBxCCxDDxxxxxxxxxxxxxEExxxjv
+vjjjjjgCCxEExCCxCCxCCxEExEExCCxCCxEExEExCCxCCxCCxEExBBxCCxDDxEExEExFFxCCxCCxEEjv
+vjhhhhgCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxCCxBBxCCxDDxCCxCCxCCxCCxCCxCCjv
+vjjjjjggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggjv
+vjjhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhjv
+vvgghhhhhhGGhhhhhsshhhhhuuhhhhhhhhhHHhhhhhhhhhhhvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+nnnnnnnfffffdnnnnnffffffffffdnnnffffffdnnnfffffdddddddddddddddnnnfffffdnnnfffffd
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: line on bg
+h: muted on bg
+i: text on bg BOLD
+j: text on bg
+k: accent on raised
+l: good on raised
+m: text on raised
+n: text on raised BOLD
+o: warn on raised
+p: soft on raised
+q: muted on raised
+r: line on raised
+s: bad on bg
+t: soft on bg
+u: good on bg
+v: info on bg
+w: bg on info BOLD
+x: text
+y: warn
+z: bad
+A: good on bad
+B: bad on bad
+C: line on line
+D: cyan on cyan
+E: line
+F: good on line
+G: cyan on bg
+H: warn on bg

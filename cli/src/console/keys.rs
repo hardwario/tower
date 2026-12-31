@@ -6,10 +6,12 @@ use super::{App, Filter, Modal, Pane, pick_completion, restart, send_command, se
 use crate::ui::{self, Feed, Tone, Typed};
 
 pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
-    // Ctrl-C quits from anywhere; F10 too, but some terminals keep that one for themselves.
-    if code == KeyCode::F(10) || (mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c')) {
-        app.quit = true;
-        return;
+    // Some terminals keep F10 for themselves.
+    if code == KeyCode::F(10) {
+        return app.quit = true;
+    }
+    if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
+        return interrupt(app);
     }
     if let Some(modal) = app.modal {
         return on_modal_key(app, modal, code);
@@ -48,6 +50,19 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
 }
 
+/// Ctrl-C ends what is at hand, as in any shell: the dialog, the search, the line being typed with
+/// the list Tab opened; with nothing at hand the program, which the board does not mind.
+fn interrupt(app: &mut App) {
+    if app.modal.is_some() || app.finding {
+        on_key(app, KeyCode::Esc, KeyModifiers::NONE);
+        return;
+    }
+    let listed = app.completions.take().is_some();
+    if app.focus != Pane::Shell || !(app.prompt.interrupt() || listed) {
+        app.quit = true;
+    }
+}
+
 /// A key while a dialog is open. An answer counts once the dialog could be read ([`ui::Seen`]).
 fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
     let stays = match (modal, code) {
@@ -81,8 +96,9 @@ pub(super) fn on_paste(app: &mut App, text: &str) {
     }
     let (text, more) = ui::pasted(text);
     if app.finding {
+        let before = app.filter.clone();
         app.filter.text.push_str(&text);
-        refilter(app);
+        refilter(app, &before);
     } else {
         app.set_focus(Pane::Shell);
         app.completions = None;
@@ -115,8 +131,9 @@ fn on_feed_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // Esc undoes one thing at a time: the search, the scrolling, the zoom; then it goes back
         // to the shell.
         KeyCode::Esc if !app.filter.text.is_empty() => {
+            let before = app.filter.clone();
             app.filter.text.clear();
-            refilter(app);
+            refilter(app, &before);
         }
         KeyCode::Esc if !live(app, app.focus) => scroll(app, app.focus, KeyCode::End),
         KeyCode::Esc if app.zoom => app.zoom = false,
@@ -128,6 +145,7 @@ fn on_feed_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
 /// A key while the text to look for is typed: the view narrows with every letter. Returns whether
 /// it was one of the search's own.
 fn on_find_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    let before = app.filter.clone();
     match code {
         KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => app.filter.text.push(c),
         KeyCode::Backspace => {
@@ -145,19 +163,23 @@ fn on_find_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
         }
         _ => return false,
     }
-    refilter(app);
+    refilter(app, &before);
     true
 }
 
-/// What the feeds show changed: their newest lines, from here on.
-fn refilter(app: &mut App) {
-    app.logs.go_live();
-    app.events.go_live();
+/// What the feeds show changed: a feed that is held stays where it is.
+fn refilter(app: &mut App, before: &Filter) {
+    let after = &app.filter;
+    app.logs
+        .refilter(|(_, l)| before.shows_log(l), |(_, l)| after.shows_log(l));
+    app.events
+        .refilter(|(_, e)| before.shows_event(e), |(_, e)| after.shows_event(e));
 }
 
 fn next_level(app: &mut App) {
+    let before = app.filter.clone();
     app.filter.next_level();
-    refilter(app);
+    refilter(app, &before);
     if app.focus != Pane::Shell {
         return app.set_focus(Pane::Logs);
     }
@@ -179,7 +201,7 @@ pub(super) fn level_name(filter: &Filter) -> &'static str {
     }
 }
 
-fn live(app: &App, pane: Pane) -> bool {
+pub(super) fn live(app: &App, pane: Pane) -> bool {
     match pane {
         Pane::Logs => app.logs.live(),
         Pane::Events => app.events.live(),

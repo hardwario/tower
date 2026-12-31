@@ -19,7 +19,7 @@ expression: frame
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────── held ╯
- Esc  Shell  Space  Held  F  Find          ?  Help  Q  Quit
+ Esc  Follow  Space  Held  F  Find         ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddeecccccccccccccccc
 fgggggggghhhhhhhhhhhhhhhhhhhffffffffffffffffiiiiiiiiiiiiiiif
@@ -36,7 +36,7 @@ fjhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fffffffffffffffffffffffffffffffffffffffffffffffffffffoooooof
-pppppccccccdqqqqqqqrrrrrdpppcccccdddddddddpppcccccdpppcccccd
+pppppcccccccdqqqqqqqrrrrrdpppcccccddddddddpppcccccdpppcccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

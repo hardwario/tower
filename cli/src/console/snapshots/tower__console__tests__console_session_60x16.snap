@@ -18,8 +18,8 @@ expression: frame
 │   click-timeout=500                                      │
 │ radio settings set band=eu868 channel=0                  │
 │ ❯ system settings set report-period=30                   │
-╰──────────────────────────────────────────────────────────╯
- Enter  Run  Tab  Complete              F1  Help  F10  Quit
+╰──────────────────────────────────────────────── ↑ 9 more ╯
+ Enter  Run  Tab  Complete  Esc  Logs   F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddeecccccccccccccccc
 fggghhhhhggggggggggfffffffffffffffffffffffffffffffffffffffff
@@ -35,8 +35,8 @@ miiiqqqqqqqqqqqqgrrrriqqqgrriqqqqqqqqqgrrrriqqqqqgrrrrrriiim
 miiiqqqqqqqqqqqqqgrrriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiim
 mioooooiooooooooipppiqqqqgrrrrriqqqqqqqgriiiiiiiiiiiiiiiiiim
 missooooooiooooooooipppiqqqqqqqqqqqqqgrrtiiiiiiiiiiiiiiiiiim
-mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
-uuuuuuuccccduuuuucccccccccddddddddddddduuuucccccduuuuucccccd
+mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmggggggggggm
+uuuuuuuccccduuuuucccccccccduuuuucccccdduuuucccccduuuuucccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

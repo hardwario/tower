@@ -23,6 +23,8 @@ pub(crate) struct Feed<T> {
     held: bool,
     /// How many items the last frame showed, less one: a page up keeps a line in sight.
     page: usize,
+    /// How many items it had no room for above.
+    above: usize,
 }
 
 impl<T> Feed<T> {
@@ -33,6 +35,7 @@ impl<T> Feed<T> {
             back: 0,
             held: false,
             page: 10,
+            above: 0,
         }
     }
 
@@ -56,13 +59,13 @@ impl<T> Feed<T> {
     pub(crate) fn clear(&mut self) {
         self.items.clear();
         self.back = 0;
+        self.above = 0;
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.items.iter()
     }
@@ -82,6 +85,29 @@ impl<T> Feed<T> {
         if !self.held {
             self.back = 0;
         }
+    }
+
+    /// How many items the last frame had no room for above.
+    pub(crate) fn above(&self) -> usize {
+        self.above
+    }
+
+    /// The view's filter changed from `before` to `after`: a view that was scrolled back or held
+    /// stays at its item, or at the next older one that is still shown.
+    pub(crate) fn refilter(&mut self, before: impl Fn(&T) -> bool, after: impl Fn(&T) -> bool) {
+        if self.back == 0 && !self.held {
+            return;
+        }
+        let shown = self
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, item)| before(item));
+        let at = shown.map(|(i, _)| i).nth(self.back);
+        self.back = at.map_or(0, |at| {
+            self.items.iter().skip(at + 1).filter(|i| after(i)).count()
+        });
     }
 
     /// Follow the newest item (again).
@@ -142,6 +168,7 @@ impl<T> Feed<T> {
         let index: Vec<usize> = (0..self.items.len()).filter(|&i| shown(&self.items[i])).collect();
         if index.is_empty() {
             self.back = 0;
+            self.above = 0;
             return false;
         }
         if height == 0 || area.width == 0 {
@@ -169,6 +196,7 @@ impl<T> Feed<T> {
             end += 1;
         }
         self.back = index.len() - end;
+        self.above = first;
         self.page = (end - first).saturating_sub(1).max(1);
         // The rows too many come off the oldest line, except at the top, which must show it.
         let surplus = if at_top {
@@ -352,6 +380,30 @@ mod tests {
         assert_eq!(rows(&mut feed, 5, 2, |_| true), ["2", "3"]);
         feed.toggle_hold();
         assert_eq!(rows(&mut feed, 5, 2, |_| true), ["3", "4"]);
+    }
+
+    /// Another filter keeps a held view where it was, not at the newest item.
+    #[test]
+    fn a_held_view_stays_when_the_filter_changes() {
+        let even = |s: &String| s.parse::<u32>().unwrap().is_multiple_of(2);
+        let mut feed = counted(20);
+        feed.toggle_hold();
+        feed.up(9);
+        assert_eq!(rows(&mut feed, 5, 3, |_| true), ["9", "10", "11"]);
+        feed.refilter(|_| true, even);
+        assert_eq!(rows(&mut feed, 5, 3, even), ["6", "8", "10"]);
+        assert!(feed.held() && feed.badge().unwrap().to_string().contains("5 newer"));
+        feed.refilter(even, |_| true);
+        assert_eq!(rows(&mut feed, 5, 3, |_| true), ["8", "9", "10"]);
+        assert_eq!(feed.above(), 7);
+        feed.go_live();
+        feed.refilter(|_| true, even);
+        assert!(feed.live());
+        assert_eq!(rows(&mut feed, 5, 2, even), ["18", "20"]);
+        // Nothing was shown before: from the newest on.
+        feed.toggle_hold();
+        feed.refilter(|_| false, |_| true);
+        assert_eq!(rows(&mut feed, 5, 2, |_| true), ["19", "20"]);
     }
 
     /// Scrolling past the oldest item shows it on the first row and does not count on: one step

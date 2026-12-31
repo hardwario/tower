@@ -161,6 +161,12 @@ pub enum FrontendCmd {
         prop: String,
         value: Vec<u8>,
     },
+    /// Take back a [`Set`](Self::Set) of `prop` that `node` has not got yet. One it got already
+    /// stands: its report says so.
+    TakeBack {
+        node: u32,
+        prop: String,
+    },
 }
 
 /// Everything the engine wants done. Executed by the runner thread.
@@ -441,6 +447,8 @@ struct TafCmd {
     set: Option<u8>,
     /// The log has said that it waits (said once, not with every try the gateway refuses).
     told: bool,
+    /// It was taken back while the gateway was being asked to queue it: it goes no further.
+    taken_back: bool,
 }
 
 /// What became of a taf command handed to [`Engine::queue_cmd`].
@@ -557,10 +565,11 @@ fn printable_name(name: &str) -> bool {
 }
 
 /// A node name as the bridge stores it: in NFC, so one typed with a combining mark (`n` and a
-/// caron, as macOS often sends `ň`) is the same name as the one typed precomposed.
+/// caron, as macOS often sends `ň`) is the same name as the one typed precomposed; and without the
+/// blanks around it, which nobody sees (a name of nothing else is none).
 fn nfc(name: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    name.nfc().collect()
+    name.trim().nfc().collect()
 }
 
 /// A name as two names are compared for looking the same: NFC, lower case.
@@ -797,6 +806,9 @@ impl Engine {
             Input::Frontend(FrontendCmd::Shell { node, req }) => self.on_shell_req(node, req, &mut out),
             Input::Frontend(FrontendCmd::Set { node, prop, value }) => {
                 self.on_set_req(node, &prop, &value, &mut out);
+            }
+            Input::Frontend(FrontendCmd::TakeBack { node, prop }) => {
+                self.on_take_back(node, &prop, &mut out);
             }
             Input::Tick => self.on_tick(&mut out),
         }
@@ -1110,7 +1122,7 @@ impl Engine {
                 self.nodes[i].entry.kind = kind_id;
             }
         }
-        self.publish_node(out, i);
+        self.node_changed(out, i);
         // The kind is known now: publish what waited for it.
         let stash = std::mem::take(&mut self.nodes[i].props.stash);
         self.nodes[i].props.describe_asked = false;
@@ -1219,6 +1231,7 @@ impl Engine {
                 _ => None,
             },
             told: false,
+            taken_back: false,
         };
         self.next_taf += 1;
         if let Some(prop) = taf.set {
@@ -1342,7 +1355,7 @@ impl Engine {
                 None,
             );
         }
-        self.publish_node(out, i);
+        self.node_changed(out, i);
     }
 
     /// Send `node` the wall-clock time (this host's clock and UTC offset), which it asked for in
@@ -1408,10 +1421,51 @@ impl Engine {
                     topics::node_hex(node)
                 ))));
                 // Counted in the node's `queued`.
-                self.publish_node(out, i);
+                self.node_changed(out, i);
             }
             Queued::Refused(why) => refuse(out, why),
             Queued::Logged => {}
+        }
+    }
+
+    /// Take back the set of a property that waits for the node: here, in the gateway's queue, or on
+    /// its way to that.
+    fn on_take_back(&mut self, node: u32, name: &str, out: &mut Vec<Output>) {
+        let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) else {
+            return;
+        };
+        let Some(prop) = props::kind(&self.nodes[i].kind).and_then(|k| k.prop_named(name)) else {
+            return;
+        };
+        let of_prop = |set: Option<u8>| set == Some(prop.id);
+        let queued = self.nodes[i].props.queued.iter().any(|q| of_prop(q.set));
+        let waiting = &mut self.nodes[i].props.waiting;
+        let before = waiting.len();
+        waiting.retain(|taf| !of_prop(taf.set));
+        let held = waiting.len() < before;
+        let mut asked = false;
+        for p in &mut self.pending_mgmt {
+            if let OpKind::QueuePush {
+                node: n,
+                cmd: Some(taf),
+                ..
+            } = &mut p.op
+                && *n == node
+                && of_prop(taf.set)
+            {
+                taf.taken_back = true;
+                asked = true;
+            }
+        }
+        self.drop_queued(out, node, |q| of_prop(q.set));
+        if held {
+            self.node_changed(out, i);
+        }
+        if held || asked || queued {
+            out.push(Output::Event(Event::Log(format!(
+                "set {name} for node {} taken back",
+                topics::node_hex(node)
+            ))));
         }
     }
 
@@ -1420,6 +1474,9 @@ impl Engine {
     /// this host; everything else is logged and gone (a `Time` would arrive late, a `Describe`
     /// is asked again with the node's next unknown value).
     fn on_taf_refused(&mut self, out: &mut Vec<Output>, node: u32, mut taf: TafCmd, result: u8, error: &str) {
+        if taf.taken_back {
+            return;
+        }
         let label = taf.label.clone();
         if taf.set.is_some() && result == mgmt::MGMT_FULL {
             let told = std::mem::replace(&mut taf.told, true);
@@ -1427,7 +1484,7 @@ impl Engine {
             if held == Queued::Waiting
                 && let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node)
             {
-                self.publish_node(out, i);
+                self.node_changed(out, i);
             }
             match held {
                 Queued::Refused(why) => out.push(Output::Event(Event::Log(format!(
@@ -1521,7 +1578,7 @@ impl Engine {
             self.nodes[i].pending.remove(pi);
             self.publish_pending(out, i);
         } else if left {
-            self.publish_node(out, i);
+            self.node_changed(out, i);
         }
     }
 
@@ -1579,7 +1636,7 @@ impl Engine {
         };
         if matches!(outcome, mgmt::TX_DELIVERED | mgmt::TX_EXPIRED) {
             if self.nodes[i].left_queue(item) {
-                self.publish_node(out, i);
+                self.node_changed(out, i);
             }
             // An item left the gateway's queue: room for a waiting set (of any node: the queue
             // has a total too).
@@ -1794,7 +1851,7 @@ impl Engine {
                             let entry = &mut self.nodes[i].entry;
                             entry.queued = entry.queued.saturating_add(1);
                             if shell.is_none() {
-                                self.publish_node(out, i);
+                                self.node_changed(out, i);
                             }
                         }
                         if shell.is_none()
@@ -1805,6 +1862,9 @@ impl Engine {
                                 time: *time,
                                 set: cmd.as_ref().and_then(|c| c.set),
                             });
+                            if cmd.as_ref().is_some_and(|c| c.taken_back) {
+                                self.drop_queued(out, node, |q| q.item == qid.item);
+                            }
                             // The gateway had room: the next waiting set may fit too.
                             self.push_waiting(out);
                         }
@@ -2810,7 +2870,7 @@ impl Engine {
             let held = device.iter().filter(|(a, _)| *a == addr).count() as u8;
             if n.entry.queued != held {
                 n.entry.queued = held;
-                self.publish_node(out, i);
+                self.node_changed(out, i);
             }
         }
         let stale: Vec<(u32, u16)> = device
@@ -2971,6 +3031,14 @@ impl Engine {
             .collect()
     }
 
+    /// A node changed: its message, and the front ends' view of the nodes, which must not say less
+    /// than the message does (its `queued` count above all).
+    fn node_changed(&self, out: &mut Vec<Output>, i: usize) {
+        self.publish_node(out, i);
+        self.emit_registry(out);
+    }
+
+    /// The node's message alone, for a caller that tells the front ends itself.
     fn publish_node(&self, out: &mut Vec<Output>, i: usize) {
         let payloads = self.node_payloads();
         out.push(Output::Publish {
@@ -3959,6 +4027,72 @@ mod tests {
         assert_eq!(e.nodes[0].props.waiting[0].label, "set power-relay = off");
     }
 
+    /// A set taken back never reaches the node, wherever it waits: in the gateway's queue, in the
+    /// bridge, or on its way to the gateway, which is told once its answer names the item.
+    #[test]
+    fn a_set_is_taken_back_from_wherever_it_waits() {
+        let mut e = engine();
+        with_kind(&mut e, 0xAB12, "radio_control");
+        let set = |e: &mut Engine, prop: &str, body: &str| {
+            e.handle(mqtt_in(
+                &format!("tower/nodes/0x0000ab12/set/{prop}"),
+                body.as_bytes(),
+            ))
+        };
+        let take_back = |e: &mut Engine, prop: &str| {
+            e.handle(Input::Frontend(FrontendCmd::TakeBack {
+                node: 0xAB12,
+                prop: prop.into(),
+            }))
+        };
+        // The inbox of the dongle is one request deep: answer what is asked of it.
+        let answer_drops = |e: &mut Engine, out: Vec<Output>, item: u16| {
+            let sent: Vec<_> = out.iter().filter_map(sent_op).collect();
+            let [(req, op)] = &sent[..] else {
+                panic!("one request: {sent:?}")
+            };
+            assert!(
+                op.contains("QueueDrop") && op.contains(&format!("Some({item})")),
+                "{op}"
+            );
+            let _ = reply(e, *req, MGMT_OK, &[]);
+        };
+        let qid = |item: u16| postcard::to_stdvec(&QueueId { item }).unwrap();
+
+        let out = set(&mut e, "power-relay", "on");
+        let _ = reply(&mut e, sent_pushes(&out)[0].0, MGMT_OK, &qid(1));
+        assert_eq!(e.node_payloads()[0].queued, 1);
+        let out = take_back(&mut e, "power-relay");
+        assert_eq!(e.node_payloads()[0].queued, 0);
+        answer_drops(&mut e, out, 1);
+
+        // Asked for while the gateway has not answered yet: accepted, and dropped then.
+        let out = set(&mut e, "strip", "on");
+        let push = sent_pushes(&out)[0].0;
+        let out = take_back(&mut e, "strip");
+        assert!(out.iter().find_map(sent_op).is_none(), "{out:?}");
+        let out = reply(&mut e, push, MGMT_OK, &qid(2));
+        assert_eq!(e.node_payloads()[0].queued, 0);
+        answer_drops(&mut e, out, 2);
+        // And refused for lack of room: it does not wait here either.
+        let out = set(&mut e, "strip", "on");
+        let _ = take_back(&mut e, "strip");
+        let _ = reply(&mut e, sent_pushes(&out)[0].0, mgmt::MGMT_FULL, &[]);
+        assert!(e.nodes[0].props.waiting.is_empty());
+
+        let out = set(&mut e, "brightness", "40");
+        let _ = reply(&mut e, sent_pushes(&out)[0].0, mgmt::MGMT_FULL, &[]);
+        assert_eq!(e.node_payloads()[0].queued, 1);
+        for other in ["strip", "nonsense"] {
+            // Nothing of it waits: nothing is done, and nothing is said.
+            assert!(take_back(&mut e, other).is_empty(), "{other}");
+            assert_eq!(e.node_payloads()[0].queued, 1, "{other}");
+        }
+        let out = take_back(&mut e, "brightness");
+        assert_eq!(e.node_payloads()[0].queued, 0);
+        assert!(!publishes(&out, "tower/nodes/0x0000ab12").is_empty());
+    }
+
     /// The node's `queued` counts a shell line while it is on the gateway: it goes down when the
     /// node takes it (or its first reply chunk proves it did), once, and the node is published
     /// again then, not only at the gateway's next listing.
@@ -3985,10 +4119,20 @@ mod tests {
                 .collect()
         };
 
+        // What the front ends are told last says the same as the node's last message.
+        let agree = |out: &[Output]| {
+            let told = out.iter().rev().find_map(|o| match o {
+                Output::Event(Event::Registry(nodes)) => Some(nodes[0].queued),
+                _ => None,
+            });
+            assert_eq!(told, node_queued(out).last().copied(), "{out:?}");
+        };
+
         // The first line's reply begins before its `TX_DELIVERED` (the node's ACK was lost):
         // it left the queue.
         let out = shell_chunk_uplink(&mut e, 0xAB12, 1, 0, false, "a");
         assert_eq!(node_queued(&out), [1]);
+        agree(&out);
         // Its late report does not count it again.
         let out = e.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::Tx {
             dest: 0xAB12,
@@ -4014,6 +4158,7 @@ mod tests {
             [0],
             "delivered and awaiting the reply is not queued"
         );
+        agree(&out);
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let reply = NodeMsg::Shell(radio::NodeShellChunk {
             cmd_id: 2,
@@ -5158,9 +5303,17 @@ mod tests {
         ]
         .concat();
         let _ = reply(&mut e, req_id, MGMT_OK, &recs);
-        for (i, name) in ["kitchen", "bad\u{1b}[2J", "rtl\u{202E}x", "0x00000001", ""]
-            .iter()
-            .enumerate()
+        for (i, name) in [
+            "kitchen",
+            " kitchen ",
+            "bad\u{1b}[2J",
+            "rtl\u{202E}x",
+            "0x00000001",
+            "",
+            "   ",
+        ]
+        .iter()
+        .enumerate()
         {
             let id = format!("u-n{i}");
             let req = serde_json::json!({

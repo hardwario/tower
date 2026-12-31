@@ -22,10 +22,10 @@ expression: frame
 │  T│                                                                      │ow │
 │  B│   Enter  Go  ↑ ↓  Choose  Esc  Cancel                                │ow │
 │ Se╰──────────────────────────────────────────────────────────────────────╯─  │
-│  Heartbeat                     900 s                                     now │
-│  Report period                 60 s                                      now │
-│  LED                           ● on                                      now │
-│  Band                          eu868  over USB only                      now │
+│  Heartbeat             900 s                                             now │
+│  Report period         60 s                                              now │
+│  LED                   ● on                                              now │
+│  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
 
 --- styles ---

@@ -134,7 +134,7 @@ Part of the old wiring worked around the previous system and has no counterpart 
 
 | A flow did | TOWER today |
 |---|---|
-| `inject` buttons to `gateway/.../pairing-mode/start`, `nodes/get`, `nodes/purge` (the same 12-node snippet opens 8 STEM projects) | `tower nodes add / list / remove`, the `node_*` RPCs; a page of the GUI |
+| `inject` buttons to `gateway/.../pairing-mode/start`, `nodes/get`, `nodes/purge` (the same 12-node snippet opens 8 STEM projects) | `tower nodes add`, `list`, `remove`, the `node_*` RPCs; a page of the GUI |
 | `change` nodes rewriting topics and wrapping payloads in quoted JSON strings | typed properties; every value is JSON of its declared type |
 | setpoint against temperature, then the relay (2019 thermostat) | `radio_thermostat` does it on the node (setpoint, mode, weekly program, demand) |
 | `rbe` deadband before publishing | the node's `report-delta` |

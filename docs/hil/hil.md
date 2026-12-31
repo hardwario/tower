@@ -80,7 +80,9 @@ a bench without the modules fails it: run the other groups by name there.
 One group alone: `cargo test --test sleeping -- --ignored --test-threads=1 --nocapture` in `hil/`.
 The band of these groups is the Dongle's: its `band` setting, which survives the flashing
 (`tower -d <dongle port> exec "system settings set band us915"`, or `eu868`), read with
-`Describe` and handed to the node with its credentials.
+`Describe` and handed to the node with its credentials. On `us915` a node is first heard 24 to 48 s
+after its boot (it has to find the hop schedule) and the groups wait for that; `rogue` needs
+`eu868`, where the attacker can listen on one channel.
 The Dongle of a bench that also serves a bridge is flashed and its registry entry of the Core
 replaced by these groups: stop the bridge first, and name the node again afterwards.
 

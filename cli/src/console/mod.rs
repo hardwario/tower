@@ -93,8 +93,8 @@ enum LogLine {
     },
     /// What the app prints by itself.
     Print(String),
-    /// Said by the console: the board started, records were lost, its firmware speaks another
-    /// schema.
+    /// Said by the console: what it is connected to, that the board started, that records were
+    /// lost, that the firmware speaks another schema.
     Note(Tone, String),
 }
 
@@ -106,6 +106,7 @@ struct EventLine {
 }
 
 /// What the Logs and the Events show of all they hold: a view, nothing is lost by it.
+#[derive(Clone)]
 struct Filter {
     /// The least severe level shown.
     least: Level,
@@ -143,7 +144,9 @@ impl Filter {
             } => *level as u8 <= self.least as u8 && self.has_text(&format!("{module}: {message}")),
             // What the app prints has no severity: it goes with the ordinary records.
             LogLine::Print(text) => self.least as u8 >= Level::Info as u8 && self.has_text(text),
-            // What the console says about the link explains what is missing: always there.
+            // What the console says has no severity either. That the board started is found by its
+            // text like any line; trouble explains what is missing, so it is always there.
+            LogLine::Note(Tone::Info | Tone::Good, text) => self.has_text(text),
             LogLine::Note(..) => true,
         }
     }
@@ -312,6 +315,8 @@ struct PendingReq {
     sent: Instant,
     /// As [`PendingCmd::idle_since`]: a board that runs a command answers after it.
     idle_since: Instant,
+    /// Tab was pressed again before the answer came.
+    again: bool,
 }
 
 impl App {
@@ -629,8 +634,9 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
     // Sequence-gap accounting (mirrors the plain-CLI renderer): a `Hello` marks a new device
     // session and re-baselines `seq` (the console re-emits `Hello` on every USB plug-in), so a
     // fresh 0 isn't a spurious gap.
+    let mut awaited = false;
     if matches!(mt, MsgType::Hello) {
-        app.boot_wait = None;
+        awaited = app.boot_wait.take().is_some();
         app.last_seq = None;
         // A new device session: commands sent to the old one died with it (the shell
         // restarted), so close them now instead of letting them sit out the idle timeout.
@@ -661,7 +667,7 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
             Ok(h) => {
                 app.mismatch = None;
                 app.warned_mismatch = false;
-                on_hello(app, &h);
+                on_hello(app, &h, awaited);
             }
             Err(_) => app.payload_errors += 1,
         },
@@ -715,12 +721,10 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
             match postcard::from_bytes::<ShellCompletions>(payload) {
                 Ok(c) if app.pending_req.as_ref().is_some_and(|r| r.req_id == c.req_id) => {
                     // Typed on meanwhile: the answer is about a line that is no longer there.
-                    if app
-                        .pending_req
-                        .take()
-                        .is_some_and(|r| r.line == app.prompt.line && r.cursor == app.prompt.cursor)
+                    if let Some(r) = app.pending_req.take()
+                        && (r.line == app.prompt.line && r.cursor == app.prompt.cursor)
                     {
-                        apply_completion(app, &c);
+                        apply_completion(app, &c, r.again);
                     }
                 }
                 Ok(_) => {} // a completion for a stale req_id: ignore
@@ -732,18 +736,24 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
 }
 
 /// The device said what it runs: after a start, and again whenever a host connects. A new session
-/// is a new start, which the logs show as a line between the two.
-fn on_hello(app: &mut App, h: &Hello) {
+/// is a new start, which the logs show as a line between the two. The first one heard tells only
+/// what the console is connected to, unless this console had the board restart (`awaited`): with
+/// "started" it looked as if connecting did that.
+fn on_hello(app: &mut App, h: &Hello, awaited: bool) {
     let firmware = sanitize_line(&format!("{} {}", h.firmware_name, h.firmware_version)).into_owned();
-    let device = Some((firmware, h.session_id));
+    let device = Some((firmware.clone(), h.session_id));
     if app.device == device {
         return;
     }
+    let started = awaited || app.device.is_some();
+    let session = h.session_id;
+    let text = if started {
+        format!("{firmware} started, session {session}")
+    } else {
+        format!("Connected to {firmware}, session {session}")
+    };
     app.device = device;
-    if let Some((firmware, session)) = &app.device {
-        let text = format!("{firmware} started, session {session}");
-        app.push_log(LogLine::Note(Tone::Info, text));
-    }
+    app.push_log(LogLine::Note(Tone::Info, text));
 }
 
 /// Route one `ShellResponse` chunk to its in-flight command, streaming its text into the
@@ -811,7 +821,9 @@ fn on_shell_response(app: &mut App, r: &ShellResponse) {
     }
 }
 
-fn apply_completion(app: &mut App, c: &ShellCompletions) {
+/// The answer to Tab. `again`: Tab was pressed twice, and the first press only finished a word, so
+/// the second one asks what may follow it.
+fn apply_completion(app: &mut App, c: &ShellCompletions, again: bool) {
     // `token_start` is device-supplied: the shared validation (`tower shell` uses it too) keeps
     // it on a char boundary and not past the cursor before it reaches `replace_range`, which
     // would panic. The prompt's cursor is always on a boundary.
@@ -820,9 +832,13 @@ fn apply_completion(app: &mut App, c: &ShellCompletions) {
     };
     match &c.candidates[..] {
         [] => app.say(Tone::Info, "Nothing completes this"),
-        [one] => app
-            .prompt
-            .replace(start, &format!("{}{}", one.text, after(one.kind))),
+        [one] => {
+            app.prompt
+                .replace(start, &format!("{}{}", one.text, after(one.kind)));
+            if again {
+                send_complete(app);
+            }
+        }
         many => {
             if !c.common_prefix.is_empty() {
                 app.prompt.replace(start, c.common_prefix);
@@ -855,6 +871,13 @@ fn pick_completion(app: &mut App, i: usize) {
 }
 
 fn send_complete(app: &mut App) {
+    // Asked already for the line as it stands, and the answer is still to come.
+    if let Some(r) = &mut app.pending_req
+        && (r.line.as_str(), r.cursor) == (app.prompt.line.as_str(), app.prompt.cursor)
+    {
+        r.again = true;
+        return;
+    }
     let req_id = app.req_id;
     app.req_id = app.req_id.wrapping_add(1);
     let (line, cursor) = (app.prompt.line.clone(), app.prompt.cursor);
@@ -871,6 +894,7 @@ fn send_complete(app: &mut App) {
             cursor,
             sent: now,
             idle_since: now,
+            again: false,
         });
     } else {
         app.say(Tone::Warn, "The board is not connected");
@@ -881,6 +905,10 @@ fn send_command(app: &mut App) {
     let line = app.prompt.line.trim().to_string();
     if line.is_empty() {
         return;
+    }
+    if ui::is_goodbye(&line) {
+        app.prompt.interrupt();
+        return app.say(Tone::Info, "Ctrl-C or F10 quits; Esc goes to the other panes");
     }
     let cmd_id = app.cmd_id;
     // Try to send FIRST; only commit UI state (echo, arm reassembly, history, clear the input)

@@ -26,7 +26,7 @@ expression: frame
 │   hold-time=1000 accel=medium click-timeout=500                              │
 │ radio settings set band=eu868 channel=0                                      │
 │ ❯ system settings set report-period=30                                       │
-╰──────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────────────── ↑ 4 more ╯
 
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc

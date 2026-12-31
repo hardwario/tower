@@ -11,7 +11,7 @@ use tower_mqtt::topics;
 use tower_protocol::props::Access;
 
 use super::values::{self, Health};
-use super::{App, Pane, Places};
+use super::{App, Node, Pane, Places, chart};
 use crate::history::SEARCH_HINT;
 use crate::ui::{self, Key, ShellLine, theme};
 
@@ -126,7 +126,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 /// The keys that work where the focus is.
 fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
     let node = app.selected_node().is_some();
-    let waiting = app.selected_node().is_some_and(|n| !n.view.pending.is_empty());
+    let waiting = app.selected_node().is_some_and(|n| n.waiting() > 0);
     let enter = |label: &str| Key::new("Enter", label, KeyCode::Enter);
     let letter = |cap: &'static str, label: &str| {
         Key::new(
@@ -136,8 +136,22 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
         )
     };
     let pair = letter("P", "Pair a node").lit(app.nodes.is_empty() || app.pairing_open());
+    let next = Key::new("Tab", "Next pane", KeyCode::Tab);
     let hold = |on: bool| Key::new("Space", if on { "Held" } else { "Hold" }, KeyCode::Char(' ')).lit(on);
     let scroll = Key::new("PgUp", "Scroll", KeyCode::PageUp);
+    // Esc undoes one thing at a time (`keys::on_key`): the bar says which is next.
+    let back = |app: &App, live: bool| {
+        let label = match (app.zoom, live) {
+            (true, _) => "All panes",
+            (false, false) => "Follow",
+            (false, true) => "Nodes",
+        };
+        Key::new("Esc", label, KeyCode::Esc)
+    };
+    if app.focus == Pane::Shell && app.prompt.search.is_some() {
+        return ui::key_bar(f, area, &ui::search_keys(), &[], &mut app.places.buttons);
+    }
+    // The more a key is needed the further left it is: a narrow terminal loses the last ones.
     let mut keys = Vec::new();
     match app.focus {
         Pane::Nodes => {
@@ -145,45 +159,62 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
                 keys.push(enter("Shell"));
             }
             keys.push(pair);
+            if waiting {
+                keys.push(letter("W", "Waiting"));
+            }
+            keys.push(next);
             if node {
-                if waiting {
-                    keys.push(letter("W", "Waiting"));
-                }
                 keys.extend([letter("R", "Rename"), letter("X", "Remove"), letter("K", "Key")]);
             }
         }
         Pane::Values => {
             let (rows, _) = app.rows();
-            if app.value_row(&rows).is_some_and(|i| rows[i].settable()) {
-                keys.push(enter("Change"));
+            if let Some(row) = app.value_row(&rows).map(|i| &rows[i]) {
+                if row.settable() {
+                    keys.push(enter("Change"));
+                } else if row.prop.is_some_and(values::is_measured) {
+                    keys.push(enter("Chart"));
+                }
             }
-            if node {
-                keys.extend([letter("R", "Rename"), letter("X", "Remove")]);
-            } else {
-                keys.push(Key::new("Esc", "Nodes", KeyCode::Esc));
+            if waiting {
+                keys.push(letter("W", "Waiting"));
             }
+            keys.extend([next, Key::new("Esc", "Nodes", KeyCode::Esc)]);
         }
         Pane::Shell => {
+            let tab = if app.prompt.line.is_empty() {
+                next
+            } else {
+                Key::new("Tab", "Complete", KeyCode::Tab)
+            };
             keys.extend([
                 enter("Run"),
+                Key::new("Esc", "Nodes", KeyCode::Esc),
+                tab,
                 Key::new("↑", "History", KeyCode::Up),
                 Key::new("Ctrl-R", "Search", KeyCode::Char('r')).with(KeyModifiers::CONTROL),
                 scroll,
-                Key::new("Esc", "Back", KeyCode::Esc),
             ]);
         }
         Pane::Messages => {
             keys.extend([
                 letter("F", "Only this node").lit(app.only_selected),
                 hold(app.messages.held()),
+                back(app, app.messages.live()),
+                next,
                 scroll,
                 letter("C", "Clear"),
             ]);
         }
-        Pane::Log => keys.extend([hold(app.log.held()), scroll, letter("C", "Clear")]),
-        Pane::Radio => keys.extend([hold(app.chart.held), letter("C", "Clear")]),
+        Pane::Log => keys.extend([
+            hold(app.log.held()),
+            back(app, app.log.live()),
+            next,
+            scroll,
+            letter("C", "Clear"),
+        ]),
+        Pane::Radio => keys.extend([hold(app.chart.held), next, letter("C", "Clear")]),
     }
-    keys.push(Key::new("Tab", "Next pane", KeyCode::Tab));
     if app.focus != Pane::Shell {
         keys.push(letter("Z", "Zoom").lit(app.zoom));
         keys.push(letter("M", "Select text").lit(!app.mouse));
@@ -247,7 +278,7 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         .iter()
         .map(|n| {
             let mut name = vec![Span::styled(n.title(), t.strong())];
-            let waiting = n.view.pending.len().max(usize::from(n.view.queued));
+            let waiting = n.waiting();
             if waiting > 0 {
                 name.push(Span::styled(format!(" ↓{waiting}"), Style::new().fg(t.warn)));
             }
@@ -288,6 +319,8 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         .highlight_symbol(Span::styled("▌", Style::new().fg(t.accent)));
     f.render_stateful_widget(table, inner, &mut state);
     let visible = usize::from(inner.height.saturating_sub(1));
+    let above = state.offset();
+    ui::more(f, area, above, app.nodes.len().saturating_sub(above + visible));
     for (i, n) in app.nodes.iter().enumerate().skip(state.offset()).take(visible) {
         let y = inner.y + 1 + (i - state.offset()) as u16;
         app.places
@@ -299,6 +332,7 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
 fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
     let t = theme();
     let focused = app.focus == Pane::Values;
+    let edge = title.clone();
     let mut block = ui::pane(title, focused);
     let Some(node) = app.selected_node() else {
         let inner = block.inner(area);
@@ -315,11 +349,11 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
     } else {
         &node.view.kind
     };
-    let mut aside = format!("{}, {kind}", node.title());
-    if !node.view.name.is_empty() && area.width >= 70 {
-        aside = format!("{aside}, {}", topics::node_hex(addr));
+    let mut asides = vec![format!("{}, {kind}", node.title()), node.title()];
+    if !node.view.name.is_empty() {
+        asides.insert(0, format!("{}, {}", asides[0], topics::node_hex(addr)));
     }
-    block = block.title(ui::aside(aside));
+    block = block.title(ui::aside_beside(&edge, area.width, asides));
     let inner = block.inner(area);
 
     // How it is doing, on one row; what waits for it on another, when something does.
@@ -341,7 +375,7 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
         Span::styled(format!("{} ", health.mark()), Style::new().fg(health.color())),
         Span::styled(state, t.text()),
     ])];
-    let waiting = node.view.pending.len().max(usize::from(node.view.queued));
+    let waiting = node.waiting();
     if waiting > 0 {
         let what = ui::count(waiting, "command");
         let when = if node.view.sleeping {
@@ -384,7 +418,9 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
 
     // The rows, with a heading over the settings; the view follows the selected one.
     let mut lines: Vec<(Line<'static>, Option<usize>)> = Vec::new();
-    let label_width = usize::from((inner.width * 2 / 5).clamp(16, 30));
+    // As wide as the longest label, where that leaves the values their half.
+    let longest = rows.iter().map(|r| values::label(&r.name).chars().count()).max();
+    let label_width = (longest.unwrap_or(0) + 2).clamp(16, usize::from(inner.width / 2).max(16));
     for (i, row) in rows.iter().enumerate() {
         if i == settings {
             let rule = "─".repeat(usize::from(inner.width).saturating_sub(10));
@@ -413,11 +449,8 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
     } else {
         0
     };
-    let below = lines.len().saturating_sub(first + height);
-    if below > 0 {
-        block = block.title_bottom(ui::aside(format!("↓ {below} more")));
-    }
     f.render_widget(block, area);
+    ui::more(f, area, first, lines.len().saturating_sub(first + height));
     f.render_widget(Paragraph::new(head), inner);
     f.render_widget(
         signal,
@@ -465,21 +498,32 @@ fn value_line(
     let wanted = row
         .prop
         .and_then(|p| app.wanted.get(&(addr, p.name)))
-        .map(|(value, _)| format!("  → {value}"));
+        .map(|w| format!("  → {}", w.value));
     if let Some(wanted) = wanted {
         spans.push(Span::styled(wanted, Style::new().fg(t.warn)));
     }
-    if selected && row.settable() {
-        spans.push(Span::styled("  Enter changes it", t.muted()));
+    let note = if selected && row.settable() {
+        "  Enter changes it"
     } else if row.prop.is_some_and(|p| p.access == Access::LocalParam) {
-        spans.push(Span::styled("  over USB only", t.muted()));
+        "  over USB only"
+    } else {
+        ""
+    };
+    // Whole or not at all: the key bar says it too.
+    let used: usize = spans.iter().map(Span::width).sum();
+    if used + note.len() <= usize::from(width) {
+        spans.push(Span::styled(note, t.muted()));
     }
     // At the right edge, where there is room: the course of a measured value, and its age.
     if let Some(r) = reading {
         let age = ui::ago(r.at.elapsed().as_secs());
         let used: usize = spans.iter().map(Span::width).sum();
         let mut room = usize::from(width).saturating_sub(used + age.chars().count());
-        let trend = values::trend(row.prop, &r.trend);
+        let trend = if row.prop.is_some_and(values::is_measured) {
+            r.course.short()
+        } else {
+            String::new()
+        };
         let wide = trend.chars().count();
         // The ages differ in length: the courses end in one column all the same.
         let after = AGE_WIDTH.saturating_sub(age.chars().count()) + 2;
@@ -518,6 +562,8 @@ fn no_node(app: &App, what: &str) -> Vec<Line<'static>> {
 fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
     let t = theme();
     let focused = app.focus == Pane::Shell;
+    let name = app.selected_node().map(Node::title);
+    let aside = ui::aside_beside(&title, area.width, name);
     let mut block = ui::pane(title, focused);
     let Some(node) = app.selected_node() else {
         let inner = block.inner(area);
@@ -532,7 +578,7 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         return;
     };
     let addr = node.addr();
-    block = block.title(ui::aside(node.title()));
+    block = block.title(aside);
     // The commands on their way, then the prompt, from the bottom up.
     let waiting: Vec<Line<'static>> = node
         .view
@@ -567,16 +613,20 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     .areas(inner);
     if let Some(dialog) = app.dialogs.get_mut(&addr) {
         dialog.draw(f, past, |_| true, |l: &ShellLine| (l.draw(), 2));
+        if dialog.live() {
+            ui::more(f, area, dialog.above(), 0);
+        }
     }
     let skip = waiting.len() - usize::from(waiting_rows);
     f.render_widget(
         Paragraph::new(waiting.into_iter().skip(skip).collect::<Vec<_>>()),
         queue,
     );
+    // Without the focus no line that looks ready to be typed in: the letters are commands there.
     let example = if focused {
         "help lists the commands"
     } else {
-        "a command for this node"
+        "press 3 to type a command for this node"
     };
     f.render_widget(app.prompt.draw(focused, example, prompt.width), prompt);
     f.render_widget(Line::from(Span::styled(hint, t.muted())), below);
@@ -695,11 +745,12 @@ pub(super) fn json_spans(payload: &[u8]) -> Vec<Span<'static>> {
 }
 
 fn draw_messages(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
-    let mut block = ui::pane(title, app.focus == Pane::Messages);
-    block = block.title(ui::aside(match (app.only_selected, app.selected_node()) {
-        (true, Some(n)) => format!("only {}", n.title()),
-        _ => "MQTT".into(),
-    }));
+    let what = match (app.only_selected, app.selected_node()) {
+        (true, Some(n)) => vec![format!("only {}", n.title()), "one node".into()],
+        _ => vec!["MQTT".into()],
+    };
+    let aside = ui::aside_beside(&title, area.width, what);
+    let mut block = ui::pane(title, app.focus == Pane::Messages).title(aside);
     if let Some(badge) = app.messages.badge() {
         block = block.title_bottom(badge);
     }
@@ -709,11 +760,11 @@ fn draw_messages(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'stat
         let lines = vec![ui::prose("Every message to and from the MQTT broker shows here.")];
         return ui::empty(f, inner, lines);
     }
-    let (prefix, selected) = (app.prefix.clone(), app.only_selected.then_some(app.selected));
+    let (prefix, filter) = (app.prefix.clone(), app.message_filter());
     let drawn = app.messages.draw(
         f,
         inner,
-        |(_, m)| selected.is_none_or(|node| topics::node_of(&prefix, &m.topic) == node),
+        |(_, m)| super::shows(&prefix, filter, m),
         |(at, m)| (message_line(&prefix, at, m), 11), // under the topic
     );
     if !drawn {
@@ -753,10 +804,16 @@ fn draw_log(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>)
 }
 
 fn draw_radio(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
-    let mut block = ui::pane(title, app.focus == Pane::Radio);
-    if let Some((dbm, channel)) = app.chart.last {
-        block = block.title(ui::aside(format!("channel {channel}, noise {dbm} dBm")));
-    }
+    let aside = app.chart.last.map(|(dbm, channel)| {
+        let texts = [
+            format!("channel {channel}, noise {dbm} dBm"),
+            format!("noise {dbm} dBm"),
+        ];
+        ui::aside_beside(&title, area.width, texts)
+    });
+    let mut block = ui::pane(title, app.focus == Pane::Radio)
+        .title(aside.unwrap_or_default())
+        .title_bottom(chart::legend());
     if app.chart.held {
         let t = theme();
         let badge = Span::styled(" held ", t.chip(t.warn));

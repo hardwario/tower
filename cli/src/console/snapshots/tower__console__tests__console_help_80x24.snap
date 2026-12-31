@@ -16,17 +16,17 @@ expression: frame
 │ 12:34:5│  F8              clear the pane (Shift-F8: all)            │        │
 │ 12:34:5│  F9              mouse off, to select text                 │        │
 ╰────────│  F1              this help                                 │────────╯
-╭ 3 Shell│  F10, Ctrl-C     quit                                      │────────╮
-│ ❯ led o│                                                            │        │
-│ ✓ done │  Shell                                                     │        │
-│ ❯ nonse│  Enter           run the command                           │        │
-│ ✖ resul│  Tab             complete it; again: the next one          │        │
-│ ❯ expor│  ↑ ↓             the commands before                       │        │
-│ system │  Ctrl-R          search them                               │led=on  │
-│   hold-│  PgUp, PgDn      scroll the output                         │        │
+╭ 3 Shell│  F10             quit                                      │────────╮
+│ ❯ led o│  Ctrl-C          end what is open, then quit               │        │
+│ ✓ done │                                                            │        │
+│ ❯ nonse│  Shell                                                     │        │
+│ ✖ resul│  Enter           run the command                           │        │
+│ ❯ expor│  Tab             complete it; again: the next one          │        │
+│ system │  ↑ ↓             the commands before                       │led=on  │
+│   hold-│  Ctrl-R          search them                               │        │
 │ radio s│                                                            │        │
 │ ❯ syste│   ↑ ↓  More  Esc  Close                                    │        │
-╰────────╰────────────────────────────────────────────────────────────╯────────╯
+╰────────╰────────────────────────────────────────────────────────────╯ 4 more ╯
 
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
@@ -42,13 +42,13 @@ fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccdddddddddddddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbccccddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccdddddddddddddddgfffffffff
 fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
 fffffffffgddiiiiidddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccdddddddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccdddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddddddddddgfffffffff
-fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddddddddddgfffffffff
 fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
 fffffffffgddjjjjjkkkkkdlllllccccccddddddddddddddddddddddddddddddddddddgfffffffff
 fffffffffggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggfffffffff

@@ -7,6 +7,7 @@ pub(crate) mod net;
 pub(crate) mod nodes;
 pub(crate) mod pair_cable;
 mod values;
+mod watch;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,6 +20,30 @@ pub(crate) use tower_mqtt::client::{RpcTimeout, Session, key_hex, mint_key};
 /// How long the gateway may take to answer, unless `--timeout` says otherwise: longer than the 8 s
 /// after which the bridge gives up on a silent dongle and says so.
 pub(crate) const RESPONSE_TIMEOUT_MS: u64 = 10_000;
+
+/// Why a node's shell line did not run, for a person: the gateway says it in the words of its
+/// protocol.
+pub(crate) fn shell_error(error: &str) -> &str {
+    match error {
+        "capacity exhausted" => {
+            "not sent: the gateway's queue is full (two commands for one node, four in all)"
+        }
+        "dequeued" => "taken back",
+        "queue TTL expired without a confirmed delivery"
+        | "queue TTL elapsed with no delivery report from the gateway" => {
+            "the node did not confirm it in time"
+        }
+        other => other,
+    }
+}
+
+/// Why a node was not added or changed, for a person.
+pub(crate) fn registry_error(error: &str) -> &str {
+    match error {
+        "capacity exhausted" => "the gateway has no room for another node (it holds 16)",
+        other => other,
+    }
+}
 
 /// Shared broker flags for every client command.
 #[derive(Args, Debug, Clone)]

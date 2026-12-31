@@ -268,6 +268,46 @@ fn a_nodes_values_are_read_and_set() {
 }
 
 #[test]
+fn reports_are_followed_as_they_come() {
+    let gateway = Gateway::start();
+    gateway.eventually(&["values", "lamp", "--json"], |values| {
+        values["power-relay"]["value"] == false
+    });
+    let mut watch = tower()
+        .args(["nodes", "--mqtt", &gateway.broker, "watch", "lamp", "--csv"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert_eq!(
+        lines.next().unwrap().unwrap(),
+        "time,address,name,type,property,value,unit"
+    );
+    let mut said = String::new();
+    BufReader::new(watch.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert!(said.contains("watching"), "{said}");
+    gateway.nodes(&["set", "lamp", "power-relay", "on"]).success();
+    let line = lines
+        .map(Result::unwrap)
+        .find(|line| line.contains(",power-relay,"))
+        .unwrap();
+    assert!(
+        line.ends_with(&format!(",{LAMP},lamp,state,power-relay,on,")),
+        "{line}: what was before is not told"
+    );
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+
+    gateway
+        .nodes(&["watch", NEW])
+        .code(1)
+        .stderr(contains("no node 0x51570103"));
+}
+
+#[test]
 fn a_node_pairs_over_the_air_and_gets_its_name() {
     let gateway = Gateway::start();
     gateway

@@ -300,6 +300,7 @@ tower nodes add --port <SERIAL> [--name N]         # pair a node over its USB ca
 tower nodes rename <node> <name>
 tower nodes remove <node>
 tower nodes values <node> [property] [--json]      # what it reports, and what can be set to what
+tower nodes watch [node] [--json | --csv]           # what the nodes report, as it comes
 tower nodes set <node> <property> <value> [--timeout MS] [--no-wait]   # done when the node reports it
 tower nodes shell <node> "<line>" [--timeout MS] [--no-wait]   # remote shell, queued until wake
 tower nodes pending <node>                         # commands queued or awaiting the reply
@@ -317,7 +318,7 @@ and what each one that can be set takes; with a property it prints the bare valu
 tower nodes values lamp
 # PROPERTY            VALUE       AGE  TAKES
 # power-relay         off        12 s  on or off
-# color               0x00ff00  3 min  0xRRGGBB
+# color               0x00ff00  3 min  0xRRGGBB or #RRGGBB
 # temperature/system  21.5 °C    12 s
 # heartbeat           900 s     3 min  60 to 86400 s, whole
 tower nodes values lamp power-relay                # off
@@ -330,6 +331,19 @@ node, after its next wake from a sleeping one. `--timeout` is how long (default 
 `124`; the gateway keeps the value for up to an hour), `--no-wait` sends it and leaves. A node
 without the module a value is for (`signal-relay` without a Relay Module) never confirms it. The settings that
 could cut the radio link (`band`) are set over the node's USB cable only.
+
+`tower nodes watch` prints every value and event (a button, a motion) when it is reported, of all
+the nodes or of one, until Ctrl-C; it goes on after the broker was away. `--csv` writes them for a
+spreadsheet, `--json` one object per line for a program:
+
+```sh
+tower nodes watch
+# 02:31:06  hall          button                  click
+# 02:33:52  hall          temperature/climate     22.84 °C
+tower nodes watch hall --csv > hall.csv
+# time,address,name,type,property,value,unit
+# 2026-12-31 02:33:52,0x0000ab12,hall,state,temperature/climate,22.84,°C
+```
 
 **Pairing over the air.** `tower nodes add --ota` opens the gateway's window; then hold
 the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its

@@ -6,7 +6,6 @@ expression: frame
 --- screen ---
  TOWER  Console  radio_climate v1.2.0                         ● usbserial-2130
 ╭ 1 Logs  2 Events  3 Shell ──────────────────────────────────── without debug ╮
-│ 12:34:56 › radio_climate v1.2.0 started, session 7                           │
 │ 12:34:56    1.250 INFO  net: joined 0x4ebb5a77, channel 3, -61 dBm           │
 │                                                                              │
 │                                                                              │
@@ -26,13 +25,13 @@ expression: frame
 │                                                                              │
 │                                                                              │
 │                                                                              │
-╰ Find  net  ──────────────────────────────────────────────────────────────────╯
+│                                                                              │
+╰ Find  net  ──────────────────────────────────────────────────────────── held ╯
  Enter  Keep  Esc  Show all
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
 fgggggggghhhhhhhhhhhhhhhhhhhffffffffffffffffffffffffffffffffffffiiiiiiiiiiiiiiif
-fjhhhhhhhhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjf
-fjhhhhhhhhhhhhhhhhhhllllllhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
+fjhhhhhhhhhhhhhhhhhhkkkkkkhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
@@ -51,8 +50,9 @@ fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
-fmmmmmmnnnnonfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-nnnnnnncccccdnnnnncccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddd
+fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
+fllllllmmmmnmffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffoooooof
+mmmmmmmcccccdmmmmmcccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -64,8 +64,8 @@ g: bg on info BOLD
 h: muted on bg
 i: warn on bg
 j: text on bg
-k: info on bg BOLD
-l: good on bg BOLD
-m: bg on warn BOLD
-n: text on raised BOLD
-o: bg on text
+k: good on bg BOLD
+l: bg on warn BOLD
+m: text on raised BOLD
+n: bg on text
+o: bg on warn

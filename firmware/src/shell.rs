@@ -333,7 +333,6 @@ static BASE_ROOT: &[Entry] = &[
     Entry::Menu(
         "system",
         &[
-            Entry::cmd("reboot", Args::None, cmd_reboot),
             Entry::Menu("resource", &[Entry::cmd("print", Args::None, cmd_resource)]),
             Entry::Menu("stack", &[Entry::cmd("print", Args::None, cmd_stack)]),
             Entry::Menu(
@@ -353,6 +352,8 @@ static BASE_ROOT: &[Entry] = &[
                     Entry::cmd("get", Args::Settings { assign: false }, settings_get),
                 ],
             ),
+            // Last: Tab puts the first one into the line.
+            Entry::cmd("reboot", Args::None, cmd_reboot),
         ],
     ),
     Entry::cmd("export", Args::None, cmd_export),

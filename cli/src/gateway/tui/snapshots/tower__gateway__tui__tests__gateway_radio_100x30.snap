@@ -1,0 +1,106 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+100x30
+--- screen ---
+ TOWER  Gateway  1 node silent for long             ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
+╭ 1 Nodes ────────────────────────────── 4 nodes ╮╭ 2 Values ──────── kitchen, climate, 0x0000ab12 ╮
+│    NAME                      SIGNAL    HEARD   ││ ● Reporting, heard now                ▂▄▆█ -67 │
+│ ▌● kitchen ↓2                ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report          │
+│  ○ greenhouse-mon:0          ▂▄▆█ -101 2 h     ││  Temperature, climate  21.48 °C            now │
+│  · 0x00010203                ▂▄▆█      not yet ││  Humidity              44.5 %              now │
+│  ● lights                    ▂▄▆█ -48  now     ││  Illuminance           312.0 lx            now │
+│                                                ││  CO2                   812 ppm             now │
+│                                                ││  Temperature, system   23.9 °C             now │
+│                                                ││  Button                click  ×42          now │
+│                                                ││ Settings ────────────────────────────────────  │
+│                                                │╰────────────────────────────────────── ↓ 5 more ╯
+╰────────────────────────────────────────────────╯╭ 3 Shell ────────────────────────────── kitchen ╮
+╭ 6 Radio ──────────── channel 3, noise -103 dBm ╮│ ❯ system eeprom wipe                           │
+│ -30 │                  ▀▀                ▀▀    ││ ✖ result 5: denied (console-only command)      │
+│     │               ▄▄                         ││ ❯ led on                                       │
+│ -70 │               ██ ▄▄ ▄▄                   ││ ✖ the node did not confirm it in time          │
+│ -110│██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ▀▀ ██ ██ ██ ││ ↓ system settings set report-period=30  waitin │
+│     └───────────────────────────────────────── ││ ↓ led blink  waiting                           │
+│   -7s                  -3s                 now ││ ❯ press 3 to type a command for this node      │
+╰ ▂ quiet ▅ busy █ loud ▪ received ▀ sent (top) ─╯╰────────────────────────────────────── ↑ 3 more ╯
+╭ 4 Messages  5 Log ───────────────────────────────────────────────────────────────────────── MQTT ╮
+│            "key":"<redacted>"}}                                                                  │
+│ 12:34:56 ▲ gateway/rsp/u1  {"id":"u1","ok":true}                                                 │
+│ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                            │
+│ 12:34:56 ▲ nodes/0x00000077 (kept)  (cleared)                                                    │
+│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,    │
+│            "ts":1700000004}                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Space  Hold  Tab  Next pane  C  Clear  Z  Zoom  M  Select text                    ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
+ghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhgghhhiiiiiiigggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhg
+gjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjggjkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjkkkghhhhjg
+gjlmnooooooopppnnnnnnnnnnnnnnnnmmmqrrrrnnsssnnnnjggjtttttttttttttttttttttttttttttttttttttjjjjjjjjjjg
+gjjujiiiiiiiiiiiiiiiijjjjjjjjjjuggghhhhhjvvvjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiiihhhjjjjjjjjjjjjhhhjg
+gjjhjiiiiiiiiiijjjjjjjjjjjjjjjjggggjjjjjjvvvvvvvjggjjvvvvvvvvvvvvvvvvvvvvvviiiihhjjjjjjjjjjjjjjhhhjg
+gjjkjiiiiiijjjjjjjjjjjjjjjjjjjjkkkkhhhhjjvvvjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiiihhhjjjjjjjjjjjjhhhjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiihhhhjjjjjjjjjjjjjhhhjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiihhhjjjjjjjjjjjjjhhhjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiiihhhhhjjjjjjjjjjhhhjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjhhhhhhhhhggggggggggggggggggggggggggggggggggggjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjgggggggggggggggggggggggggggggggggggggggghhhhhhhhhhg
+ggggggggggggggggggggggggggggggggggggggggggggggggggghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhg
+wxxxxxxxxxwwwwwwwwwwwwhhhhhhhhhhhhhhhhhhhhhhhhhhhwgjhhyyyyyyjyyyyyyjttttjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+wjhhhjgzzzzzzzzzzzzzzzzzzAAzzzzzzzzzzzzzzzzAAzzzjwgjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjg
+wjjjjjgzzzzzzzzzzzzzzzBBzzzzzzzzzzzzzzzzzzzzzzzzjwgjhhyyyjttjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+wjhhhjgzzzzzzzzzzzzzzzCCzDDzEEzzzzzzzzzzzzzzzzzzjwgjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjjjjjg
+wjhhhhgFFzFFzFFzFFzFFzCCzFFzGGzFFzFFzHHzFFzFFzFFjwgjtttttttttttttttttttttttttttttttttttttthhhhhhhhjg
+wjjjjjggggggggggggggggggggggggggggggggggggggggggjwgjttttttttttthhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+wjjjhhhjjjjjjjjjjjjjjjjjjhhhjjjjjjjjjjjjjjjjjhhhjwgjIIhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjjjjjjg
+wwgghhhhhhyyhhhhhuuhhhhhkkhhhhhhhhhtthhhhhhhhhhhwwggggggggggggggggggggggggggggggggggggggghhhhhhhhhhg
+ghhhiiiiiiiiihhhhhhhggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhg
+gjjjjjjjjjjjjyyyyyhkkkkkkkkkkkkhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhJJiiiiiiiiiiiiiijjhyyyyhkkkkhyyyyhtttthjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhKKvvvvvvvvvvvvvvvvviiiiiiiiijjhyyyyhkkkkkkkhyyyyyyhkkkkkkkkhjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhJJvvvvvvvvvvvvvvvvhhhhhhhjjhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhJJiiiiiiiijjhyyyyyyhkkkkkkkkkkkkhyyyyyyhLhyyyyyyyyyhkkkkkkkkkkkkkkkhyyyyyyyyyyhtttthjjjjg
+gjjjjjjjjjjjjyyyyhLLLLLLLLLLhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+ooooooofffffdoooooffffffffffdoooffffffdooofffffdoooffffffffffffdddddddddddddddddddooofffffdooofffffd
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: line on bg
+h: muted on bg
+i: text on bg BOLD
+j: text on bg
+k: good on bg
+l: accent on raised
+m: good on raised
+n: text on raised
+o: text on raised BOLD
+p: warn on raised
+q: line on raised
+r: muted on raised
+s: soft on raised
+t: warn on bg
+u: bad on bg
+v: soft on bg
+w: info on bg
+x: bg on info BOLD
+y: cyan on bg
+z: text
+A: warn
+B: good
+C: bad on bad
+D: line
+E: cyan
+F: line on line
+G: cyan on cyan
+H: good on line
+I: muted on bg BOLD
+J: info on bg BOLD
+K: violet on bg BOLD
+L: violet on bg

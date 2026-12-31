@@ -5,26 +5,26 @@ expression: frame
 100x30
 --- screen ---
  TOWER  Gateway  1 node silent for long             ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
-╭ 1 Nodes ────────────────────────────── 4 nodes ╮╭ 2 Values ──────────────────── kitchen, climate ╮
+╭ 1 Nodes ────────────────────────────── 4 nodes ╮╭ 2 Values ──────── kitchen, climate, 0x0000ab12 ╮
 │    NAME                      SIGNAL    HEARD   ││ ● Reporting, heard now                ▂▄▆█ -67 │
 │ ▌● kitchen ↓2                ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report          │
-│  ○ greenhouse-mon:0          ▂▄▆█ -101 2 h     ││  CO2               812 ppm                 now │
-│  · 0x00010203                ▂▄▆█      not yet ││  Temperature, syst 23.9 °C                 now │
-│  ● lights                    ▂▄▆█ -48  now     ││  Button            click  ×42              now │
+│  ○ greenhouse-mon:0          ▂▄▆█ -101 2 h     ││  CO2                   812 ppm             now │
+│  · 0x00010203                ▂▄▆█      not yet ││  Temperature, system   23.9 °C             now │
+│  ● lights                    ▂▄▆█ -48  now     ││  Button                click  ×42          now │
 │                                                ││ Settings ────────────────────────────────────  │
-│                                                ││  Heartbeat         900 s                   now │
-│                                                ││  Report period     60 s                    now │
-│                                                ││ ▌LED               ● on  Enter changes it  now │
-│                                                │╰────────────────────────────────────── ↓ 2 more ╯
+│                                                ││  Heartbeat             900 s               now │
+│                                                ││  Report period         60 s                now │
+│                                                ││ ▌LED                   ● on  Enter changes it  │
+│                                                │╰───────────────────────────────── ↑ 3, ↓ 2 more ╯
 ╰────────────────────────────────────────────────╯╭ 3 Shell ────────────────────────────── kitchen ╮
-╭ 6 Radio ──────────── channel 3, noise -103 dBm ╮│ ✖ result 5: denied (console-only command)      │
-│ -30 │                  ▀▀                ▀▀    ││ ❯ led on                                       │
-│     │               ▄▄                         ││ ✖ queue TTL expired without a confirmed        │
-│ -70 │               ██ ▄▄ ▄▄                   ││   delivery                                     │
+╭ 6 Radio ──────────── channel 3, noise -103 dBm ╮│ ❯ system eeprom wipe                           │
+│ -30 │                  ▀▀                ▀▀    ││ ✖ result 5: denied (console-only command)      │
+│     │               ▄▄                         ││ ❯ led on                                       │
+│ -70 │               ██ ▄▄ ▄▄                   ││ ✖ the node did not confirm it in time          │
 │ -110│██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ▀▀ ██ ██ ██ ││ ↓ system settings set report-period=30  waitin │
 │     └───────────────────────────────────────── ││ ↓ led blink  waiting                           │
-│   -7s                  -3s                 now ││ ❯ a command for this node                      │
-╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+│   -7s                  -3s                 now ││ ❯ press 3 to type a command for this node      │
+╰ ▂ quiet ▅ busy █ loud ▪ received ▀ sent (top) ─╯╰────────────────────────────────────── ↑ 3 more ╯
 ╭ 4 Messages  5 Log ───────────────────────────────────────────────────────────────────────── MQTT ╮
 │            "key":"<redacted>"}}                                                                  │
 │ 12:34:56 ▲ gateway/rsp/u1  {"id":"u1","ok":true}                                                 │
@@ -33,38 +33,38 @@ expression: frame
 │ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,    │
 │            "ts":1700000004}                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- Enter  Change  R  Rename  X  Remove  Tab  Next pane  Z  Zoom  M  Select text      ?  Help  Q  Quit
+ Enter  Change  W  Waiting  Tab  Next pane  Esc  Nodes  Z  Zoom  M  Select text    ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
-ghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhgjkkkkkkkkkkjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhhhhhhhhhj
+ghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhgjkkkkkkkkkkjjjjjjjjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
 glhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhlgjlmmllllllllllllllllllllllllllllllllllllmmmghhhhlj
 glnopqqqqqqqrrrppppppppppppppppooosttttppuuupppplgjlvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvllllllllllj
-gllwliiiiiiiiiiiiiiiillllllllllwggghhhhhlxxxlllllgjllxxxxxxxxxxxxxxxxxxiiihhhhlllllllllllllllllhhhlj
-gllhliiiiiiiiiillllllllllllllllggggllllllxxxxxxxlgjllxxxxxxxxxxxxxxxxxxiiiihhhlllllllllllllllllhhhlj
-gllmliiiiiillllllllllllllllllllmmmmhhhhllxxxlllllgjllxxxxxxxxxxxxxxxxxxiiiiihhhhhllllllllllllllhhhlj
+gllwliiiiiiiiiiiiiiiillllllllllwggghhhhhlxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxiiihhhhlllllllllllllhhhlj
+gllhliiiiiiiiiillllllllllllllllggggllllllxxxxxxxlgjllxxxxxxxxxxxxxxxxxxxxxxiiiihhhlllllllllllllhhhlj
+gllmliiiiiillllllllllllllllllllmmmmhhhhllxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxiiiiihhhhhllllllllllhhhlj
 gllllllllllllllllllllllllllllllllllllllllllllllllgjlhhhhhhhhhggggggggggggggggggggggggggggggggggggllj
-gllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxiiihhlllllllllllllllllllhhhlj
-gllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxiihhllllllllllllllllllllhhhlj
-gllllllllllllllllllllllllllllllllllllllllllllllllgjlnuuuuuuuuuuuuuuuuuuooqqttttttttttttttttttpptttlj
-gllllllllllllllllllllllllllllllllllllllllllllllllgjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhj
+gllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxiiihhlllllllllllllllhhhlj
+gllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxiihhllllllllllllllllhhhlj
+gllllllllllllllllllllllllllllllllllllllllllllllllgjlnuuuuuuuuuuuuuuuuuuuuuuooqqttttttttttttttttttplj
+gllllllllllllllllllllllllllllllllllllllllllllllllgjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhhhhhhj
 ggggggggggggggggggggggggggggggggggggggggggggggggggghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhg
-ghhhiiiiiigggggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhgglwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllg
-glhhhlgyyyyyyyyyyyyyyyyyyzzyyyyyyyyyyyyyyyyzzyyylgglhhAAAlvvlllllllllllllllllllllllllllllllllllllllg
-glllllgyyyyyyyyyyyyyyyBByyyyyyyyyyyyyyyyyyyyyyyylgglwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllllg
-glhhhlgyyyyyyyyyyyyyyyCCyDDyEEyyyyyyyyyyyyyyyyyylgglllwwwwwwwwlllllllllllllllllllllllllllllllllllllg
-glhhhhgFFyFFyFFyFFyFFyCCyFFyGGyFFyFFyHHyFFyFFyFFlgglvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvhhhhhhhhlg
+ghhhiiiiiigggggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhgglhhyyyyyylyyyyyylvvvvlllllllllllllllllllllllllllg
+glhhhlgzzzzzzzzzzzzzzzzzzAAzzzzzzzzzzzzzzzzAAzzzlgglwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllg
+glllllgzzzzzzzzzzzzzzzBBzzzzzzzzzzzzzzzzzzzzzzzzlgglhhyyylvvlllllllllllllllllllllllllllllllllllllllg
+glhhhlgzzzzzzzzzzzzzzzCCzDDzEEzzzzzzzzzzzzzzzzzzlgglwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllllllg
+glhhhhgFFzFFzFFzFFzFFzCCzFFzGGzFFzFFzHHzFFzFFzFFlgglvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvhhhhhhhhlg
 glllllgggggggggggggggggggggggggggggggggggggggggglgglvvvvvvvvvvvhhhhhhhhhlllllllllllllllllllllllllllg
-glllhhhllllllllllllllllllhhhlllllllllllllllllhhhlgglIIhhhhhhhhhhhhhhhhhhhhhhhllllllllllllllllllllllg
-gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+glllhhhllllllllllllllllllhhhlllllllllllllllllhhhlgglIIhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhllllllg
+gggghhhhhhyyhhhhhwwhhhhhmmhhhhhhhhhvvhhhhhhhhhhhggggggggggggggggggggggggggggggggggggggggghhhhhhhhhhg
 ghhhiiiiiiiiihhhhhhhggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhg
-gllllllllllllAAAAAhmmmmmmmmmmmmhhllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllg
-glhhhhhhhhhJJiiiiiiiiiiiiiillhAAAAhmmmmhAAAAhvvvvhlllllllllllllllllllllllllllllllllllllllllllllllllg
-glhhhhhhhhhKKxxxxxxxxxxxxxxxxxiiiiiiiiillhAAAAhmmmmmmmhAAAAAAhmmmmmmmmhllllllllllllllllllllllllllllg
+gllllllllllllyyyyyhmmmmmmmmmmmmhhllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllg
+glhhhhhhhhhJJiiiiiiiiiiiiiillhyyyyhmmmmhyyyyhvvvvhlllllllllllllllllllllllllllllllllllllllllllllllllg
+glhhhhhhhhhKKxxxxxxxxxxxxxxxxxiiiiiiiiillhyyyyhmmmmmmmhyyyyyyhmmmmmmmmhllllllllllllllllllllllllllllg
 glhhhhhhhhhJJxxxxxxxxxxxxxxxxhhhhhhhllhhhhhhhhhllllllllllllllllllllllllllllllllllllllllllllllllllllg
-glhhhhhhhhhJJiiiiiiiillhAAAAAAhmmmmmmmmmmmmhAAAAAAhLhAAAAAAAAAhmmmmmmmmmmmmmmmhAAAAAAAAAAhvvvvhllllg
-gllllllllllllAAAAhLLLLLLLLLLhllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllg
+glhhhhhhhhhJJiiiiiiiillhyyyyyyhmmmmmmmmmmmmhyyyyyyhLhyyyyyyyyyhmmmmmmmmmmmmmmmhyyyyyyyyyyhvvvvhllllg
+gllllllllllllyyyyhLLLLLLLLLLhllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
-qqqqqqqfffffffdqqqfffffffdqqqfffffffdqqqqqffffffffffdqqqfffffdqqqffffffffffffdddddqqqfffffdqqqfffffd
+qqqqqqqfffffffdqqqffffffffdqqqqqffffffffffdqqqqqffffffdqqqfffffdqqqffffffffffffdddqqqfffffdqqqfffffd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -90,9 +90,9 @@ u: soft on raised
 v: warn on bg
 w: bad on bg
 x: soft on bg
-y: text
-z: warn
-A: cyan on bg
+y: cyan on bg
+z: text
+A: warn
 B: good
 C: bad on bad
 D: line

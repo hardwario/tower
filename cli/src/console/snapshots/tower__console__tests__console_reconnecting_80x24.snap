@@ -27,7 +27,7 @@ expression: frame
 │                                                                              │
 │ ❯  a command (help lists them)                                               │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search      F1  Help  F10  Quit
+ Enter  Run  Tab  Complete  Esc  Logs  ↑  History           F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccccdddddddddddddddddeddddddddddddddddddddd
 fggghhhhhggggggggggfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -52,7 +52,7 @@ kiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
 kiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
 kinnogggggggggggggggggggggggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
 kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
-mmmmmmmppppemmmmmpppppppppemmmppppppppemmmmmmmmpppppppeeeeemmmmpppppemmmmmpppppe
+mmmmmmmppppemmmmmpppppppppemmmmmpppppemmmppppppppeeeeeeeeeemmmmpppppemmmmmpppppe
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

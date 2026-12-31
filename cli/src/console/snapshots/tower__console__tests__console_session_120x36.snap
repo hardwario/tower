@@ -39,7 +39,7 @@ expression: frame
 │                                                                ││                                                    │
 │                                                                ││ ❯ system settings set report-period=30             │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
- Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search  Esc  Logs  PgUp  Scroll  F3  Zoom           F1  Help  F10  Quit
+ Enter  Run  Tab  Complete  Esc  Logs  ↑  History  Ctrl-R  Search  PgUp  Scroll  F3  Zoom           F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeecccccccccccccccc
 fggghhhhhffffffffffffffffffffffffffffffffffffffffffffffffffffffffffggghhhhhhhfffffffffffffffffffffffffffffffffffffffffff
@@ -76,7 +76,7 @@ fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiii
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrijjttttttittttttttiuuuivvvvvvvvvvvvvgkkxiiiiiiiiiiiir
 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
-yyyyyyyccccdyyyyycccccccccdyyyccccccccdyyyyyyyycccccccdyyyyycccccdyyyyyycccccccdyyyycccccddddddddddyyyycccccdyyyyycccccd
+yyyyyyyccccdyyyyycccccccccdyyyyycccccdyyyccccccccdyyyyyyyycccccccdyyyyyycccccccdyyyycccccddddddddddyyyycccccdyyyyycccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

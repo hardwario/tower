@@ -26,8 +26,8 @@ expression: frame
 │   hold-time=1000 accel=medium click-timeout=500                              │
 │  info      resource  settings  eeprom    stack     reboot    identity        │
 │ ❯ system settings                                                            │
-╰──────────────────────────────────────────────────────────────────────────────╯
- Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search      F1  Help  F10  Quit
+╰──────────────────────────────────────────────────────────────────── ↑ 4 more ╯
+ Enter  Run  Tab  Complete  Esc  Close  ↑  History          F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
 fggghhhhhggggggggggfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -51,8 +51,8 @@ qissssssissssssssitttiwwwwwwwwwguuuiwwwwwwwwwwwwwguuiwwwwwwwwwwwwguuuuiwwwguuiiq
 qiiiwwwwwwwwwguuuuiwwwwwguuuuuuiwwwwwwwwwwwwwguuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
 qixxxxxxyyyyxxxxxxxxxxzzzzzzzzzzxxxxxxxxyyxxxxxxxyyyAAAAAAAAyyAAAAAAAAAAyyyyyyiq
 qijjssssssittttttttBiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
-CCCCCCCccccdDDDDDEEEEEEEEEdCCCccccccccdCCCCCCCCcccccccdddddCCCCcccccdCCCCCcccccd
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqggggggggggq
+CCCCCCCccccdDDDDDEEEEEEEEEdCCCCCccccccdCCCccccccccdddddddddCCCCcccccdCCCCCcccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

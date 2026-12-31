@@ -277,6 +277,9 @@ fn pictures() {
     let size = (132, 40);
     let mut app = busy();
     crate::snapshot::picture("gateway", size, |f| draw::ui(f, &mut app));
+    afternoon(&mut app);
+    crate::snapshot::picture("gateway-chart", size, |f| draw::ui(f, &mut app));
+    let mut app = busy();
     app.on_event(Event::Pairing(Pairing {
         state: "open".into(),
         remaining: Some(45),
@@ -521,11 +524,18 @@ fn a_switch_is_turned_and_waits_for_the_node() {
             }
             other => panic!("expected a set, got {other:?}"),
         }
-        assert!(render(&mut app).contains(&format!("→ {want}")));
+        let text = render(&mut app);
+        assert!(text.contains(&format!("→ {want}")), "{text}");
+        assert!(
+            text.contains(&format!("› lights: setting Power relay to {want}")),
+            "{text}"
+        );
     }
     state(&mut app, LIGHTS, "power-relay", "false");
     assert!(app.wanted.is_empty());
-    assert!(!render(&mut app).contains("→ off"));
+    let text = render(&mut app);
+    assert!(!text.contains("→ off"), "{text}");
+    assert!(text.contains("✓ lights: Power relay is off"), "{text}");
 
     // Refused by the bridge: the arrow goes, and a notice says why.
     press(&mut app, KeyCode::Enter);
@@ -545,18 +555,45 @@ fn a_number_is_checked_before_it_is_sent() {
     press(&mut app, KeyCode::Char('2'));
     app.value = Some("report-period".into());
     press(&mut app, KeyCode::Enter);
-    type_in(&mut app, "x");
+    // What is typed takes the place of the old value, it is never added to it.
+    type_in(&mut app, "4x");
     press(&mut app, KeyCode::Enter);
     assert!(irx.try_recv().is_err());
-    assert!(render(&mut app).contains("does not take that"));
-    press(&mut app, KeyCode::Backspace);
-    press(&mut app, KeyCode::Backspace);
-    press(&mut app, KeyCode::Backspace);
+    let text = render(&mut app);
+    assert!(
+        text.contains("Report period takes 5 to 86400 s, whole, not \"4x\""),
+        "{text}"
+    );
+    on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     type_in(&mut app, "30");
     press(&mut app, KeyCode::Enter);
     assert!(matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"30"));
+    // It sleeps: nothing is done yet, and the screen does not say so.
+    let text = render(&mut app);
+    assert!(
+        text.contains("› kitchen: Report period will be 30 s at its next report"),
+        "{text}"
+    );
+    // A report on its way meanwhile still has the old value; the one after it is the answer.
+    state(&mut app, KITCHEN, "report-period", "60");
+    assert_eq!(app.wanted.len(), 1);
+    state(&mut app, KITCHEN, "report-period", "30");
+    assert!(app.wanted.is_empty());
+    assert_eq!(
+        app.notice.as_ref().unwrap().text,
+        "kitchen: Report period is 30 s"
+    );
+    // Somebody else's value came through: it is not told as this one.
+    press(&mut app, KeyCode::Enter);
+    type_in(&mut app, "20");
+    press(&mut app, KeyCode::Enter);
+    assert!(irx.try_recv().is_ok());
+    state(&mut app, KITCHEN, "report-period", "45");
+    state(&mut app, KITCHEN, "report-period", "45");
+    assert!(app.wanted.is_empty());
+    assert!(app.notice.as_ref().unwrap().text.contains("will be 20 s"));
     // A measurement, and what only the cable may set, say why not.
-    for (name, why) in [("humidity", "it cannot be set"), ("band", "USB cable")] {
+    for (name, why) in [("button", "it cannot be set"), ("band", "USB cable")] {
         app.value = Some(name.into());
         press(&mut app, KeyCode::Enter);
         assert!(app.modal.is_none() && irx.try_recv().is_err());
@@ -564,10 +601,72 @@ fn a_number_is_checked_before_it_is_sent() {
     }
 }
 
+/// Enter on a measured value shows how it moved; the arrows go on to the others.
+#[test]
+fn a_measured_value_has_a_chart() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('2'));
+    app.value = Some("humidity".into());
+    assert!(render(&mut app).contains(" Enter  Chart"));
+    press(&mut app, KeyCode::Enter);
+    let text = render(&mut app);
+    assert!(
+        text.contains(" Humidity ") && text.contains("% in 10 reports"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.value.as_deref(), Some("co2"));
+    let text = render(&mut app);
+    assert!(text.contains("ppm in 10 reports"), "{text}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(app.value.as_deref(), Some("co2"), "the row it was closed on");
+}
+
+/// A colour is written as everywhere else, shown while it is typed, and sent in one form.
+#[test]
+fn a_colour_is_typed_in_hex() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    app.select(LIGHTS);
+    state(&mut app, LIGHTS, "color", "65280");
+    press(&mut app, KeyCode::Char('2'));
+    app.value = Some("color".into());
+    press(&mut app, KeyCode::Enter);
+    let text = render(&mut app);
+    assert!(text.contains(" 0x00ff00"), "{text}");
+    type_in(&mut app, "red");
+    press(&mut app, KeyCode::Enter);
+    let text = render(&mut app);
+    assert!(
+        text.contains("Color takes 0xRRGGBB or #RRGGBB, not \"red\""),
+        "{text}"
+    );
+    on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_in(&mut app, "#FF80");
+    assert!(!render(&mut app).contains("#FF80             ██"));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.modal.is_some() && irx.try_recv().is_err(), "not finished");
+    type_in(&mut app, "00");
+    let text = render(&mut app);
+    assert!(
+        text.contains("██") && text.contains("It takes 0xRRGGBB or #RRGGBB."),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"0xff8000")
+    );
+    state(&mut app, LIGHTS, "color", "16744448");
+    assert!(app.wanted.is_empty());
+}
+
 // ---- the dialogs ----
 
 #[test]
-fn quitting_asks_and_ctrl_c_does_not() {
+fn quitting_asks() {
     let mut app = busy();
     press(&mut app, KeyCode::Char('q'));
     press(&mut app, KeyCode::Esc);
@@ -575,10 +674,30 @@ fn quitting_asks_and_ctrl_c_does_not() {
     press(&mut app, KeyCode::Char('q'));
     press(&mut app, KeyCode::Enter);
     assert!(app.quit);
+}
+
+/// Ctrl-C ends what is at hand first: the search, the line, the dialog. Then it asks as Q does,
+/// and once more agrees.
+#[test]
+fn ctrl_c_ends_one_thing_at_a_time() {
     let mut app = busy();
+    let interrupt = |app: &mut App| on_key(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     app.set_focus(Pane::Shell);
-    on_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert!(app.quit && app.prompt.line.is_empty());
+    type_in(&mut app, "hel");
+    on_key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    interrupt(&mut app);
+    assert!(app.prompt.search.is_none());
+    assert_eq!(app.prompt.line, "hel");
+    interrupt(&mut app);
+    assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, ""));
+    app.set_focus(Pane::Nodes);
+    press(&mut app, KeyCode::Char('r'));
+    interrupt(&mut app);
+    assert!(app.modal.is_none() && !app.quit);
+    interrupt(&mut app);
+    assert!(matches!(app.modal, Some(Modal::Quit)) && !app.quit);
+    interrupt(&mut app);
+    assert!(app.quit);
 }
 
 /// The key is shown only after it is confirmed, and any key hides it.
@@ -604,8 +723,9 @@ fn a_node_key_is_shown_only_when_confirmed() {
     assert!(app.modal.is_none());
 }
 
-/// Rename and remove act on the selected node from any pane but the shell, where the keys are
-/// the line's; what the bridge answers is told, a refusal with its reason.
+/// Rename acts on the selected node from any pane but the shell, where the keys are the line's;
+/// remove only where the node itself is selected, and never on Backspace: over a value both mean
+/// something else. What the bridge answers is told, a refusal with its reason.
 #[test]
 fn the_selected_node_is_renamed_and_removed() {
     let mut app = busy();
@@ -613,9 +733,6 @@ fn the_selected_node_is_renamed_and_removed() {
     app.input = itx;
     press(&mut app, KeyCode::Char('5'));
     press(&mut app, KeyCode::Char('r'));
-    for _ in 0.."kitchen".len() {
-        press(&mut app, KeyCode::Backspace);
-    }
     type_in(&mut app, "a name far too long for it");
     press(&mut app, KeyCode::Enter);
     let (op, params) = sent_rpc(&irx).unwrap();
@@ -627,14 +744,29 @@ fn the_selected_node_is_renamed_and_removed() {
     answer(&mut app, serde_json::Value::Null, Some("name taken"));
     assert!(render(&mut app).contains("Renaming kitchen failed: name taken"));
 
-    for key in [KeyCode::Delete, KeyCode::Backspace, KeyCode::Char('x')] {
+    for pane in Pane::ALL {
+        app.set_focus(pane);
+        for key in [KeyCode::Delete, KeyCode::Backspace, KeyCode::Char('x')] {
+            if pane != Pane::Nodes || key == KeyCode::Backspace {
+                press(&mut app, key);
+                assert!(app.modal.is_none(), "{pane:?} {key:?}");
+            }
+        }
+    }
+    app.prompt.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    app.set_focus(Pane::Nodes);
+    for key in [KeyCode::Delete, KeyCode::Char('x')] {
         press(&mut app, key);
         assert!(matches!(app.modal, Some(Modal::Remove(KITCHEN))));
         press(&mut app, KeyCode::Esc);
     }
-    assert!(sent_rpc(&irx).is_none());
+    // Enter keeps it: a word typed without looking ends in one.
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
+    assert!(app.modal.is_none());
+    assert!(sent_rpc(&irx).is_none());
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('y'));
     assert_eq!(sent_rpc(&irx).unwrap().0, "node_remove");
     answer(&mut app, serde_json::Value::Null, None);
     assert!(render(&mut app).contains("Removed kitchen"));
@@ -646,9 +778,38 @@ fn the_selected_node_is_renamed_and_removed() {
     assert_eq!(app.prompt.line, "x");
 }
 
-/// A command that waits for a sleeping node can be taken back.
+/// A name that would not do is told in the dialog, where it can be put right; the notice of a
+/// rename says the old name, the only way back from one typed by mistake.
 #[test]
-fn a_waiting_command_is_taken_back() {
+fn a_name_that_would_not_do_stays_in_the_dialog() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::Char('r'));
+    for (name, why) in [
+        ("   ", "Type a name, or press Esc."),
+        ("", "Type a name, or press Esc."),
+        ("Lights ", "is called \"lights\" already."),
+    ] {
+        on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_in(&mut app, name);
+        press(&mut app, KeyCode::Enter);
+        let text = render(&mut app);
+        assert!(text.contains(why), "{name:?}: {text}");
+        assert!(sent_rpc(&irx).is_none(), "{name:?}");
+    }
+    on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_in(&mut app, " pantry ");
+    assert!(!render(&mut app).contains("already."), "typing clears it");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(sent_rpc(&irx).unwrap().1["name"], "pantry");
+    answer(&mut app, serde_json::Value::Null, None);
+    assert_eq!(app.notice.as_ref().unwrap().text, "Renamed kitchen to pantry");
+}
+
+/// What waits for a sleeping node can be taken back: a command, and a value set.
+#[test]
+fn what_waits_is_taken_back() {
     let mut app = busy();
     let (itx, irx) = channel();
     app.input = itx;
@@ -658,6 +819,116 @@ fn a_waiting_command_is_taken_back() {
     press(&mut app, KeyCode::Char('x'));
     let (op, params) = sent_rpc(&irx).unwrap();
     assert_eq!((op.as_str(), &params["ref"]), ("queue_drop", &10.into()));
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('2'));
+    app.value = Some("led".into());
+    press(&mut app, KeyCode::Enter);
+    app.on_event(Event::Registry(vec![NodeView {
+        queued: 1,
+        pending: Vec::new(),
+        ..kitchen()
+    }]));
+    let text = render(&mut app);
+    assert!(text.contains(" ↓1") && text.contains(" W  Waiting"), "{text}");
+    press(&mut app, KeyCode::Char('w'));
+    let text = render(&mut app);
+    assert!(text.contains("▸ LED → ") || text.contains("LED → "), "{text}");
+    assert!(text.contains(" X  Take it back"), "{text}");
+    while irx.try_recv().is_ok() {}
+    press(&mut app, KeyCode::Char('x'));
+    assert!(
+        matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::TakeBack { node: KITCHEN, prop })) if prop == "led")
+    );
+    assert!(app.wanted.is_empty());
+    assert!(app.notice.as_ref().unwrap().text.contains("kitchen: LED stays "));
+    assert!(render(&mut app).contains("Nothing waits"));
+}
+
+/// The commands `help` listed complete with Tab, as far as they are the same; then what they go on
+/// with is told.
+#[test]
+fn tab_completes_what_help_listed() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    app.set_focus(Pane::Shell);
+    let tab = |app: &mut App, line: &str| {
+        app.prompt.take(line.into());
+        app.notice = None;
+        press(app, KeyCode::Tab);
+        let said = app.notice.as_ref().map(|n| n.text.clone());
+        (app.prompt.line.clone(), said.unwrap_or_default())
+    };
+    assert!(tab(&mut app, "sys").1.contains("help lists the commands"));
+    for line in [
+        "system resource print",
+        "system settings print",
+        "system settings set <name>=<value>",
+        "climate print",
+        "climate: 21.5",
+    ] {
+        app.dialog_push(KITCHEN, ShellLine::Text(line.into()));
+    }
+    let done = |line: &str, said: &str| (line.to_string(), said.to_string());
+    assert_eq!(tab(&mut app, "cl"), done("climate print", ""));
+    assert_eq!(
+        tab(&mut app, "sys"),
+        done("system ", "resource print, settings print, settings set ")
+    );
+    assert_eq!(
+        tab(&mut app, "system se"),
+        done("system settings ", "print, set ")
+    );
+    assert_eq!(tab(&mut app, "system settings s").0, "system settings set ");
+    // No board has these commands: the screen answers.
+    app.prompt.take("exit".into());
+    press(&mut app, KeyCode::Enter);
+    assert!(irx.try_recv().is_err() && app.prompt.line.is_empty());
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("F10 stops the gateway")
+    );
+}
+
+/// Tab in a line that is begun completes it from the commands run before, and never leaves it: the
+/// rest of the word would be commands of the next pane.
+#[test]
+fn tab_stays_in_a_line_that_is_begun() {
+    let mut app = busy();
+    app.prompt = Prompt::new(History::in_memory(vec!["relay pulse".into(), "led on".into()]));
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "relay");
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, " 5");
+    assert_eq!(
+        (app.focus, app.prompt.line.as_str()),
+        (Pane::Shell, "relay pulse 5")
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        (app.focus, app.prompt.line.as_str()),
+        (Pane::Shell, "relay pulse 5")
+    );
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .starts_with("Nothing listed here begins")
+    );
+    // In the search it takes the match, as in the console.
+    on_key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    type_in(&mut app, "led");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, "led on"));
+    assert!(app.prompt.search.is_none());
+    on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, Pane::Messages);
 }
 
 /// Pairing over the air from the menu to the name: the window opens, a node joins, its dialog
@@ -682,7 +953,7 @@ fn a_node_paired_over_the_air_is_named_next() {
     app.on_event(Event::Registry(vec![node(KITCHEN, "climate:0", "climate")]));
     app.on_event(pairing("idle", Some("0x0000ab12")));
     assert!(
-        matches!(&app.modal, Some(Modal::Rename { node: KITCHEN, fresh: true, buf }) if buf == "climate:0")
+        matches!(&app.modal, Some(Modal::Rename { node: KITCHEN, fresh: true, field, .. }) if field.text() == "climate:0")
     );
     assert_eq!(app.selected, Some(KITCHEN));
 
@@ -772,6 +1043,42 @@ fn a_command_does_not_go_to_the_neighbour() {
     assert_eq!(app.selected, Some(LIGHTS));
     app.on_event(Event::Registry(Vec::new()));
     assert_eq!(app.selected, None);
+}
+
+/// A dialog about a node closes when the node leaves the network, and what is typed on answers no
+/// dialog about its neighbour. One about a node paired just now waits for the list.
+#[test]
+fn a_dialog_goes_with_its_node() {
+    for key in ['r', 'x', 'k'] {
+        let mut app = busy();
+        let (itx, irx) = channel();
+        app.input = itx;
+        press(&mut app, KeyCode::Char(key));
+        app.seen.read_at_once(app.modal.as_ref());
+        assert_eq!(app.modal.as_ref().and_then(Modal::node), Some(KITCHEN), "{key}");
+        app.on_event(without_kitchen());
+        assert!(app.modal.is_none(), "{key}");
+        assert_eq!(
+            app.notice.as_ref().unwrap().text,
+            "kitchen is no longer on the network"
+        );
+        for code in [KeyCode::Char('x'), KeyCode::Enter] {
+            on_key(&mut app, code, KeyModifiers::NONE);
+        }
+        assert!(irx.try_recv().is_err(), "{key}");
+    }
+    let mut app = busy();
+    app.on_event(without_kitchen());
+    app.on_paired(KITCHEN, true);
+    app.on_event(without_kitchen());
+    assert!(matches!(
+        app.modal,
+        Some(Modal::Rename {
+            node: KITCHEN,
+            fresh: true,
+            ..
+        })
+    ));
 }
 
 /// A node paired just now is selected although the list with it is still on its way.
@@ -872,9 +1179,8 @@ fn a_paste_goes_into_a_line() {
     assert!(matches!(app.modal, Some(Modal::Remove(KITCHEN))));
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('r'));
-    (0..7).for_each(|_| press(&mut app, KeyCode::Backspace));
     on_paste(&mut app, "the pantry behind the kitchen");
-    assert!(matches!(&app.modal, Some(Modal::Rename { buf, .. }) if buf == "the pantry behin"));
+    assert!(matches!(&app.modal, Some(Modal::Rename { field, .. }) if field.text() == "the pantry behin"));
     let (mut app, _etx, _irx) = test_app();
     on_paste(&mut app, "led on");
     assert!(app.prompt.line.is_empty() && app.notice.is_some());
@@ -939,6 +1245,37 @@ fn the_messages_of_one_node() {
     press(&mut app, KeyCode::F(7));
     assert_eq!(seen(&mut app), [true; 3]);
     assert_eq!(app.messages.iter().count(), 3);
+
+    // What the radio says about a node is about the node.
+    let tx = r#"{"dest":"0x0000ab12","item":3,"outcome":"delivered","ack_rssi":-61,"ts":1}"#;
+    app.on_event(message(MqttDir::Out, "radio/tx", tx, false));
+    let radio = |app: &mut App| render(app).contains("▲ radio/tx");
+    press(&mut app, KeyCode::F(7));
+    assert!(!radio(&mut app), "greenhouse is selected");
+    app.select(KITCHEN);
+    assert!(radio(&mut app));
+}
+
+/// A held view stays where it is when the filter changes.
+#[test]
+fn the_filter_does_not_let_go_of_a_held_view() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::PageUp);
+    assert!(render(&mut app).contains(" held, ↓ "));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('f'));
+        assert!(app.messages.held());
+        let text = render(&mut app);
+        assert!(
+            text.contains(" held, ↓ ") && text.contains(" Esc  Follow"),
+            "{text}"
+        );
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.messages.live() && app.focus == Pane::Messages);
+    assert!(render(&mut app).contains(" Esc  Nodes"));
 }
 
 #[test]
@@ -1026,14 +1363,15 @@ fn every_size_is_drawn() {
         || {
             Some(Modal::Rename {
                 node: KITCHEN,
-                buf: "温度温度".into(),
+                field: Field::new("温度温度"),
                 fresh: true,
+                error: None,
             })
         },
         || {
             Some(Modal::Waiting {
                 node: KITCHEN,
-                chosen: Some(10),
+                chosen: Some(Waits::Command(10)),
             })
         },
     ];
@@ -1126,6 +1464,50 @@ fn snapshot_messages_held() {
     check("messages_held", &mut app, &SIZES[..2]);
 }
 
+/// The radio's chart with the focus, whose legend is on its lower edge; and a name refused.
+#[test]
+fn snapshot_radio_and_refusal() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('6'));
+    check("radio", &mut app, &SIZES[..2]);
+    app.modal = Some(Modal::Rename {
+        node: KITCHEN,
+        field: Field::new(""),
+        fresh: false,
+        error: Some("Type a name, or press Esc.".into()),
+    });
+    check("rename_refused", &mut app, &SIZES[..1]);
+}
+
+/// The chart of the kitchen's temperature is open: a warm afternoon with a window opened once.
+fn afternoon(app: &mut App) {
+    let mut course = course::Course::default();
+    let now = Instant::now();
+    for i in 0..90u64 {
+        let minutes = i as f64;
+        let warm = 21.0 + 2.4 * (minutes / 28.0).sin() - if (52..58).contains(&i) { 1.8 } else { 0.0 };
+        // Off the borders of the columns, so that the time the test takes moves nothing.
+        let at = now - Duration::from_secs((89 - i) * 60 + 30);
+        course.push(at, (warm * 100.0).round() / 100.0);
+    }
+    let readings = app.readings.get_mut(&KITCHEN).unwrap();
+    readings.get_mut("temperature/climate").unwrap().course = course;
+    app.modal = Some(Modal::Course {
+        node: KITCHEN,
+        prop: props::kind("climate")
+            .unwrap()
+            .prop_named("temperature/climate")
+            .unwrap(),
+    });
+}
+
+#[test]
+fn snapshot_course() {
+    let mut app = busy();
+    afternoon(&mut app);
+    check("course", &mut app, &SIZES[..1]);
+}
+
 /// The dialogs, over the screen of two sizes. (The key's own dialog and the wait for a cable
 /// count down on the wall clock, so they are left out.)
 #[test]
@@ -1135,6 +1517,15 @@ fn snapshot_dialogs() {
         .unwrap()
         .prop_named("report-period")
         .unwrap();
+    let color = props::kind("control").unwrap().prop_named("color").unwrap();
+    // A field somebody has typed in.
+    let typed = |text: &str| {
+        let mut field = Field::new("");
+        for c in text.chars() {
+            field.key(KeyCode::Char(c), KeyModifiers::NONE, 16);
+        }
+        field
+    };
     let run = |failed: Option<&str>| Modal::PairRun {
         port: "/dev/cu.usbserial-2130".into(),
         steps: vec![
@@ -1158,15 +1549,16 @@ fn snapshot_dialogs() {
             "waiting",
             Modal::Waiting {
                 node: KITCHEN,
-                chosen: Some(10),
+                chosen: Some(Waits::Command(10)),
             },
         ),
         (
             "rename",
             Modal::Rename {
                 node: KITCHEN,
-                buf: "pantry".into(),
+                field: Field::new("pantry"),
                 fresh: true,
+                error: None,
             },
         ),
         (
@@ -1201,8 +1593,17 @@ fn snapshot_dialogs() {
             Modal::Enter {
                 node: KITCHEN,
                 prop: period,
-                buf: "0".into(),
-                error: Some("Report period does not take that".into()),
+                field: typed("0"),
+                error: Some("Report period takes 5 to 86400 s, whole, not \"0\"".into()),
+            },
+        ),
+        (
+            "enter_color",
+            Modal::Enter {
+                node: LIGHTS,
+                prop: color,
+                field: typed("0xff8000"),
+                error: None,
             },
         ),
     ] {

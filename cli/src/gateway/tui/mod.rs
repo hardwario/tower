@@ -19,9 +19,11 @@
 //!
 //! `mod.rs` holds the state, what the bridge's events do to it and the loop; `keys.rs` the
 //! keyboard and the mouse; `draw.rs` the panes, `dialogs.rs` the dialogs, `chart.rs` the radio
-//! chart; `values.rs` what a property is called and how its value reads.
+//! chart, `course.rs` the one of a measured value; `values.rs` what a property is called and how its
+//! value reads.
 
 mod chart;
+mod course;
 mod dialogs;
 mod draw;
 mod keys;
@@ -29,7 +31,7 @@ mod keys;
 mod tests;
 mod values;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -39,12 +41,13 @@ use ratatui::layout::Rect;
 
 use crate::EXIT_OK;
 use crate::history::History;
-use crate::ui::{self, Buttons, Feed, Notice, Prompt, Seen, ShellLine, Tone};
+use crate::ui::{self, Buttons, Feed, Field, Notice, Prompt, Seen, ShellLine, Tone};
 use tower_host::port::Port;
 use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView};
 use tower_mqtt::pair::{self, CableMsg, GwParams};
 use tower_mqtt::payload::Pairing;
 use tower_mqtt::topics::{self, Published};
+use tower_protocol::props::{self, Prop};
 
 const LOG_CAP: usize = 2000;
 const DIALOG_CAP: usize = 1000;
@@ -106,9 +109,11 @@ enum Modal {
     Remove(u32),
     Rename {
         node: u32,
-        buf: String,
+        field: Field,
         /// The node was paired just now: the dialog says so and offers the name.
         fresh: bool,
+        /// Why the name typed is not taken.
+        error: Option<String>,
     },
     ConfirmReveal(u32),
     Key {
@@ -145,25 +150,56 @@ enum Modal {
         steps: Vec<String>,
         failed: Option<String>,
     },
-    /// The commands waiting for a node. The chosen one is kept by its `ref`: the ones before it
-    /// leave the list as they are sent.
+    /// What waits for a node. The chosen entry is kept by what it is: the ones before it leave the
+    /// list as the node takes them.
     Waiting {
         node: u32,
-        chosen: Option<u16>,
+        chosen: Option<Waits>,
     },
     /// Set a property to one of its names.
     Choose {
         node: u32,
-        prop: &'static tower_protocol::props::Prop,
+        prop: &'static Prop,
         selected: usize,
+    },
+    /// How a measured value moved.
+    Course {
+        node: u32,
+        prop: &'static Prop,
     },
     /// Set a property to a number.
     Enter {
         node: u32,
-        prop: &'static tower_protocol::props::Prop,
-        buf: String,
+        prop: &'static Prop,
+        field: Field,
         error: Option<String>,
     },
+}
+
+/// Something that waits for a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// A value set, by its property.
+    Set(&'static str),
+    /// A command, by its item in the dongle's queue.
+    Command(u16),
+}
+
+impl Modal {
+    /// The node it is about.
+    fn node(&self) -> Option<u32> {
+        match self {
+            Modal::Remove(node)
+            | Modal::ConfirmReveal(node)
+            | Modal::Rename { node, .. }
+            | Modal::Key { node, .. }
+            | Modal::Waiting { node, .. }
+            | Modal::Choose { node, .. }
+            | Modal::Course { node, .. }
+            | Modal::Enter { node, .. } => Some(*node),
+            _ => None,
+        }
+    }
 }
 
 /// A node of the registry, with the moment it was last heard (the registry gives an age, which
@@ -186,6 +222,31 @@ impl Node {
             self.view.name.clone()
         }
     }
+
+    /// The commands and the values set that it has not taken yet.
+    fn waiting(&self) -> usize {
+        self.view.pending.len().max(usize::from(self.view.queued))
+    }
+}
+
+/// A value set here that the node has not reported back yet.
+struct Wanted {
+    /// As it is sent: `on`, `21.5`, `0x00ff00`.
+    value: String,
+    since: Instant,
+    /// The node has reported the old value since: that report was on its way already. The next one
+    /// that differs is the answer.
+    crossed: bool,
+}
+
+impl Wanted {
+    /// With its unit, for a sentence.
+    fn shown(&self, prop: &Prop) -> String {
+        match values::unit(Some(prop)) {
+            "" => self.value.clone(),
+            unit => format!("{} {unit}", self.value),
+        }
+    }
 }
 
 /// The last value of one property, as the bridge published it.
@@ -194,13 +255,9 @@ struct Reading {
     at: Instant,
     /// An event's running count; `None` for a state.
     count: Option<u32>,
-    /// What a measured value was in its last reports, this one included, oldest first; empty for
-    /// anything else.
-    trend: VecDeque<f64>,
+    /// What it was in every report, this one included, where it is a number.
+    course: course::Course,
 }
-
-/// How many reports of a value the Values pane shows the course of.
-const TREND: usize = 16;
 
 /// A live cable-pairing worker: its progress feed, and the return path for the engine RPC
 /// responses it is waiting on (`tui-cbl-*` ids are forwarded here).
@@ -260,8 +317,8 @@ struct App {
     /// focus. Nothing is selected then: what was meant for it must not reach its neighbour.
     lost: Option<u32>,
     readings: HashMap<u32, BTreeMap<String, Reading>>,
-    /// Values set here and not reported back yet, as text.
-    wanted: HashMap<(u32, &'static str), (String, Instant)>,
+    /// Values set here and not reported back yet.
+    wanted: HashMap<(u32, &'static str), Wanted>,
     /// The property selected in the Values pane, by its name (rows come and go as the node
     /// reports); `None` until the pane had the focus.
     value: Option<String>,
@@ -305,6 +362,24 @@ pub(crate) struct Bridge {
     pub broker: String,
     pub simulated: bool,
     pub gw: GwParams,
+}
+
+/// Whether the Messages pane shows `m` with that filter ([`App::message_filter`]): a node's own
+/// messages, and what the radio says about it (`radio/rx`, `radio/tx`).
+fn shows(prefix: &str, filter: Option<Option<u32>>, m: &MqttMsg) -> bool {
+    let Some(node) = filter else { return true };
+    if topics::node_of(prefix, &m.topic) == node {
+        return true;
+    }
+    let of_radio = m
+        .topic
+        .strip_prefix(prefix)
+        .is_some_and(|t| t.starts_with("radio/"));
+    let Some(node) = node.filter(|_| of_radio) else {
+        return false;
+    };
+    let addr = topics::node_hex(node);
+    m.payload.windows(addr.len()).any(|w| w == addr.as_bytes())
 }
 
 impl App {
@@ -371,6 +446,20 @@ impl App {
         self.readings.get(&addr)?.get(prop)
     }
 
+    /// What waits for a node, in words: the values set that it has not reported yet, then the
+    /// commands.
+    fn waits_of(&self, addr: u32) -> Vec<(Waits, String)> {
+        let of_node = self.wanted.iter().filter(|((a, _), _)| *a == addr);
+        let mut all: Vec<_> = of_node
+            .map(|((_, prop), w)| (Waits::Set(prop), format!("{} → {}", values::label(prop), w.value)))
+            .collect();
+        all.sort_by(|a, b| a.1.cmp(&b.1));
+        let pending = self.node(addr).map(|n| n.view.pending.as_slice());
+        let commands = pending.unwrap_or_default().iter();
+        all.extend(commands.map(|p| (Waits::Command(p.r#ref), p.line.clone())));
+        all
+    }
+
     fn pairing_open(&self) -> bool {
         self.pairing.as_ref().is_some_and(|p| p.state == "open")
     }
@@ -399,11 +488,10 @@ impl App {
     fn select(&mut self, addr: u32) {
         self.lost = None;
         if self.selected != Some(addr) {
+            let before = self.message_filter();
             self.selected = Some(addr);
             self.value = None;
-            if self.only_selected {
-                self.messages.go_live(); // the view's items changed
-            }
+            self.refilter(before);
         }
     }
 
@@ -445,9 +533,18 @@ impl App {
         )));
     }
 
-    /// Whether the Messages pane shows a message on `topic`.
-    fn message_shown(&self, topic: &str) -> bool {
-        !self.only_selected || topics::node_of(&self.prefix, topic) == self.selected
+    /// The node whose messages the Messages pane shows; `None`: every message.
+    fn message_filter(&self) -> Option<Option<u32>> {
+        self.only_selected.then_some(self.selected)
+    }
+
+    /// The filter was `before`: a view that is held stays where it is.
+    fn refilter(&mut self, before: Option<Option<u32>>) {
+        let (prefix, after) = (&self.prefix, self.message_filter());
+        self.messages.refilter(
+            |(_, m)| shows(prefix, before, m),
+            |(_, m)| shows(prefix, after, m),
+        );
     }
 
     fn on_event(&mut self, ev: Event) {
@@ -509,6 +606,11 @@ impl App {
         nodes.sort_by_key(Node::addr);
         // What the selected node is called, if it was there until now.
         let was = self.selected_node().map(Node::title);
+        // And the one a dialog is about (a node paired just now is not in the list yet).
+        let asked = self.modal.as_ref().and_then(Modal::node);
+        let asked = asked
+            .and_then(|addr| self.node(addr))
+            .map(|n| (n.addr(), n.title()));
         self.nodes = nodes;
         self.readings
             .retain(|addr, _| self.nodes.iter().any(|n| n.addr() == *addr));
@@ -520,8 +622,14 @@ impl App {
             .map(|n| (n.addr(), 2 * self.heartbeat(n.addr())))
             .collect();
         self.wanted
-            .retain(|(addr, _), (_, since)| limits.get(addr).is_some_and(|l| since.elapsed().as_secs() < *l));
+            .retain(|(addr, _), w| limits.get(addr).is_some_and(|l| w.since.elapsed().as_secs() < *l));
         self.settle_selection(was);
+        if let Some((_, name)) = asked.filter(|(addr, _)| self.node(*addr).is_none()) {
+            self.modal = None;
+            // The next one, about its neighbour, is not read because this one was.
+            self.seen.drawn(None);
+            self.say(Tone::Warn, format!("{name} is no longer on the network"));
+        }
     }
 
     /// The nodes changed. The selection stays on its node; when that is gone, the one that took
@@ -551,7 +659,7 @@ impl App {
     fn on_shell(&mut self, node: u32, rsp: tower_mqtt::payload::ShellRsp) {
         if let Some(err) = rsp.error {
             self.shell_flush(node);
-            self.dialog_push(node, ShellLine::Trouble(err));
+            self.dialog_push(node, ShellLine::Trouble(crate::client::shell_error(&err).into()));
             return;
         }
         // Chunks split at BYTE offsets (the 56 B radio payload), not at line breaks: a line can
@@ -603,7 +711,7 @@ impl App {
         if published == Published::Radio(topics::Radio::Rssi) {
             return;
         }
-        let shown = self.message_shown(&m.topic);
+        let shown = shows(&self.prefix, self.message_filter(), &m);
         self.messages.push(((self.clock)(), m), shown);
     }
 
@@ -620,21 +728,43 @@ impl App {
             known.remove(prop);
             return;
         };
-        let mut trend = known.remove(prop).map(|r| r.trend).unwrap_or_default();
+        let mut course = known.remove(prop).map(|r| r.course).unwrap_or_default();
+        let at = Instant::now();
         if let Some(value) = state.value.as_f64() {
-            if trend.len() == TREND {
-                trend.pop_front();
-            }
-            trend.push_back(value);
+            course.push(at, value);
         }
+        let value = values::plain(&state.value);
         let reading = Reading {
             json: state.value,
-            at: Instant::now(),
+            at,
             count: None,
-            trend,
+            course,
         };
         known.insert(prop.to_string(), reading);
-        self.wanted.retain(|(a, p), _| (*a, *p) != (addr, prop));
+        self.on_answer(addr, prop, &value);
+    }
+
+    /// The node reported `prop`: the end of a set that waits for it, told when it is what was set.
+    fn on_answer(&mut self, addr: u32, prop: &str, value: &str) {
+        let known = self.node(addr).and_then(|n| props::kind(&n.view.kind));
+        let Some(prop) = known.and_then(|k| k.prop_named(prop)) else {
+            return;
+        };
+        let Some(wanted) = self.wanted.get_mut(&(addr, prop.name)) else {
+            return;
+        };
+        if prop.ty.parse(value) == prop.ty.parse(&wanted.value) {
+            let text = format!(
+                "{}: {} is {}",
+                self.name_of(addr),
+                values::label(prop.name),
+                self.wanted[&(addr, prop.name)].shown(prop)
+            );
+            self.say(Tone::Good, text);
+        } else if !std::mem::replace(&mut wanted.crossed, true) {
+            return;
+        }
+        self.wanted.remove(&(addr, prop.name));
     }
 
     fn on_prop_event(&mut self, addr: u32, prop: &str, payload: &[u8]) {
@@ -643,7 +773,7 @@ impl App {
                 json: ev.value,
                 at: Instant::now(),
                 count: Some(ev.count),
-                trend: VecDeque::new(),
+                course: course::Course::default(),
             };
             self.readings
                 .entry(addr)
@@ -686,8 +816,9 @@ impl App {
         if ask {
             self.modal = Some(Modal::Rename {
                 node: addr,
-                buf: self.node(addr).map(|n| n.view.name.clone()).unwrap_or_default(),
+                field: Field::new(self.node(addr).map(|n| n.view.name.clone()).unwrap_or_default()),
                 fresh: true,
+                error: None,
             });
         } else {
             self.say(Tone::Good, format!("Paired {}", self.name_of(addr)));
@@ -708,6 +839,8 @@ impl App {
         if !rsp.ok {
             let why = rsp.error.unwrap_or_else(|| "the gateway refused".into());
             let what = asked.map_or_else(|| "The request".into(), |a| a.what);
+            // Of a request it is the registry that is full, of a shell line the queue.
+            let why = crate::client::registry_error(&why);
             self.push_log(format!("{what} failed: {why}"));
             // An opening pairing dialog has nothing to wait for.
             if matches!(self.modal, Some(Modal::PairOta { seen_open: false, .. })) {

@@ -21,8 +21,8 @@ expression: frame
 │       │  F8              clear the pane (Shift-F8: all)    Ctrl-L          clear it                          │       │
 │       │  F9              mouse off, to select text         Esc             to the logs                       │       │
 │       │  F1              this help                                                                           │       │
-│       │  F10, Ctrl-C     quit                              Logs, Events                                      │       │
-│       │                                                    Tab, 1 to 3     another pane                      │       │
+│       │  F10             quit                              Logs, Events                                      │       │
+│       │  Ctrl-C          end what is open, then quit       Tab, 1 to 3     another pane                      │       │
 │       │                                                    ↑ ↓ PgUp PgDn   scroll; End follows again         │       │
 │       │                                                    Space           hold still, nothing is lost       │       │
 │       │                                                    L               which severities to show          │iod=60 │
@@ -59,7 +59,7 @@ ffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddbbbbbbbbbbbbbbbbccc
 ffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddgffffffff
 ffffffffgddbbbbbbbbbbbbbbbbcccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffff
 ffffffffgddbbbbbbbbbbbbbbbbccccddddddddddddddddddddddddddddddiiiiiiiiiiiiddddddddddddddddddddddddddddddddddddddgffffffff
-ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbccccccccccccddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccdddddddbbbbbbbbbbbbbbbbccccccccccccddddddddddddddddddddddgffffffff
 ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddgffffffff
 ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccdddddddgffffffff
 ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbccccccccccccccccccccccccddddddddddgffffffff

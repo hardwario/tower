@@ -27,7 +27,7 @@ expression: frame
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────── held ╯
- Esc  Shell  Space  Held  F  Find  L  Level  C  Clear          ?  Help  Q  Quit
+ Esc  Follow  Space  Held  F  Find  L  Level  C  Clear         ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
 fgggggggghhhhhhhhhhhhhhhhhhhffffffffffffffffffffffffffffffffffffiiiiiiiiiiiiiiif
@@ -52,7 +52,7 @@ fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjf
 fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffoooooof
-pppppccccccdqqqqqqqrrrrrdpppcccccdqqqrrrrrrdpppccccccdddddddddpppcccccdpppcccccd
+pppppcccccccdqqqqqqqrrrrrdpppcccccdqqqrrrrrrdpppccccccddddddddpppcccccdpppcccccd
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD

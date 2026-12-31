@@ -16,16 +16,16 @@ expression: frame
 │ ● │                                                                      │67 │
 │ ↓ │   0                                                                  │   │
 │  T│                                                                      │ow │
-│  H│  5 to 86400 s, whole                                                 │ow │
-│  I│  Report period does not take that                                    │ow │
+│  H│  Report period takes 5 to 86400 s, whole, not "0"                    │ow │
+│  I│                                                                      │ow │
 │  C│                                                                      │ow │
 │  T│   Enter  Set  Esc  Cancel                                            │ow │
 │  B╰──────────────────────────────────────────────────────────────────────╯ow │
 │ Settings ──────────────────────────────────────────────────────────────────  │
-│  Heartbeat                     900 s                                     now │
-│  Report period                 60 s                                      now │
-│  LED                           ● on                                      now │
-│  Band                          eu868  over USB only                      now │
+│  Heartbeat             900 s                                             now │
+│  Report period         60 s                                              now │
+│  LED                   ● on                                              now │
+│  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
 
 --- styles ---
@@ -41,10 +41,10 @@ gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghddjjkjjjjjjjjjjjjjjjjjddddddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
-gggghddllllllllllllllllllldddddddddddddddddddddddddddddddddddddddddddddddddhgggg
-gggghddccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddddddhgggg
+gggghddccccccccccccccccccccccccccccccccccccccccccccccccddddddddddddddddddddhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
-gggghddmmmmmmmnnnndjjjjjfffffffddddddddddddddddddddddddddddddddddddddddddddhgggg
+gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
+gggghddlllllllmmmmdjjjjjfffffffddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhgggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
@@ -52,7 +52,7 @@ gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
-oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo
+nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -65,7 +65,6 @@ h: info on surface
 i: bg on info BOLD
 j: text on raised BOLD
 k: bg on text
-l: muted on surface
-m: bg on warn BOLD
-n: warn on surface BOLD
-o: on surface
+l: bg on warn BOLD
+m: warn on surface BOLD
+n: on surface

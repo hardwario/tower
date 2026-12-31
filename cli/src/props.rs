@@ -3,6 +3,7 @@
 //! `set` (`client::values`); the tables are the bridge's own (`tower_protocol::props`), so a
 //! property added there reads here by itself.
 
+use tower_mqtt::payload;
 use tower_protocol::props::{self, Access, Kind, Prop, Type};
 
 /// The kind's properties in reading order: what it is for first (its own states and controls),
@@ -59,18 +60,55 @@ pub(crate) fn unit(prop: Option<&Prop>) -> &'static str {
     }
 }
 
-/// The value as a line of text shows it: `21.5 °C`, `on`, `0x00ff00` for a colour.
-pub(crate) fn text(prop: Option<&Prop>, json: &serde_json::Value) -> String {
+/// The value the way it is typed to set it: `21.5`, `on`, `0x00ff00` for a colour.
+pub(crate) fn typed(prop: Option<&Prop>, json: &serde_json::Value) -> String {
     match json.as_u64() {
-        Some(rgb) if prop.is_some_and(|p| p.name == "color") => format!("0x{rgb:06x}"),
-        _ => match unit(prop) {
-            "" => plain(json),
-            unit => format!("{} {unit}", plain(json)),
-        },
+        Some(rgb) if prop.is_some_and(is_color) => format!("0x{rgb:06x}"),
+        _ => plain(json),
     }
 }
 
-/// What a property takes, for the dialog that asks for a number: `5 to 86400 s, whole`.
+/// The value as a line of text shows it, with its unit: `21.5 °C`, `on`, `0x00ff00`.
+pub(crate) fn text(prop: Option<&Prop>, json: &serde_json::Value) -> String {
+    match unit(prop) {
+        "" => typed(prop, json),
+        unit => format!("{} {unit}", typed(prop, json)),
+    }
+}
+
+/// Whether the property is a colour: a number, but written `0xRRGGBB`.
+pub(crate) fn is_color(prop: &Prop) -> bool {
+    prop.name == "color"
+}
+
+/// A value as a person types it, as the wire has it; `None` for what the property does not take. A
+/// colour is `0xRRGGBB`, `#RRGGBB` or `RRGGBB`, always with its six digits: `0xff80` is one that was
+/// not finished, and another colour. A number may have a decimal comma.
+pub(crate) fn parse(prop: &Prop, text: &str) -> Option<i32> {
+    let text = text.trim();
+    if is_color(prop) {
+        let bare = ["0x", "0X", "#"].iter().find_map(|p| text.strip_prefix(p));
+        let digits = bare.unwrap_or(text);
+        let whole = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        return i32::from_str_radix(digits, 16).ok().filter(|_| whole);
+    }
+    let text = match prop.ty {
+        Type::Number { .. } => text.replacen(',', ".", 1),
+        _ => text.to_string(),
+    };
+    payload::parse_set(&prop.ty, text.as_bytes()).ok()
+}
+
+/// What a property takes: `0xRRGGBB` for a colour, else its [`range`].
+pub(crate) fn takes(prop: &Prop) -> String {
+    if is_color(prop) {
+        "0xRRGGBB or #RRGGBB".into()
+    } else {
+        range(&prop.ty)
+    }
+}
+
+/// A value of the type written out: `5 to 86400 s, whole`.
 pub(crate) fn range(ty: &Type) -> String {
     match *ty {
         Type::Number {
@@ -118,6 +156,38 @@ mod tests {
             ("led", "LED"),
         ] {
             assert_eq!(label(name), words);
+        }
+    }
+
+    #[test]
+    fn values_are_taken_as_people_type_them() {
+        let prop = |kind, name| props::kind(kind).unwrap().prop_named(name).unwrap();
+        let color = prop("control", "color");
+        for text in ["0xff8000", "0XFF8000", "#ff8000", "FF8000", " ff8000 "] {
+            assert_eq!(parse(color, text), Some(0xff8000), "{text}");
+        }
+        // Not finished, too long, a sign that `from_str_radix` would take, a name.
+        for text in [
+            "0xff80",
+            "#f80",
+            "0xff80000",
+            "+f8000",
+            "16744448",
+            "red",
+            "#",
+            "",
+        ] {
+            assert_eq!(parse(color, text), None, "{text}");
+        }
+        let delta = prop("climate", "report-delta");
+        assert_eq!(parse(delta, "0,5"), parse(delta, "0.5"));
+        assert!(parse(delta, "0.5").is_some());
+        assert_eq!(parse(delta, "0,5,1"), None);
+        assert_eq!(parse(prop("climate", "led"), "on"), Some(1));
+        assert_eq!(parse(prop("climate", "led"), "o,n"), None);
+        // What is shown is taken back.
+        for (prop, value) in [(color, 0x00ff00.into()), (delta, 0.5.into())] {
+            assert!(parse(prop, &typed(Some(prop), &value)).is_some(), "{}", prop.name);
         }
     }
 
