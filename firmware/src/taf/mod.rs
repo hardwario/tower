@@ -242,9 +242,10 @@ static SLOT_TABLE: Mutex<RefCell<heapless::Vec<Slot, SLOTS>>> =
 static EVENTS: Channel<CriticalSectionRawMutex, (u8, i32), 4> = Channel::new();
 /// `set`s for the app's controls (and notices of settings changed over the radio).
 static INBOX: Channel<CriticalSectionRawMutex, (u8, i32), 2> = Channel::new();
-/// The app took a `set` from [`next_set`] and has not asked for the next one yet. Only the app's
-/// task touches it, so a load and a store are enough on the M0+.
-static SET_TAKEN: AtomicBool = AtomicBool::new(false);
+/// A `set` is on its way through the app: it waits in [`INBOX`] for a control, or the app took it
+/// from [`next_set`] and has not asked for the next one yet. The runtime's task and the app's touch
+/// it, both on one executor, so a load and a store are enough on the M0+.
+static SET_OPEN: AtomicBool = AtomicBool::new(false);
 /// The Core button's events, past the runtime's pairing gestures.
 static BUTTON: Channel<CriticalSectionRawMutex, button::Event, 4> = Channel::new();
 /// Something for the runtime to look at (a report, an event, a pairing request).
@@ -360,12 +361,12 @@ pub async fn next_set() -> (u8, i32) {
     // Back for the next set, so the last one is applied: wake the runtime, which sends the
     // control's report (made due when the set arrived; a changed value already went up with the
     // app's own report, and is not sent twice).
-    if SET_TAKEN.load(Ordering::Relaxed) {
-        SET_TAKEN.store(false, Ordering::Relaxed);
+    if SET_OPEN.load(Ordering::Relaxed) {
+        SET_OPEN.store(false, Ordering::Relaxed);
         WAKE.signal(());
     }
     let set = INBOX.receive().await;
-    SET_TAKEN.store(true, Ordering::Relaxed);
+    SET_OPEN.store(true, Ordering::Relaxed);
     set
 }
 
@@ -645,9 +646,16 @@ fn due_reports(
 ) -> Option<usize> {
     let delta = param(props::common::REPORT_DELTA);
     let heartbeat = param(props::common::HEARTBEAT).max(60) as u64;
+    let set_open = SET_OPEN.load(Ordering::Relaxed);
     critical_section::with(|cs| {
         let table = SLOT_TABLE.borrow_ref(cs);
         for (i, s) in table.iter().enumerate().skip(from) {
+            // The confirmation of a `set` ([`force_report`]) waits until the app has applied it: the
+            // loop may come here before the app did, for another reason, and would confirm the set
+            // with the value from before it. [`next_set`] wakes the loop for it.
+            if !all && set_open && s.sent.last().is_none() {
+                continue;
+            }
             // The temperature moves continuously: only a change past `report-delta` is news. A
             // value the app measures carries its own delta; a discrete one has none (any change
             // is news).

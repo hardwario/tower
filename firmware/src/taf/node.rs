@@ -24,7 +24,7 @@ use tower_protocol::radio::{
 };
 use tower_protocol::{MsgType, decode_frame};
 
-use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, WAKE};
+use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, SET_OPEN, WAKE};
 use crate::board::UniqueId;
 use crate::radio::Spirit1;
 use crate::radio::config::{self, Band};
@@ -204,8 +204,8 @@ struct Node {
     /// The last uplink's ACK said a downlink waits: the loop opens the receive window as soon as
     /// the uplink returns (the gateway sends ~20 ms after its ACK), and senders stop until then. A
     /// window served from inside the uplink stacked the remote shell's future on top of every
-    /// sender's (RAM: the runtime's future is the app's largest static). A listening node on US
-    /// 915 takes it the same way, in its next receive slice ([`listen_slice`](Self::listen_slice)).
+    /// sender's (RAM: the runtime's future is the app's largest static). A listening node takes it
+    /// the same way, in its next receive slice ([`listen_slice`](Self::listen_slice)).
     downlink_due: bool,
     /// A listening node on US 915: its loop holds the gateway's hop schedule (as last logged).
     locked: bool,
@@ -543,15 +543,30 @@ impl Node {
     /// 915 it stays on its gateway's hop schedule (FCC §15.247: no fixed channel there): the
     /// slice is on the current slot's channel, and when the slot is over the node hops with the
     /// gateway and re-aligns on its beacon (`Net::fhss_node_listen`; the slices' ends are placed
-    /// away from the time the gateway sends at, `tower_net::slot`). When the last uplink's ACK
-    /// announced a downlink, the slice runs to the end of the slot's listening: the gateway sends
-    /// it there, once, so the node must not go on to its next uplink (which hops away) first.
+    /// away from the time the gateway sends at, `tower_net::slot`).
+    ///
+    /// When the last uplink's ACK announced a downlink, the slice lasts until that has come, at most
+    /// [`DOWNLINK_WINDOW`] or, hopping, to the end of the slot's listening (the gateway sends it
+    /// there, once, and the next uplink would hop away). An uplink sent instead, such as the full
+    /// report right after the `Info` of a start, met the downlink on the air: both were lost, neither
+    /// end hears anything while it waits to repeat, and the gateway then paused for 2 s and more
+    /// (T70: a command after a start took 5 to 8 s).
     async fn listen_slice(&mut self) -> Option<Received> {
         // Taken on either band: the flag also holds the loop's senders back, and must not outlive
         // the slice that serves it.
         let hold = core::mem::take(&mut self.downlink_due);
         if self.net.access() != NetAccess::Fhss {
-            return self.net.recv(LISTEN_SLICE).await;
+            let until = Instant::now() + if hold { DOWNLINK_WINDOW } else { LISTEN_SLICE };
+            loop {
+                let rx = self
+                    .net
+                    .recv(until.saturating_duration_since(Instant::now()))
+                    .await;
+                // While it holds, a frame that is not ours does not end the slice early.
+                if rx.is_some() || !hold || Instant::now() >= until {
+                    return rx;
+                }
+            }
         }
         let rx = self.net.fhss_node_listen(hold).await;
         let locked = self.net.fhss_state() == FhssState::Synced;
@@ -1006,18 +1021,14 @@ impl Node {
     }
 
     /// The radio after an uplink: asleep on a sleeping node, unless the ACK said that a downlink
-    /// waits.
+    /// waits (then the node's next uplink waits for that one: [`downlink_due`](Self::downlink_due)).
     async fn end_uplink(&mut self) {
-        let listening = self.kind.class == Class::Listening;
-        // A listening node on EU 868 is back in receive between any two sends and the gateway
-        // repeats its downlink, so the ACK's flag means nothing to it. Hopping, the gateway sends
-        // the announced downlink once, in this slot, and the node waits for it like a sleeping one
-        // (`listen_slice`).
-        if self.net.last_ack().is_some_and(|m| m.pending)
-            && (!listening || self.net.access() == NetAccess::Fhss)
-        {
+        // Both classes wait for the announced downlink: the gateway sends it right after its ACK, and
+        // the next uplink would go out at the same moment. A listening node takes it in its next
+        // receive slice (`listen_slice`).
+        if self.net.last_ack().is_some_and(|m| m.pending) {
             self.downlink_due = true;
-        } else if !listening {
+        } else if self.kind.class != Class::Listening {
             let _ = self.net.sleep().await;
         }
     }
@@ -1157,6 +1168,8 @@ impl Node {
                 super::force_report(id);
                 if INBOX.try_send((id, value)).is_err() {
                     warn!(target: "node", "set {} dropped (the app is busy)", prop.name);
+                } else {
+                    SET_OPEN.store(true, Ordering::Relaxed);
                 }
             }
             _ => warn!(target: "node", "set {} refused: not settable over the radio", prop.name),

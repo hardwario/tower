@@ -5,6 +5,8 @@
 //! delivered, run, answered over the radio), within [`LISTEN_BUDGET`], with nothing waking the node.
 //! Then the node's key is replaced (docs/firmware/radio.md, "Key renewal"), within [`RENEW_BUDGET`],
 //! and the next command, under the new key, is as quick as those before.
+//! Last the node restarts with a command waiting for it: that one arrives among the uplinks of its
+//! start, and has to be as quick once the node is up.
 //! The sleeping path is `gateway.rs` (a click wakes the node) and `sleeping.rs` (its own uplink).
 //!
 //! The band is the gateway's: its `band` setting, read with `Describe` and handed to the node with
@@ -38,6 +40,11 @@ const RENEW_BUDGET: Duration = Duration::from_secs(20);
 const LOCK_BUDGET: Duration = Duration::from_secs(100);
 /// EU 868: the node's boot to its first uplink.
 const BOOT_BUDGET: Duration = Duration::from_secs(20);
+/// Restarts of the node with a command waiting for it, and how much later into the start (3 s of LED
+/// signature) each command is queued than the one before. One restart on US 915, where each costs a
+/// search for the hop schedule.
+const RESTARTS: u16 = 5;
+const RESTART_STEP: Duration = Duration::from_millis(500);
 /// US 915: the sets of the closing series, and how long one may take when the air cost it an
 /// attempt and the pause after it (at most one of the series may).
 const SERIES: u16 = 24;
@@ -60,6 +67,11 @@ fn describe(console: &mut Console, req_id: u16) -> (DeviceRole, u32, u8, u8) {
 
 /// Queue `cmd` for `node` on the gateway; the queue item's id.
 fn queue(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>) -> u16 {
+    queue_for(gw, req_id, node, cmd, 60)
+}
+
+/// The same, with the seconds the item may wait.
+fn queue_for(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>, ttl: u16) -> u16 {
     let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
     let n = radio::encode_node_cmd(cmd, &mut env).expect("encode NodeCmd");
     let (result, data) = gw
@@ -67,7 +79,7 @@ fn queue(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>) -> u16 {
             req_id,
             &MgmtOp::QueuePush {
                 node_addr: node,
-                ttl: 60,
+                ttl,
                 data: &env[..n],
             },
             Duration::from_secs(4),
@@ -112,6 +124,47 @@ fn await_round_trip(
         }
     }
     (delivered, answer)
+}
+
+/// Restart the node with a command waiting for it. The gateway announces the command in its ACK of the
+/// node's first uplink (its `Info`) and sends it at once; the node, which has its full report to send,
+/// must listen first. Sent at the same moment, both frames were lost, and the command took 2 to 5 s
+/// more (T70). Leaves the relay on: every restart turns it off (`relay-boot`).
+fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, round: u16, up_by: Duration) {
+    // What the node still said before the restart.
+    let _ = gw
+        .collect_for(Duration::from_millis(500))
+        .expect("gateway console read");
+    node.reset_into_app().expect("reset node");
+    std::thread::sleep(RESTART_STEP * u32::from(round));
+    let set = NodeCmd::Set {
+        id: control::POWER_RELAY,
+        value: 1,
+    };
+    let item = queue_for(gw, 30 + round, node_addr, &set, 120);
+    let up = gw
+        .wait_for(
+            up_by,
+            |f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr),
+        )
+        .expect("gateway console read");
+    assert!(
+        up.is_some(),
+        "restart {round}: the node's first uplink within {up_by:?}"
+    );
+    let (delivered, reported) = await_round_trip(
+        gw,
+        Instant::now(),
+        item,
+        node_addr,
+        LISTEN_BUDGET,
+        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 1))),
+    );
+    println!("restart {round}: after the first uplink delivered {delivered:?}, reported {reported:?}");
+    assert!(
+        delivered.is_some() && reported.is_some(),
+        "restart {round}: the waiting command answered within {LISTEN_BUDGET:?} of the node's first uplink"
+    );
 }
 
 /// The number that follows `word` in `text` (`max 72 ms` gives 72).
@@ -180,6 +233,29 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
         max <= mean + EVEN_MARGIN_MS,
         "airtime per channel: max {max} ms is more than {EVEN_MARGIN_MS} ms above the mean {mean} ms"
     );
+}
+
+/// Switch the relay off, within the listening budget.
+fn relay_off(gw: &mut Console, node_addr: u32, req_id: u16) {
+    let t0 = Instant::now();
+    let item = queue(
+        gw,
+        req_id,
+        node_addr,
+        &NodeCmd::Set {
+            id: control::POWER_RELAY,
+            value: 0,
+        },
+    );
+    let (_, off) = await_round_trip(
+        gw,
+        t0,
+        item,
+        node_addr,
+        LISTEN_BUDGET,
+        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 0))),
+    );
+    assert!(off.is_some(), "the relay went off within {LISTEN_BUDGET:?}");
 }
 
 #[test]
@@ -342,26 +418,15 @@ fn listening_node_takes_downlinks_at_once() {
         .expect("the node's key renewed");
     println!("key renewed in {took:?}");
 
-    // Leave the relay off: the first command under the new key.
-    let t0 = Instant::now();
-    let item = queue(
-        &mut gw,
-        12,
-        node_addr,
-        &NodeCmd::Set {
-            id: control::POWER_RELAY,
-            value: 0,
-        },
-    );
-    let (_, off) = await_round_trip(
-        &mut gw,
-        t0,
-        item,
-        node_addr,
-        LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 0))),
-    );
-    assert!(off.is_some(), "the relay went off again");
+    // The first command under the new key.
+    relay_off(&mut gw, node_addr, 12);
+
+    // 4. A command that waits for a node which restarts.
+    let restarts = if hopping { 1 } else { RESTARTS };
+    for round in 0..restarts {
+        command_during_a_start(&mut gw, &mut node, node_addr, round, first_by);
+    }
+    relay_off(&mut gw, node_addr, 13);
 
     if hopping {
         even_channel_use(&mut gw, node_addr);

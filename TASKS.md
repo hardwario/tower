@@ -472,19 +472,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T70. A command right after a listening node's start takes 8 to 9 s
-
-Status: open (found 2026-12-31 on the bench of T67; the firmware before it, 8a2db4f, does the same).
-A command queued just after `radio_control` was reset arrives after 8 to 9 s, once after more than
-30 s, not after the usual 0.7 s. The likely cause: the node sends its `Info` and its full report one
-after another, the gateway sends the command in between, the two talk over each other, and each miss
-doubles the gateway's pause (`tower_gateway::listen`, 2 s and up).
-
-- [ ] The cause confirmed on both consoles
-- [ ] The likely fix, on EU 868: a listening node that is told PENDING in an ACK listens before it sends
-      its next uplink, as a sleeping node does
-- [ ] On the bench: 20 resets, each command within `tests/listening.rs`'s budget (2.5 s)
-
 ### T66. Flashing over the USB bridge takes twice as long as it needs to
 
 Status: open. Measured on 2026-12-31 on macOS with the Core Module r2's FTDI bridge: `tower flash`
@@ -1497,6 +1484,15 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 (Highest number first; one line each.)
 
+- **T70. A command right after a listening node's start** is confirmed within 0.8 s of the node being up,
+  not after 2.9 to 5.6 s. The gateway's ACK of the node's `Info` announces the command and the command
+  follows 20 ms later, which is when the node sent its full report: both were lost, every time. Told
+  that a downlink waits, a listening node now listens before it sends its next uplink on EU 868 too, as
+  it did on US 915. And a `set` is confirmed only once the app has applied it: of two commands in a row,
+  the second was confirmed with the old value first. `hil/tests/listening.rs` restarts the node with a
+  command waiting for it (docs/firmware/results/2026-12-31.md). Not changed: the 3 s of LED signature
+  before every board's app starts. 2026-12-31.
+
 - **T69. A faster X25519**, before T67. The Core Module computes a shared secret in 202 ms, not 1175 ms,
   with hand-written Cortex-M0+ assembly in place of the compiled x25519-dalek (x25519-cm0 by Thomas
   Pornin, MIT; `crates/net/src/x25519.rs`), and a pairing over the air takes 1.6 to 1.8 s from the
@@ -1535,7 +1531,7 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   (docs/firmware/results/2026-12-31.md); the HIL groups `listening` and `sleeping` do a renewal each.
   The price: 5.1 to 5.8 KB of flash in a node (2.8 KB are left in `radio_thermostat`) and 9.9 KB in the
   gateway, 160 and 720 B of static RAM. The registry has a new format: a gateway from before has to be
-  wiped and its nodes paired again. 2026-12-31.
+  wiped and its nodes paired again. 2026-12-31 (e2a9895, eafa843).
 
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values

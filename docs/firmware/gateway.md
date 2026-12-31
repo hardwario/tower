@@ -379,6 +379,8 @@ the flag from the node's `NodeInfo.sleeping`) keeps its receiver on, so it is no
 main loop sends its first queued item at once. On US 915 that is in the current hop slot, on
 that slot's channel, 125 ms into the slot when no uplink was heard before (an uplink has the
 slot, and the item the next one; docs/firmware/radio.md, "A listening node on the schedule").
+After an uplink whose ACK carried the pending flag, such a node too waits for the item before it
+sends anything else.
 A listening node that does not ACK is tried again after a pause of its own, 2 s doubling per miss
 up to 64 s and cleared by any uplink from it or a delivery (`tower_gateway::listen`; an attempt
 the gateway could not transmit at all, for its duty budget or a busy channel, waits 2 s without

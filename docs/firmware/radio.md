@@ -201,6 +201,10 @@ turns its receiver on only after its own confirmed uplinks: when the gateway's A
 (docs/firmware/gateway.md). A **listening** node (mains powered) keeps the SPIRIT1 in receive between its
 own sends, in `recv` slices of 50 ms that are awaited to their end and never cancelled from
 outside, so the gateway can send it a confirmed downlink at any time and has its ACK at once.
+`PENDING` in the ACK of one of its uplinks holds its next one back: it listens until the announced
+downlink has come, at most a second. The gateway sends 20 ms after that ACK, which is when a node
+with more to say (the full report after its `Info`, at every start) would send too; both frames were
+lost then, and with neither end receiving while it waits to repeat, a command took 2 to 5 s longer.
 Both classes use the same frames, CCM, replay lanes and counter invariants (the class changes
 when a downlink may arrive, not how it is protected), and both persist the gateway's lane on
 every accepted downlink (`set_lane_persist_period(1)`, above). On US 915 a listening node does

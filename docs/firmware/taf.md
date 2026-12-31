@@ -99,12 +99,15 @@ What every taf app does, so a user meets the same device whatever it measures:
   can be set over the radio too; `band` is console only (a wrong band cuts the link).
 - **Downlinks**: `Set` (a control or a setting; a setting is stored before the app hears of it),
   `Time`, `Describe` (the bridge asks a node it does not know yet) and remote shell lines. Every
-  set is confirmed by a report, also one that changed nothing.
+  set is confirmed by a report, also one that changed nothing; the report of a control waits until
+  the app has applied the set (it asks for the next one, `next_set`), so that it carries the new
+  value.
 - **Classes**: a **sleeping** node wakes the radio only to send, and hears its downlinks in the
   second after each uplink; a **listening** node (mains powered) keeps receiving in 50 ms slices,
-  and the gateway sends it a queued command at once. On US915 one fixed channel at full power is
-  not allowed (FCC §15.247), so a listening node follows its gateway's hop schedule all the
-  time, receiving on each slot's channel, and the gateway sends the command in the current slot
+  and the gateway sends it a queued command at once. When the ACK of an uplink announces one, the
+  node takes that before it sends more. On US915 one fixed channel at full power is not allowed
+  (FCC §15.247), so a listening node follows its gateway's hop schedule all the time, receiving
+  on each slot's channel, and the gateway sends the command in the current slot
   (`docs/firmware/radio.md`, *A listening node on the schedule*). Its uplinks wait while it
   looks for the schedule (24 to 48 s after a pairing, a reboot or a gateway restart; the button
   and the cable work meanwhile).
