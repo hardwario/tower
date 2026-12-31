@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use assert_cmd::assert::Assert;
 use predicates::prelude::*;
-use predicates::str::contains;
+use predicates::str::{contains, is_match};
 
 /// The two nodes of the scenario, and the one a pairing window lets join.
 const LAMP: &str = "0x51570101";
@@ -80,6 +80,20 @@ impl Gateway {
 
     fn nodes(&self, args: &[&str]) -> Assert {
         self.run("nodes", args)
+    }
+
+    /// What `tower nodes` prints as JSON comes to hold.
+    fn eventually(&self, args: &[&str], holds: impl Fn(&serde_json::Value) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = self.nodes(args);
+            let printed = serde_json::from_slice(&done.get_output().stdout).unwrap_or_default();
+            if holds(&printed) {
+                return;
+            }
+            assert!(Instant::now() < end, "{args:?} still prints {printed}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -162,6 +176,95 @@ fn a_node_answers_its_shell_and_a_sleeping_one_keeps_its_commands() {
         .success()
         .stdout(contains("no queued commands"));
     gateway.nodes(&["dequeue", "hall", &command]).code(1);
+
+    // Not waiting for the reply still sends the command.
+    gateway
+        .nodes(&["shell", "hall", "node status", "--no-wait"])
+        .success()
+        .stdout(contains("sent for").and(contains(HALL)));
+    gateway.eventually(&["pending", "hall", "--json"], |pending| {
+        pending[0]["line"] == "node status"
+    });
+}
+
+#[test]
+fn a_nodes_values_are_read_and_set() {
+    let gateway = Gateway::start();
+    // What the node reported, in words; what it takes is listed with it.
+    gateway.eventually(&["values", "lamp", "--json"], |values| {
+        values["power-relay"]["value"] == false && values["heartbeat"]["ts"].is_u64()
+    });
+    gateway.nodes(&["values", "lamp"]).success().stdout(
+        contains("PROPERTY")
+            .and(is_match("(?m)^power-relay +off +.* on or off$").unwrap())
+            .and(is_match("(?m)^heartbeat +900 s .* s, whole$").unwrap()),
+    );
+
+    // A set is done when the node reports it.
+    gateway
+        .nodes(&["set", "lamp", "power-relay", "on"])
+        .success()
+        .stdout("power-relay on\n");
+    gateway
+        .nodes(&["values", "lamp", "power-relay"])
+        .success()
+        .stdout("on\n");
+    // Setting what it is already is reported all the same.
+    gateway
+        .nodes(&["set", LAMP, "power-relay", "true"])
+        .success()
+        .stdout("power-relay on\n");
+    gateway
+        .nodes(&["set", "lamp", "power-relay", "off", "--no-wait"])
+        .success()
+        .stdout("sent to lamp\n");
+    gateway.eventually(&["values", "lamp", "power-relay", "--json"], |state| {
+        state["value"] == false
+    });
+
+    // What the bridge would refuse in its own log is said here.
+    for (args, why) in [
+        (
+            ["lamp", "power-relay", "maybe"],
+            "power-relay takes on or off, not \"maybe\"",
+        ),
+        (["lamp", "heartbeat", "-1"], "heartbeat takes "),
+        (
+            ["lamp", "relay", "on"],
+            "has no property \"relay\" (it takes: power-relay",
+        ),
+        (["lamp", "band", "us915"], "USB cable only"),
+        (["lamp", "temperature/system", "20"], "what the node reports"),
+        ([NEW, "power-relay", "on"], "no node 0x51570103"),
+    ] {
+        let mut line = vec!["set"];
+        line.extend(args);
+        gateway.nodes(&line).code(1).stderr(contains(why));
+    }
+    gateway
+        .nodes(&["values", "lamp", "co2"])
+        .code(1)
+        .stderr(contains("has no value \"co2\" (it reports: "));
+
+    // Nobody confirms in no time.
+    gateway
+        .nodes(&["set", "lamp", "heartbeat", "600", "--timeout", "0"])
+        .code(124)
+        .stderr(contains("has not reported it within the wait window"));
+
+    // Never heard: no values, and the gateway can't tell what it takes.
+    gateway
+        .nodes(&["values", "hall"])
+        .success()
+        .stdout(contains("has not reported anything yet"));
+    gateway
+        .nodes(&["values", "hall", "heartbeat"])
+        .code(1)
+        .stderr(contains("hall has not reported heartbeat yet"));
+    gateway
+        .nodes(&["set", "hall", "heartbeat", "60"])
+        .code(1)
+        .stderr(contains("does not know yet what hall is"));
 }
 
 #[test]
@@ -205,4 +308,17 @@ fn the_network_says_how_it_is_and_reboots() {
         .code(1)
         .stderr(contains("no gateway has ever bridged"));
     assert!(begin.elapsed() < Duration::from_secs(10));
+    // How long to wait for a node is not how long to wait for a gateway.
+    gateway
+        .nodes(&[
+            "--prefix",
+            "elsewhere/",
+            "shell",
+            "lamp",
+            "?",
+            "--timeout",
+            "60000",
+        ])
+        .code(124)
+        .stderr(contains("no gateway response"));
 }

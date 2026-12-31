@@ -6,6 +6,7 @@
 pub(crate) mod net;
 pub(crate) mod nodes;
 pub(crate) mod pair_cable;
+mod values;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,6 +15,10 @@ use anyhow::Result;
 use clap::Args;
 use tower_mqtt::client::ClientConfig;
 pub(crate) use tower_mqtt::client::{RpcTimeout, Session, key_hex, mint_key};
+
+/// How long the gateway may take to answer, unless `--timeout` says otherwise: longer than the 8 s
+/// after which the bridge gives up on a silent dongle and says so.
+pub(crate) const RESPONSE_TIMEOUT_MS: u64 = 10_000;
 
 /// Shared broker flags for every client command.
 #[derive(Args, Debug, Clone)]
@@ -48,7 +53,7 @@ pub(crate) struct MqttOpts {
     #[arg(long, default_value = "tower/", global = true)]
     pub prefix: String,
     /// Gateway response timeout in ms.
-    #[arg(long, value_name = "MS", default_value_t = 5000, global = true)]
+    #[arg(long, value_name = "MS", default_value_t = RESPONSE_TIMEOUT_MS, global = true)]
     pub timeout: u64,
 }
 

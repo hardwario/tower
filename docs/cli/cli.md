@@ -45,6 +45,14 @@ checks the binary's notarization online before its first run; should it still re
 for one), clear the flag with `xattr -d com.apple.quarantine /usr/local/bin/tower` (archives
 fetched with `curl` or `gh` are not quarantined).
 
+To have Tab complete `tower`'s commands, options and file names, load its script when your shell
+starts (`tower completion --help` has fish and PowerShell):
+
+```sh
+eval "$(tower completion zsh)"       # in ~/.zshrc, after compinit
+eval "$(tower completion bash)"      # in ~/.bashrc
+```
+
 On Linux, the serial ports belong to the `dialout` group (`uucp` on Arch). Join it once and log
 out and back in, or every open fails with "Permission denied":
 
@@ -291,6 +299,8 @@ tower nodes add --ota [--window 60] [--name N]     # pair over the air (hold the
 tower nodes add --port <SERIAL> [--name N]         # pair a node over its USB cable
 tower nodes rename <node> <name>
 tower nodes remove <node>
+tower nodes values <node> [property] [--json]      # what it reports, and what can be set to what
+tower nodes set <node> <property> <value> [--timeout MS] [--no-wait]   # done when the node reports it
 tower nodes shell <node> "<line>" [--timeout MS] [--no-wait]   # remote shell, queued until wake
 tower nodes pending <node>                         # commands queued or awaiting the reply
 tower nodes dequeue <node> <ref>                   # drop a queued command by ref
@@ -299,6 +309,27 @@ tower net reboot                                   # reboot the gateway, wait fo
 ```
 
 Role is enforced: `tower gateway` at a node, or `nodes add --port` at a gateway, exits `126`.
+
+**Values.** `tower nodes values <node>` lists every property the node has reported, with its age,
+and what each one that can be set takes; with a property it prints the bare value alone:
+
+```sh
+tower nodes values lamp
+# PROPERTY            VALUE       AGE  TAKES
+# power-relay         off        12 s  on or off
+# color               0x00ff00  3 min  0xRRGGBB
+# temperature/system  21.5 °C    12 s
+# heartbeat           900 s     3 min  60 to 86400 s, whole
+tower nodes values lamp power-relay                # off
+tower nodes set lamp power-relay on                # power-relay on
+```
+
+`tower nodes set` checks the property and the value itself (exit `1`; the bridge refuses a wrong
+one only in its own log), then waits until the node reports the new value: at once from a listening
+node, after its next wake from a sleeping one. `--timeout` is how long (default 2 min, then exit
+`124`; the gateway keeps the value for up to an hour), `--no-wait` sends it and leaves. A node
+without the module a value is for (`signal-relay` without a Relay Module) never confirms it. The settings that
+could cut the radio link (`band`) are set over the node's USB cable only.
 
 **Pairing over the air.** `tower nodes add --ota` opens the gateway's window; then hold
 the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its

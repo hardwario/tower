@@ -126,6 +126,17 @@ fn gateway_bridges_push_button_end_to_end() {
         })
         .expect("node console read");
     assert!(ready.is_some(), "node app up and paired after provisioning");
+    // The node's first uplink (its `Info`). On US 915 it comes once the node has found the gateway's
+    // hop schedule (up to 48 s, twice that when the first pass misses): a click before that waits
+    // as long, and nothing is wrong.
+    let first_by = Duration::from_secs(if band == mgmt::BAND_US915 { 100 } else { 10 });
+    let first = gw
+        .wait_for(
+            first_by,
+            |f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr),
+        )
+        .expect("gateway console read");
+    assert!(first.is_some(), "the node's first uplink within {first_by:?}");
     // A paired node takes a press within 3 s of its start as the power-up gesture's (pairing, reset;
     // docs/firmware/taf.md), not a click: let that window close first.
     std::thread::sleep(Duration::from_millis(3500));

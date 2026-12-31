@@ -391,3 +391,27 @@ fn mqtt_address_with_a_login_is_refused_without_echoing_it() {
         .stderr(predicate::str::contains("--mqtt-user"))
         .stderr(predicate::str::contains("s3cret-test").not());
 }
+
+#[test]
+fn completion_scripts_know_the_commands() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        tower()
+            .args(["completion", shell])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("bootloader").and(predicate::str::contains("nodes")));
+    }
+    // Without a name, the login shell's; an unknown one is asked for.
+    tower()
+        .arg("completion")
+        .env("SHELL", "/bin/zsh")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("#compdef tower"));
+    tower()
+        .arg("completion")
+        .env("SHELL", "/bin/nosh")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("which shell?"));
+}

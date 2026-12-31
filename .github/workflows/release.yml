@@ -357,7 +357,8 @@ jobs:
           # Relative source paths in the images, as the justfile exports them (its `_registry` and
           # `_root`; TASKS.md, T32): about 2 KB per image, and the same size wherever built.
           registry="${CARGO_HOME:-$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/"
-          export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS="--remap-path-prefix=$registry= --remap-path-prefix=$(cd .. && pwd)/="
+          root="$(cd .. && pwd)"
+          export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS="--remap-path-prefix=$registry= --remap-path-prefix=$root/="
           args=()
           for a in "${apps[@]}"; do args+=(--bin "$a"); done
           for e in "${examples[@]}"; do args+=(--example "$e"); done

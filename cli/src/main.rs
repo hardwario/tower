@@ -31,6 +31,7 @@ mod help;
 mod highlight;
 mod history;
 mod notices;
+mod props;
 mod render;
 #[cfg(test)]
 mod snapshot;
@@ -260,6 +261,19 @@ enum Cmd {
         /// The partial line (cursor is taken at its end).
         line: String,
     },
+    /// Print the script that completes tower's commands in your terminal.
+    #[command(
+        long_about = "Print the script that completes tower's commands, options and file names with Tab \
+                      in your terminal's own shell.\n\n\
+                      zsh: put `eval \"$(tower completion zsh)\"` in ~/.zshrc, after compinit\n\
+                      bash: put `eval \"$(tower completion bash)\"` in ~/.bashrc\n\
+                      fish: tower completion fish > ~/.config/fish/completions/tower.fish\n\
+                      PowerShell: tower completion powershell | Out-String | Invoke-Expression"
+    )]
+    Completion {
+        /// The shell; without one, your login shell ($SHELL).
+        shell: Option<clap_complete::Shell>,
+    },
     /// Print the frames of the serial link, or with --hex its bytes.
     Monitor {
         /// Dump raw received bytes as hex instead of decoded frames.
@@ -472,6 +486,16 @@ fn run(cli: Cli) -> Result<u8> {
         } => exec_cmd(cli.port, line, reset, delay, Duration::from_millis(timeout)),
         Cmd::Console { reset } => console::run(pick_port(cli.port)?, reset).map(|()| EXIT_OK),
         Cmd::Complete { line } => complete_cmd(cli.port, line),
+        Cmd::Completion { shell } => {
+            let Some(shell) = shell.or_else(clap_complete::Shell::from_env) else {
+                bail!("which shell? For example `tower completion zsh`");
+            };
+            match std::io::stdout().write_all(&help::completion(shell)) {
+                // Nobody reading on (`| head`) is no error.
+                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+                _ => Ok(EXIT_OK),
+            }
+        }
         Cmd::Monitor { hex, reset } => monitor(cli.port, hex, reset).map(|()| EXIT_OK),
         Cmd::Flash {
             file,

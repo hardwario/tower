@@ -2369,7 +2369,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 
 </details>
 
-## Rust crates (570)
+## Rust crates (571)
 
 - adler2 2.0.1: 0BSD OR MIT OR Apache-2.0, used under MIT, https://github.com/oyvindln/adler2
 - adler32furious 0.1.2: MIT OR Apache-2.0, used under MIT, https://github.com/srijs/adler32furious
@@ -2432,6 +2432,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - chrono 0.4.46: MIT OR Apache-2.0, used under MIT, https://github.com/chronotope/chrono
 - clap 4.6.10: MIT OR Apache-2.0, used under MIT, https://github.com/clap-rs/clap
 - clap_builder 4.6.10: MIT OR Apache-2.0, used under MIT, https://github.com/clap-rs/clap
+- clap_complete 4.6.12: MIT OR Apache-2.0, used under MIT, https://github.com/clap-rs/clap
 - clap_derive 4.6.9: MIT OR Apache-2.0, used under MIT, https://github.com/clap-rs/clap
 - clap_lex 1.1.2: MIT OR Apache-2.0, used under MIT, https://github.com/clap-rs/clap
 - clipboard-win 5.5.1: BSL-1.0, https://github.com/DoumanAsh/clipboard-win
@@ -3069,7 +3070,7 @@ THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: annotate-snippets 0.12.18, anstream 1.0.1, anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6, anstyle-wincon 3.0.12, clap 4.6.10, clap_builder 4.6.10, clap_derive 4.6.9, clap_lex 1.1.2, colorchoice 1.0.6, config 0.14.1, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0</summary>
+<summary>MIT: annotate-snippets 0.12.18, anstream 1.0.1, anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6, anstyle-wincon 3.0.12, clap 4.6.10, clap_builder 4.6.10, clap_complete 4.6.12, clap_derive 4.6.9, clap_lex 1.1.2, colorchoice 1.0.6, config 0.14.1, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0</summary>
 
 ```text
 Copyright (c) Individual contributors

@@ -1,0 +1,11 @@
+---
+source: cli/src/client/values.rs
+expression: "table(None, &states, 900).join(\"\\n\")"
+---
+PROPERTY            VALUE            AGE  TAKES
+band                eu868            now
+color               65280            now
+heartbeat           900              now
+newer               than this tower  now
+power-relay         on               now
+temperature/system  21.5             now

@@ -368,7 +368,10 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     // taken for genuine: with a bit changed that the tag does not cover, say.
     let seen = v.attacked(&mut rogue, "rogue forge");
     for l in seen.gw.iter().chain(&seen.node) {
-        assert!(!l.contains("replay from"), "a forged frame was authenticated: {l}");
+        assert!(
+            !l.contains("replay from"),
+            "a forged frame was authenticated: {l}"
+        );
     }
     v.set_relay(true);
     v.set_relay(false);

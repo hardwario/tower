@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use tower_protocol::props::{self, Access, Kind, Prop, Type};
+use tower_protocol::props::{self, Access, Prop, Type};
 
 use super::{App, Node};
+pub(super) use crate::props::{label, ordered, plain, range, unit};
 use crate::ui::{self, theme};
 
 /// The `heartbeat` setting's default (`tower_protocol::props::COMMON`), in seconds.
@@ -134,60 +135,6 @@ impl App {
     }
 }
 
-/// The kind's properties in reading order: what it is for first (its own states and controls),
-/// then the common states, then the events, then the settings.
-fn ordered(kind: &'static Kind) -> impl Iterator<Item = &'static Prop> {
-    let rank = |p: &Prop| match p.access {
-        Access::Control => 0,
-        Access::State => 1,
-        Access::Event => 2,
-        Access::Param | Access::LocalParam => 3,
-    };
-    let own = kind.props.iter().map(|p| (0, p));
-    let common = props::COMMON.iter().map(|p| (1, p));
-    let mut all: Vec<_> = own.chain(common).collect();
-    // The room's temperature leads: it is what the node table shows, too.
-    all.sort_by_key(|&(whose, p)| (rank(p), p.name != "temperature/climate", whose));
-    all.into_iter().map(|(_, p)| p)
-}
-
-/// `temperature/climate` in words: `Temperature, climate`; `report-period`: `Report period`.
-pub(super) fn label(name: &str) -> String {
-    let words = |s: &str| {
-        s.split('-')
-            .map(|w| match w {
-                "co2" => "CO2",
-                "led" => "LED",
-                w => w,
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let text = name.split('/').map(words).collect::<Vec<_>>().join(", ");
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-/// The value as text, without its unit: `21.5`, `on`, `auto`.
-pub(super) fn plain(json: &serde_json::Value) -> String {
-    match json {
-        serde_json::Value::Bool(b) => (if *b { "on" } else { "off" }).into(),
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// The unit of a property's numbers, `""` without one.
-pub(super) fn unit(prop: Option<&Prop>) -> &'static str {
-    match prop.map(|p| p.ty) {
-        Some(Type::Number { unit, .. }) => unit,
-        _ => "",
-    }
-}
-
 /// A value as the Values pane draws it: a lamp for a switch, a swatch for a colour, the unit
 /// after a number.
 pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<Span<'static>> {
@@ -240,78 +187,9 @@ pub(super) fn headline(app: &App, addr: u32) -> Option<Span<'static>> {
     ))
 }
 
-/// What a property takes, for the dialog that asks for a number: `5 to 86400 s, whole`.
-pub(super) fn range(ty: &Type) -> String {
-    match *ty {
-        Type::Number {
-            min,
-            max,
-            decimals,
-            unit,
-        } => {
-            let text = |v: i32| {
-                let mut s = ty.display(v).to_string();
-                if s.contains('.') {
-                    s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-                }
-                s
-            };
-            let fraction = match decimals {
-                0 => ", whole".to_string(),
-                1 => ", one decimal".to_string(),
-                n => format!(", up to {n} decimals"),
-            };
-            let unit = if unit.is_empty() {
-                String::new()
-            } else {
-                format!(" {unit}")
-            };
-            format!("{} to {}{unit}{fraction}", text(min), text(max))
-        }
-        Type::Bool => "on or off".into(),
-        Type::Enum(names) => names.join(", "),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn labels_read_as_words() {
-        for (name, words) in [
-            ("temperature/climate", "Temperature, climate"),
-            ("report-period", "Report period"),
-            ("co2", "CO2"),
-            ("co2-delta", "CO2 delta"),
-            ("temperature/co2", "Temperature, CO2"),
-            ("led", "LED"),
-        ] {
-            assert_eq!(label(name), words);
-        }
-    }
-
-    /// Every property of every kind has a label and a range that reads, none is lost by the
-    /// order, and what the node measures comes before its settings.
-    #[test]
-    fn every_property_is_listed_once() {
-        for kind in props::KINDS {
-            let listed: Vec<&str> = ordered(kind).map(|p| p.name).collect();
-            assert_eq!(listed.len(), kind.all().count(), "{}", kind.name);
-            for p in kind.all() {
-                assert_eq!(listed.iter().filter(|n| **n == p.name).count(), 1, "{}", p.name);
-                assert!(!range(&p.ty).is_empty());
-            }
-            let first_setting = ordered(kind)
-                .position(|p| matches!(p.access, Access::Param | Access::LocalParam))
-                .unwrap();
-            assert!(
-                ordered(kind)
-                    .skip(first_setting)
-                    .all(|p| matches!(p.access, Access::Param | Access::LocalParam))
-            );
-        }
-    }
 
     #[test]
     fn values_read_with_their_units() {

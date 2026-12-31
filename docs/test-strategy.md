@@ -109,8 +109,8 @@ pairing window, which the pairing does not claim to detect (docs/security-model.
 
 ### 6. Mutation testing, coverage, proofs
 
-**Mutation testing is in place** (2026-11-10) for the eight hardware-free crates the firmware
-and the bridge decide with. `tower-net`, `tower-kv` and `tower-protocol` came first,
+**Mutation testing is in place** (2026-11-10) for the eleven hardware-free crates the firmware
+and the hosts decide, draw and flash with. `tower-net`, `tower-kv` and `tower-protocol` came first,
 the crates that hold the security decisions: the replay rule, the TX-counter watermark, the ACK
 and beacon-epoch rules, pairing, the EEPROM store, the framing and the schema tags.
 [cargo-mutants](https://mutants.rs) changes a crate's code one small piece at a time (an
@@ -149,6 +149,12 @@ it is not part of `just check`: `.github/workflows/mutants.yml` runs it weekly a
 | `tower-taf`, now | 235 | 225 | 0 | 10 | 0 |
 | `tower-modules`, first run | 248 | 221 | 0 | 7 | 20 |
 | `tower-modules`, now | 234 | 227 | 0 | 7 | 0 |
+| `tower-strip`, first run | 775 | 583 | 0 | 32 | 160 |
+| `tower-strip`, now | 764 | 732 | 0 | 32 | 0 |
+| `tower-hmi`, first run | 1277 | 924 | 5 | 84 | 264 |
+| `tower-hmi`, now | 1271 | 1181 | 5 | 85 | 0 |
+| `tower-flasher`, first run | 662 | 462 | 15 | 30 | 155 |
+| `tower-flasher`, now | 617 | 577 | 15 | 25 | 0 |
 
 The other five followed the same day. `tower-gateway` (the registry codec and the downlink
 queue) had three survivors: nothing held that a queue id still in use is skipped after the counter wraps
@@ -210,7 +216,12 @@ copied). The last six are gone at the source: `tower-kv` sized six record buffer
 costs stack the firmware does not have); the size is one named constant now, held by a const
 assertion.
 
-The display's core, the strip's and the flasher came last (2026-12-31). TABLE
+The display's core, the strip's and the flasher came last (2026-12-31), with far more survivors:
+their tests held that something was drawn or flashed, not what. The display and the strip are drawn
+as text now (layer 8), the flasher's failure paths run against a scripted bootloader. Writing those
+tests found three faults: the LCD driver ran without a pause while the second press of a double
+click was held down, a click was lost when another button joined within the double-click time, and
+the hands of the strip's clock were cut off at the strip's end just before twelve.
 
 **Passes when** `just mutants` reports no survivor; a new one is killed by a test or added to
 the exclusions with its reason. Kani proofs of the counter and replay kernels were looked at and

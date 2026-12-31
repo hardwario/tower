@@ -6,13 +6,14 @@
 //! per-RPC filter cost the embedded broker a never-freed commit log per call).
 //! Synchronous rumqttc throughout.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use rumqttc::{Client, Connection, Event as MqttEvent, Incoming, QoS};
+use rumqttc::{Client, Connection, Event as MqttEvent, Incoming, Outgoing, Publish, QoS};
 
-use crate::payload::{RpcRequest, RpcResponse};
+use crate::payload::{Node, RpcRequest, RpcResponse, State};
 use crate::{mqtt, tls, topics};
 use tower_host::term::sanitize_line;
 
@@ -141,6 +142,17 @@ fn connect_hint(e: &rumqttc::ConnectionError, target: &tls::Target, have_login: 
 impl Session {
     /// One RPC round-trip. `Err(RpcTimeout)` is downcastable for the 124 exit path.
     pub fn rpc(&mut self, op: &str, params: serde_json::Value) -> Result<RpcResponse> {
+        self.rpc_beside(op, params, |_| {})
+    }
+
+    /// [`rpc`](Self::rpc) for a session with subscriptions of its own: what they bring while the
+    /// answer is awaited goes to `other`.
+    fn rpc_beside(
+        &mut self,
+        op: &str,
+        params: serde_json::Value,
+        mut other: impl FnMut(&Publish),
+    ) -> Result<RpcResponse> {
         let id = uuid::Uuid::new_v4().to_string();
         let rsp_topic = topics::gateway_rsp(&self.prefix, &id);
         if !self.rsp_subscribed {
@@ -178,6 +190,7 @@ impl Session {
                         _ => continue,
                     }
                 }
+                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => other(&p),
                 Ok(Ok(_)) => continue,
                 Ok(Err(e)) => bail!("broker connection lost: {e}"),
                 Err(_) => return Err(RpcTimeout.into()),
@@ -188,11 +201,26 @@ impl Session {
 
     /// An RPC that must succeed: `ok:false` becomes an `Err` with the gateway's message.
     pub fn rpc_ok(&mut self, op: &str, params: serde_json::Value) -> Result<serde_json::Value> {
-        let rsp = self.rpc(op, params)?;
-        if rsp.ok {
-            Ok(rsp.data)
-        } else {
-            bail!("{}", rsp.error.unwrap_or_else(|| "gateway refused".into()))
+        granted(self.rpc(op, params)?)
+    }
+
+    /// Wait until the broker has the message just published (QoS 1) on `client`. Publishing only
+    /// hands it to the connection, which moves nothing until it is polled: a command that ends
+    /// right after `publish` has sent nothing. (One that goes on to wait for an answer polls.)
+    pub fn flush(&mut self) -> Result<()> {
+        let deadline = Instant::now() + self.timeout;
+        let mut sent = None;
+        loop {
+            match self
+                .connection
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Ok(MqttEvent::Outgoing(Outgoing::Publish(id)))) => sent = Some(id),
+                Ok(Ok(MqttEvent::Incoming(Incoming::PubAck(ack)))) if sent == Some(ack.pkid) => return Ok(()),
+                Ok(Ok(_)) if Instant::now() < deadline => {}
+                Ok(Err(e)) => bail!("broker connection lost: {e}"),
+                Ok(Ok(_)) | Err(_) => bail!("the broker did not confirm the message"),
+            }
         }
     }
 
@@ -252,6 +280,45 @@ impl Session {
         Ok(got)
     }
 
+    /// A node (canonical hex or friendly name) with what the broker retains of it: the last value
+    /// of every property it reported, by name. The session stays subscribed to them, so every
+    /// report that comes after this returned is a new one.
+    ///
+    /// The retained values come right after the subscription and nothing says which is the last
+    /// one: the registry's answer, asked for after it, marks the end, plus a moment of silence for
+    /// a broker that hands the two out side by side.
+    pub fn read_node(&mut self, arg: &str) -> Result<(Node, BTreeMap<String, State>)> {
+        const SILENCE: Duration = Duration::from_millis(150);
+        let addr = self.resolve_node(arg)?;
+        let base = topics::node_state(&self.prefix, addr, "");
+        let mut states = BTreeMap::new();
+        let mut take = |p: &Publish| {
+            if let Some(prop) = p.topic.strip_prefix(&base)
+                && let Ok(state) = serde_json::from_slice::<State>(&p.payload)
+            {
+                states.insert(prop.to_string(), state);
+            }
+        };
+        self.client
+            .subscribe(format!("{base}#"), QoS::AtLeastOnce)
+            .context("subscribing to the node's values")?;
+        let rsp = self.rpc_beside("node_list", serde_json::Value::Null, &mut take)?;
+        let registry = granted(rsp)?;
+        loop {
+            match self.connection.recv_timeout(SILENCE) {
+                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => take(&p),
+                Ok(Ok(_)) => continue,
+                Ok(Err(e)) => bail!("broker connection lost: {e}"),
+                Err(_) => break,
+            }
+        }
+        let nodes: Vec<Node> = serde_json::from_value(registry)?;
+        match nodes.into_iter().find(|n| n.addr == topics::node_hex(addr)) {
+            Some(node) => Ok((node, states)),
+            None => bail!("no node {} on this gateway", topics::node_hex(addr)),
+        }
+    }
+
     /// Resolve a `<node>` argument (canonical hex or friendly name) to its id, via
     /// the gateway's authoritative registry.
     pub fn resolve_node(&mut self, arg: &str) -> Result<u32> {
@@ -259,7 +326,7 @@ impl Session {
             return Ok(id);
         }
         let data = self.rpc_ok("node_list", serde_json::Value::Null)?;
-        let nodes: Vec<crate::payload::Node> = serde_json::from_value(data)?;
+        let nodes: Vec<Node> = serde_json::from_value(data)?;
         for n in &nodes {
             if n.name == arg
                 && let Some(id) = topics::parse_node_hex(&n.addr)
@@ -279,6 +346,15 @@ impl Session {
     }
 }
 
+/// The data of an answer that says yes; the gateway's own words for one that says no.
+fn granted(rsp: RpcResponse) -> Result<serde_json::Value> {
+    if rsp.ok {
+        Ok(rsp.data)
+    } else {
+        bail!("{}", rsp.error.unwrap_or_else(|| "gateway refused".into()))
+    }
+}
+
 /// Format an id/hex-key pair for terminal display.
 pub fn key_hex(key: &[u8; 16]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
@@ -290,4 +366,18 @@ pub fn mint_key() -> Result<[u8; 16]> {
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).context("no entropy source for the node key")?;
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_told_in_the_gateways_words() {
+        let answer = |text: &str| granted(serde_json::from_str::<RpcResponse>(text).unwrap());
+        assert_eq!(answer(r#"{"id":"u","ok":true,"data":[1]}"#).unwrap()[0], 1);
+        let refused = answer(r#"{"id":"u","ok":false,"error":"gateway serial link is down"}"#);
+        assert_eq!(refused.unwrap_err().to_string(), "gateway serial link is down");
+        assert!(answer(r#"{"id":"u","ok":false}"#).is_err());
+    }
 }

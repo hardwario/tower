@@ -404,6 +404,9 @@ mosquitto_pub -h 127.0.0.1 -q 1 -t tower/nodes/0x0000ab12/set/setpoint -m 21.5
 mosquitto_pub -h 127.0.0.1 -q 1 -t tower/nodes/0x0000cd34/set/effect -m fire
 ```
 
+`tower nodes set <node> <property> <value>` publishes the same after checking it, and waits for the
+report (docs/cli/cli.md).
+
 ### `nodes/{addr}/uplink`
 
 Not retained, diagnostic. Every uplink of a registered node as received, before decoding
@@ -541,7 +544,7 @@ Rules:
 - **Timeouts.** The bridge sends management requests to the dongle one at a time, in arrival
   order, and fails one the dongle leaves unanswered after about 8 s with
   `device did not answer (timeout)`. Wait at least 10 s for an ordinary op (the `tower` CLI waits
-  5 s, `--timeout`), and the window plus 20 s for `node_add_ota`. No response at all means the
+  10 s, `--timeout`), and the window plus 20 s for `node_add_ota`. No response at all means the
   bridge is not running against this broker and prefix (check `gateway/status`).
 - **Node parameters.** Where an op takes `addr` for an existing node, it accepts the canonical
   address or the node's current name (exact match); `node_add` takes the address only.

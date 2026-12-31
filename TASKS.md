@@ -19,6 +19,23 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T64. A node's values from the command line
+
+Status: in progress (2026-12-31, overnight). `tower` could list, pair and rename nodes and run
+their shell, but a value was read or set only on the gateway's screen, in the app, or with an MQTT
+client and the topic names at hand.
+
+- [x] `tower nodes values <node> [property] [--json]`: the values, their age, and what can be set
+      to what; one property alone prints its bare value, for scripts
+- [x] `tower nodes set <node> <property> <value>`: checked by the bridge's own tables (the bridge
+      refuses a wrong set only in its own log), done when the node reports the value, 124 when it
+      does not in time
+- [x] Found on the way, both older: `tower nodes shell --no-wait` said `sent` and sent nothing (the
+      process ended before the connection moved), and a long `--timeout` of `shell` was also how
+      long a gateway that is not there was waited for
+- [x] The tests (`cli/tests/network.rs`), the docs (docs/cli/cli.md, docs/cli/mqtt-api.md)
+- [ ] On the bench, with a listening and a sleeping node
+
 ### T63. An attacker on the bench
 
 Status: in progress (2026-12-31, overnight). Layer 5 of docs/test-strategy.md: what the security
@@ -88,6 +105,7 @@ without the documentation.
       for a node that left the network went to its neighbour. A dialog takes an answer only once it
       could be read, a paste is a line of the shell and never keys, a selection stays on its entry
 - [x] The course of each measured value next to it, as a small graph of its last 16 reports
+- [x] `tower completion`: Tab completes `tower`'s own commands in zsh, bash, fish and PowerShell
 - [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over
       the cable and over the radio. Completing a fixed value (`strip effect fire`) no longer adds
       a `=`, which made the command fail
@@ -854,7 +872,10 @@ RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
       `sleeping` (`cargo test --test <group> -- --ignored --test-threads=1` in `hil/`, after
       `hil/hil.toml` names this bench's boards; `just hil bench` would also run `modules`, which
       needs the Climate, CO2 and Relay Modules), then an MQTT soak of both boards as nodes
-      (`tower gateway` on the Dongle, `mosquitto_sub` recording, `firmware/tools/hwtest/soak.py`)
+      (`tower gateway` on the Dongle, `mosquitto_sub` recording, `firmware/tools/hwtest/soak.py`).
+      2026-12-31: both groups passed three times with a second Core Module as the gateway (T61,
+      docs/firmware/results/2026-12-31.md); `radio_control` on the r2 stands at 3288 B of flash
+      free and 144 B above the floor with the night's changes. The soak with the Dongle is left
 
 **Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
 `tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor

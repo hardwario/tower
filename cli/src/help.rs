@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Command, CommandFactory, FromArgMatches};
+use clap_complete::Shell;
 
 use crate::Cli;
 
@@ -23,7 +24,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "The radio network, through a Radio Dongle",
         &["gateway", "nodes", "net"],
     ),
-    ("Looking under the hood", &["monitor", "complete"]),
+    ("Looking under the hood", &["monitor", "complete", "completion"]),
 ];
 
 const EXAMPLES: &[(&str, &str)] = &[
@@ -75,6 +76,13 @@ fn command() -> Command {
     cmd.before_help(groups.trim_end().to_string())
         .after_help(examples)
         .help_template(template)
+}
+
+/// The script that teaches `shell` to complete `tower`'s commands and options.
+pub(crate) fn completion(shell: Shell) -> Vec<u8> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut command(), "tower", &mut script);
+    script
 }
 
 /// Parse the command line; help, a version and a usage error end the program here.

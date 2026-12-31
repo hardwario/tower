@@ -438,7 +438,12 @@ fn a_window_needs_its_rows_and_no_more() {
     assert_eq!(area, Rect::new(0, 6, 16, 3));
     let ink: Vec<usize> = (0..12).filter(|i| buf[*i] == 0xFF).collect();
     assert_eq!(ink, [0, 1, 5, 6, 10, 11]);
-    assert!(fill(11, 3).is_err(), "a row would end outside the buffer");
+    // A byte less is refused right away, not by the first thing drawn into the last row.
+    let refused = std::panic::catch_unwind(|| {
+        let (mut buf, mut dirty) = ([0u8; 11], [0u32; 1]);
+        Canvas::window(&mut buf, &mut dirty, 5, window(3), Rotation::R0).area()
+    });
+    assert!(refused.is_err(), "a row would end outside the buffer");
 
     let (area, _) = fill(0, 0).expect("no rows, no buffer");
     assert!(area.is_empty(), "{area:?}");

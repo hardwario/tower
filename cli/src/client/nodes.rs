@@ -18,7 +18,7 @@ use tower_mqtt::engine::PAIRING_SLACK_S;
 use tower_mqtt::payload::{Node, PendingEntry, ShellReq, ShellRsp};
 use tower_mqtt::topics;
 
-use super::{MqttOpts, RpcTimeout, Session, connect};
+use super::{MqttOpts, RESPONSE_TIMEOUT_MS, RpcTimeout, Session, connect};
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum NodesCmd {
@@ -57,6 +57,32 @@ pub(crate) enum NodesCmd {
     Remove { node: String },
     /// Rename a node.
     Rename { node: String, name: String },
+    /// Show what a node reports: its values, when they came, and what can be set.
+    Values {
+        /// Node id (0xHHHHHHHH) or name.
+        node: String,
+        /// Only this property, its bare value (`power-relay`, `temperature/system`).
+        property: Option<String>,
+        /// Emit the values as JSON, with the Unix time of each report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set a property of a node and wait until the node reports it (a listening node takes it at once, a sleeping one when it wakes).
+    Set {
+        /// Node id (0xHHHHHHHH) or name.
+        node: String,
+        /// The property, as `nodes values` lists it.
+        property: String,
+        /// The value: on, off, 21.5, auto, 0xff8000.
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+        /// How long to wait for the node's report in ms (a sleeping node takes the value on its next wake).
+        #[arg(long, value_name = "MS", default_value_t = 120_000)]
+        timeout: u64,
+        /// Send the value and exit without waiting for the node's report.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Run a remote shell command on a node (a listening node runs it at once, a sleeping one when it wakes).
     Shell {
         node: String,
@@ -105,7 +131,14 @@ pub(crate) fn run(cmd: NodesCmd, opts: MqttOpts) -> Result<u8> {
 }
 
 fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
-    let mut s = connect(opts)?;
+    let mut opts = opts.clone();
+    if matches!(cmd, NodesCmd::Shell { .. } | NodesCmd::Set { .. }) {
+        // Their own `--timeout` is the wait for the NODE, but one name is one flag to clap: the
+        // value comes here too. A gateway that is not there must not be waited for as long as a
+        // node that sleeps.
+        opts.timeout = RESPONSE_TIMEOUT_MS;
+    }
+    let mut s = connect(&opts)?;
     match cmd {
         NodesCmd::List { json } => {
             let nodes = node_list(&mut s)?;
@@ -180,6 +213,23 @@ fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
             println!("renamed {} to \"{}\"", topics::node_hex(id), sanitize_line(&name));
             Ok(EXIT_OK)
         }
+        NodesCmd::Values { node, property, json } => {
+            super::values::show(&mut s, &node, property.as_deref(), json)
+        }
+        NodesCmd::Set {
+            node,
+            property,
+            value,
+            timeout,
+            no_wait,
+        } => super::values::set(
+            &mut s,
+            &node,
+            &property,
+            &value,
+            Duration::from_millis(timeout),
+            no_wait,
+        ),
         NodesCmd::Shell {
             node,
             line,
@@ -338,6 +388,7 @@ fn shell(s: &mut Session, node: &str, line: &str, ttl: u16, timeout: Duration, n
         )
         .context("publishing the shell request")?;
     if no_wait {
+        s.flush()?;
         // Not confirmed queued yet: the gateway answers a failed enqueue on the same topic.
         println!(
             "sent for {} (its reply, or a queueing error, will publish on {rsp_topic})",
