@@ -76,7 +76,7 @@
     </div>
   </header>
   {#if confirming}<p class="note">{t().gateway.rebootConfirm}</p>{/if}
-  {#if message}<p class="note" class:error={message.error} role="status">{message.text}</p>{/if}
+  {#if message}<p class={["note", { error: message.error }]} role="status">{message.text}</p>{/if}
 
   <dl>
     {#if live.status}

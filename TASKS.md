@@ -64,10 +64,24 @@ both keys confirmed (pairing v4).
 Status: in progress (2026-12-30, overnight), a round of T26 with its rule: released stable
 versions only, and a version not taken is listed there with the reason.
 
-- [ ] The three Cargo lockfiles, the workspace's requirements
-- [ ] The app's npm packages
-- [ ] The Rust toolchain, the GitHub Actions
-- [ ] The notices, every gate
+- [x] The three Cargo lockfiles, the workspace's requirements: `cargo update` in all three (the
+      yanked serde 1.0.229 is gone, 1.0.230 in each); the CLI's and the bridge's statically
+      linked OpenSSL is 4.1.1 now (`openssl-src` 400.1.1). The schema tags did not move
+      (measured: old packages on the old toolchain against new on new, same source)
+- [x] The app's npm packages, with two majors: TypeScript 7.1 (svelte-check 4.8 takes it,
+      "experimental", through `@sveltejs/ts-content-mapper`; it still catches a deliberate type
+      error in a script and in markup, in 0.7 s instead of several seconds) and playwright-core
+      1.66. Svelte 5.64 deprecates `class:`, `use:` and `{@const}`: all 19 places rewritten
+- [x] The Rust toolchain 1.101.0 (all workflows, both `rust-version`s, the docs that name it); the
+      GitHub Actions and the two tools CI installs (`just` 1.60.0, `cargo-audit` 0.23.0)
+- [x] The notices, every gate, the UI smoke test in Chrome and in WebKit
+
+Held, each with its reason: postcard 1.1.3 (the maintainer's answer of 2026-12-11; 1.2.0 would
+fit the flash and RAM budgets today, to ask again), axum 0.7 (rumqttd's), `embassy-sync` 0.9,
+`embassy-usb` 0.7 and `synopsys-otg` 0.5 (embassy-stm32 0.6.0, still the newest, needs them),
+`generic-array` 0.14 (the RustCrypto line in use), `target-lexicon` (a build dependency's),
+`@types/node` 24 (the app's Node floor is 24). Very fresh at the time: `install-action` v2.91.13
+(one day old).
 
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
@@ -834,8 +848,8 @@ T5, T6 and T29 are done on the console, over the radio and in the HIL group
 
 ### T26. Every component at its latest production version
 
-Status: waiting: the 2026-12-11 round done but for the yanked serde (below); from the first
-round, the bench and the release dry run still wait. Dependabot is gone (the maintainer,
+Status: waiting: the 2026-12-30 round is T58 (TypeScript 7 and serde 1.0.230 taken there, so the
+notes on both below are history); from the first round, the release dry run still waits. Dependabot is gone (the maintainer,
 ea3eab6, 2026-12-12): until D28 names its successor, the rounds are by hand
 
 **The 2026-12-11 round.** Seven Dependabot PRs open, five red (#12, #20, #21, #22, #24 failing;

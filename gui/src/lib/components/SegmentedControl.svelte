@@ -34,7 +34,7 @@
       role="radio"
       aria-checked={o.value === value}
       tabindex={o.value === value ? 0 : -1}
-      class:active={o.value === value}
+      class={{ active: o.value === value }}
       {disabled}
       onclick={() => onchange(o.value)}>{o.label}</button
     >

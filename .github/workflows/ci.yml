@@ -37,7 +37,7 @@ env:
   RUST_BACKTRACE: 1
   # MUST equal `channel` in rust-toolchain.toml (the `audit` job enforces it), so CI builds with
   # exactly the toolchain a local checkout uses. Bump both together (release.yml too).
-  RUST_TOOLCHAIN: "1.100.1"
+  RUST_TOOLCHAIN: "1.101.0"
 
 jobs:
   # 1. The host workspace: the shared crates, the `tower` CLI and the HIL harness. The app's crate
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -214,7 +214,7 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
-          just-version: 1.59.0
+          just-version: 1.60.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: firmware -> target
@@ -285,9 +285,9 @@ jobs:
             fi
           done
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
-          tool: cargo-audit@0.22.2
+          tool: cargo-audit@0.23.0
       # `cargo-audit audit`, not `cargo audit`: it only reads the lockfile, so no toolchain is
       # needed (the `cargo` proxy would otherwise resolve rust-toolchain.toml).
       - name: cargo audit (host workspace)
@@ -297,7 +297,7 @@ jobs:
       - name: cargo audit (fuzz harness)
         run: cargo-audit audit --file fuzz/Cargo.lock
       # The app's npm packages (gui/package-lock.json): moderate and worse fail.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: npm audit (the app's front end)

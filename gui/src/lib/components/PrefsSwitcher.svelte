@@ -11,7 +11,7 @@
     { value: "dark", icon: "moon" },
   ];
 
-  let themes: HTMLDivElement;
+  let themes = $state<HTMLDivElement>();
 
   /** A radio group: one Tab stop, the arrow keys move the choice. */
   function themeKey(e: KeyboardEvent, current: ThemePref) {
@@ -21,7 +21,7 @@
     const i = THEMES.findIndex((th) => th.value === current);
     const next = THEMES[(i + step + THEMES.length) % THEMES.length].value;
     live.save((x) => (x.theme = next));
-    queueMicrotask(() => themes.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
+    queueMicrotask(() => themes?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
   }
 
   function themeLabel(v: ThemePref): string {
@@ -31,7 +31,7 @@
 </script>
 
 {#if live.settings}
-  {@const s = live.settings}
+  {const s = $derived(live.settings)}
   <div class="prefs">
     <div class="label" id="prefs-theme-label">{t().settings.appearance}</div>
     <div
@@ -50,7 +50,7 @@
           tabindex={s.theme === th.value ? 0 : -1}
           aria-label={themeLabel(th.value)}
           title={themeLabel(th.value)}
-          class:active={s.theme === th.value}
+          class={{ active: s.theme === th.value }}
           onclick={() => live.save((x) => (x.theme = th.value))}
         >
           <Icon name={th.icon} size={14} />

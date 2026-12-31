@@ -88,21 +88,20 @@
     </thead>
     <tbody>
       {#each live.nodes as n (n.addr)}
-        {@const h = health(n, nowS)}
-        {@const tooLong = editing === n.addr && nameBytes(draft.trim()) > NAME_MAX_BYTES}
-        <tr data-addr={n.addr} class:dim={busy === n.addr}>
+        {const h = $derived(health(n, nowS))}
+        {const tooLong = $derived(editing === n.addr && nameBytes(draft.trim()) > NAME_MAX_BYTES)}
+        <tr data-addr={n.addr} class={{ dim: busy === n.addr }}>
           <td class="dot-col">
             <span class="dot {h}" title={t().nodes[h]}></span>
           </td>
           <td><div class="name">
             {#if editing === n.addr}
               <input
-                class="input"
-                class:bad={tooLong}
+                class={["input", { bad: tooLong }]}
                 aria-label={t().nodes.name}
                 title={t().nodes.renameHint}
                 bind:value={draft}
-                use:focus
+                {@attach focus}
                 disabled={busy === n.addr}
                 onkeydown={(e) => {
                   if (e.key === "Enter" && !tooLong) rename(n);

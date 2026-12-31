@@ -74,12 +74,11 @@
   <label class="field">
     <span>{t().mqtt.topic}</span>
     <input
-      class="input mono"
+      class={["input mono", { bad: draft.topic !== "" && !valid }]}
       name="topic"
       list="mqtt-topics"
       autocomplete="off"
       spellcheck="false"
-      class:bad={draft.topic !== "" && !valid}
       title={t().mqtt.notPublishable}
       bind:value={draft.topic}
     />
@@ -104,7 +103,7 @@
       value={String(draft.qos) as "0" | "1"}
       onchange={(v) => (draft.qos = v === "1" ? 1 : 0)}
     />
-    <span class="switch" class:off={request} title={request ? t().mqtt.retainRequest : undefined}>
+    <span class={["switch", { off: request }]} title={request ? t().mqtt.retainRequest : undefined}>
       <Toggle
         label={t().mqtt.retain}
         checked={draft.retain && !request}

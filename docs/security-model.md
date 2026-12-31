@@ -310,7 +310,7 @@ run node shell lines, publish on the broker.
 
 ### 4.7 Supply chain and CI (`.github/`)
 
-- One pinned Rust toolchain (1.100.1), committed lockfiles, `--locked` everywhere, `cargo audit`
+- One pinned Rust toolchain (1.101.0), committed lockfiles, `--locked` everywhere, `cargo audit`
   on every lockfile in CI, dependency bumps with a 7-day cooldown (Dependabot's version
   updates until 2026-12-12; their successor is TASKS.md D28).
 - Every GitHub Action pinned to a full commit SHA; workflows default to a read-only token;

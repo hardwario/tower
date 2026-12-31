@@ -69,7 +69,7 @@
   const current = $derived(TABS.find((x) => x.key === tab) ?? TABS[1]);
 </script>
 
-<div class="app" class:collapsed>
+<div class={["app", { collapsed }]}>
   <aside class="sidebar">
     <div class="brand">
       {#if collapsed}
@@ -82,7 +82,7 @@
       {#each TABS as tab_ (tab_.key)}
         <button
           data-tab={tab_.key}
-          class:active={tab === tab_.key}
+          class={{ active: tab === tab_.key }}
           aria-current={tab === tab_.key ? "page" : undefined}
           title={collapsed ? t().nav[tab_.key] : undefined}
           aria-label={collapsed ? t().nav[tab_.key] : undefined}

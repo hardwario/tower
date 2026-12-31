@@ -66,7 +66,7 @@ for both workspaces, and CI installs exactly that channel. Then:
 
 ## 3. Tools
 
-- `just`: the task runner for every gate (`just --version`; CI uses 1.59.0). Install:
+- `just`: the task runner for every gate (`just --version`; CI uses 1.60.0). Install:
   `cargo install --locked just` or a package manager.
 - `python3` >= 3.11: the firmware RAM-budget guard and `just fw lists`.
 - **firmware** (see `firmware/.cargo/config.toml` + `firmware/justfile`):

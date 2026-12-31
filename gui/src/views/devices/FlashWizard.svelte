@@ -116,7 +116,7 @@
     {:else}
       <div class="images" role="radiogroup" aria-label={t().devices.chooseTitle}>
         {#each offered as i (i.name)}
-          <label class="image" class:selected={chosen === i.name}>
+          <label class={["image", { selected: chosen === i.name }]}>
             <input type="radio" name="image-{device.port}" value={i.name} bind:group={chosen} />
             <span class="name mono">{i.name}</span>
             <span class="desc">{description(i.name)}</span>

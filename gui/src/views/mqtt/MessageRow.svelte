@@ -55,7 +55,7 @@
   }
 </script>
 
-<div class="row" class:open data-seq={message.seq}>
+<div class={["row", { open }]} data-seq={message.seq}>
   <button class="line" type="button" aria-expanded={open} onclick={ontoggle}>
     <span class="time mono tabular">{clock(message.ts_ms)}</span>
     <span class="dir {message.direction}" title={dirLabel} aria-label={dirLabel}>

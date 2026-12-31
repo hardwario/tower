@@ -16,5 +16,6 @@
     "resolveJsonModule": true,
     "allowJs": false
   },
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
   "include": ["src/**/*.ts", "src/**/*.svelte", "scripts/**/*.ts", "*.config.ts"]
 }

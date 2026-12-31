@@ -61,7 +61,7 @@
     <p class="muted">{t().devices.pairBody}</p>
     <label class="field">
       <span>{t().devices.pairName}</span>
-      <input class="input" class:bad={tooLong} name="node-name" autocomplete="off" bind:value={name} disabled={busy} />
+      <input class={["input", { bad: tooLong }]} name="node-name" autocomplete="off" bind:value={name} disabled={busy} />
     </label>
     {#if !live.online}<p class="muted">{t().devices.pairOffline}</p>{/if}
     {#if error}

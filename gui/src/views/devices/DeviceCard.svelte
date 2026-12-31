@@ -125,8 +125,8 @@
     {:else if info?.checking && !described}
       <Icon name="loader" size={14} /><span class="muted">{t().devices.checking}</span>
     {:else if described}
-      {@const s = status(described)}
-      <span class="dot" class:on={described.state === "tower" && !s.warn} class:warn={described.state !== "tower" || s.warn}></span>
+      {const s = $derived(status(described))}
+      <span class={["dot", described.state === "tower" && !s.warn ? "on" : "warn"]}></span>
       <span>{s.text}</span>
       {#if s.sub}<span class={s.warn ? "warn-text" : "muted"} data-pairing={s.warn ? "broken" : undefined}>· {s.sub}</span>{/if}
       {#if info?.checking}<Icon name="loader" size={13} />{/if}

@@ -58,7 +58,7 @@
 </script>
 
 <svg
-  class:spin={name === "loader"}
+  class={{ spin: name === "loader" }}
   width={size}
   height={size}
   viewBox="0 0 24 24"
