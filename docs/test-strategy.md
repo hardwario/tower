@@ -20,7 +20,7 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `crates/mqtt/src/engine/tests/contract.rs`, in `just test` | CI, every push |
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
 | The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
-| Frame snapshots of both TUIs at three terminal sizes: the screen, its colours and attributes, the cursor (layer 8) | `cli/src/snapshots/`, `cli/src/gateway/snapshots/`, in `just test` | CI, every push |
+| Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |
@@ -213,36 +213,25 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
 
 ### 8. Host side
 
-- **TUI snapshots: in place** (2026-11-10). Both TUIs are drawn into ratatui's test backend from
-  canned states (no device, no broker) and compared with committed `insta` snapshots
-  (`cli/src/snapshot.rs`): 12 frames of the console TUI at 80x24, 120x40 and 60x16 (the split
-  layout, the zoomed shell with a long `export`, the zoomed log paused, the reconnect header),
-  26 of the gateway TUI at 100x30, 120x36 and 140x45 (empty, busy, a pairing window, the zoomed
-  panes, the modals). A snapshot is the screen as text, a map of every cell's colours and
-  attributes with its legend (the lit zoom, pause and filter chips, the focus border, the
-  severity tints), and the cursor. A frame that changes fails its test and leaves a `.snap.new`
-  to compare; `INSTA_UPDATE=always cargo test -p tower-cli` accepts, and the `git diff` of the
-  `.snap` files is the review. The margins, the wrapped `export` and the chip contrast are held
-  this way. The first frames showed defects nobody had reported. Two are fixed, each fix a
-  reviewed change of the `.snap` files: the console footer's clock was drawn over the key hints
-  without a gap and left a letter of one after it at 80 columns; and a pane lost its newest
-  rows below its bottom edge when a line wrapped (in the gateway TUI's shell pane the prompt
-  itself, in its MQTT and log panes the newest messages, in the console TUI the tail of a
-  wrapped response), because the panes counted lines, or estimated rows from the text's width,
-  where ratatui wraps at words. The frames hold the screens as they are, so the rest is still
-  in them:
-  - console: the footer's key hints run under the clock on any terminal narrower than about 140
-    columns, `<F10>/<^C> Quit` first;
-  - console: the prompt does not scroll, so a command longer than the shell pane is cut at its
-    right edge with the cursor pinned there (22 characters at 80 columns);
-  - gateway: the footer's twelve chips need 129 columns, so at 100 (the width the node table is
-    laid out for) `F8 Clear`, `F9 Mouse` and `F10 Quit` are cut off;
-  - gateway: below 100 columns the node table does not fit, the address loses its last digits,
-    and ratatui resolves the squeeze differently from run to run (which is why no gateway frame
-    narrower than 100 columns is held).
+- **TUI snapshots: in place** (2026-11-10, both screens redone 2026-12-30). Both TUIs are drawn
+  into ratatui's test backend from canned states (no device, no broker) and compared with committed
+  `insta` snapshots (`cli/src/snapshot.rs`): 15 frames of the console at 80x24, 120x36 and 60x16
+  (a session, the completions, logs held and filtered, the link down, the restart dialog, the
+  help), 21 of the gateway at 80x24, 100x30 and 200x45 (no node yet, a busy network, the values,
+  the shell, held messages, every kind of dialog). A snapshot is the screen as text and a map of
+  every cell's colours and attributes with its legend (the focus, the lamps, the severities; the
+  block cursor of a prompt is one of the cells). A frame that changes fails its test and leaves a
+  `.snap.new` to compare; `INSTA_UPDATE=always cargo test -p tower-cli` accepts, and the `git diff`
+  of the `.snap` files is the review. The contrast of every pair of colours is a test of the theme
+  (`cli/src/ui/theme.rs`), and what a key does is tested on the state, not on the picture.
 
-  **Still to do:** those four; frames of the two modals that count down on the wall clock (the
-  key view, the cable catch), which need the clock passed in.
+  The first frames showed defects nobody had reported (key hints under the clock, a prompt cut at
+  the pane's edge, a footer wider than the terminal, a node table that lost digits of an address);
+  the screens of today have none of them: hints that do not fit are left out from the least
+  important on, a prompt scrolls, and 80 columns are held for every pane.
+
+  **Still to do:** frames of the two dialogs that count down on the wall clock (the key view, the
+  cable catch), which need the clock passed in.
 - **MQTT contract: in place** (2026-11-10). [mqtt-api.md](cli/mqtt-api.md) is read as data by
   tower-mqtt's tests (`crates/mqtt/src/engine/tests/contract.rs`, 19 tests, no broker): its tables
   and examples are parsed out of the Markdown and compared with a scripted session of the

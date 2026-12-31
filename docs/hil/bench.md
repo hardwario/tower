@@ -122,6 +122,30 @@ other device that `tower flash` would erase), and one board resolving into both 
 board by its exact USB serial (`usb_serial = "…"` under `[core]`/`[dongle]`) to make it immune
 to re-enumeration, to break a tie, or to vouch for a board on a third-party adapter.
 
+**Another bench** (a second desk, no Radio Dongle at hand) gets a file of its own, named by the
+`TOWER_HIL_FIXTURE` variable; the committed `hil.toml` stays the main bench's. Two Core Modules are
+enough for the radio groups: the second one takes the Dongle's place with `core_module = true`,
+which is accepted only together with its exact `usb_serial` (both boards are of one kind, so nothing
+but the serial number tells the slots apart):
+
+```toml
+[core]
+serial = "/dev/cu.usbserial-140"
+usb_serial = "hio-core-module-<id of the first>"
+
+[dongle]
+serial = "/dev/cu.usbserial-2120"
+usb_serial = "hio-core-module-<id of the second>"
+core_module = true
+
+[ppk2]              # only the power bench uses it
+supply_mv = 1800
+```
+
+```sh
+TOWER_HIL_FIXTURE=~/bench-home.toml just hil bench
+```
+
 ## Running
 
 ```sh

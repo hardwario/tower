@@ -16,16 +16,19 @@ path = "src/main.rs"
 # tower-mqtt, where it lives; here it gates the broker's flags. Default-on; opt out
 # (`--no-default-features`) if rumqttd's dependency weight ever hurts a build target;
 # external-broker mode (`--mqtt`) keeps working without it.
-default = ["embedded-broker"]
+default = ["embedded-broker", "simulate"]
 embedded-broker = ["tower-mqtt/embedded-broker"]
+# `tower gateway --simulate`. The simulated dongle lives in tower-hub, which brings the embedded
+# broker with it.
+simulate = ["dep:tower-hub", "embedded-broker"]
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 serialport.workspace = true
 rustyline = "19"
 # `unstable-rendered-line-info`: `Paragraph::line_count`, how many rows a wrapped paragraph takes.
-# Both TUIs anchor their panes at the bottom (the newest line on the last row), which needs that
-# count exactly: ratatui wraps at words, so no estimate from the text's width matches it.
+# The dialogs and the notices of both TUIs are as tall as their text: ratatui wraps at words, so
+# no estimate from the text's width matches it.
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 anyhow.workspace = true
 # Flash/erase progress bars (tower-flasher is UI-free and reports `Progress` events).
@@ -52,6 +55,8 @@ tower-host.workspace = true
 # The MQTT bridge, the embedded broker and the RPC client (crates/mqtt), shared with TOWER
 # Playground.
 tower-mqtt.workspace = true
+# The simulated dongle of `tower gateway --simulate` (crates/hub): the app's own.
+tower-hub = { workspace = true, optional = true }
 # The libraries' notices are tracing events; `main` renders them as `[tower] ...` on stderr.
 tracing.workspace = true
 tracing-subscriber.workspace = true

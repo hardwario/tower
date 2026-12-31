@@ -1,0 +1,135 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+200x45
+--- screen ---
+ TOWER  Gateway  1 node silent for long                                                                                                                 ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
+╭ 1 Nodes ──────────────────────────────────────────────────────────────────────────────── 4 nodes ╮╭ 2 Values ────────────────────────────────────────────────────────── kitchen, climate, 0x0000ab12 ╮
+│    NAME                                         TYPE       READING  ADDRESS    SIGNAL    HEARD   ││ ● Reporting, heard now                                                                  ▂▄▆█ -67 │
+│ ▌● kitchen ↓2                                   climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report                                                            │
+│  ● greenhouse-mon:0                             greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     ││  Temperature, climate          21.48 °C                                                      now │
+│  ● 0x00010203                                   unknown             0x00010203 ▂▄▆█      not yet ││  Humidity                      44.5 %                                                        now │
+│  ● lights                                       control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     ││  Illuminance                   312.0 lx                                                      now │
+│                                                                                                  ││  CO2                           812 ppm                                                       now │
+│                                                                                                  ││  Temperature, system           23.9 °C                                                       now │
+│                                                                                                  ││  Button                        click  ×42                                                    now │
+│                                                                                                  ││ Settings ──────────────────────────────────────────────────────────────────────────────────────  │
+│                                                                                                  ││  Heartbeat                     900 s                                                         now │
+│                                                                                                  ││  Report period                 60 s                                                          now │
+│                                                                                                  ││  LED                           ● on                                                          now │
+│                                                                                                  ││  Band                          eu868  over USB only                                          now │
+│                                                                                                  ││  Accel                         medium                                                        now │
+│                                                                                                  ││                                                                                                  │
+│                                                                                                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯╭ 3 Shell ──────────────────────────────────────────────────────────────────────────────── kitchen ╮
+╭ 6 Radio ────────────────────────────────────────────────────────────── channel 3, noise -103 dBm ╮│ ❯ system resource print                                                                          │
+│ -30 │                                                                    ▄▄                ▄▄    ││ uptime = 3600 s                                                                                  │
+│     │                                                                                            ││ stack = 1840 of 2048 bytes                                                                       │
+│     │                                                                                            ││ ❯ system eeprom wipe                                                                             │
+│     │              ██                                                 ▄▄                         ││ ✖ result 5: denied (console-only command)                                                        │
+│ -70 │              ██                                                 ██                         ││ ❯ led on                                                                                         │
+│     │              ██ ██ ▄▄                                           ██ ██ ██                   ││ ✖ queue TTL expired without a confirmed delivery                                                 │
+│     │  ▄▄ ██    ▄▄ ██ ██ ██    ▄▄ ▄▄ ██    ▄▄ ▄▄ ▄▄       ▄▄ ▄▄ ██    ██ ██ ██       ▄▄ ▄▄ ██    ││                                                                                                  │
+│ -110│  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ││ ↓ system settings set report-period=30  waiting                                                  │
+│     └─────────────────────────────────────────────────────────────────────────────────────────── ││ ↓ led blink  waiting                                                                             │
+│  -15s                                            -8s                                         now ││ ❯ a command for this node                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ 4 Messages ──────────────────────────────────────────────────────────────────────────────────────────────────── MQTT ╮╭ 5 Log ───────────────────────────────────────────────────────────────────────╮
+│ 12:34:56 ▲ nodes/0x0000ab12/state/accel (kept)  {"value":"medium","ts":1700000003}                                   ││ 12:34:56 gateway 0x00000001 on /dev/ttyTEST (16 node slots)                  │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/band (kept)  {"value":"eu868","ts":1700000003}                                     ││ 12:34:56 auto-naming node 0x0000cd34 "greenhouse-mon:0"                      │
+│ 12:34:56 ▲ nodes/0x00f00d01/state/power-relay (kept)  {"value":true,"ts":1700000003}                                 ││ 12:34:56 [   12.345] WARN  radio: duty budget at 80 %                        │
+│ 12:34:56 ▲ nodes/0x00f00d01/state/color (kept)  {"value":16744448,"ts":1700000003}                                   ││ 12:34:56 [   13.001] ERROR net: replay lane write failed                     │
+│ 12:34:56 ▲ nodes/0x00f00d01/state/temperature/system (kept)  {"value":25.1,"ts":1700000003}                          ││ 12:34:56 refusing set power-relay on 0x0000ab12: a `button` has no property  │
+│ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,"counter":1234,"ts":1700000000}                ││          `power-relay`                                                       │
+│ 12:34:56 ▼ gateway/cmd  {"id":"u1","op":"node_add","params":{"addr":"0x0000cd34","key":"<redacted>"}}                ││                                                                              │
+│ 12:34:56 ▲ gateway/rsp/u1  {"id":"u1","ok":true}                                                                     ││                                                                              │
+│ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                                                ││                                                                              │
+│ 12:34:56 ▲ nodes/0x00000077 (kept)  (cleared)                                                                        ││                                                                              │
+│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,"ts":1700000004}        ││                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+ Enter  Shell  P  Pair a node  W  Waiting  R  Rename  X  Remove  K  Key  Tab  Next pane  Z  Zoom  M  Select text                                                                       ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
+ghhhhhhhhhggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggiiiiiiiiigjiiikkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiiiiiiiiiiiiiiiiiiiiiiij
+gliiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiilgjlmmllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllmmmjiiiilj
+glnopqqqqqqqrrrpppppppppppppppppppppppppppppppppppsssssssppppqqqqqqqppttttttttttpooouttttppssspppplgjlvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+gllwlkkkkkkkkkkkkkkkklllllllllllllllllllllllllllllxxxxxxxxxxlllllllllliiiiiiiiiilwjjjiiiiilxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiilllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllilkkkkkkkkkklllllllllllllllllllllllllllllllllllxxxxxxxllllllllllllliiiiiiiiiiljjjjllllllxxxxxxxlgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkiilllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllmlkkkkkklllllllllllllllllllllllllllllllllllllllxxxxxxxllllkkkkkkklliiiiiiiiiilmmmmiiiillxxxlllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiilllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkiiillllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjliiiiiiiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjllj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkiillllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxmmkklllllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkiiiiiiiiiiiiiiilllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxkkkkkklllllllllllllllllllllllllllllllllllllllllllllllllllllllliiilj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+gllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllgjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggjiiikkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiij
+jiiikkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiiiiiiiiiiiiiiiiiiiijjliiyyyyyylyyyyyyyylvvvvvllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiljzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzAAzzzzzzzzzzzzzzzzAAzzzljjlBBBBBBiiimmmmmmllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzljjlBBBBBiiimmmmmmmmmmmmmmmmmmlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzljjliiyyyyyylyyyyyylvvvvlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzDDzzzzzzzzzzzzzzzzzzzzzzzzljjlwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiljzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzCCzzzzzzzzzzzzzzzzzzzzzzzzljjliiyyylvvlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzzzzzzzzzzzzzCCzEEzFFzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzCCzGGzEEzzzzzzzzzzzzzzzzzzljjlwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwlllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljzzFFzGGzzzzFFzCCzEEzGGzzzzFFzFFzGGzzzzFFzFFzFFzzzzzzzFFzFFzGGzzzzCCzGGzEEzzzzzzzHHzFFzGGzzzljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiijzzGGzGGzGGzGGzCCzEEzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzGGzCCzGGzEEzGGzGGzGGzGGzGGzGGljjlvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvviiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllj
+jllllljjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjljjlvvvvvvvvvvviiiiiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jlliiiilllllllllllllllllllllllllllllllllllllllllllliiillllllllllllllllllllllllllllllllllllllllliiiljjlIIiiiiiiiiiiiiiiiiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+jiiikkkkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiijjiiikkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkiiiiiiilliyyyyyyyimmmmmmmmiyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllllljjliiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkiiiiiiilliyyyyyyyimmmmmmmiyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllllllljjliiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkkkkkkkiiiiiiilliyyyyyyyivvvviyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllljjliiiiiiiiiiiiiiiiiiiiivvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvllllllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkiiiiiiilliyyyyyyyiBBBBBBBBiyyyyiBBBBBBBBBBillllllllllllllllllllllllllllllllllljjliiiiiiiiiiiiiiiiiiiiiwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwlllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkkkkkkkkkkkkkkiiiiiiilliyyyyyyyiBBBBiyyyyiBBBBBBBBBBilllllllllllllllllllllllllljjliiiiiiiiillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxxkkkkkkkkkkkklliyyyyyyyimmmmmmmiyyyyyyyiBBiyyyyyyyyyiBBBBiyyyyiBBBBBBBBBBilllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiKKkkkkkkkkkkklliyyyyimmmmiyyyyimmmmmmmmmmiyyyyyyyyiiyyyyyyimmmmmmmmmmmmiyyyyyimmmmmmmmmmmmiilllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJkkkkkkkkkkkkkklliyyyyimmmmiyyyyivvvvillllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiKKxxxxxxxxxxxxxxxxxkkkkkkkkklliyyyyimmmmmmmiyyyyyyimmmmmmmmilllllllllllllllllllllllllllllllllllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJxxxxxxxxxxxxxxxxiiiiiiilliiiiiiiiilllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jliiiiiiiiiJJkkkkkkkklliyyyyyyimmmmmmmmmmmmiyyyyyyiBiyyyyyyyyyimmmmmmmmmmmmmmmiyyyyyyyyyyivvvviyyyyiBBBBBBBBBBilllllllljjllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllj
+jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+qqqqqqqffffffdqqqffffffffffffdqqqffffffffdqqqfffffffdqqqfffffffdqqqffffdqqqqqffffffffffdqqqfffffdqqqffffffffffffddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddqqqfffffdqqqfffffd
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: info on bg
+h: bg on info BOLD
+i: muted on bg
+j: line on bg
+k: text on bg BOLD
+l: text on bg
+m: good on bg
+n: accent on raised
+o: good on raised
+p: text on raised
+q: text on raised BOLD
+r: warn on raised
+s: soft on raised
+t: muted on raised
+u: line on raised
+v: warn on bg
+w: bad on bg
+x: soft on bg
+y: cyan on bg
+z: text
+A: warn
+B: violet on bg
+C: bad on bad
+D: good on bad
+E: cyan on cyan
+F: line
+G: line on line
+H: good
+I: muted on bg BOLD
+J: info on bg BOLD
+K: violet on bg BOLD

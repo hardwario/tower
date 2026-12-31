@@ -131,6 +131,7 @@ examples:
     @echo net_bulk_stream
     @echo net_bulk_stress
     @echo net_channel
+    @echo net_collide
     @echo net_confirmed
     @echo net_duty_kat
     @echo net_keyed_join

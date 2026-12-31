@@ -350,3 +350,92 @@ fn uplink_backoff_never_below_the_period() {
     assert_eq!(uplink_backoff_s(300, 60, 5), 300);
     assert_eq!(uplink_backoff_s(0, 0, 0), 1);
 }
+
+// --- retry backoff of a confirmed frame -----------------------------------------------------
+
+fn xorshift(x: &mut u32) -> u32 {
+    *x ^= *x << 13;
+    *x ^= *x >> 17;
+    *x ^= *x << 5;
+    *x
+}
+
+#[test]
+fn a_retry_waits_within_its_spread() {
+    let wide = |retry, rand| retry_backoff_ms(RetrySpread::Wide, 60, retry, rand);
+    assert_eq!((wide(1, 479), wide(1, 480)), (479, 0), "8 exchanges");
+    assert_eq!((wide(2, 959), wide(2, 960)), (959, 0), "then 16");
+    assert_eq!(wide(9, 960), 0, "and no more than that");
+    let quick = |retry, rand| retry_backoff_ms(RetrySpread::Quick, 60, retry, rand);
+    assert_eq!((quick(1, 99), quick(1, 100), quick(2, 199)), (99, 0, 99));
+    assert_eq!(
+        retry_backoff_ms(RetrySpread::Wide, 0, 1, 7),
+        0,
+        "no exchange, no division by zero"
+    );
+    let long = retry_backoff_ms(RetrySpread::Wide, u32::MAX, 2, u32::MAX - 1);
+    assert_eq!(long, u32::MAX - 1, "saturates");
+}
+
+#[test]
+fn the_backoff_seed_tells_nodes_and_starts_apart() {
+    assert_ne!(
+        backoff_seed(0x1000, 5),
+        backoff_seed(0x1001, 5),
+        "neighbouring addresses"
+    );
+    assert_ne!(
+        backoff_seed(0x1000, 5),
+        backoff_seed(0x1000, 1029),
+        "the next start"
+    );
+    assert_eq!(backoff_seed(0, 0), 1);
+}
+
+/// Two nodes send a confirmed frame at the same moment: the share (%) that is acknowledged within
+/// three tries. Tries that start less than an exchange apart are both lost: the frames overlap, or
+/// the later one falls into the gateway's answer to the earlier one, which spoils that ACK and
+/// which the gateway, sending, does not hear.
+fn delivered_percent(spread: RetrySpread) -> u32 {
+    const FRAME: u32 = frame_toa_ms(40);
+    const EXCHANGE: u32 = FRAME + 20 + frame_toa_ms(33);
+    const ACK_WINDOW: u32 = 200;
+    const ROUNDS: u32 = 4000;
+    let mut rng = [backoff_seed(0xdf43_8142, 7), backoff_seed(0xc58d_0464, 9)];
+    let mut delivered = 0;
+    for _ in 0..ROUNDS {
+        // The start of each node's next try, and which one it is; `None` once it stopped.
+        let mut next = [Some((0, 0u8)); 2];
+        while let Some(first) = (0..2).filter(|&n| next[n].is_some()).min_by_key(|&n| next[n]) {
+            let (at, _) = next[first].unwrap();
+            let other = 1 - first;
+            let clash = next[other].is_some_and(|(t, _)| t < at + EXCHANGE);
+            if !clash {
+                (delivered, next[first]) = (delivered + 1, None);
+                continue;
+            }
+            for n in 0..2 {
+                let (at, retries) = next[n].unwrap();
+                next[n] = (retries < 2).then(|| {
+                    let wait = retry_backoff_ms(spread, EXCHANGE, retries + 1, xorshift(&mut rng[n]));
+                    (at + FRAME + ACK_WINDOW + wait, retries + 1)
+                });
+            }
+        }
+    }
+    delivered * 100 / (2 * ROUNDS)
+}
+
+/// Why the spread is what it is: see [`retry_backoff_ms`].
+#[test]
+fn two_nodes_that_collide_get_through_with_the_wide_spread() {
+    let (quick, wide) = (
+        delivered_percent(RetrySpread::Quick),
+        delivered_percent(RetrySpread::Wide),
+    );
+    assert!(wide >= 95, "{wide} %");
+    assert!(
+        quick <= 45,
+        "{quick} %: then the wide spread is not worth its delay"
+    );
+}

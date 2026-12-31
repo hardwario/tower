@@ -1,0 +1,91 @@
+---
+source: cli/src/console/tests.rs
+expression: frame
+---
+120x36
+--- screen ---
+ TOWER  Console  radio_climate v1.2.0                                                                 ● usbserial-2130
+╭ 1 Logs ────────────────────────────────────────────────────────╮╭ 2 Events ──────────────────────────────────────────╮
+│ 12:34:56 › radio_climate v1.2.0 started, session 7             ││ 12:33:21.300 boot  reason=power-on  session=7      │
+│ 12:34:56    0.004 INFO  app: climate module found, 4 sensors   ││ 12:33:24.120 button  event=click  count=3          │
+│ 12:34:56    0.120 DEBUG net: tx counter resumed at 2049        ││ 12:34:09.870 temperature  value=21.50              │
+│ 12:34:56    1.250 INFO  net: joined 0x4ebb5a77, channel 3, -61 ││ 12:34:15.004 button  event=hold  count=4           │
+│       ╭ Keys ────────────────────────────────────────────────────────────────────────────────────────────────╮       │
+│ 12:34:│                                                                                                      │       │
+│       │  Everywhere                                        Shell                                             │       │
+│       │  Shift-Tab       the pane before this one          Enter           run the command                   │       │
+│ 12:34:│  F3              zoom the pane, and back           Tab             complete it; again: the next one  │───────╯
+│ 12:34:│  F4              restart the board                 ↑ ↓             the commands before               │───────╮
+│ 12:34:│  F5              hold the logs, nothing is lost    Ctrl-R          search them                       │       │
+│       │  F7              which severities the logs show    PgUp, PgDn      scroll the output                 │       │
+│       │  F8              clear the pane (Shift-F8: all)    Ctrl-L          clear it                          │       │
+│       │  F9              mouse off, to select text         Esc             to the logs                       │       │
+│       │  F1              this help                                                                           │       │
+│       │  F10, Ctrl-C     quit                              Logs, Events                                      │       │
+│       │                                                    Tab, 1 to 3     another pane                      │       │
+│       │                                                    ↑ ↓ PgUp PgDn   scroll; End follows again         │       │
+│       │                                                    Space           hold still, nothing is lost       │       │
+│       │                                                    L               which severities to show          │iod=60 │
+│       │                                                    F, /            only the lines with a text        │       │
+│       │                                                    C  Z  R  M      clear, zoom, restart, mouse       │       │
+│       │                                                    Esc             back to the shell                 │       │
+│       │                                                    ?  Q            this help, quit                   │       │
+│       │                                                                                                      │       │
+│       │   Esc  Close                                                                                         │       │
+│       ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯       │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││ ❯ system settings set report-period=30             │
+╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
+
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeecccccccccccccccc
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffghhhhhhgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffgddiiiiiiiiiiddddddddddddddddddddddddddddddddddddddddiiiiidddddddddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccddddddddddbbbbbbbbbbbbbbbbcccccccccccccccdddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccdddddddddddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccdddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddbbbbbbbbbbbbbbbbccccccccddddddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbcccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffgddbbbbbbbbbbbbbbbbccccddddddddddddddddddddddddddddddiiiiiiiiiiiiddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbccccccccccccddddddddddddddddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccdddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbccccccccccccccccccccccccddddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccdddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddbbbbbbbbbbbbbbbbcccccccccccccccdddddddddddddddddddgffffffff
+ffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffgddjjjjjccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffff
+ffffffffggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: soft on surface
+d: text on surface
+e: good on surface
+f: line on bg
+g: info on surface
+h: bg on info BOLD
+i: info on surface BOLD
+j: text on raised BOLD
+k: on surface

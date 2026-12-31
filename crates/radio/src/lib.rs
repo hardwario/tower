@@ -176,6 +176,59 @@ pub fn hop_channel<const N: usize>(seed: u32, cycle: u32, i: u8) -> u8 {
     perm[i as usize]
 }
 
+/// How far apart a sender spreads the retries of a confirmed frame ([`retry_backoff_ms`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RetrySpread {
+    /// Room for others: many times the exchange, doubled once. A node's uplinks.
+    #[default]
+    Wide,
+    /// Within 100 ms: for a peer that listens only a moment longer. A gateway's downlinks, sent
+    /// into the ~1 s a sleeping node listens after its uplink; the gateway hears nobody while it
+    /// waits, and it is the only one of its kind on the channel.
+    Quick,
+}
+
+/// Exchanges a [`RetrySpread::Wide`] first retry is spread over; the later ones over twice that.
+const RETRY_EXCHANGES: u32 = 8;
+
+/// How long (ms) to wait before retry number `retry` (1 is the first) of a confirmed frame whose
+/// exchange (the frame, the turnaround, the acknowledgement) takes `exchange_ms`; `rand` is any
+/// uniform value.
+///
+/// Two nodes that send at the same moment (one event seen by both, a mains switch, a gateway that
+/// came back) collide, both see no ACK, and both try again. The second try gets through only if
+/// they now start at least an exchange apart, so what matters is the spread *in exchanges*, not
+/// in milliseconds. A flat 0 to 100 ms, one or two exchanges, let them collide again most of the
+/// time: in the model of the tests below only two of five such frames arrived in three tries, with
+/// the spread here more than nineteen of twenty. The wait has no lower bound of its own, because
+/// it starts only when the ACK window has closed (200 ms).
+#[must_use]
+pub const fn retry_backoff_ms(spread: RetrySpread, exchange_ms: u32, retry: u8, rand: u32) -> u32 {
+    let range = match spread {
+        RetrySpread::Quick => 100,
+        RetrySpread::Wide => {
+            let first = exchange_ms.saturating_mul(RETRY_EXCHANGES);
+            if retry <= 1 {
+                first
+            } else {
+                first.saturating_mul(2)
+            }
+        }
+    };
+    if range == 0 { 0 } else { rand % range }
+}
+
+/// The seed of a node's backoff randomness: different for every address, and for every start of
+/// the same node (its counter watermark `start` moves with each), so that two nodes switched on
+/// together do not repeat the draw that made them collide the last time. Not secret, never zero
+/// (a zero state would stay zero in a xorshift).
+#[must_use]
+pub const fn backoff_seed(addr: u32, start: u32) -> u32 {
+    // Odd, so the product differs for every address.
+    let s = addr.wrapping_mul(0x9E37_79B1) ^ start.rotate_left(16);
+    if s == 0 { 1 } else { s }
+}
+
 /// Interval (s) until a sleeping node's next periodic uplink after `misses` consecutive
 /// undelivered ones: `period_s` doubled per miss, capped at `cap_s` (the heartbeat), never
 /// below `period_s` (and at least 1 s). A node whose gateway is gone (switched off, out of

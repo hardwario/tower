@@ -1,0 +1,105 @@
+---
+source: cli/src/console/tests.rs
+expression: frame
+---
+120x36
+--- screen ---
+ TOWER  Console  radio_climate v1.2.0                                                                 ● usbserial-2130
+╭ 1 Logs ────────────────────────────────────────────────────────╮╭ 2 Events ──────────────────────────────────────────╮
+│ 12:34:56 › radio_climate v1.2.0 started, session 7             ││ 12:33:21.300 boot  reason=power-on  session=7      │
+│ 12:34:56    0.004 INFO  app: climate module found, 4 sensors   ││ 12:33:24.120 button  event=click  count=3          │
+│ 12:34:56    0.120 DEBUG net: tx counter resumed at 2049        ││ 12:34:09.870 temperature  value=21.50              │
+│ 12:34:56    1.250 INFO  net: joined 0x4ebb5a77, channel 3, -61 ││ 12:34:15.004 button  event=hold  count=4           │
+│                         dBm                                    ││                                                    │
+│ 12:34:56   62.250 WARN  radio: duty budget at 80 %, the        ││                                                    │
+│                         heartbeat waits until the window has   ││                                                    │
+│                         moved on                               ││                                                    │
+│ 12:34:56   63.500 ERROR kv: store full, compacting             │╰────────────────────────────────────────────────────╯
+│ 12:34:56   63.750 TRACE button: edge 1                         │╭ 3 Shell ───────────────────────────────────────────╮
+│ 12:34:56 printed by the app                                    ││ ❯ system settings print                            │
+│                                                                ││ heartbeat = 900                                    │
+│                                                                ││ report-period = 60                                 │
+│                                                                ││ band = eu868                                       │
+│                                                                ││ ❯ led on                                           │
+│                                                                ││ ✓ done                                             │
+│                                                                ││ ❯ nonsense                                         │
+│                                                                ││ ✖ result 1: not found                              │
+│                                                                ││ ❯ export                                           │
+│                                                                ││ system settings set heartbeat=900 report-period=60 │
+│                                                                ││   report-delta=0.50 led=on hold-time=1000          │
+│                                                                ││   accel=medium click-timeout=500                   │
+│                                                                ││ radio settings set band=eu868 channel=0            │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││ ❯ system settings set report-period=30             │
+╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
+ Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search  Esc  Logs  PgUp  Scroll  F3  Zoom           F1  Help  F10  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeecccccccccccccccc
+fggghhhhhffffffffffffffffffffffffffffffffffffffffffffffffffffffffffggghhhhhhhfffffffffffffffffffffffffffffffffffffffffff
+figggggggggjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjiiiiiiiiiiiiiffiggggggggggggghhhhgggggggggkkkkkkkkggggggggggkiiiiiif
+figgggggggggggggggggllllllgggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiggggggggggggghhhhhhggggggggkkkkkggggggggkiiiiiiiiiif
+figgggggggggggggggggmmmmmmgggggnnnnnnnnnnnnnnnnnnnnnnnnnniiiiiiiiffiggggggggggggghhhhhhhhhhhggggggggkkkkkiiiiiiiiiiiiiif
+figgggggggggggggggggllllllgggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiggggggggggggghhhhhhggggggggkkkkggggggggkiiiiiiiiiiif
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
+figgggggggggggggggggoooooogggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
+figgggggggggggggggggppppppggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffffffffffffffffffffffffffffffffffffffffffffffff
+figgggggggggggggggggqqqqqqggggggggnnnnnniiiiiiiiiiiiiiiiiiiiiiiiifrsssssssssrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+figggggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriggttttttittttttttiuuuuuiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrivvvvvvvvvgggkkkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrivvvvvvvvvvvvvgggkkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrivvvvgggkkkkkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriggtttiuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrikkkkkkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrigguuuuuuuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriwwwwwwwwwwwwwwwwwwwwwiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrigguuuuuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrittttttittttttttiuuuivvvvvvvvvgkkkivvvvvvvvvvvvvgkkir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiivvvvvvvvvvvvgkkkkivvvgkkivvvvvvvvvgkkkkiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiivvvvvgkkkkkkivvvvvvvvvvvvvgkkkiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifritttttittttttttiuuuivvvvgkkkkkivvvvvvvgkiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiir
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifrijjttttttittttttttiuuuivvvvvvvvvvvvvgkkxiiiiiiiiiiiir
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+yyyyyyyccccdyyyyycccccccccdyyyccccccccdyyyyyyyycccccccdyyyyycccccdyyyyyycccccccdyyyycccccddddddddddyyyycccccdyyyyycccccd
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: soft on surface
+d: text on surface
+e: good on surface
+f: line on bg
+g: muted on bg
+h: text on bg BOLD
+i: text on bg
+j: info on bg BOLD
+k: good on bg
+l: good on bg BOLD
+m: cyan on bg BOLD
+n: soft on bg
+o: warn on bg BOLD
+p: bad on bg BOLD
+q: muted on bg BOLD
+r: info on bg
+s: bg on info BOLD
+t: cyan on bg
+u: warn on bg
+v: violet on bg
+w: bad on bg
+x: bg on text
+y: text on raised BOLD

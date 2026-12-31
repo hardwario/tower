@@ -618,7 +618,7 @@ The device auto-detects when exactly one USB serial device is present; otherwise
 | `shell` | interactive REPL; TAB completes (via `rustyline`); `exit`/`quit` to leave |
 | `exec "<line>"` | run one command, print the (reassembled) response, exit non-zero on a device error/timeout |
 | `complete "<line>"` | print what the target would complete at the cursor (handy for testing/scripts) |
-| `console` | the full-screen TUI (below) |
+| `console` | the full-screen TUI ([tui.md](../cli/tui.md)) |
 | `monitor [--hex]` | transport debugging: dump decoded frames, or every raw byte with `--hex` |
 
 `logs`/`events` auto-reconnect on unplug. Frame-level integrity is reported: a corrupt
@@ -626,39 +626,10 @@ frame and a `seq` gap each print a one-line warning.
 
 ### The TUI (`tower console`)
 
-A three-pane [ratatui](https://ratatui.rs) terminal app with Device Events, the SSH-style
-Interactive Shell (scrollback + a `> ` prompt with in-pane TAB hints) and Device Logs, all
-on one serial drain (35/65 split):
-
-```
- HARDWARIO TOWER Console v1.0.0 (/dev/cu.usbserial-140) ●
-┌Device Events──────────────┐┌Device Logs────────────────────────────────┐
-│12:01 measurement temp=23.5 ││12:01 [  64.030] INFO  app: heartbeat 32    │
-│                            ││12:01 [  66.031] WARN  app: link flaky      │
-┌Interactive Shell──────────┐│                                            │
-│> system settings print    ││                                            │
-│identity = node-7           ││                                            │
-│> system eeprom print      ││                                            │
-│flips: 3 / 100000 (0.0%)    ││                                            │
-│> _                         ││                                            │
-└────────────────────────────┘└────────────────────────────────────────────┘
- <Shift-Tab> Focus  <F3> Zoom  <F5> Pause  <F8> Clear  <Shift-F8> Clear All …
-```
-
-Only the `clock [uptime] LEVEL` prefix of a log line is severity-tinted; command syntax is
-highlighted (paths / commands / `key=value`), and `F5` pauses the *view* only; frames keep
-being captured while the viewport holds still.
-
-| Key | Action |
-|---|---|
-| type + Enter | send a shell command (history with ↑/↓) |
-| **Tab** | target-authoritative completion (names + enum/bool values) |
-| **Shift-Tab** | move focus between panes |
-| **F3** | zoom the focused pane full-screen |
-| **F5** | pause the streaming panes (shell stays live) |
-| **F8** | clear the focused pane |
-| **PageUp/Down**, ↑/↓ | scroll a focused stream pane |
-| **F10** | quit (restores the terminal; a panic restores it too) |
+Logs, events and the shell of one board on one screen, all on one serial drain. Its panes, keys and
+a picture are in [tui.md](../cli/tui.md). Holding a pane holds the *view* only: frames keep being
+captured while it stands still. Completion is the target's own (Tab sends a `ShellComplete`), and
+the restart key pulses the reset line, so it works on a board whose firmware hangs.
 
 ---
 
@@ -805,11 +776,9 @@ the host; the crate itself is `no_std` and also builds for `thumbv6m`.) The firm
   hardware-filled RX ring loses no host → target bytes during a TX flood (an interrupt-per-byte
   RX lost ~1% there). The writer still holds a `WakeGuard` per burst, as belt-and-braces (the RX
   ring already holds the STOP inhibit while the console is up).
-- **`fw ?` in the header** appears only if you attach `tower console` and never see a
-  `Hello`; the firmware announces it on boot and on each USB plug-in (when the dynamic
-  console rebuilds), not on host connect. The TUI
-  header otherwise shows the **`tower` CLI** version; the firmware version is in
-  `system resource print`.
+- **No firmware name in the header** of `tower console`: the board has not sent its `Hello` since
+  the console was opened. It announces it on boot and on each USB plug-in (when the dynamic console
+  rebuilds), not on host connect; the firmware version is also in `system resource print`.
 - **Rev 1.3 (`core-module-r1`):** host detection is the pull-up probe, every 3 s (its "no VBUS"
   side not yet measured on a battery-powered board); every reset re-enumerates the USB port;
   entering the bootloader from the application erases the start of the application; a closed

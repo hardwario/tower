@@ -1,0 +1,71 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Gateway                                               ● Dongle  ● MQTT
+╭ 1 Nodes ─────────────────────────────────────────────────────────────────────╮
+│                                 No nodes yet                                 │
+│                                                                              │
+│                 Press  P  to pair the first one, over the air                │
+│                             or with a USB cable.                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ 2 Values  3 Shell  4 Messages  5 Log  6 Radio ───────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                  The values of the selected node show here.                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ P  Pair a node  Tab  Next pane  Z  Zoom  M  Select text       ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccddeeeeeeeeddeeeeee
+fgggggggggffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+fhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhf
+fhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhf
+fhhhhhhhhhhhhhhhhhjjjjjjkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhhhhhhhf
+fhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhf
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+lmmmiiiiiiimmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmllllllllllllllllllllllllllllllll
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhl
+llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+nnnoooooooooooockkkkkeeeeeeeeeeckkkeeeeeckkkeeeeeeeeeeeecccccckkkeeeeeckkkeeeeec
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: text on surface
+d: good on surface
+e: soft on surface
+f: info on bg
+g: bg on info BOLD
+h: text on bg
+i: text on bg BOLD
+j: soft on bg
+k: text on raised BOLD
+l: line on bg
+m: muted on bg
+n: bg on warn BOLD
+o: warn on surface BOLD

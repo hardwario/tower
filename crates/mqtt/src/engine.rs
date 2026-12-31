@@ -150,7 +150,17 @@ pub enum Input {
 #[derive(Debug)]
 pub enum FrontendCmd {
     Rpc(RpcRequest),
-    Shell { node: u32, req: payload::ShellReq },
+    Shell {
+        node: u32,
+        req: payload::ShellReq,
+    },
+    /// Set the property `prop` of `node` to `value`, a payload as `nodes/{addr}/set/{prop}` takes
+    /// it; the node's next report confirms it, a refusal is logged.
+    Set {
+        node: u32,
+        prop: String,
+        value: Vec<u8>,
+    },
 }
 
 /// Everything the engine wants done. Executed by the runner thread.
@@ -785,6 +795,9 @@ impl Engine {
             } => self.on_mqtt(&topic, &payload, retain, &mut out),
             Input::Frontend(FrontendCmd::Rpc(req)) => self.on_rpc(req, RpcOrigin::Frontend, &mut out),
             Input::Frontend(FrontendCmd::Shell { node, req }) => self.on_shell_req(node, req, &mut out),
+            Input::Frontend(FrontendCmd::Set { node, prop, value }) => {
+                self.on_set_req(node, &prop, &value, &mut out);
+            }
             Input::Tick => self.on_tick(&mut out),
         }
         out

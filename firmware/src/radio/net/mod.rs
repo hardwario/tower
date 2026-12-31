@@ -77,6 +77,9 @@ use super::duty::{self, DutyGovernor};
 use super::frame::{self, FrameType, Header, MAX_FRAME, MAX_PAYLOAD, flags};
 use crate::storage::{NS_NET, Nv, Scoped};
 
+/// How far apart retries are spread ([`Net::set_retry_spread`]).
+pub use tower_radio::RetrySpread;
+
 /// ACK window the sender waits for an acknowledgement (docs/firmware/radio.md). The measured ACK
 /// round-trip is ~35 ms (turnaround + ACK ToA + RX set-up), so 200 ms is ample.
 const ACK_WINDOW: Duration = Duration::from_millis(200);
@@ -88,10 +91,10 @@ const ACK_WINDOW: Duration = Duration::from_millis(200);
 pub(crate) const ACK_TURNAROUND: Duration = Duration::from_millis(20);
 /// Per-TX timeout (CSMA + ToA budget); generous for a ≤96 B frame at 19.2 kbps.
 pub(crate) const TX_TIMEOUT: Duration = Duration::from_millis(120);
+/// Airtime of an ACK, as `send_ack` builds it.
+const ACK_TOA_MS: u32 = duty::frame_toa_ms(frame::HDR_LEN + ACK_LEN + TAG_LEN);
 /// Default confirmed-delivery repetitions.
 pub const DEFAULT_REPS: u8 = 3;
-/// Max inter-rep backoff (ms), randomised to de-sync collided senders.
-const MAX_BACKOFF_MS: u32 = 100;
 /// Minimum spacing (s) between two rate-limited net-layer warnings of one class (replay drops,
 /// keyed-join refusals): a replay or request storm must not flood the console.
 const NET_LOG_INTERVAL_S: u32 = 10;
@@ -297,8 +300,10 @@ pub struct Net<const P: usize = MAX_PEERS> {
     kv: Nv,
     /// EU duty-cycle governor (airtime budget for all TX).
     duty: DutyGovernor,
-    /// Simple LCG state for the retransmit backoff (seeded from addr).
+    /// xorshift32 state of the retransmit backoff (`tower_radio::backoff_seed`).
     rng: u32,
+    /// How far apart the retries are spread ([`set_retry_spread`](Self::set_retry_spread)).
+    retry_spread: RetrySpread,
     /// Active spectrum-access mode (Duty default; AFA/FHSS switch at runtime).
     access: Access,
     /// EU LBT+AFA state (inert unless `access == Afa`).
@@ -400,7 +405,8 @@ impl<const P: usize> Net<P> {
             txc,
             kv,
             duty,
-            rng: cfg.addr | 1,
+            rng: tower_radio::backoff_seed(cfg.addr, stored_watermark.unwrap_or(0)),
+            retry_spread: RetrySpread::Wide,
             access: Access::Duty,
             afa: afa::Afa::disabled(),
             fhss: fhss::Fhss::disabled(),
@@ -820,8 +826,8 @@ impl<const P: usize> Net<P> {
         let mut result = SendResult::NotDelivered;
         for attempt in 0..reps {
             if attempt > 0 {
-                // Random 0-100 ms backoff before a retransmit (docs/firmware/radio.md).
-                Timer::after(Duration::from_millis(self.backoff_ms() as u64)).await;
+                // A random backoff before a retransmit (docs/firmware/radio.md).
+                Timer::after(self.retry_backoff(toa, attempt)).await;
             }
             // Duty governor: every TX (incl. retransmits) counts (docs/firmware/radio.md).
             if !self.duty.try_tx(toa) {
@@ -1149,9 +1155,20 @@ impl<const P: usize> Net<P> {
         x
     }
 
-    /// xorshift32 backoff in [0, MAX_BACKOFF_MS).
-    fn backoff_ms(&mut self) -> u32 {
-        self.rand_u32() % MAX_BACKOFF_MS
+    /// How long to wait before retry number `retry` of a confirmed frame `toa` ms long: random,
+    /// over a spread that leaves room for another node's whole exchange
+    /// (`tower_radio::retry_backoff_ms`, which says why).
+    fn retry_backoff(&mut self, toa: u32, retry: u8) -> Duration {
+        let exchange = toa + ACK_TURNAROUND.as_millis() as u32 + ACK_TOA_MS;
+        let rand = self.rand_u32();
+        Duration::from_millis(tower_radio::retry_backoff_ms(self.retry_spread, exchange, retry, rand) as u64)
+    }
+
+    /// How far apart the retries of [`send`](Self::send) are spread. The default leaves room for
+    /// other nodes that sent at the same moment; a gateway, whose downlink has to arrive while a
+    /// sleeping node still listens, takes [`RetrySpread::Quick`].
+    pub fn set_retry_spread(&mut self, spread: RetrySpread) {
+        self.retry_spread = spread;
     }
 }
 

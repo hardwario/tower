@@ -1,0 +1,68 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
+╭ 1 Nodes╭ Keys ──────────────────────────────────────────────────────╮4 nodes ╮
+│    NAME│                                                            │HEARD   │
+│ ▌● kitc│  Everywhere                                                │now     │
+│  ● gree│  Tab, Shift-Tab  next, previous pane                       │2 h     │
+│  ● 0x00│  1 to 6          go to that pane                           │not yet │
+│  ● ligh│  Esc             back to the nodes                         │now     │
+╰────────│  Z, F3           zoom the pane, and back                   │────────╯
+╭ 2 Value│  P, F2           pair a node                               │000ab12 ╮
+│ ● Repor│  M, F9           mouse off, to select text                 │▄▆█ -67 │
+│ ↓ 2 com│  ?, F1           this help                                 │        │
+│  Temper│  Q, F10          quit (Ctrl-C without asking)              │    now │
+│  Humidi│                                                            │    now │
+│  Illumi│  Nodes                                                     │    now │
+│  CO2   │  ↑ ↓             choose a node                             │    now │
+│  Temper│  Enter           its shell                                 │    now │
+│  Button│  R, F6           rename it                                 │    now │
+│ Setting│  X, Del          remove it                                 │──────  │
+│  Heartb│  W               the commands waiting for it               │    now │
+│  Report│  K, F4           show its radio key                        │    now │
+│  LED   │                                                            │    now │
+│  Band  │   Esc  Close                                               │    now │
+╰────────╰────────────────────────────────────────────────────────────╯ 1 more ╯
+
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
+ggggggggghiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhggggggggg
+ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddjjjjjjjjjjddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffdddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffdddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffdddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffdddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffdddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffdddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffffffffffffddddddddddddddhggggggggg
+ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddjjjjjdddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffdddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffffdddddddddddddddhggggggggg
+ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffddddddddddddddddddddddddhggggggggg
+ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddkkkkkffffffdddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhggggggggg
+llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: line on bg
+h: info on surface
+i: bg on info BOLD
+j: info on surface BOLD
+k: text on raised BOLD
+l: on surface

@@ -1,0 +1,68 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
+╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
+│    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
+│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
+│  ● greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
+│  ● 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
+│  ● lights                   control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ 2 ╭ Remove kitchen? ─────────────────────────────────────────────────────╮12 ╮
+│ ● │                                                                      │67 │
+│ ↓ │  The gateway forgets 0x0000ab12: its key, its name and               │   │
+│  T│  the commands waiting for it. It has to be paired again to come      │ow │
+│  H│  back.                                                               │ow │
+│  I│                                                                      │ow │
+│  C│   Enter  Remove it  Esc  Keep it                                     │ow │
+│  T╰──────────────────────────────────────────────────────────────────────╯ow │
+│  Button                        click  ×42                                now │
+│ Settings ──────────────────────────────────────────────────────────────────  │
+│  Heartbeat                     900 s                                     now │
+│  Report period                 60 s                                      now │
+│  LED                           ● on                                      now │
+│  Band                          eu868  over USB only                      now │
+╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
+
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+ggggchhhhhhhhhhhhhhhhhccccccccccccccccccccccccccccccccccccccccccccccccccccccgggg
+ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
+ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
+ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
+ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
+ggggcddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddcgggg
+ggggcddiiiiiiijjjjjjjjjjdkkkkkffffffffdddddddddddddddddddddddddddddddddddddcgggg
+ggggccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccgggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: line on bg
+h: bg on bad BOLD
+i: bg on warn BOLD
+j: warn on surface BOLD
+k: text on raised BOLD
+l: on surface

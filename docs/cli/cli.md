@@ -99,21 +99,8 @@ tower shell --reset --timeout 3000
 tower complete "sys"             # ask the target to complete a partial command line
 ```
 
-Both TUIs (the console and `tower gateway`) list their keys in the footer; F10 or Ctrl+C quits.
-
-**Command history.** The console TUI, the shell pane of `tower gateway` and `tower shell` share
-one command history that survives restarts: Up and Down walk it (Down past the newest gives back
-the line you were typing), and Ctrl-R searches it. In the TUIs, while searching, type words that
-must all appear in a command, in any order and any case; Ctrl-R or Up steps to older matches,
-Down back to newer ones, Enter runs the match, Left/Right/Home/End/Tab take it into the line for
-editing, and Esc (or Ctrl-G) gives back the line from before the search (`tower shell` searches
-with its line editor's own Ctrl-R). The newest 1000 commands are kept, readable by you only, in
-`history` of the data folder shared with TOWER Playground:
-`~/.local/share/com.hardwario.tower/history` (Linux; `$XDG_DATA_HOME` if set),
-`~/Library/Application Support/com.hardwario.tower/history` (macOS) or
-`%LOCALAPPDATA%\com.hardwario.tower\history` (Windows); `TOWER_DATA_DIR` moves the whole data
-folder. Set `TOWER_HISTORY_FILE` to use another file, or to an empty value to keep no history on
-disk.
+The two full-screen interfaces, `tower console` and `tower gateway`, have a page of their own:
+[tui.md](tui.md) (the panes, the keys, pictures).
 
 And for transport debugging:
 
@@ -129,14 +116,15 @@ attach (an auto-detected device is re-detected on each attempt, so a replug that
 back under a new name is followed), and `--no-reconnect` disables it entirely: the
 command then exits `1` when the link drops.
 
-The device is selected with `-d`/`--device` (auto-detected when exactly one USB serial
-device is present; `tower gateway` also picks the one Radio Dongle among several boards).
+The device is selected with `-d`/`--device`. Without it `tower` takes the one board connected
+(`tower gateway` the one Radio Dongle among several boards); with several it lists them and asks
+which one. A script (no terminal to ask on) gets an error naming them instead.
 List what's connected with `tower devices`: the path first, then for a USB port what it is (a
 TOWER board is recognised by its USB serial number) and that serial number:
 
 ```
-/dev/cu.usbserial-2110   Core Module    hio-core-module-2416969388
-/dev/cu.usbserial-2120   Radio Dongle   bc-usb-dongle-r1.0-6435252593b5
+/dev/cu.usbserial-2110  Core Module     hio-core-module-2416969388
+/dev/cu.usbserial-2120  Radio Dongle    bc-usb-dongle-r1.0-6435252593b5
 ```
 
 On macOS each port appears once, as its `/dev/cu.*` call-out node (the `/dev/tty.*` dial-in
@@ -144,6 +132,21 @@ twin is hidden). A Core Module r1.x (the 2016 board, no USB-UART bridge) shows u
 firmware's own USB CDC console (`Core Module r1`, serial `hio-core-module-r1-<uid>`), and an STM32
 in its USB DFU bootloader as `dfu:<location>  STM32 DFU`; `-d dfu:<location>` picks it for the
 bootloader commands below.
+
+### Command history
+
+The console, the shell pane of `tower gateway` and `tower shell` share one command history that
+survives restarts: Up and Down walk it (Down past the newest gives back the line you were typing),
+and Ctrl-R searches it. In the full-screen interfaces, while searching, type words that must all
+appear in a command, in any order and any case; Ctrl-R or Up steps to older matches, Down back to
+newer ones, Enter runs the match, Left/Right/Home/End/Tab take it into the line for editing, and
+Esc (or Ctrl-G) gives back the line from before the search (`tower shell` searches with its line
+editor's own Ctrl-R). The newest 1000 commands are kept, readable by you only, in `history` of the
+data folder shared with TOWER Playground: `~/.local/share/com.hardwario.tower/history` (Linux;
+`$XDG_DATA_HOME` if set), `~/Library/Application Support/com.hardwario.tower/history` (macOS) or
+`%LOCALAPPDATA%\com.hardwario.tower\history` (Windows); `TOWER_DATA_DIR` moves the whole data
+folder. Set `TOWER_HISTORY_FILE` to use another file, or to an empty value to keep no history on
+disk.
 
 ### Gateway & MQTT bridge
 
@@ -164,6 +167,8 @@ tower gateway --mqtt host:1883      # use an existing broker instead of hosting 
 tower gateway --mqtt mqtts://host   # the same over TLS (port 8883; --mqtt-ca for a private CA)
 tower gateway --prefix tower/       # MQTT topic prefix (default tower/)
 tower gateway --reset               # NRST-pulse the dongle on attach (clears its RAM queue)
+tower gateway --simulate            # no hardware: a simulated dongle with a node of each kind
+                                    #   (--simulate=FILE: a scenario, docs/gui/simulate.md)
 ```
 
 **Broker access.** The embedded broker's access policy depends on where it listens
@@ -518,12 +523,14 @@ relies on:
   examples, its RPC, error and property tables and the limits it states are compared with what
   the bridge subscribes to, publishes (and retains), accepts and answers in a scripted session.
   The page and the code change together, or a test fails and names the row.
-- **The TUI frames** (`cargo test -p tower-cli`). Both TUIs are drawn into ratatui's test backend at three terminal sizes and
-  compared with the committed snapshots (`src/snapshots/`, `src/gateway/snapshots/`): the screen
-  as text, a map of every cell's colours and attributes with its legend, and the cursor. A
-  frame that changed fails its test and leaves a `.snap.new` next to its snapshot:
+- **The TUI frames** (`cargo test -p tower-cli`). Both screens are drawn into ratatui's test
+  backend at several terminal sizes and compared with the committed snapshots
+  (`src/console/snapshots/`, `src/gateway/tui/snapshots/`): the screen as text, and a map of every
+  cell's colours and attributes with its legend. A frame that changed fails its test and leaves a
+  `.snap.new` next to its snapshot:
 
   ```sh
   INSTA_UPDATE=always cargo test -p tower-cli   # accept the changed frames
   git diff -- '*.snap'                          # and review them like code
+  TOWER_PICTURES=1 cargo test -p tower-cli pictures   # redraw docs/cli/img/
   ```

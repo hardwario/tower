@@ -12,9 +12,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::KeyCode;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use tower_host::paths::Paths;
+
+use crate::ui::theme;
 
 /// Commands kept. Loading a longer file keeps the newest and rewrites the file.
 pub(crate) const MAX_ENTRIES: usize = 1000;
@@ -311,25 +313,27 @@ impl Search {
     }
 
     /// The prompt while the search runs: the label, the query, then the matching command with
-    /// the query's words highlighted (or that nothing matches). The cursor belongs after the
-    /// query, [`cursor_col`](Self::cursor_col) columns in.
+    /// the query's words highlighted (or that nothing matches). A block after the query is the
+    /// cursor.
     pub(crate) fn prompt(&self, history: &History) -> Vec<Span<'static>> {
+        let t = theme();
         let mut spans = vec![
             Span::styled(
                 SEARCH_LABEL,
-                Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                Style::new().fg(t.violet).add_modifier(Modifier::BOLD),
             ),
             Span::styled(self.query.clone(), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled("  ›  ", Style::new().fg(Color::DarkGray)),
+            Span::styled(" ", Style::new().bg(t.text)),
+            Span::styled(" › ", t.muted()),
         ];
         let Some(hit) = self.hit(history) else {
             if !self.query.trim().is_empty() {
-                spans.push(Span::styled("no match", Style::new().fg(Color::Red)));
+                spans.push(Span::styled("no match", Style::new().fg(t.bad)));
             }
             return spans;
         };
         let mark = Style::new()
-            .fg(Color::Yellow)
+            .fg(t.warn)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         let mut at = 0;
         for r in highlights(hit, &self.query) {
@@ -339,11 +343,6 @@ impl Search {
         }
         spans.push(Span::raw(hit[at..].to_string()));
         spans
-    }
-
-    /// The prompt column (from its left edge) where the cursor goes: right after the query.
-    pub(crate) fn cursor_col(&self) -> u16 {
-        (SEARCH_LABEL.chars().count() + self.query.chars().count()) as u16
     }
 }
 
@@ -540,7 +539,6 @@ mod tests {
         assert_eq!(s.key(&hist, KeyCode::Tab, false), SearchStep::Edit(None));
         assert_eq!(s.key(&hist, KeyCode::Esc, false), SearchStep::Cancel);
         assert_eq!(s.key(&hist, KeyCode::Char('g'), true), SearchStep::Cancel);
-        assert_eq!(s.cursor_col(), (SEARCH_LABEL.len() + 1) as u16);
         assert_eq!(s.finish(&hist), ("/b two".to_string(), 6));
         let none = Search::new("draft", 2);
         assert_eq!(

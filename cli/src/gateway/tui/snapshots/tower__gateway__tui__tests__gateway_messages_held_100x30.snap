@@ -1,0 +1,90 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+100x30
+--- screen ---
+ TOWER  Gateway  1 node silent for long             ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
+╭ 1 Nodes  2 Values  3 Shell  4 Messages  5 Log  6 Radio ──────────────────────────── only kitchen ╮
+│ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/climate (kept)  {"value":21.48,"ts":1700000003}    │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/humidity (kept)  {"value":44.5,"ts":1700000003}                │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":312.0,"ts":1700000003}            │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":812,"ts":1700000003}                      │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/system (kept)  {"value":23.9,"ts":1700000003}      │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,"ts":1700000003}                │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/report-period (kept)  {"value":60,"ts":1700000003}             │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/led (kept)  {"value":true,"ts":1700000003}                     │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/accel (kept)  {"value":"medium","ts":1700000003}               │
+│ 12:34:56 ▲ nodes/0x0000ab12/state/band (kept)  {"value":"eu868","ts":1700000003}                 │
+│ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,"counter":1234,            │
+│            "ts":1700000000}                                                                      │
+│ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────── held ╯
+ F  Only this node  Space  Held  PgUp  Scroll  C  Clear  Tab  Next pane  Z  Zoom   ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
+ghhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiiiiiiiihhhhhhhhhhhhhhhhgggggggggggggggggggggggggggghhhhhhhhhhhhhhg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohnnnnhoooooooooohjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohnnnnhoooooooooohjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohnnnnhoooooooooohjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhpppphnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmjjhnnnnnnnhqqqqqqqhnnnnnnnhoohnnnnnnnnnhoooohjjjjjjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhrrlllllllllllllllllmmmmmmmmmjjhnnnnhqqqqqqqhnnnnnnhqqqqqqqqhjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggssssssg
+tttuuuuuuuuuuuuuuudtttttttuuuuudvvvvvvfffffffdvvvffffffdvvvvvffffffffffdtttuuuuuddvvvfffffdvvvfffffd
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface
+d: text on surface
+e: good on surface
+f: soft on surface
+g: info on bg
+h: muted on bg
+i: bg on info BOLD
+j: text on bg
+k: info on bg BOLD
+l: soft on bg
+m: text on bg BOLD
+n: cyan on bg
+o: violet on bg
+p: warn on bg
+q: good on bg
+r: violet on bg BOLD
+s: bg on warn
+t: bg on warn BOLD
+u: warn on surface BOLD
+v: text on raised BOLD

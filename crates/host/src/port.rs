@@ -162,6 +162,17 @@ pub fn pick_port_for(explicit: Option<String>, board: Option<Board>) -> Result<S
     Ok(name)
 }
 
+/// The ports the user has to choose from: several, and `board` does not settle it. Empty when
+/// [`pick_port_for`] needs no answer, or fails with a reason of its own (nothing connected, the
+/// ports cannot be listed).
+pub fn undecided(board: Option<Board>) -> Vec<Port> {
+    let ports = usb_port_list().unwrap_or_default();
+    if ports.is_empty() || choose(ports.clone(), board).is_ok() {
+        return Vec::new();
+    }
+    ports
+}
+
 /// The decision of [`pick_port_for`] (pure): the port, and whether `board` broke a tie.
 fn choose(ports: Vec<Port>, board: Option<Board>) -> Result<(String, bool)> {
     if ports.len() == 1 {

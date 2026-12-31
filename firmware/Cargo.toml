@@ -169,7 +169,7 @@ heapless = "0.9"
 # net_confirmed`. These affect only the examples, never the library.
 #   role-node / role-gateway : node vs gateway (gateway = absence of role-node)
 #   role-peer-a / role-peer-b : P2P peers in net_p2p (peer-a = absence of role-peer-b)
-#   node-1 / node-2          : which node identity in net_star (node-1 = absence of node-2)
+#   node-1 / node-2          : which node identity in net_star and net_collide (node-1 = absence of node-2)
 # (peer-a / node-1 are the feature-absent defaults, listed so the flash commands
 # read symmetrically; the examples branch on the presence of peer-b / node-2.)
 [features]

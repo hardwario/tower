@@ -90,7 +90,7 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
                     );
                     return Ok(Target::Dfu { device: only.clone() });
                 }
-                [] => port::pick_port(None).map_err(|e| e.context(MANUAL_DFU_HINT))?,
+                [] => crate::devices::pick_port(None).map_err(|e| e.context(MANUAL_DFU_HINT))?,
                 several => bail!(
                     "several STM32 DFU bootloaders; pass -d/--device (one of: {})",
                     locations(several)

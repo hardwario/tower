@@ -24,6 +24,7 @@ use tower_protocol::msg::{CandidateKind, ShellCommand};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
 mod client;
+mod console;
 mod devices;
 mod gateway;
 mod highlight;
@@ -33,13 +34,13 @@ mod render;
 #[cfg(test)]
 mod snapshot;
 mod target;
-mod tui;
+mod ui;
 
-use devices::devices;
+use devices::{devices, pick_port};
 use history::History;
 use render::{ColorMode, OutputMode, Renderer, View, device_text, hexline, read_loop, warn_mismatch};
 use target::Target;
-use tower_host::port::{self, open_console, pick_port};
+use tower_host::port::{self, open_console};
 #[cfg(test)]
 use tower_host::session::await_ready;
 use tower_host::session::{
@@ -172,7 +173,7 @@ fn version_text() -> &'static str {
              (no subcommand opens the console TUI)"
 )]
 struct Cli {
-    /// Serial device (auto-detected when exactly one USB serial device is present).
+    /// Serial device (found by itself when one board is connected; asked for when several are).
     // The field stays `port` since it holds a serial-port path; the user-facing flag is `--device`.
     #[arg(short = 'd', long = "device", value_name = "DEVICE", global = true)]
     port: Option<String>,
@@ -455,7 +456,7 @@ fn run(cli: Cli) -> Result<u8> {
             delay,
             timeout,
         } => exec_cmd(cli.port, line, reset, delay, Duration::from_millis(timeout)),
-        Cmd::Console { reset } => tui::run(pick_port(cli.port)?, reset).map(|()| EXIT_OK),
+        Cmd::Console { reset } => console::run(pick_port(cli.port)?, reset).map(|()| EXIT_OK),
         Cmd::Complete { line } => complete_cmd(cli.port, line),
         Cmd::Monitor { hex, reset } => monitor(cli.port, hex, reset).map(|()| EXIT_OK),
         Cmd::Flash {
@@ -500,6 +501,8 @@ fn stream(
 ) -> Result<()> {
     // An explicit `--device` is honoured for the whole session; an auto-detected port is
     // re-detected on every reconnect, since a replugged board can come back under a new name.
+    // One the user picked from several is explicit too.
+    let port = devices::ask(port, None)?;
     let explicit = port.is_some();
     let mut port = pick_port(port)?;
     // The FIRST open is fatal: a nonexistent --device must exit 1, not retry forever
@@ -567,7 +570,7 @@ fn stream(
         let target = if explicit {
             Ok(port.clone())
         } else {
-            pick_port(None)
+            port::pick_port(None)
         };
         match target.and_then(|p| Ok((open_console(&p, false)?, p))) {
             Ok((sp, p)) => {

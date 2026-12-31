@@ -47,7 +47,7 @@ use tower::led::{self, LedChannel, Pattern, Polarity, Step};
 use tower::radio::Spirit1;
 use tower::radio::config::{self, Band};
 use tower::radio::net::{
-    Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, SendResult,
+    Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, RetrySpread, SendResult,
     gateway_network_key, peer_addr_valid,
 };
 use tower::storage::{
@@ -501,6 +501,8 @@ async fn run(b: Board) {
     // removed) is dropped on its clear header: no CCM, no ACK, no uplink to the host, no
     // default-lane EEPROM writes. See `gateway_network_key` for why this is not optional.
     net.set_default_lane(false);
+    // A downlink's retry has to land while the node still listens after its uplink.
+    net.set_retry_spread(RetrySpread::Quick);
     net.set_keyed_join(read_bool_setting(kv, SET_KEYED_JOIN, true));
 
     // Install every registered node into the peer table, bucket-at-a-time. CAPACITY ==

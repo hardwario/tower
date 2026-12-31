@@ -1,15 +1,10 @@
-//! Shell command/response syntax highlighting, shared by the `tower console` TUI
-//! (`tui.rs`) and the `tower gateway` remote-shell pane (`gateway/tui.rs`) so the two
-//! never drift. Pure `&str -> ratatui spans`, no state.
+//! Shell command/response syntax highlighting, shared by the shell panes of `tower console` and
+//! `tower gateway` so the two never drift. Pure `&str -> ratatui spans`, no state.
 
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-const COL_PATH: Color = Color::Cyan;
-const COL_CMD: Color = Color::Yellow;
-const COL_KEY: Color = Color::Magenta;
-const COL_VAL: Color = Color::Green;
-const COL_PUNCT: Color = Color::DarkGray;
+use crate::ui::theme;
 
 /// A word of the command tree (a menu, a command or a setting name): lowercase letters,
 /// digits and hyphens, starting with a letter.
@@ -26,11 +21,12 @@ fn is_assignment(w: &str) -> bool {
 }
 
 /// Highlight a shell command line: `system settings set addr=random` → the leading words
-/// (the path into the tree) cyan, the last of them (the command) yellow, `key=value`
-/// magenta/green, any other argument green.
+/// (the path into the tree) cyan, the last of them (the command) amber, `key=value`
+/// violet/green, any other argument green.
 pub(crate) fn command(line: &str) -> Vec<Span<'static>> {
     let words: Vec<&str> = line.split(' ').collect();
     let path_len = words.iter().take_while(|w| is_word(w)).count();
+    let t = theme();
     let mut spans = Vec::new();
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
@@ -40,14 +36,14 @@ pub(crate) fn command(line: &str) -> Vec<Span<'static>> {
             // a run of spaces
         } else if is_assignment(word) {
             let (k, v) = word.split_once('=').unwrap();
-            spans.push(Span::styled(k.to_string(), Style::new().fg(COL_KEY)));
-            spans.push(Span::styled("=".to_string(), Style::new().fg(COL_PUNCT)));
-            spans.push(Span::styled(v.to_string(), Style::new().fg(COL_VAL)));
+            spans.push(Span::styled(k.to_string(), Style::new().fg(t.violet)));
+            spans.push(Span::styled("=".to_string(), Style::new().fg(t.muted)));
+            spans.push(Span::styled(v.to_string(), Style::new().fg(t.good)));
         } else {
             let col = match i + 1 {
-                n if n < path_len => COL_PATH,
-                n if n == path_len => COL_CMD,
-                _ => COL_VAL,
+                n if n < path_len => t.cyan,
+                n if n == path_len => t.warn,
+                _ => t.good,
             };
             spans.push(Span::styled(word.to_string(), Style::new().fg(col)));
         }
@@ -66,16 +62,17 @@ fn looks_like_command(line: &str) -> bool {
 }
 
 /// Highlight a shell-response line: command-syntax lines (`export` output) reuse [`command`];
-/// `key: value` / `key = value` lines split into a magenta key, dim separator, and green value;
+/// `key: value` / `key = value` lines split into a violet key, dim separator, and green value;
 /// anything else renders raw.
 pub(crate) fn response(line: &str) -> Line<'static> {
+    let t = theme();
     let l = line;
     if looks_like_command(l) {
         return Line::from(command(l));
     }
     if l.starts_with('>') {
         // The local echo of the command the user sent.
-        let mut spans = vec![Span::styled("> ".to_string(), Style::new().fg(COL_PUNCT))];
+        let mut spans = vec![Span::styled("> ".to_string(), Style::new().fg(t.muted))];
         spans.extend(command(l.trim_start_matches("> ")));
         return Line::from(spans);
     }
@@ -84,19 +81,20 @@ pub(crate) fn response(line: &str) -> Line<'static> {
             // Only treat it as key/value when the key looks like one (single-ish word).
             if !k.is_empty() && k.len() <= 24 && !k.contains("  ") {
                 return Line::from(vec![
-                    Span::styled(k.to_string(), Style::new().fg(COL_KEY)),
-                    Span::styled(sep.to_string(), Style::new().fg(COL_PUNCT)),
-                    Span::styled(v.to_string(), Style::new().fg(COL_VAL)),
+                    Span::styled(k.to_string(), Style::new().fg(t.violet)),
+                    Span::styled(sep.to_string(), Style::new().fg(t.muted)),
+                    Span::styled(v.to_string(), Style::new().fg(t.good)),
                 ]);
             }
         }
     }
-    Line::raw(line.to_string())
+    Line::from(Span::styled(line.to_string(), t.text()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     /// The color of each non-space span of `line` as `command` paints it.
     fn colors(line: &str) -> Vec<(String, Option<Color>)> {
@@ -121,19 +119,23 @@ mod tests {
         assert_eq!(
             colors("system settings set addr=random"),
             [
-                c("system", COL_PATH),
-                c("settings", COL_PATH),
-                c("set", COL_CMD),
-                c("addr", COL_KEY),
-                c("=", COL_PUNCT),
-                c("random", COL_VAL)
+                c("system", theme().cyan),
+                c("settings", theme().cyan),
+                c("set", theme().warn),
+                c("addr", theme().violet),
+                c("=", theme().muted),
+                c("random", theme().good)
             ]
         );
         assert_eq!(
             colors("button simulate 1500"),
-            [c("button", COL_PATH), c("simulate", COL_CMD), c("1500", COL_VAL)]
+            [
+                c("button", theme().cyan),
+                c("simulate", theme().warn),
+                c("1500", theme().good)
+            ]
         );
-        assert_eq!(colors("export"), [c("export", COL_CMD)]);
+        assert_eq!(colors("export"), [c("export", theme().warn)]);
     }
 
     /// `export` output reads as commands; prose and `key: value` lines don't.

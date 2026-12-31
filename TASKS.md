@@ -27,10 +27,12 @@ one r1, no Radio Dongle, no PPK2.
 
 - [x] The harness runs without a dongle: a pinned second Core Module takes the `[dongle]` slot
       (`core_module = true`), and `TOWER_HIL_FIXTURE` names another bench's file
-- [ ] The baseline: `main` at 3fcb725
+- [x] The baseline: `main` at 3fcb725: all 22 tests passed (42 min)
 - [ ] The same groups on the night's firmware
 - [ ] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
-      the backoff), and whether a larger spread helps
+      the backoff), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
+      model in its tests (three tries bring 38 % of such frames through today, over 95 % with a
+      spread of 8, then 16 exchanges), measured by the example `net_collide` on three boards
 - [ ] The record: docs/firmware/results/2026-12-31.md
 
 ### T60. The terminal interface: clearer and better looking
@@ -40,11 +42,14 @@ the gateway's) shows everything as plain text in plain boxes and expects its key
 **Done when** a first-time user sees what is on screen, what is selected and which key does what
 without the documentation.
 
-- [ ] One look for both screens: a palette, header, panes, key bar, from one module
-- [ ] The console: logs, events and the shell told apart at a glance
-- [ ] The gateway: nodes as a table with their state, signal and last contact; the guided pairing
-- [ ] Help on every screen, dialogs that say what they do
-- [ ] The snapshots, the docs (docs/cli/)
+- [x] One look for both screens: a palette, header, panes, key bar, from one module
+- [x] The console: logs, events and the shell told apart at a glance
+- [x] The gateway: nodes as a table with their state, signal and last contact; the guided pairing;
+      the selected node's values, and a value changed in place; `--simulate` shows it all without
+      hardware
+- [x] Help on every screen, dialogs that say what they do
+- [x] The snapshots, the docs (docs/cli/tui.md, with pictures drawn by the tests)
+- [x] Several boards connected: `tower` asks which one instead of giving up
 
 ### T59. The pairing without the code
 
@@ -52,11 +57,11 @@ Status: in progress (2026-12-30, overnight), D36. The 6-digit code goes, and wit
 commitment round that only served it: the pairing is the X25519 agreement in three frames, with
 both keys confirmed (pairing v4).
 
-- [ ] `tower-net`: the handshake in three frames, its vectors from an independent reference
-- [ ] The firmware: the exchange, the frame types, the apps (the thermostat's screen), taf
-- [ ] The wire and the hosts: `Paired` / `Joined`, the MQTT API, the hub, MCP, `tower`, TOWER
+- [x] `tower-net`: the handshake in three frames, its vectors from an independent reference
+- [x] The firmware: the exchange, the frame types, the apps (the thermostat's screen), taf
+- [x] The wire and the hosts: `Paired` / `Joined`, the MQTT API, the hub, MCP, `tower`, TOWER
       Playground
-- [ ] The docs: radio.md, the threat model (docs/security-model.md), the MQTT API
+- [x] The docs: radio.md, the threat model (docs/security-model.md), the MQTT API
 - [ ] The harness; the handshake and the pairing of a sleeping node on the bench
 
 ### T58. Every package at its latest version, the round of 2026-12-30
@@ -513,6 +518,32 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
+- **D37. Should a stolen node key open the traffic recorded before (forward secrecy)?** Today it
+  does: a node keeps one link key from its pairing until it is paired again (residual risk 2 of
+  [docs/security-model.md](docs/security-model.md)). An outside review (2026-12-30) suggests
+  EDHOC ([RFC 9528](https://www.rfc-editor.org/rfc/rfc9528)) or a key that changes with time.
+  Whatever is chosen changes the radio protocol, so it belongs before the first users (T14).
+  Options:
+  - (a) Leave it. The key gets out only with the board in hand and no readout protection
+    (`tower protect`), or from the gateway's host; what it opens is the past of one node.
+  - (b) A ratchet: each end replaces the key by a one-way function of itself every so many frames
+    (one AES block, nothing on the air). Cheap, but it needs the old key really erased (the EEPROM
+    log keeps a replaced record until its page is compacted), it does not lock out a thief who has
+    the present key, and a key saved for a replacement gateway goes stale.
+  - (c) Renewal: node and gateway run the X25519 exchange they already have, now under their
+    present key, on request and every month or so, and keep the new key. It gives forward secrecy
+    and locks out whoever had the old key without having listened to the renewal. The code is in
+    the image already (16 KB); it costs about 2.4 s of computing at each end, three frames, and a
+    commit that survives a lost last frame (the pairing's own rule). Mixing the old key into the
+    new one also keeps a node paired by cable safe from a future quantum computer.
+  - (d) EDHOC itself: a reviewed standard instead of our own frames. The Rust library
+    ([lakers](https://docs.rs/crate/lakers/latest), `no_std`) documents one cipher suite, P-256,
+    so a second curve next to our X25519; its size on the Core Module is not known, and the
+    pre-shared key method that suits us is still a
+    [draft](https://datatracker.ietf.org/doc/draft-ietf-lake-edhoc-psk/).
+
+  Recommendation: (c), as a task of its own before T14, with the frames described so that a
+  reviewer can compare them with EDHOC's; (a) until then.
 - **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
   covers it; the GUI's value for beginners is flashing and pairing); (b) phase 3 with the
   Devices page. Recommendation: (a).

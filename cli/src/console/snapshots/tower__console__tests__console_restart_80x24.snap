@@ -1,0 +1,68 @@
+---
+source: cli/src/console/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Console  radio_climate v1.2.0                         ● usbserial-2130
+╭ 1 Logs  2 Events ────────────────────────────────────────────────────────────╮
+│ 12:34:56 › radio_climate v1.2.0 started, session 7                           │
+│ 12:34:56    0.004 INFO  app: climate module found, 4 sensors                 │
+│ 12:34:56    0.120 DEBUG net: tx counter resumed at 2049                      │
+│ 12:34:56    1.250 INFO  net: joined 0x4ebb5a77, channel 3, -61 dBm           │
+│ 12:34:56   62.250 WARN  radio: duty budget at 80 %, the heartbeat waits      │
+│                         until the window has moved on                        │
+│ 12:34:56  ╭ Restart the board ───────────────────────────────────╮           │
+│ 12:34:56  │                                                      │           │
+│ 12:34:56 p│  The firmware starts from the beginning.             │           │
+╰───────────│  Its settings and its pairing stay.                  │───────────╯
+╭ 3 Shell ──│                                                      │───────────╮
+│ ❯ led on  │   Enter  Restart  Esc  Cancel                        │           │
+│ ✓ done    ╰──────────────────────────────────────────────────────╯           │
+│ ❯ nonsense                                                                   │
+│ ✖ result 1: not found                                                        │
+│ ❯ export                                                                     │
+│ system settings set heartbeat=900 report-period=60 report-delta=0.50 led=on  │
+│   hold-time=1000 accel=medium click-timeout=500                              │
+│ radio settings set band=eu868 channel=0                                      │
+│ ❯ system settings set report-period=30                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffghhhhhhhhhhhhhhhhhhhggggggggggggggggggggggggggggggggggggffffffffffff
+ffffffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffffffff
+ffffffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffffffff
+ffffffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffffffff
+ffffffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddgffffffffffff
+ffffffffffffgddiiiiiiijjjjjjjjdkkkkkcccccccddddddddddddddddddddddddgffffffffffff
+ffffffffffffggggggggggggggggggggggggggggggggggggggggggggggggggggggggffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: soft on surface
+d: text on surface
+e: good on surface
+f: line on bg
+g: info on surface
+h: bg on info BOLD
+i: bg on warn BOLD
+j: warn on surface BOLD
+k: text on raised BOLD
+l: on surface

@@ -1,0 +1,84 @@
+---
+source: cli/src/gateway/tui/tests.rs
+expression: frame
+---
+100x30
+--- screen ---
+ TOWER  Gateway                                     ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
+╭ 1 Nodes ───────────────────────────────────────╮╭ 2 Values ──────────────────────────────────────╮
+│                                                ││                                                │
+│                                                ││                                                │
+│                  No nodes yet                  ││   The values of the selected node show here.   │
+│                                                ││                                                │
+│  Press  P  to pair the first one, over the air ││                                                │
+│              or with a USB cable.              ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                │╰────────────────────────────────────────────────╯
+╰────────────────────────────────────────────────╯╭ 3 Shell ───────────────────────────────────────╮
+╭ 6 Radio ───────────────────────────────────────╮│                                                │
+│ -30 │                                          ││  A command line on the selected node, over the │
+│     │                                          ││                     radio.                     │
+│ -70 │                                          ││                                                │
+│ -110│                                          ││                                                │
+│     └───────────────────────────────────────── ││                                                │
+│   -7s                  -3s                 now ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ 4 Messages  5 Log ───────────────────────────────────────────────────────────────────────── MQTT ╮
+│                                                                                                  │
+│                       Every message to and from the MQTT broker shows here.                      │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ P  Pair a node  Tab  Next pane  Z  Zoom  M  Select text                           ?  Help  Q  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbcccccccccccccccccccccccccccccccccccddeeeeeeeeeeeeeeeeddeeeeeeeeeeeeeeeeeeeeeeeeeeee
+fgggggggggffffffffffffffffffffffffffffffffffffffffhiiijjjjjjjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkjjjjjjjjjjjjkkkkkkkkkkkkkkkkkkfhkkkllllllllllllllllllllllllllllllllllllllllllkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkllllllmmmllllllllllllllllllllllllllllllllllllkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkllllllllllllllllllllkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+fkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkfhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+ffffffffffffffffffffffffffffffffffffffffffffffffffhiiijjjjjjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hiiijjjjjjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkiiikhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkklllllllllllllllllllllllllllllllllllllllllllllkh
+hkkkkkhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkkkkkkkkkkkkkkkkkkkkkllllllkkkkkkkkkkkkkkkkkkkkkh
+hkiiikhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkiiiihnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhkhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkiiikkkkkkkkkkkkkkkkkkiiikkkkkkkkkkkkkkkkkiiikhhkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hiiijjjjjjjjjiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiih
+hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkkkkkkkkkkkkkkkkkkklllllllllllllllllllllllllllllllllllllllllllllllllllllkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+oooppppppppppppcmmmmmeeeeeeeeeecmmmeeeeecmmmeeeeeeeeeeeeccccccccccccccccccccccccccmmmeeeeecmmmeeeeec
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: text on surface
+d: good on surface
+e: soft on surface
+f: info on bg
+g: bg on info BOLD
+h: line on bg
+i: muted on bg
+j: text on bg BOLD
+k: text on bg
+l: soft on bg
+m: text on raised BOLD
+n: text
+o: bg on warn BOLD
+p: warn on surface BOLD

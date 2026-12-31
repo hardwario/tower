@@ -1,8 +1,50 @@
-//! `tower devices`: the listing of serial ports and STM32 ROM DFU bootloaders. The ports come
-//! from `tower_host::port`; the lines are the CLI's.
+//! `tower devices`: the listing of serial ports and STM32 ROM DFU bootloaders, and the question
+//! which of several boards a command is for. The ports come from `tower_host::port`; the lines
+//! are the CLI's.
 
-use anyhow::Result;
-use tower_host::port::{Board, Port, enumerate};
+use std::io::{IsTerminal, Write};
+
+use anyhow::{Result, bail};
+use tower_host::port::{self, Board, Port, enumerate};
+
+/// The serial port a command is for: `--device`, else the one board connected, else the one the
+/// user picks from a list ([`ask`]).
+pub(crate) fn pick_port(explicit: Option<String>) -> Result<String> {
+    port::pick_port(ask(explicit, None)?)
+}
+
+/// Settle on a port with the user when several boards are connected, `--device` names none and
+/// `board` (the kind the command wants) does not decide it. `None` leaves the choice to
+/// `tower_host::port`: nothing to ask, or nobody to ask (a script, a pipe), where several boards
+/// stay the error they are.
+pub(crate) fn ask(explicit: Option<String>, board: Option<Board>) -> Result<Option<String>> {
+    if explicit.is_some() || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Ok(explicit);
+    }
+    let ports = port::undecided(board);
+    if ports.is_empty() {
+        return Ok(None);
+    }
+    eprintln!("Several boards are connected:");
+    let width = ports.iter().map(|p| p.name.len()).max().unwrap_or(0);
+    for (i, p) in ports.iter().enumerate() {
+        eprintln!("  {}  {}", i + 1, device_line(p, width));
+    }
+    loop {
+        eprint!("Which one (1 to {}, Enter to give up)? ", ports.len());
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        match answer.trim() {
+            "" | "q" => bail!("no board chosen (-d/--device names one)"),
+            n => {
+                if let Some(p) = n.parse::<usize>().ok().and_then(|n| ports.get(n.wrapping_sub(1))) {
+                    return Ok(Some(p.name.clone()));
+                }
+            }
+        }
+    }
+}
 
 /// `tower devices`: one port per line, macOS's dial-in twins folded away (see
 /// `tower_host::port::enumerate`) so the list shows the names `--device` should be given. The
@@ -32,7 +74,7 @@ pub(crate) fn devices() -> Result<()> {
 }
 
 fn dfu_line(name: &str, serial: Option<&str>, width: usize) -> String {
-    let line = format!("{name:width$}  {:<12}", "STM32 DFU");
+    let line = format!("{name:width$}  {:<14}", "STM32 DFU");
     match serial {
         Some(sn) => format!("{line}  {sn}"),
         None => line.trim_end().to_string(),
@@ -48,7 +90,7 @@ fn device_line(p: &Port, width: usize) -> String {
     } else {
         p.board().map_or("USB serial", Board::name)
     };
-    let line = format!("{:width$}  {what:<12}", p.name);
+    let line = format!("{:width$}  {what:<14}", p.name);
     match &p.usb_serial {
         Some(sn) => format!("{line}  {sn}"),
         None => line.trim_end().to_string(),
@@ -74,7 +116,7 @@ mod tests {
         let core = port("/dev/cu.usbserial-2110", Some("hio-core-module-1"));
         assert_eq!(
             device_line(&core, 22),
-            "/dev/cu.usbserial-2110  Core Module   hio-core-module-1"
+            "/dev/cu.usbserial-2110  Core Module     hio-core-module-1"
         );
         assert_eq!(device_line(&port("COM3", None), 4), "COM3  USB serial");
         let builtin = Port {
@@ -86,7 +128,7 @@ mod tests {
         assert_eq!(device_line(&builtin, 40), "/dev/cu.Bluetooth-Incoming-Port");
         assert_eq!(
             dfu_line("dfu:1-2", Some("206E3A6B5048"), 7),
-            "dfu:1-2  STM32 DFU     206E3A6B5048"
+            "dfu:1-2  STM32 DFU       206E3A6B5048"
         );
         assert_eq!(dfu_line("dfu:1-2", None, 7), "dfu:1-2  STM32 DFU");
     }

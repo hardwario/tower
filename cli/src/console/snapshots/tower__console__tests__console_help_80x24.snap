@@ -1,0 +1,67 @@
+---
+source: cli/src/console/tests.rs
+expression: frame
+---
+80x24
+--- screen ---
+ TOWER  Console  radio_climate v1.2.0                         ● usbserial-2130
+╭ 1 Logs ╭ Keys ──────────────────────────────────────────────────────╮────────╮
+│ 12:34:5│                                                            │        │
+│ 12:34:5│  Everywhere                                                │        │
+│ 12:34:5│  Shift-Tab       the pane before this one                  │        │
+│ 12:34:5│  F3              zoom the pane, and back                   │        │
+│ 12:34:5│  F4              restart the board                         │ts      │
+│        │  F5              hold the logs, nothing is lost            │        │
+│ 12:34:5│  F7              which severities the logs show            │        │
+│ 12:34:5│  F8              clear the pane (Shift-F8: all)            │        │
+│ 12:34:5│  F9              mouse off, to select text                 │        │
+╰────────│  F1              this help                                 │────────╯
+╭ 3 Shell│  F10, Ctrl-C     quit                                      │────────╮
+│ ❯ led o│                                                            │        │
+│ ✓ done │  Shell                                                     │        │
+│ ❯ nonse│  Enter           run the command                           │        │
+│ ✖ resul│  Tab             complete it; again: the next one          │        │
+│ ❯ expor│  ↑ ↓             the commands before                       │        │
+│ system │  Ctrl-R          search them                               │led=on  │
+│   hold-│  PgUp, PgDn      scroll the output                         │        │
+│ radio s│                                                            │        │
+│ ❯ syste│   Esc  Close                                               │        │
+╰────────╰────────────────────────────────────────────────────────────╯────────╯
+
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
+fffffffffghhhhhhgggggggggggggggggggggggggggggggggggggggggggggggggggggggfffffffff
+fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddiiiiiiiiiiddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccdddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccccccccdddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccdddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddiiiiidddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccdddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccdddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddddddddddgfffffffff
+fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddjjjjjccccccdddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggfffffffff
+kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: soft on surface
+d: text on surface
+e: good on surface
+f: line on bg
+g: info on surface
+h: bg on info BOLD
+i: info on surface BOLD
+j: text on raised BOLD
+k: on surface

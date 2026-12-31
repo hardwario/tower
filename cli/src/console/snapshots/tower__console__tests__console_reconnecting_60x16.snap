@@ -1,0 +1,56 @@
+---
+source: cli/src/console/tests.rs
+expression: frame
+---
+60x16
+--- screen ---
+ TOWER  Console  ✖ 37 bad frames, 1 gap○ mock reconnecting
+╭ 1 Logs  2 Events ────────────────────────────────────────╮
+│                                                          │
+│            What the firmware logs shows here.            │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ 3 Shell ─────────────────────────────────────────────────╮
+│                                                          │
+│           Press  Tab  for the list of commands.          │
+│                                                          │
+│                                                          │
+│ ❯  a command                                             │
+╰──────────────────────────────────────────────────────────╯
+ Enter  Run  Tab  Complete              F1  Help  F10  Quit
+--- styles ---
+aaaaaaabbbbbbbbbbccccccccccccccccccccccddddddddddddddddddddd
+efffgggggffffffffffeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+ehhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhe
+ehhhhhhhhhhhhiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiihhhhhhhhhhhhe
+ehhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhe
+ehhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhe
+ehhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhe
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+jkkkkkkkkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
+jhhhhhhhhhhhiiiiiillllliiiiiiiiiiiiiiiiiiiiiiiiiihhhhhhhhhhj
+jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
+jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
+jhmmnfffffffffhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
+jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+llllllloooopllllloooooooooppppppppppppplllloooooplllllooooop
+--- legend ---
+a: on-accent on accent BOLD
+b: text on surface BOLD
+c: bad on surface BOLD
+d: bad on surface
+e: line on bg
+f: muted on bg
+g: text on bg BOLD
+h: text on bg
+i: soft on bg
+j: info on bg
+k: bg on info BOLD
+l: text on raised BOLD
+m: info on bg BOLD
+n: bg on text
+o: soft on surface
+p: text on surface

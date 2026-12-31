@@ -1828,6 +1828,24 @@ fn a_set_takes_the_documented_payload_forms() {
     assert!(!queued("effect", b"disco"));
     assert!(!queued("power-relay", b"[true]"));
 
+    // A front end's set (the gateway's own screen) is the same one, checks included.
+    let mut b = Bridge::with_kitchen();
+    let out = b.handle(info_uplink(A, 1, "radio_control"));
+    b.settle(out);
+    let mut front = |value: &[u8]| {
+        let cmd = FrontendCmd::Set {
+            node: A,
+            prop: "brightness".into(),
+            value: value.to_vec(),
+        };
+        let out = b.handle(Input::Frontend(cmd));
+        let queued = set_queued(&out, "brightness");
+        b.settle(out);
+        queued
+    };
+    assert!(front(b"50"));
+    assert!(!front(b"101"));
+
     // Until the bridge knows the node's kind, it cannot check a set and refuses it (and asks
     // the node to describe itself, which is the one request that goes out).
     let mut b = Bridge::with_kitchen();

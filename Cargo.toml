@@ -77,3 +77,8 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "s"
+
+# Its exhaustive tests (every hop seed's permutation) take 15 s unoptimised, under one with.
+# Overflow checks and debug assertions stay on.
+[profile.dev.package.tower-radio]
+opt-level = 2

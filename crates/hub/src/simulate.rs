@@ -24,7 +24,7 @@ use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
 use tower_gateway::registry::CAPACITY;
 use tower_host::mgmt::DeviceInfoOwned;
 use tower_mqtt::engine::{Input, SerialMsg};
-use tower_mqtt::gateway::Device;
+use tower_mqtt::gateway::{Device, Gateway, GatewayConfig, StartError};
 use tower_mqtt::serial::Outbound;
 use tower_mqtt::topics;
 use tower_protocol::mgmt::{
@@ -101,6 +101,15 @@ pub fn device_info(scenario: &Scenario) -> DeviceInfoOwned {
         firmware_name: "radio_gateway".into(),
         firmware_version: "sim".into(),
     }
+}
+
+/// A gateway on a dongle simulated from `scenario`, which nothing drives from outside: the
+/// scenario's own schedule and the requests over MQTT are all that happens to it. For
+/// `tower gateway --simulate`; the service starts its own (`supervisor`), to drive it.
+pub fn gateway(config: GatewayConfig, scenario: &Scenario) -> Result<Gateway, StartError> {
+    let (_, commands) = std::sync::mpsc::channel();
+    let dongle = Box::new(FakeDongle::new(scenario, commands));
+    Gateway::start_on(config, PORT.into(), dongle, device_info(scenario))
 }
 
 /// One simulated node.

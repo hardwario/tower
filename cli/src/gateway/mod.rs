@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
+use tower_host::port::Board;
 use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
 
 use crate::render::warn_mismatch;
@@ -65,6 +66,12 @@ pub(crate) struct GatewayOpts {
     /// MQTT topic prefix.
     #[arg(long, default_value = "tower/")]
     pub prefix: String,
+    /// Run on a simulated dongle with a node of each kind instead of a real one: to see the
+    /// screen, or to try an MQTT client, without hardware. A FILE is a scenario of your own
+    /// (docs/gui/simulate.md).
+    #[cfg(feature = "simulate")]
+    #[arg(long, value_name = "FILE", conflicts_with = "reset")]
+    pub simulate: Option<Option<PathBuf>>,
     /// Run headless (no TUI): log lines to stderr, MQTT as the only interface.
     #[arg(long)]
     pub service: bool,
@@ -108,6 +115,38 @@ impl GatewayOpts {
             client_id: None,
         }
     }
+
+    /// The broker as the TUI's header names it: the address the embedded one listens on, or the
+    /// external one's name.
+    fn broker_name(&self) -> String {
+        if let Some(broker) = &self.mqtt {
+            return broker.clone();
+        }
+        #[cfg(feature = "embedded-broker")]
+        if let Some(Some(addr)) = self.broker {
+            return addr.to_string();
+        }
+        #[cfg(feature = "embedded-broker")]
+        if self.broker_tls_identity.is_some() {
+            return "127.0.0.1:8883".into();
+        }
+        "127.0.0.1:1883".into()
+    }
+}
+
+/// Start the bridge: on the dongle at `port` (or the one found), or on a simulated one.
+fn start(port: Option<String>, opts: &GatewayOpts) -> Result<Gateway, StartError> {
+    let config = opts.config(port);
+    #[cfg(feature = "simulate")]
+    if let Some(file) = &opts.simulate {
+        use tower_hub::{scenario::Scenario, simulate};
+        let scenario = match file {
+            Some(file) => Scenario::load(file).map_err(|e| StartError::Config(anyhow::anyhow!(e)))?,
+            None => Scenario::default(),
+        };
+        return simulate::gateway(config, &scenario);
+    }
+    Gateway::start(config)
 }
 
 /// The exit code of a refused attach (see the exit-code contract in `main`): a non-gateway
@@ -124,8 +163,18 @@ fn exit_code(refusal: &Refusal) -> u8 {
 }
 
 pub(crate) fn run(port: Option<String>, opts: GatewayOpts) -> Result<u8> {
-    let gateway = match Gateway::start(opts.config(port)) {
-        Ok(g) => g,
+    #[cfg(feature = "simulate")]
+    let real = opts.simulate.is_none();
+    #[cfg(not(feature = "simulate"))]
+    let real = true;
+    // Two dongles, or boards none of which says it is one: ask, but never from a service.
+    let port = if real && !opts.service {
+        crate::devices::ask(port, Some(Board::RadioDongle))?
+    } else {
+        port
+    };
+    let gateway = match start(port, &opts) {
+        Ok(gateway) => gateway,
         Err(StartError::Refused(r)) => {
             if let Refusal::ProtocolMismatch { mismatch, .. } = &r {
                 warn_mismatch(mismatch);
@@ -145,13 +194,18 @@ pub(crate) fn run(port: Option<String>, opts: GatewayOpts) -> Result<u8> {
         eprintln!("[tower] gateway engine stopped unexpectedly; exiting");
         Ok(EXIT_ERROR)
     } else {
-        tui::run(
-            gateway.events,
-            gateway.frontend,
-            gateway.prefix,
-            gateway.port,
-            gateway.gw_params,
-        )
+        tui::run(tui::Bridge {
+            broker: opts.broker_name(),
+            #[cfg(feature = "simulate")]
+            simulated: opts.simulate.is_some(),
+            #[cfg(not(feature = "simulate"))]
+            simulated: false,
+            events: gateway.events,
+            input: gateway.frontend,
+            prefix: gateway.prefix,
+            port: gateway.port,
+            gw: gateway.gw_params,
+        })
     }
 }
 

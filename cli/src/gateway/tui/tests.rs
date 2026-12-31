@@ -1,0 +1,890 @@
+//! The gateway TUI without a terminal or a dongle: its state driven by the bridge's events and by
+//! keys, its screens drawn into ratatui's test backend.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use tower_mqtt::payload::{PendingEntry, RpcResponse, ShellRsp};
+use tower_protocol::props;
+
+use super::draw::json_spans;
+use super::keys::{on_key, on_mouse};
+use super::*;
+
+const KITCHEN: u32 = 0x0000_AB12;
+const GREENHOUSE: u32 = 0x0000_CD34;
+const LIGHTS: u32 = 0x00F0_0D01;
+
+/// An app with nothing in it, the bridge's end of its two channels, and a clock that stands.
+fn test_app() -> (App, Sender<Event>, Receiver<Input>) {
+    let (etx, erx) = channel();
+    let (itx, irx) = channel();
+    let mut app = App::new(
+        Bridge {
+            events: erx,
+            input: itx,
+            prefix: "tower/".into(),
+            port: "/dev/ttyTEST".into(),
+            broker: "127.0.0.1:1883".into(),
+            simulated: false,
+            gw: GwParams {
+                addr: 1,
+                band: 0,
+                channel: 0,
+            },
+        },
+        History::in_memory(Vec::new()),
+    );
+    app.mqtt_up = true;
+    app.clock = || "12:34:56".into();
+    (app, etx, irx)
+}
+
+fn render_sized(app: &mut App, w: u16, h: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| draw::ui(f, app)).unwrap();
+    let cells = terminal.backend().buffer().content().to_vec();
+    cells
+        .chunks(usize::from(w))
+        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render(app: &mut App) -> String {
+    render_sized(app, 120, 36)
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    on_key(app, code, KeyModifiers::NONE);
+}
+
+fn type_in(app: &mut App, text: &str) {
+    for c in text.chars() {
+        press(app, KeyCode::Char(c));
+    }
+}
+
+fn node(addr: u32, name: &str, kind: &str) -> NodeView {
+    NodeView {
+        addr,
+        name: name.into(),
+        kind: kind.into(),
+        sleeping: true,
+        unnamed: false,
+        last_seen: Some(12),
+        rssi: Some(-67),
+        uplinks: 12,
+        queued: 0,
+        pending: Vec::new(),
+    }
+}
+
+fn message(dir: MqttDir, topic: &str, payload: &str, retain: bool) -> Event {
+    Event::Mqtt(MqttMsg {
+        dir,
+        topic: format!("tower/{topic}"),
+        payload: payload.as_bytes().to_vec(),
+        retain,
+    })
+}
+
+/// A node reports `prop` = `json`.
+fn state(app: &mut App, addr: u32, prop: &str, json: &str) {
+    let topic = format!("nodes/{}/state/{prop}", topics::node_hex(addr));
+    app.on_event(message(
+        MqttDir::Out,
+        &topic,
+        &format!(r#"{{"value":{json},"ts":1700000003}}"#),
+        true,
+    ));
+}
+
+fn kitchen() -> NodeView {
+    let entry = |r, line: &str| PendingEntry {
+        r#ref: r,
+        id: format!("tui-{r}"),
+        line: line.into(),
+    };
+    NodeView {
+        pending: vec![
+            entry(9, "system settings set report-period=30"),
+            entry(10, "led blink"),
+        ],
+        queued: 2,
+        ..node(KITCHEN, "kitchen", "climate")
+    }
+}
+
+/// A gateway at work: a climate node with two commands waiting, a node with the longest name and
+/// a kind wider than its column, one not heard and not named yet, a listening one; the values the
+/// climate node reports, a shell with every kind of line, traffic both ways (a node key redacted,
+/// a cleared retained topic), log lines of each severity, radio readings with marks.
+fn busy() -> App {
+    let (mut app, _etx, _irx) = test_app();
+    app.on_event(Event::Registry(vec![
+        kitchen(),
+        NodeView {
+            last_seen: Some(7412),
+            rssi: Some(-101),
+            uplinks: 3051,
+            ..node(GREENHOUSE, "greenhouse-mon:0", "greenhouse-monitor")
+        },
+        NodeView {
+            unnamed: true,
+            last_seen: None,
+            rssi: None,
+            uplinks: 0,
+            ..node(0x0001_0203, "", "")
+        },
+        NodeView {
+            sleeping: false,
+            last_seen: Some(0),
+            rssi: Some(-48),
+            ..node(LIGHTS, "lights", "control")
+        },
+    ]));
+
+    let answer = |id: &str, text: &str, result: u8, error: Option<&str>| Event::Shell {
+        node: KITCHEN,
+        rsp: ShellRsp {
+            id: id.into(),
+            chunk: 0,
+            text: text.into(),
+            done: true,
+            result,
+            truncated: false,
+            error: error.map(Into::into),
+        },
+    };
+    app.dialog_push(KITCHEN, ShellLine::Sent("system resource print".into()));
+    app.on_event(answer(
+        "tui-1",
+        "uptime = 3600 s\nstack = 1840 of 2048 bytes\n",
+        0,
+        None,
+    ));
+    app.dialog_push(KITCHEN, ShellLine::Sent("system eeprom wipe".into()));
+    app.on_event(answer("tui-2", "", 5, None));
+    app.dialog_push(KITCHEN, ShellLine::Sent("led on".into()));
+    app.on_event(answer(
+        "tui-3",
+        "",
+        1,
+        Some("queue TTL expired without a confirmed delivery"),
+    ));
+
+    let status =
+        r#"{"state":"online","schema":6,"gateway":"0x00000001","firmware":"radio_gateway","serial_up":true}"#;
+    app.on_event(message(MqttDir::Out, "gateway/status", status, true));
+    for (prop, json) in [
+        ("temperature/climate", "21.48"),
+        ("humidity", "44.5"),
+        ("illuminance", "312.0"),
+        ("co2", "812"),
+        ("temperature/system", "23.9"),
+        ("heartbeat", "900"),
+        ("report-period", "60"),
+        ("led", "true"),
+        ("accel", r#""medium""#),
+        ("band", r#""eu868""#),
+    ] {
+        state(&mut app, KITCHEN, prop, json);
+    }
+    state(&mut app, LIGHTS, "power-relay", "true");
+    state(&mut app, LIGHTS, "color", "16744448");
+    state(&mut app, LIGHTS, "temperature/system", "25.1");
+    let key = br#"{"id":"u1","op":"node_add","params":{"addr":"0x0000cd34","key":"0123456789abcdef0001020304050607"}}"#;
+    let redacted = String::from_utf8(tower_mqtt::payload::redact_secrets(key).into_owned()).unwrap();
+    for (dir, topic, payload, retain) in [
+        (
+            MqttDir::Out,
+            "nodes/0x0000ab12/event/button",
+            r#"{"value":"click","count":42,"counter":1234,"ts":1700000000}"#,
+            false,
+        ),
+        (MqttDir::In, "gateway/cmd", &redacted, false),
+        (MqttDir::Out, "gateway/rsp/u1", r#"{"id":"u1","ok":true}"#, false),
+        (
+            MqttDir::In,
+            "nodes/0x0000ab12/shell/req",
+            r#"{"id":"tui-5","line":"led on"}"#,
+            false,
+        ),
+        (MqttDir::Out, "nodes/0x00000077", "", true),
+        (
+            MqttDir::Out,
+            "radio/tx",
+            r#"{"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,"ts":1700000004}"#,
+            false,
+        ),
+    ] {
+        app.on_event(message(dir, topic, payload, retain));
+    }
+    for line in [
+        "gateway 0x00000001 on /dev/ttyTEST (16 node slots)",
+        "auto-naming node 0x0000cd34 \"greenhouse-mon:0\"",
+        "[   12.345] WARN  radio: duty budget at 80 %",
+        "[   13.001] ERROR net: replay lane write failed",
+        "refusing set power-relay on 0x0000ab12: a `button` has no property `power-relay`",
+    ] {
+        app.on_event(Event::Log(line.into()));
+    }
+    // A noise floor with a busy stretch and two hot spikes.
+    let readings = (0..60i32).map(|i| {
+        let spike = match i % 17 {
+            0 => 38,
+            1 | 2 => 14,
+            _ => 0,
+        };
+        f64::from(-104 + (i * 11) % 9 + spike)
+    });
+    app.chart.fill(
+        readings,
+        &[(52, -67.0), (57, -101.0)],
+        &[(53, -35.0), (59, -35.0)],
+    );
+    app
+}
+
+/// The pictures of the documentation (`crate::snapshot::picture`).
+#[test]
+fn pictures() {
+    let size = (132, 40);
+    let mut app = busy();
+    crate::snapshot::picture("gateway", size, |f| draw::ui(f, &mut app));
+    app.on_event(Event::Pairing(Pairing {
+        state: "open".into(),
+        remaining: Some(45),
+        joined: None,
+    }));
+    app.modal = Some(Modal::PairOta {
+        opened_at: Instant::now(),
+        seen_open: true,
+    });
+    crate::snapshot::picture("gateway-pairing", size, |f| draw::ui(f, &mut app));
+}
+
+fn click(app: &mut App, column: u16, row: u16) {
+    let kind = MouseEventKind::Down(MouseButton::Left);
+    let modifiers = KeyModifiers::NONE;
+    on_mouse(
+        app,
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        },
+    );
+}
+
+/// The RPC the screen sent last, if it sent one.
+fn sent_rpc(irx: &Receiver<Input>) -> Option<(String, serde_json::Value)> {
+    irx.try_iter()
+        .filter_map(|i| match i {
+            Input::Frontend(FrontendCmd::Rpc(r)) => Some((r.op, r.params)),
+            _ => None,
+        })
+        .last()
+}
+
+fn answer(app: &mut App, data: serde_json::Value, error: Option<&str>) {
+    let id = format!("tui-{}", app.next_req);
+    app.on_event(Event::Rpc(RpcResponse {
+        id,
+        ok: error.is_none(),
+        error: error.map(Into::into),
+        data,
+    }));
+}
+
+// ---- the panes ----
+
+#[test]
+fn an_empty_gateway_says_what_to_do() {
+    let (mut app, _etx, _irx) = test_app();
+    let text = render(&mut app);
+    assert!(
+        text.contains("No nodes yet") && text.contains("to pair the first one"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Enter); // nothing to open
+    assert_eq!(app.focus, Pane::Nodes);
+}
+
+/// The table: who, what, the newest reading, how well it is heard; and what waits for it.
+#[test]
+fn a_node_is_one_row() {
+    let mut app = busy();
+    let text = render_sized(&mut app, 160, 40);
+    let row = text.lines().find(|l| l.contains("kitchen ↓2")).expect("its row");
+    for part in ["climate", "21.5 °C", "0x0000ab12", "▂▄▆█ -67"] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    assert!(
+        text.contains("0x00010203") && text.contains("not yet"),
+        "a node not named, not heard"
+    );
+    assert!(
+        text.lines().next().unwrap().contains("1 node silent for long"),
+        "{text}"
+    );
+}
+
+#[test]
+fn tab_and_the_numbers_walk_the_panes() {
+    let mut app = busy();
+    let mut walked = Vec::new();
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Tab);
+        walked.push(app.focus);
+    }
+    assert_eq!(walked[..5], Pane::ALL[1..]);
+    assert_eq!(walked[5], Pane::Nodes);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.focus, Pane::Radio);
+    press(&mut app, KeyCode::Char('5'));
+    assert_eq!(app.focus, Pane::Log);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.focus, Pane::Nodes);
+}
+
+/// Zoomed, the focused pane has the whole body and the others are tabs over it.
+#[test]
+fn a_zoomed_pane_keeps_the_others_as_tabs() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('z'));
+    let text = render(&mut app);
+    assert!(
+        text.contains("replay lane write failed") && !text.contains("SIGNAL"),
+        "{text}"
+    );
+    assert!(
+        text.lines().nth(1).unwrap().contains("1 Nodes  2 Values"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Tab);
+    assert!(render(&mut app).contains("dBm"), "the next one, zoomed too");
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.zoom);
+}
+
+/// A small terminal shows the nodes and one more pane, the one asked for last.
+#[test]
+fn a_small_terminal_shares_the_lower_pane() {
+    let mut app = busy();
+    let text = render_sized(&mut app, 80, 24);
+    assert!(text.contains("SIGNAL") && text.contains("Humidity"), "{text}");
+    let (tab, _) = *app.places.panes.iter().find(|(_, p)| *p == Pane::Log).unwrap();
+    click(&mut app, tab.x + 1, tab.y);
+    assert_eq!(app.focus, Pane::Log);
+    press(&mut app, KeyCode::Char('1'));
+    let text = render_sized(&mut app, 80, 24);
+    assert!(
+        text.contains("replay lane write failed") && !text.contains("Humidity"),
+        "{text}"
+    );
+}
+
+/// Nothing is drawn outside the smallest screens, and nothing panics on them.
+#[test]
+fn tiny_terminals_do_not_panic() {
+    for (w, h) in [(1, 1), (10, 3), (20, 5), (40, 10), (100, 8), (300, 90)] {
+        for pane in Pane::ALL {
+            for modal in [None, Some(Modal::Help), Some(Modal::PairMenu { selected: 0 })] {
+                let mut app = busy();
+                app.set_focus(pane);
+                app.modal = modal;
+                app.say(
+                    Tone::Bad,
+                    "a notice that is longer than most of these screens are wide",
+                );
+                render_sized(&mut app, w, h);
+            }
+        }
+    }
+}
+
+// ---- the shell ----
+
+#[test]
+fn a_command_goes_to_the_selected_node() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::Enter); // the shell of the selected node
+    assert_eq!(app.focus, Pane::Shell);
+    type_in(&mut app, "led on");
+    press(&mut app, KeyCode::Enter);
+    match irx.try_recv() {
+        Ok(Input::Frontend(FrontendCmd::Shell { node, req })) => {
+            assert_eq!((node, req.line.as_str()), (KITCHEN, "led on"));
+            assert!(req.id.starts_with("tui-sh-"));
+        }
+        other => panic!("expected a shell command, got {other:?}"),
+    }
+    assert!(app.prompt.line.is_empty());
+    assert_eq!(app.prompt.history.entries(), ["led on"]);
+    // Alt-Down goes to the next node's shell without leaving the prompt.
+    on_key(&mut app, KeyCode::Down, KeyModifiers::ALT);
+    assert_eq!((app.selected, app.focus), (Some(GREENHOUSE), Pane::Shell));
+}
+
+/// "report-delta = 50" straddles two chunks: the 56 B radio chunks split at byte offsets, not
+/// at line breaks.
+#[test]
+fn chunks_are_put_together_across_line_breaks() {
+    let (mut app, _etx, _irx) = test_app();
+    app.on_event(Event::Registry(vec![node(KITCHEN, "hello", "climate")]));
+    for (chunk, text, done) in [
+        (0, "report-period = 60\r\nre", false),
+        (1, "port-delta = 50\r\naccel = medium\r\n", true),
+    ] {
+        let rsp = ShellRsp {
+            id: "u-1".into(),
+            chunk,
+            text: text.into(),
+            done,
+            result: 0,
+            truncated: false,
+            error: None,
+        };
+        app.on_event(Event::Shell { node: KITCHEN, rsp });
+    }
+    let said: Vec<ShellLine> = app.dialogs[&KITCHEN].iter().cloned().collect();
+    let text = |s: &str| ShellLine::Text(s.into());
+    let want = [
+        text("report-period = 60"),
+        text("report-delta = 50"),
+        text("accel = medium"),
+    ];
+    assert_eq!(said, want);
+}
+
+// ---- the values ----
+
+/// What is set goes out as the property's own text, shows next to the old value, and is over when
+/// the node reports it.
+#[test]
+fn a_switch_is_turned_and_waits_for_the_node() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    app.select(LIGHTS);
+    press(&mut app, KeyCode::Char('2'));
+    let rows = app.rows().0;
+    app.value_row = rows.iter().position(|r| r.name == "power-relay").unwrap();
+    press(&mut app, KeyCode::Enter);
+    match irx.try_recv() {
+        Ok(Input::Frontend(FrontendCmd::Set { node, prop, value })) => {
+            assert_eq!(
+                (node, prop.as_str(), value.as_slice()),
+                (LIGHTS, "power-relay", &b"off"[..])
+            );
+        }
+        other => panic!("expected a set, got {other:?}"),
+    }
+    assert!(render(&mut app).contains("→ off"));
+    state(&mut app, LIGHTS, "power-relay", "false");
+    assert!(app.wanted.is_empty());
+    assert!(!render(&mut app).contains("→ off"));
+
+    // Refused by the bridge: the arrow goes, and a notice says why.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.wanted.len(), 1);
+    app.on_event(Event::Log(
+        "refusing set power-relay on 0x00f00d01: its queue is full".into(),
+    ));
+    assert!(app.wanted.is_empty());
+    assert!(render(&mut app).contains("Power relay is not set: its queue is full"));
+}
+
+#[test]
+fn a_number_is_checked_before_it_is_sent() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::Char('2'));
+    let row = |app: &App, name: &str| app.rows().0.iter().position(|r| r.name == name).unwrap();
+    app.value_row = row(&app, "report-period");
+    press(&mut app, KeyCode::Enter);
+    type_in(&mut app, "x");
+    press(&mut app, KeyCode::Enter);
+    assert!(irx.try_recv().is_err());
+    assert!(render(&mut app).contains("does not take that"));
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    type_in(&mut app, "30");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"30"));
+    // A measurement, and what only the cable may set, say why not.
+    for (name, why) in [("humidity", "it cannot be set"), ("band", "USB cable")] {
+        app.value_row = row(&app, name);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none() && irx.try_recv().is_err());
+        assert!(app.notice.as_ref().unwrap().text.contains(why), "{name}");
+    }
+}
+
+// ---- the dialogs ----
+
+#[test]
+fn quitting_asks_and_ctrl_c_does_not() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('q'));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.quit && app.modal.is_none());
+    press(&mut app, KeyCode::Char('q'));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.quit);
+    let mut app = busy();
+    app.set_focus(Pane::Shell);
+    on_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(app.quit && app.prompt.line.is_empty());
+}
+
+/// The key is shown only after it is confirmed, and any key hides it.
+#[test]
+fn a_node_key_is_shown_only_when_confirmed() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::F(4));
+    assert!(matches!(app.modal, Some(Modal::ConfirmReveal(KITCHEN))));
+    assert!(sent_rpc(&irx).is_none(), "nothing before the confirmation");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(sent_rpc(&irx).unwrap().0, "reveal_key");
+    let key = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
+    answer(
+        &mut app,
+        serde_json::json!({ "addr": "0x0000ab12", "key": key }),
+        None,
+    );
+    let text = render(&mut app).replace(' ', "");
+    assert!(text.contains(key), "{text}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+}
+
+/// Rename and remove act on the selected node from any pane but the shell, where the keys are
+/// the line's; what the bridge answers is told, a refusal with its reason.
+#[test]
+fn the_selected_node_is_renamed_and_removed() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('r'));
+    for _ in 0.."kitchen".len() {
+        press(&mut app, KeyCode::Backspace);
+    }
+    type_in(&mut app, "a name far too long for it");
+    press(&mut app, KeyCode::Enter);
+    let (op, params) = sent_rpc(&irx).unwrap();
+    assert_eq!(
+        (op.as_str(), &params["name"]),
+        ("node_rename", &"a name far too l".into()),
+        "16 bytes"
+    );
+    answer(&mut app, serde_json::Value::Null, Some("name taken"));
+    assert!(render(&mut app).contains("Renaming kitchen failed: name taken"));
+
+    for key in [KeyCode::Delete, KeyCode::Backspace, KeyCode::Char('x')] {
+        press(&mut app, key);
+        assert!(matches!(app.modal, Some(Modal::Remove(KITCHEN))));
+        press(&mut app, KeyCode::Esc);
+    }
+    assert!(sent_rpc(&irx).is_none());
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(sent_rpc(&irx).unwrap().0, "node_remove");
+    answer(&mut app, serde_json::Value::Null, None);
+    assert!(render(&mut app).contains("Removed kitchen"));
+
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "xr");
+    press(&mut app, KeyCode::Backspace);
+    assert!(app.modal.is_none());
+    assert_eq!(app.prompt.line, "x");
+}
+
+/// A command that waits for a sleeping node can be taken back.
+#[test]
+fn a_waiting_command_is_taken_back() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Down);
+    assert!(render(&mut app).contains("led blink"));
+    press(&mut app, KeyCode::Char('x'));
+    let (op, params) = sent_rpc(&irx).unwrap();
+    assert_eq!((op.as_str(), &params["ref"]), ("queue_drop", &10.into()));
+}
+
+/// Pairing over the air from the menu to the name: the window opens, a node joins, its dialog
+/// goes on with the name. No code to compare on the way.
+#[test]
+fn a_node_paired_over_the_air_is_named_next() {
+    let (mut app, _etx, irx) = test_app();
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(sent_rpc(&irx).unwrap().0, "node_add_ota");
+    let pairing = |state: &str, joined: Option<&str>| {
+        Event::Pairing(Pairing {
+            state: state.into(),
+            remaining: (state == "open").then_some(42),
+            joined: joined.map(Into::into),
+        })
+    };
+    app.on_event(pairing("open", None));
+    tick_pairing(&mut app);
+    let text = render(&mut app);
+    assert!(text.contains("PAIRING 42 s"), "{text}");
+    app.on_event(Event::Registry(vec![node(KITCHEN, "climate:0", "climate")]));
+    app.on_event(pairing("idle", Some("0x0000ab12")));
+    assert!(
+        matches!(&app.modal, Some(Modal::Rename { node: KITCHEN, fresh: true, buf }) if buf == "climate:0")
+    );
+    assert_eq!(app.selected, Some(KITCHEN));
+
+    // Cancelled: the window is closed on the device too.
+    app.modal = None;
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(sent_rpc(&irx).unwrap().0, "pairing_cancel");
+    // Nobody came.
+    app.on_event(pairing("open", None));
+    app.modal = Some(Modal::PairOta {
+        opened_at: Instant::now(),
+        seen_open: true,
+    });
+    app.on_event(pairing("idle", None));
+    assert!(app.modal.is_none());
+    assert!(app.notice.as_ref().unwrap().text.starts_with("No node joined"));
+}
+
+// ---- the feeds ----
+
+#[test]
+fn a_message_is_its_direction_topic_and_payload() {
+    let (mut app, _etx, _irx) = test_app();
+    let topic = "nodes/0x0000ab12/event/button";
+    app.on_event(message(
+        MqttDir::Out,
+        topic,
+        r#"{"value":"click","count":42}"#,
+        false,
+    ));
+    let text = render(&mut app);
+    assert!(
+        text.contains(r#"▲ nodes/0x0000ab12/event/button  {"value":"click","count":42}"#),
+        "{text}"
+    );
+}
+
+/// `F` narrows the messages to the selected node's; nothing is lost by it.
+#[test]
+fn the_messages_of_one_node() {
+    let (mut app, _etx, _irx) = test_app();
+    app.on_event(Event::Registry(vec![
+        node(KITCHEN, "kitchen", "climate"),
+        node(GREENHOUSE, "greenhouse", "climate"),
+    ]));
+    for topic in ["nodes/0x0000ab12", "nodes/0x0000cd34", "gateway/stats"] {
+        app.on_event(message(MqttDir::Out, topic, "{}", true));
+    }
+    let seen = |app: &mut App| {
+        let text = render(app);
+        ["▲ nodes/0x0000ab12", "▲ nodes/0x0000cd34", "▲ gateway/stats"].map(|t| text.contains(t))
+    };
+    assert_eq!(seen(&mut app), [true; 3]);
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(seen(&mut app), [true, false, false]);
+    assert!(render(&mut app).contains("only kitchen"));
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(seen(&mut app), [false, true, false], "it follows the selection");
+    press(&mut app, KeyCode::F(7));
+    assert_eq!(seen(&mut app), [true; 3]);
+    assert_eq!(app.messages.iter().count(), 3);
+}
+
+#[test]
+fn clearing_is_for_the_pane_with_the_focus() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('c'));
+    assert!(app.messages.is_empty() && !app.log.is_empty());
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::F(8));
+    assert!(app.log.is_empty());
+}
+
+/// A click presses a key of the bar, chooses a node, an entry of a dialog; with the mouse given
+/// to the terminal it does nothing.
+#[test]
+fn the_mouse() {
+    let mut app = busy();
+    render(&mut app);
+    let (row, addr) = app.places.nodes[1];
+    click(&mut app, row.x + 5, row.y);
+    assert_eq!((app.selected, addr), (Some(GREENHOUSE), GREENHOUSE));
+    let text = render(&mut app);
+    let bar = text.lines().last().unwrap();
+    let pair = bar[..bar.find("Pair a node").unwrap()].chars().count() as u16;
+    click(&mut app, pair, 35);
+    assert!(matches!(app.modal, Some(Modal::PairMenu { selected: 0 })));
+    render(&mut app);
+    let (entry, _) = app.places.choices[2];
+    click(&mut app, entry.x + 3, entry.y);
+    assert!(matches!(app.modal, Some(Modal::PairPorts { .. })));
+    press(&mut app, KeyCode::Esc);
+    app.mouse = false;
+    click(&mut app, pair, 35);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn json_payloads_are_coloured_and_never_changed() {
+    let raw = r#"{"k":"v","n":-1.5e3,"b":true,"z":null,"e":"\"x"}"#;
+    let spans = json_spans(raw.as_bytes());
+    let texts: Vec<&str> = spans.iter().map(|s| s.content.as_ref()).collect();
+    for part in ["\"k\"", "\"v\"", "-1.5e3", "true", "null"] {
+        assert!(texts.contains(&part), "{part}");
+    }
+    assert_eq!(texts.concat(), raw);
+    let color = |part: &str| spans.iter().find(|s| s.content == part).unwrap().style.fg;
+    assert_ne!(color("\"k\""), color("\"v\""), "a key is not a value");
+    // Cut off, not JSON, not text: still shown, all of it.
+    for odd in ["{\"a", "\"ž\\", "ahoj ž 1", ""] {
+        let text: String = json_spans(odd.as_bytes())
+            .iter()
+            .map(|s| s.content.to_string())
+            .collect();
+        assert_eq!(text, if odd.is_empty() { "(cleared)" } else { odd });
+    }
+    assert!(json_spans(&[0xFF, 0xFE])[0].content.contains("binary"));
+}
+
+// ---- the frames (`crate::snapshot`: the screen and its styles) ----
+//
+// Whole frames of a gateway at work, compared with the `.snap` files in `snapshots/`. A frame
+// that changes fails its test and leaves a `.snap.new` beside the old one to compare
+// (`crate::snapshot` says how to accept it).
+
+/// A classic terminal (two panes), the smallest one with all six, and a wide one.
+const SIZES: [(u16, u16); 3] = [(80, 24), (100, 30), (200, 45)];
+
+fn check(name: &str, app: &mut App, sizes: &[(u16, u16)]) {
+    for &(w, h) in sizes {
+        let frame = crate::snapshot::shoot(w, h, |f| draw::ui(f, app));
+        insta::assert_snapshot!(format!("gateway_{name}_{w}x{h}"), frame);
+    }
+}
+
+#[test]
+fn snapshot_empty() {
+    check("empty", &mut test_app().0, &SIZES[..2]);
+}
+
+#[test]
+fn snapshot_busy() {
+    check("busy", &mut busy(), &SIZES);
+}
+
+/// The focus elsewhere: the selected value, the prompt with its hint.
+#[test]
+fn snapshot_values_and_shell() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('2'));
+    app.value_row = app.rows().0.iter().position(|r| r.name == "led").unwrap();
+    check("values", &mut app, &SIZES[..2]);
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "system settings set heartbeat=600");
+    check("shell", &mut app, &SIZES[..2]);
+}
+
+/// The zoomed messages, held and narrowed to one node.
+#[test]
+fn snapshot_messages_held() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('z'));
+    press(&mut app, KeyCode::Char(' '));
+    check("messages_held", &mut app, &SIZES[..2]);
+}
+
+/// The dialogs, over the screen of two sizes. (The key's own dialog and the wait for a cable
+/// count down on the wall clock, so they are left out.)
+#[test]
+fn snapshot_dialogs() {
+    let effect = props::kind("control").unwrap().prop_named("effect").unwrap();
+    let period = props::kind("climate")
+        .unwrap()
+        .prop_named("report-period")
+        .unwrap();
+    let run = |failed: Option<&str>| Modal::PairRun {
+        port: "/dev/cu.usbserial-2130".into(),
+        steps: vec![
+            "looking at the board".into(),
+            "node climate found".into(),
+            "installing the key".into(),
+        ],
+        failed: failed.map(Into::into),
+    };
+    for (name, modal) in [
+        ("help", Modal::Help),
+        ("quit", Modal::Quit),
+        ("remove", Modal::Remove(KITCHEN)),
+        ("pair_menu", Modal::PairMenu { selected: 1 }),
+        ("pair_run", run(None)),
+        (
+            "pair_failed",
+            run(Some("the node did not answer (is it a TOWER radio app?)")),
+        ),
+        (
+            "waiting",
+            Modal::Waiting {
+                node: KITCHEN,
+                selected: 1,
+            },
+        ),
+        (
+            "rename",
+            Modal::Rename {
+                node: KITCHEN,
+                buf: "pantry".into(),
+                fresh: true,
+            },
+        ),
+        (
+            "choose",
+            Modal::Choose {
+                node: LIGHTS,
+                prop: effect,
+                selected: 2,
+            },
+        ),
+        (
+            "enter",
+            Modal::Enter {
+                node: KITCHEN,
+                prop: period,
+                buf: "0".into(),
+                error: Some("Report period does not take that".into()),
+            },
+        ),
+    ] {
+        let mut app = busy();
+        app.modal = Some(modal);
+        check(name, &mut app, &SIZES[..1]);
+    }
+}

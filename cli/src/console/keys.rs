@@ -1,0 +1,250 @@
+//! The keyboard and the mouse of the console.
+
+use ratatui::crossterm::event::{self, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+use super::{App, Filter, Modal, Pane, pick_completion, restart, send_command, send_complete};
+use crate::ui::{self, Feed, Tone, Typed};
+
+pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // Ctrl-C quits from anywhere; F10 too, but some terminals keep that one for themselves.
+    if code == KeyCode::F(10) || (mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c')) {
+        app.quit = true;
+        return;
+    }
+    if let Some(modal) = app.modal.take() {
+        match (modal, code) {
+            (Modal::Restart, KeyCode::Enter | KeyCode::Char('y' | 'Y')) => restart(app),
+            (Modal::Help, _) | (_, KeyCode::Esc | KeyCode::Char('n' | 'N')) => {}
+            _ => app.modal = Some(modal),
+        }
+        return;
+    }
+    if app.finding && on_find_key(app, code, mods) {
+        return;
+    }
+    match code {
+        KeyCode::F(1) => app.modal = Some(Modal::Help),
+        KeyCode::F(3) => app.zoom = !app.zoom,
+        KeyCode::F(4) => app.modal = Some(Modal::Restart),
+        KeyCode::F(5) => hold(app, app.feed),
+        KeyCode::F(7) => next_level(app),
+        // Shift-F8: every pane at once.
+        KeyCode::F(8) if mods.contains(KeyModifiers::SHIFT) => {
+            Pane::ALL.into_iter().for_each(|p| clear(app, p));
+        }
+        KeyCode::F(8) => clear(app, app.focus),
+        KeyCode::F(9) => toggle_mouse(app),
+        _ if app.focus == Pane::Shell => on_shell_key(app, code, mods),
+        _ => on_feed_key(app, code, mods),
+    }
+}
+
+/// A key in the Logs or the Events.
+fn on_feed_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return;
+    }
+    match code {
+        KeyCode::Tab => app.set_focus(app.focus.next()),
+        KeyCode::BackTab => app.set_focus(app.focus.previous()),
+        KeyCode::Char(n @ '1'..='3') => app.set_focus(Pane::ALL[n as usize - '1' as usize]),
+        KeyCode::Char('?') => app.modal = Some(Modal::Help),
+        KeyCode::Char('q' | 'Q') => app.quit = true,
+        KeyCode::Char('z' | 'Z') => app.zoom = !app.zoom,
+        KeyCode::Char('r' | 'R') => app.modal = Some(Modal::Restart),
+        KeyCode::Char('m' | 'M') => toggle_mouse(app),
+        KeyCode::Char('l' | 'L') => next_level(app),
+        KeyCode::Char('f' | 'F' | '/') => app.finding = true,
+        KeyCode::Char(' ') => hold(app, app.focus),
+        KeyCode::Char('c' | 'C') => clear(app, app.focus),
+        KeyCode::Enter => app.set_focus(Pane::Shell),
+        // Esc undoes one thing at a time: the search, the scrolling, the zoom; then it goes back
+        // to the shell.
+        KeyCode::Esc if !app.filter.text.is_empty() => {
+            app.filter.text.clear();
+            refilter(app);
+        }
+        KeyCode::Esc if !live(app, app.focus) => scroll(app, app.focus, KeyCode::End),
+        KeyCode::Esc if app.zoom => app.zoom = false,
+        KeyCode::Esc => app.set_focus(Pane::Shell),
+        _ => scroll(app, app.focus, code),
+    }
+}
+
+/// A key while the text to look for is typed: the view narrows with every letter. Returns whether
+/// it was one of the search's own.
+fn on_find_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    match code {
+        KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => app.filter.text.push(c),
+        KeyCode::Backspace => {
+            app.filter.text.pop();
+        }
+        KeyCode::Enter => app.finding = false,
+        KeyCode::Esc => {
+            app.finding = false;
+            app.filter.text.clear();
+        }
+        // Tab, a function key: the search is done, the key does what it does.
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_) => {
+            app.finding = false;
+            return false;
+        }
+        _ => return false,
+    }
+    refilter(app);
+    true
+}
+
+/// What the feeds show changed: their newest lines, from here on.
+fn refilter(app: &mut App) {
+    app.logs.go_live();
+    app.events.go_live();
+}
+
+fn next_level(app: &mut App) {
+    app.filter.next_level();
+    refilter(app);
+    app.set_focus(Pane::Logs);
+}
+
+pub(super) fn level_name(filter: &Filter) -> &'static str {
+    match filter.least {
+        tower_protocol::msg::Level::Error => "errors only",
+        tower_protocol::msg::Level::Warn => "warnings and errors",
+        tower_protocol::msg::Level::Info => "without debug",
+        _ => "",
+    }
+}
+
+fn live(app: &App, pane: Pane) -> bool {
+    match pane {
+        Pane::Logs => app.logs.live(),
+        Pane::Events => app.events.live(),
+        Pane::Shell => app.shell.live(),
+    }
+}
+
+fn hold(app: &mut App, pane: Pane) {
+    match pane {
+        Pane::Logs => app.logs.toggle_hold(),
+        Pane::Events => app.events.toggle_hold(),
+        Pane::Shell => {}
+    }
+}
+
+fn clear(app: &mut App, pane: Pane) {
+    match pane {
+        Pane::Logs => app.logs.clear(),
+        Pane::Events => app.events.clear(),
+        Pane::Shell => {
+            app.shell.clear();
+            app.resp_partial = false; // its open line is gone
+        }
+    }
+}
+
+fn scroll(app: &mut App, pane: Pane, code: KeyCode) {
+    fn feed<T>(feed: &mut Feed<T>, code: KeyCode) {
+        feed.key(code);
+    }
+    match pane {
+        Pane::Logs => feed(&mut app.logs, code),
+        Pane::Events => feed(&mut app.events, code),
+        Pane::Shell => feed(&mut app.shell, code),
+    }
+}
+
+/// Mouse capture on: clicks and the wheel work here. Off: the terminal selects text.
+fn toggle_mouse(app: &mut App) {
+    app.mouse = !app.mouse;
+    let out = &mut std::io::stdout();
+    if app.mouse {
+        let _ = ratatui::crossterm::execute!(out, event::EnableMouseCapture);
+        app.say(Tone::Info, "The mouse works here again");
+    } else {
+        let _ = ratatui::crossterm::execute!(out, event::DisableMouseCapture);
+        app.say(Tone::Info, "The mouse selects text now; F9 gives it back");
+    }
+}
+
+/// A key in the shell, where the letters are the line's.
+fn on_shell_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // The open list of completions: Tab and Shift-Tab walk through it, Esc closes it, anything
+    // else goes on with the line as it stands.
+    if let Some(list) = &app.completions {
+        let n = list.items.len();
+        let next = match code {
+            KeyCode::Tab => list.picked.map_or(0, |i| (i + 1) % n),
+            KeyCode::BackTab => list.picked.map_or(n - 1, |i| (i + n - 1) % n),
+            KeyCode::Esc => return app.completions = None,
+            _ => {
+                app.completions = None;
+                return on_shell_key(app, code, mods);
+            }
+        };
+        return pick_completion(app, next);
+    }
+    if app.prompt.search.is_none() {
+        match code {
+            KeyCode::Tab => return send_complete(app),
+            KeyCode::BackTab => return app.set_focus(app.feed),
+            _ => {}
+        }
+    }
+    match app.prompt.key(code, mods) {
+        Typed::Taken => {}
+        Typed::Run => send_command(app),
+        Typed::Other => match code {
+            KeyCode::PageUp | KeyCode::PageDown => scroll(app, Pane::Shell, code),
+            KeyCode::Char('l') if mods.contains(KeyModifiers::CONTROL) => clear(app, Pane::Shell),
+            KeyCode::Esc if !app.shell.live() => app.shell.go_live(),
+            KeyCode::Esc => app.set_focus(app.feed),
+            _ => {}
+        },
+    }
+}
+
+/// A click presses the button under it, picks a completion, goes to a pane; the wheel scrolls the
+/// pane under the pointer.
+pub(super) fn on_mouse(app: &mut App, m: MouseEvent) {
+    if !app.mouse {
+        return;
+    }
+    let (x, y) = (m.column, m.row);
+    let pane = app
+        .places
+        .panes
+        .iter()
+        .find(|(r, _)| ui::contains(*r, x, y))
+        .map(|&(_, p)| p);
+    match m.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if app.modal.is_none() => {
+            let up = m.kind == MouseEventKind::ScrollUp;
+            if let Some(pane) = pane {
+                for _ in 0..3 {
+                    scroll(app, pane, if up { KeyCode::Up } else { KeyCode::Down });
+                }
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some((code, mods)) = ui::pressed(&app.places.buttons, x, y) {
+                return on_key(app, code, mods | m.modifiers);
+            }
+            if app.modal.is_some() {
+                return;
+            }
+            let entry = app
+                .places
+                .completions
+                .iter()
+                .find(|(r, _)| ui::contains(*r, x, y));
+            if let Some(&(_, i)) = entry {
+                pick_completion(app, i);
+                app.completions = None;
+            } else if let Some(pane) = pane {
+                app.set_focus(pane);
+            }
+        }
+        _ => {}
+    }
+}

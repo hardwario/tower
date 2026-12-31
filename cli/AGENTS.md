@@ -23,14 +23,19 @@ framing difference the tags can't see) is reported once as such.
 
 ## The TUIs
 
+Both screens (`src/console/`, `src/gateway/tui/`) are built from `src/ui/` (theme, panes, key bar,
+dialogs, feeds, the prompt): draw with its parts, take every colour from `ui::theme`, and put a
+part both need there. A key that works is shown in the key bar or in the help, both in the
+module's own tables, and in [docs/cli/tui.md](../docs/cli/tui.md). Nothing is told by colour alone.
+
 A change to what a TUI draws changes its snapshots (`src/snapshot.rs`; the frames are in
-`src/snapshots/` and `src/gateway/snapshots/`): the test of every frame that differs fails and
-leaves a `.snap.new` beside its `.snap`. Accept them with `INSTA_UPDATE=always cargo test -p
-tower-cli`, then read the `git diff` of the `.snap` files like code: it is the review of the
-screen (the text, and the style map under it for colours and attributes). A new pane, modal or
-state gets a frame of its own. Keep a frame reproducible: no wall clock in it, and no gateway
-frame narrower than 100 columns (its node table does not fit there, and ratatui resolves that
-differently from run to run).
+`src/console/snapshots/` and `src/gateway/tui/snapshots/`): the test of every frame that differs
+fails and leaves a `.snap.new` beside its `.snap`. Accept them with `INSTA_UPDATE=always cargo test
+-p tower-cli`, then read the `git diff` of the `.snap` files like code: it is the review of the
+screen (the text, and the style map under it for colours and attributes). A new pane, dialog or
+state gets a frame of its own, at 80x24 too. Keep a frame reproducible: no wall clock in it. The
+pictures in `docs/cli/img/` are drawn by the tests: `TOWER_PICTURES=1 cargo test -p tower-cli
+pictures`.
 
 ## Checks
 

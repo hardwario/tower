@@ -19,6 +19,7 @@ use embassy_time::{Duration, Instant, Timer};
 use super::{Access, MAX_REPS, Net, Received, SendResult, TX_TIMEOUT};
 use crate::radio::config::{self, AFA_N, Band, afa_freq_hz};
 use crate::radio::device::RadioError;
+use crate::radio::duty;
 use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, MAX_PAYLOAD, flags};
 
 /// Per-channel minimum off-time after a TX: the channel can't be re-used until this
@@ -153,7 +154,7 @@ impl<const P: usize> Net<P> {
         let mut result = SendResult::NotDelivered;
         'reps: for attempt in 0..reps {
             if attempt > 0 {
-                Timer::after(Duration::from_millis(self.backoff_ms() as u64)).await;
+                Timer::after(self.retry_backoff(duty::frame_toa_ms(n), attempt)).await;
             }
             // Agility: from the current channel, find the first off-time-clear
             // channel that LBT (CCA) reports free, and transmit there.
