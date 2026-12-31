@@ -69,6 +69,12 @@ jobs:
         run: cargo clippy -p tower-hil --all-targets --features power --locked -- -D warnings
       - name: test
         run: cargo test --workspace --exclude tower-gui --locked
+      # The tests above meet the embedded broker only: `tower gateway` on its simulated dongle
+      # against another implementation of MQTT and TLS, with logins and a restart (`just mosquitto`).
+      - name: the MQTT bridge against a real Mosquitto
+        run: |
+          sudo apt-get install -y mosquitto mosquitto-clients
+          python3 tools/mosquitto.py
       # The firmware builds SHA-256 with sha2's compact software backend (firmware/.cargo/
       # config.toml); run the pairing kernel's tests on exactly that backend (`just
       # test-sha2-compact`), in a target dir of its own.

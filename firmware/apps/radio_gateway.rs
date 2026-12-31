@@ -206,6 +206,19 @@ const DOWNLINK_REPS: u8 = 2;
 /// US 915: how long the gateway stays on the pairing carrier after a commit, so the new node's
 /// commit uplinks (confirmed NodeInfo, retried for up to ~25 s) are ACKed before it hops again.
 const COMMIT_GRACE: Duration = Duration::from_secs(30);
+/// And how long after such an uplink: long enough for the next attempt, should the ACK be lost
+/// (`COMMIT_RETRY_MS` after the rest of this one), and no longer: a node that got it looks for the
+/// schedule at once, for 28 s, and every other node hears no beacon meanwhile.
+const COMMIT_LINGER: Duration = Duration::from_secs(5);
+
+/// US 915, just after a pairing committed: still on the pairing carrier, for the new node.
+struct CommitGrace {
+    node: u32,
+    /// Back to hopping then...
+    until: Instant,
+    /// ...which [`COMMIT_LINGER`] never moves past this.
+    latest: Instant,
+}
 /// Default downlink TTL when the host passes `ttl == 0`.
 const DEFAULT_TTL_S: u16 = 3600;
 /// How often the main loop re-reads the `keyed-join` setting, so `system settings set
@@ -547,7 +560,7 @@ async fn run(b: Board) {
     // Off the hop schedule for a pairing window (and the commit grace after it): see the radio
     // branch below.
     let mut parked = false;
-    let mut park_until: Option<Instant> = None;
+    let mut grace: Option<CommitGrace> = None;
     let mut last_hop_stat = Instant::now();
 
     let mut queue = Queue::new();
@@ -611,7 +624,7 @@ async fn run(b: Board) {
                 let _ = net.fhss_suspend(Band::Us915).await;
                 let _ = net.set_tx_power(config::PA_INDEX_LOW).await;
                 parked = true;
-                park_until = None;
+                grace = None;
             }
             if registry::count(&buckets) >= registry::CAPACITY {
                 // The registry filled while the window was open (a concurrent cable
@@ -642,16 +655,25 @@ async fn run(b: Board) {
                     // receive slices from the next iteration on.
                     led.set_background(Some(HEARTBEAT));
                     pairing = None;
+                    let node = peer.addr;
                     commit_pairing(peer, req_id, &mut net, &mut buckets).await;
                     if hopping {
-                        park_until = Some(Instant::now() + COMMIT_GRACE);
+                        let latest = Instant::now() + COMMIT_GRACE;
+                        grace = Some(CommitGrace {
+                            node,
+                            until: latest,
+                            latest,
+                        });
                     }
                 }
             }
-        } else if hopping && parked && park_until.is_some_and(|t| Instant::now() < t) {
+        } else if let Some(g) = grace.as_mut().filter(|g| Instant::now() < g.until) {
             // US 915, just after a pairing committed: the new node's commit uplinks (confirmed, on
             // the same fixed carrier at the same low power) still need their ACK here.
             if let Some(rx) = net.recv(RECV_SLICE).await {
+                if rx.src == g.node {
+                    g.until = g.latest.min(Instant::now() + COMMIT_LINGER);
+                }
                 on_uplink(&rx, &mut net, &mut stats, &mut queue, now_ms).await;
                 listen_backoff.clear(rx.src);
             }
@@ -662,7 +684,7 @@ async fn run(b: Board) {
                 let _ = net.set_tx_power(config::PA_INDEX_FULL).await;
                 net.fhss_resume();
                 parked = false;
-                park_until = None;
+                grace = None;
             }
             // 3. One hop slot (FCC §15.247): beacon at the boundary, then listen on the slot's
             //    channel; an uplink is ACKed inside and a queued downlink follows in the slot.

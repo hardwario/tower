@@ -569,7 +569,17 @@ impl<const P: usize> Net<P> {
         match (self.peer_slot(trial.peer_addr), trial.before) {
             (Some(i), Some((key, lane))) => {
                 let p = self.peers[i].as_mut().unwrap();
+                // A frame accepted during the trial stored its lane over this one's record.
+                let stored = p.key != key && p.lane.last_seen() != 0;
                 (p.key, p.lane) = (key, lane);
+                if stored {
+                    let local = p.lane_local;
+                    let kcv = self.ccm.key_check(&key);
+                    let _ = self
+                        .kv
+                        .scope(NS_NET)
+                        .set_bytes(local, &lane_record(trial.peer_addr, lane.last_seen(), kcv));
+                }
             }
             (slot, _) => {
                 if let Some(i) = slot {
@@ -770,18 +780,21 @@ impl<const P: usize> Net<P> {
                     // The KCV is recomputed (one AES block per P accepts) rather than kept
                     // resident: 4 B × MAX_PEERS of statics is stack the gateway can't spare.
                     let kcv = self.ccm.key_check(&key);
-                    let _ = self
-                        .kv
-                        .scope(NS_NET)
-                        .set_bytes(local, &lane_record(peer_addr, counter, kcv));
+                    let record = lane_record(peer_addr, counter, kcv);
+                    if self.kv.scope(NS_NET).set_bytes(local, &record).is_err() {
+                        self.peers[i].as_mut().unwrap().lane.persist_failed();
+                    }
                 }
             }
             None => {
-                if self.default_lane.accept_every(counter, every) {
-                    let _ = self
+                if self.default_lane.accept_every(counter, every)
+                    && self
                         .kv
                         .scope(NS_NET)
-                        .set_bytes(KEY_LASTSEEN, &counter.to_le_bytes());
+                        .set_bytes(KEY_LASTSEEN, &counter.to_le_bytes())
+                        .is_err()
+                {
+                    self.default_lane.persist_failed();
                 }
             }
         }
@@ -801,7 +814,9 @@ impl<const P: usize> Net<P> {
     /// (see its docs for the full nonce-reuse argument); here we only execute the watermark
     /// persist it requests: if the write lands, the reservation is committed; if it fails, TX
     /// locks for the *next* allocation (the counter already returned stays nonce-safe: it is
-    /// below the last durable watermark).
+    /// below the last durable watermark). Landed means read back: a write to a worn cell can
+    /// report success and leave the record before it the newest, from which the next boot would
+    /// hand out up to `RESERVE` counters a second time.
     ///
     /// Latency note: this write (once per `RESERVE` = 1024 transfers) would absorb the whole
     /// ~5 s compaction stall if it happened to fill the KV half. With the default
@@ -811,13 +826,10 @@ impl<const P: usize> Net<P> {
     pub(crate) fn alloc_counter(&mut self) -> Option<u32> {
         let (counter, persist) = self.txc.alloc()?;
         if let Some(next) = persist {
-            match self
-                .kv
-                .scope(NS_NET)
-                .set_bytes(KEY_WATERMARK, &next.to_le_bytes())
-            {
-                Ok(()) => self.txc.reserve_persisted(next),
-                Err(_) => self.txc.lock(),
+            let kv = self.kv.scope(NS_NET);
+            match kv.set_bytes(KEY_WATERMARK, &next.to_le_bytes()) {
+                Ok(()) if read_u32(kv, KEY_WATERMARK) == Some(next) => self.txc.reserve_persisted(next),
+                _ => self.txc.lock(),
             }
         }
         Some(counter)

@@ -20,6 +20,8 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | The MQTT API page held against the bridge: topics, retain flags, payload fields and types, the RPC ops, error texts, property tables (layer 8) | `crates/mqtt/src/engine/tests/contract.rs`, in `just test` | CI, every push |
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
 | The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
+| The MQTT bridge against a real Mosquitto: TLS, logins, client certificates, a broker restart, the last will (layer 8) | `just mosquitto` | CI, every push |
+| `tower nodes` and `tower net` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio, network security and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
@@ -126,10 +128,12 @@ it is not part of `just check`: `.github/workflows/mutants.yml` runs it weekly a
 | `tower-protocol`, first run | 392 | 276 | 0 | 72 | 44 |
 | `tower-protocol`, now | 391 | 319 | 0 | 72 | 0 |
 | `tower-net`, with the hop slot plan and the hop-clock rule (T3) | 279 | 244 | 2 | 33 | 0 |
+| `tower-net`, with pairing v4, the key trial and the first-accept rule (T59, T61, T62) | 254 | 222 | 5 | 27 | 0 |
 | `tower-gateway`, first run | 102 | 89 | 1 | 9 | 3 |
 | `tower-gateway`, now | 102 | 92 | 1 | 9 | 0 |
 | `tower-radio`, first run | 113 | 87 | 2 | 6 | 18 |
 | `tower-radio`, now | 108 | 100 | 2 | 6 | 0 |
+| `tower-radio`, with the retry spread (T61) | 119 | 110 | 2 | 7 | 0 |
 | `tower-shell`, first run | 105 | 73 | 19 | 0 | 13 |
 | `tower-shell`, now | 103 | 84 | 19 | 0 | 0 |
 | `tower-taf`, first run | 237 | 214 | 0 | 10 | 13 |
@@ -198,10 +202,20 @@ costs stack the firmware does not have); the size is one named constant now, hel
 assertion.
 
 **Passes when** `just mutants` reports no survivor; a new one is killed by a test or added to
-the exclusions with its reason. **Still to do:** `cargo-llvm-cov` for the untested branches;
-Kani proofs of the counter and replay kernels, small and pure ("the TX counter never repeats",
-"a replay is never fresh"); mutation testing of the other kernels (`tower-radio`,
-`tower-gateway`, `tower-shell`, `tower-taf`).
+the exclusions with its reason. **Still to do:** Kani proofs of the counter and replay kernels,
+small and pure ("the TX counter never repeats", "a replay is never fresh"); mutation testing of
+`tower-hmi`, `tower-strip` and `tower-flasher`.
+
+**Coverage** is a look now and then, not a gate: it finds the files no test enters, where mutation
+testing finds the lines a test enters and does not check. On 2026-12-31 the host crates stood at
+89 % of their lines; `cli/tests/network.rs` came of it (`cli/src/client/net.rs` 9 %,
+`nodes.rs` 28 %). What stays low needs hardware: the USB half of the DFU flasher, cable pairing,
+the choice among attached boards.
+
+```bash
+cargo install --locked cargo-llvm-cov   # 0.9.4
+cargo llvm-cov --workspace --exclude tower-gui --exclude tower-hil --locked --summary-only
+```
 
 ### 7. Response-time budgets under load
 
@@ -248,8 +262,14 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
   Since 2026-12-14 also: every row of the topic table, and every topic of the session, is
   classified by `topics::classify_published` to its own pattern
   (`every_documented_topic_is_classified`), which is how the host service reads the tree.
-  **Still to do:** a CI job against a real mosquitto with TLS, logins and a broker restart (the
-  CLI's own tests cover the embedded broker and its TLS front end, not an external one).
+- **An external broker: in place** (2026-12-31). `just mosquitto` (`tools/mosquitto.py`, in CI on
+  Linux) runs `tower gateway --service` on its simulated dongle against a real Mosquitto, with
+  `mosquitto_sub`, `mosquitto_pub` and `tower nodes` as the clients: a connection over TLS with a
+  login and one with a client certificate, a value set and reported back, a broker that restarts
+  with nothing kept and gets everything again, a retained request refused and cleared, `offline`
+  left behind by a bridge that is stopped and by one that is killed, and four connections that
+  must be refused with the reason in the log (a wrong password, another CA, another host name, no
+  client certificate). The CLI's own tests cover the embedded broker and its TLS front end.
 - **The host service: in place** (2026-12-14). `crates/hub/tests/service.rs` starts `tower-hub`
   in a temporary data folder with the simulated dongle (`simulate::FakeDongle` at
   `Pace::FAST`) under the real bridge, with the embedded broker on a free loopback port, and

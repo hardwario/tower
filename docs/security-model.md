@@ -405,7 +405,8 @@ run node shell lines, publish on the broker.
     node's next genuine uplink). The gateway queue is at-least-once: if every ACK of a delivered
     downlink is lost, the gateway delivers it again under a fresh counter, and a node that
     rebooted in between (a `system reboot`) runs it again, bounded by the item's TTL. A failed
-    lane write on a node (EEPROM fault) leaves its persisted lane behind the live one.
+    lane write (EEPROM fault), on a node or on the gateway, leaves the stored lane behind the live
+    one until the next accepted frame, which tries again.
 12. **Listening nodes spend the gateway's airtime.** A downlink to a taf listening node
     (`radio_control`) goes out at once from the gateway, under the gateway's EU duty budget (1 %),
     so anyone allowed to publish `nodes/{addr}/set/...` or a remote shell line can drain that

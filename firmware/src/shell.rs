@@ -739,8 +739,13 @@ fn help_level(
             Entry::Menu(_, children) => any |= help_level(ctx, children, want, path),
             // More words than the command has.
             Entry::Cmd(_) if path.len() < want.len() => {}
-            // It would only be refused.
-            Entry::Cmd(c) if c.console_only && ctx.is_remote() => {}
+            // It would only be refused: say so to someone who asks for it.
+            Entry::Cmd(c) if c.console_only && ctx.is_remote() => {
+                if path.len() == want.len() {
+                    any = true;
+                    let _ = write!(ctx, "{DENIED_MSG}\r\n");
+                }
+            }
             Entry::Cmd(c) => {
                 any = true;
                 for (i, word) in path.iter().enumerate() {
@@ -1356,9 +1361,9 @@ fn complete(
     let partial = upto.get(partial_start..).unwrap_or("");
     let prefix_toks = tokenize(upto.get(..partial_start).unwrap_or(""));
     // `help` takes a path as its arguments.
-    let path = match prefix_toks.split_first() {
-        Some((&(HELP | "?"), rest)) => rest,
-        _ => &prefix_toks,
+    let (help, path) = match prefix_toks.split_first() {
+        Some((&(HELP | "?"), rest)) => (true, rest),
+        _ => (false, &prefix_toks[..]),
     };
 
     let mut candidates: Vec<Candidate<'static>, 16> = Vec::new();
@@ -1391,6 +1396,8 @@ fn complete(
                 }
             }
         }
+        // `help` knows commands, not what they take.
+        Resolved::Cmd(..) if help => {}
         // Past a command → complete its argument names, or setting names / values.
         Resolved::Cmd(cmd, _) => match cmd.args {
             Args::None => {}

@@ -115,6 +115,7 @@ just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just fuzz <target> [secs]      # cargo-fuzz one target (nightly + cargo-fuzz; docs/fuzzing.md), `just fuzz-all` = all
 just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not in check; docs/test-strategy.md)
+just mosquitto                 # the MQTT bridge against a real Mosquitto: TLS, logins, a restart (tools/mosquitto.py)
 just notices [--check]         # regenerate THIRD-PARTY-NOTICES.md after a dependency change (tools/notices.py)
 ```
 

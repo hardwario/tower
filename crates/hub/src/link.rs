@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use rumqttc::{Client, ConnectionError, Event, Incoming, QoS};
+use rumqttc::{Client, Event, Incoming, QoS};
 use tower_mqtt::mqtt::{self, Credentials};
-use tower_mqtt::tls::{self, Target};
+use tower_mqtt::tls::Target;
 
 use crate::msg::{HubMsg, LinkEvent};
 
@@ -86,10 +86,7 @@ pub(crate) fn start(
                         }),
                         Ok(_) => true,
                         Err(e) => {
-                            let error = match &e {
-                                ConnectionError::Tls(_) => format!("{e}{}", tls::handshake_hint(&host)),
-                                _ => e.to_string(),
-                            };
+                            let error = mqtt::error_text(&e, &host);
                             let ok = if last_error.as_deref() != Some(error.as_str()) {
                                 last_error = Some(error.clone());
                                 send(LinkEvent::Down(error))

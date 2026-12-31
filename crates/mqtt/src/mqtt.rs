@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rumqttc::{
-    Client, Connection, ConnectionError, Event as MqttEvent, Incoming, LastWill, MqttOptions, QoS,
-    TlsConfiguration, Transport,
+    Client, ConnectReturnCode, Connection, ConnectionError, Event as MqttEvent, Incoming, LastWill,
+    MqttOptions, QoS, TlsConfiguration, Transport,
 };
 
 use super::engine::Input;
@@ -255,10 +255,7 @@ pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
                 .is_ok(),
             Ok(_) => true,
             Err(e) => {
-                let error = match &e {
-                    ConnectionError::Tls(_) => format!("{e}{}", handshake_hint(host)),
-                    _ => e.to_string(),
-                };
+                let error = error_text(&e, host);
                 let ok = if was_up || last_err.as_deref() != Some(error.as_str()) {
                     was_up = false;
                     last_err = Some(error.clone());
@@ -274,6 +271,19 @@ pub fn run(mut connection: Connection, input: Sender<Input>, host: &str) {
         if !ok {
             return;
         }
+    }
+}
+
+/// Why the connection to the broker at `host` failed, for a person: what a broker answers a refused
+/// login with names a return code, and a failed TLS handshake gets its checklist.
+pub fn error_text(error: &ConnectionError, host: &str) -> String {
+    use ConnectReturnCode as Code;
+    match error {
+        ConnectionError::Tls(_) => format!("{error}{}", handshake_hint(host)),
+        ConnectionError::ConnectionRefused(Code::BadUserNamePassword | Code::NotAuthorized) => {
+            "the broker refuses the login (check the user name and the password)".into()
+        }
+        _ => error.to_string(),
     }
 }
 

@@ -1,0 +1,208 @@
+//! `tower nodes` and `tower net` against a running gateway: `tower gateway --service` on its
+//! simulated dongle with the embedded broker on a free loopback port, driven through the compiled
+//! binary as a person or a script does. No hardware.
+
+#![cfg(feature = "simulate")]
+
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use assert_cmd::assert::Assert;
+use predicates::prelude::*;
+use predicates::str::contains;
+
+/// The two nodes of the scenario, and the one a pairing window lets join.
+const LAMP: &str = "0x51570101";
+const HALL: &str = "0x51570102";
+const NEW: &str = "0x51570103";
+
+struct Gateway {
+    process: Child,
+    log: BufReader<ChildStderr>,
+    broker: String,
+    _scenario: tempfile::NamedTempFile,
+}
+
+impl Gateway {
+    /// Up, with both nodes in its registry.
+    fn start() -> Self {
+        let mut scenario = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+        std::io::Write::write_all(
+            &mut scenario,
+            b"pace: fast\nnodes:\n  - {kind: control, name: lamp}\n  - {kind: climate, name: hall, offline: true}\n",
+        )
+        .unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let broker = format!("127.0.0.1:{port}");
+        let mut process = tower()
+            .args(["gateway", "--service", "--broker", &broker, "--simulate"])
+            .arg(scenario.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = BufReader::new(process.stderr.take().unwrap());
+        let mut gateway = Self {
+            process,
+            log,
+            broker,
+            _scenario: scenario,
+        };
+        gateway.wait_log("registry: 2 node(s) · lamp · hall");
+        gateway.wait_log("mqtt up");
+        gateway
+    }
+
+    /// Read the service's log until a line holds `text`. (A gateway that ended closes the pipe.)
+    fn wait_log(&mut self, text: &str) {
+        let mut seen = String::new();
+        while !seen.lines().last().is_some_and(|line| line.contains(text)) {
+            assert_ne!(
+                self.log.read_line(&mut seen).unwrap(),
+                0,
+                "no \"{text}\" in:\n{seen}"
+            );
+        }
+    }
+
+    fn run(&self, group: &str, args: &[&str]) -> Assert {
+        assert_cmd::Command::from_std(tower())
+            .args([group, "--mqtt", &self.broker])
+            .args(args)
+            .timeout(Duration::from_secs(30))
+            .assert()
+    }
+
+    fn nodes(&self, args: &[&str]) -> Assert {
+        self.run("nodes", args)
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// The binary, deaf to the login an operator's shell may hold.
+fn tower() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tower"));
+    command
+        .env_remove("TOWER_MQTT_USER")
+        .env_remove("TOWER_MQTT_PASSWORD");
+    command
+}
+
+fn json(done: &Assert) -> serde_json::Value {
+    serde_json::from_slice(&done.get_output().stdout).expect("JSON on stdout")
+}
+
+#[test]
+fn nodes_are_listed_shown_renamed_and_removed() {
+    let gateway = Gateway::start();
+    gateway.nodes(&["list"]).success().stdout(
+        contains(LAMP)
+            .and(contains("lamp"))
+            .and(contains("control"))
+            .and(contains(HALL)),
+    );
+    let list = json(&gateway.nodes(&["list", "--json"]).success());
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["sleeping"], false, "a control node listens");
+
+    // By name or by address; the key only for who asks for it.
+    let shown = json(&gateway.nodes(&["show", "lamp", "--json"]).success());
+    assert_eq!((&shown["addr"], shown.get("key")), (&LAMP.into(), None));
+    let shown = json(&gateway.nodes(&["show", LAMP, "--json", "--keys"]).success());
+    assert_eq!(shown["key"].as_str().map(str::len), Some(32), "AES-128 in hex");
+    assert!(shown["tx_floor"].is_u64() && shown["rx_floor"].is_u64());
+
+    gateway.nodes(&["rename", "lamp", "Desk lamp"]).success();
+    gateway
+        .nodes(&["show", "Desk lamp"])
+        .success()
+        .stdout(contains(LAMP));
+    gateway
+        .nodes(&["show", "lamp"])
+        .code(1)
+        .stderr(contains("no node named \"lamp\" (known: Desk lamp, hall)"));
+
+    gateway
+        .nodes(&["remove", "hall"])
+        .success()
+        .stdout(contains(HALL));
+    gateway.nodes(&["list"]).success().stdout(contains("hall").not());
+}
+
+#[test]
+fn a_node_answers_its_shell_and_a_sleeping_one_keeps_its_commands() {
+    let gateway = Gateway::start();
+    gateway
+        .nodes(&["shell", "lamp", "system resource print"])
+        .success()
+        .stdout(contains("ok (simulated)"));
+
+    // Out of range: the command waits on the gateway, and can be taken back.
+    gateway
+        .nodes(&["shell", "hall", "system resource print", "--timeout", "300"])
+        .code(124)
+        .stderr(contains("still pending on the gateway"));
+    let pending = json(&gateway.nodes(&["pending", "hall", "--json"]).success());
+    assert_eq!(pending[0]["line"], "system resource print");
+    let command = pending[0]["ref"].to_string();
+    gateway.nodes(&["dequeue", "hall", &command]).success();
+    gateway
+        .nodes(&["pending", "hall"])
+        .success()
+        .stdout(contains("no queued commands"));
+    gateway.nodes(&["dequeue", "hall", &command]).code(1);
+}
+
+#[test]
+fn a_node_pairs_over_the_air_and_gets_its_name() {
+    let gateway = Gateway::start();
+    gateway
+        .nodes(&["add"])
+        .code(1)
+        .stderr(contains("--ota or --port"));
+    gateway
+        .nodes(&["add", "--ota", "--window", "20", "--name", "porch"])
+        .success()
+        .stdout(contains(format!("paired {NEW}")).and(contains("named \"porch\"")));
+    gateway.nodes(&["show", "porch"]).success().stdout(contains(NEW));
+}
+
+#[test]
+fn the_network_says_how_it_is_and_reboots() {
+    let mut gateway = Gateway::start();
+    gateway
+        .run("net", &["status"])
+        .success()
+        .stdout(contains("online").and(contains("2 node(s)")));
+    let before = json(&gateway.run("net", &["status", "--json"]).success());
+    assert_eq!(
+        (&before["state"], &before["serial_up"]),
+        (&"online".into(), &true.into())
+    );
+    gateway
+        .run("net", &["reboot"])
+        .success()
+        .stdout(contains("gateway back, session"));
+    let after = json(&gateway.run("net", &["status", "--json"]).success());
+    assert_ne!(before["session_id"], after["session_id"]);
+    gateway.wait_log("gateway rebooted");
+
+    // Another prefix is another network, and there is none.
+    let begin = Instant::now();
+    gateway
+        .run("net", &["--prefix", "elsewhere/", "status"])
+        .code(1)
+        .stderr(contains("no gateway has ever bridged"));
+    assert!(begin.elapsed() < Duration::from_secs(10));
+}

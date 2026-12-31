@@ -231,8 +231,10 @@ the first retry and 16 for the later ones (`tower_radio::retry_backoff_ms`, `Ret
 about a quarter of a second on average, then half a second, and only after a loss. It has no lower
 bound of its own, as it starts when the 200 ms ACK window has closed. A gateway's downlink keeps
 the short spread, 0 to 100 ms (`Net::set_retry_spread(RetrySpread::Quick)`): it has to arrive while
-a sleeping node still listens after its uplink, and the gateway hears nobody while it waits. The
-random sequence starts from the node's address and its counter, so two nodes switched on together
+a sleeping node still listens after its uplink, and the gateway hears nobody while it waits. A node
+whose last two uplinks nobody acknowledged keeps the short spread as well: with no gateway there the
+wide one only makes each send longer, and a listening node's button waits for it. The random
+sequence starts from the node's address and its counter, so two nodes switched on together
 do not repeat the draw that made them collide the last time. `net_collide` measures both spreads on
 three boards.
 

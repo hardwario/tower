@@ -26,7 +26,7 @@ use crate::radio::Spirit1;
 use crate::radio::config::{self, Band};
 use crate::radio::net::{
     Access as NetAccess, COMMIT_SETTLE_MS, CommitStep, FhssConfig, FhssRole, FhssState, Net, NetConfig,
-    PAIRING_WINDOW, Received, SendResult, commit_step, gateway_network_key, is_reserved_addr,
+    PAIRING_WINDOW, Received, RetrySpread, SendResult, commit_step, gateway_network_key, is_reserved_addr,
     peer_addr_valid,
 };
 use crate::shell::{self, Setting, ShellSink};
@@ -104,6 +104,9 @@ const INFO_RETRY: Duration = Duration::from_secs(30);
 /// Unacknowledged uplinks in a row after which the node hints that its gateway may have forgotten
 /// it (once per streak).
 const UNACKED_HINT: u8 = 8;
+/// And after which the node takes it that no gateway is there, and keeps its retries close together
+/// ([`Node::uplink`]).
+const UNACKED_QUICK: u8 = 2;
 static UNACKED: AtomicU8 = AtomicU8::new(0);
 /// This node's kind is a listening one: for [`radio_send`], which holds no `Node`.
 static LISTENING: AtomicBool = AtomicBool::new(false);
@@ -885,6 +888,14 @@ impl Node {
         if !listening {
             let _ = self.net.wake().await;
         }
+        // The wide spread is for a gateway that hears two nodes at once. While none answers at all
+        // it only makes the send longer, and with it the time this node's button waits.
+        self.net
+            .set_retry_spread(if UNACKED.load(Ordering::Relaxed) < UNACKED_QUICK {
+                RetrySpread::Wide
+            } else {
+                RetrySpread::Quick
+            });
         let result = {
             let mut buf = [0u8; MAX_RADIO_PAYLOAD];
             let Ok(n) = encode_node_msg(msg, &mut buf) else {
@@ -1069,8 +1080,8 @@ impl Node {
 
     /// OTA pairing: the handshake for `window`, then the commit round; the credentials persist
     /// only once the gateway acknowledged an uplink under the new key. The pairing in force before
-    /// stays unless the new one commits.
-    async fn pair(&mut self, window: Duration) -> Option<(Provisioned, bool)> {
+    /// stays unless the new one commits. The error is what a cable request is answered with.
+    async fn pair(&mut self, window: Duration) -> Result<Provisioned, u8> {
         let current = self.provision;
         // US 915: pairing is a fixed-channel exchange on the rendezvous carrier at FCC §15.249
         // power, off the hop schedule; the gateway parks there for its window.
@@ -1084,15 +1095,15 @@ impl Node {
         if us915 {
             let _ = self.net.set_tx_power(config::PA_INDEX_FULL).await;
             match outcome {
-                Some((rec, _)) => start_hopping(&mut self.net, rec.gw_addr).await,
-                None if current.is_some() => self.net.fhss_resume(),
-                None => {}
+                Ok(rec) => start_hopping(&mut self.net, rec.gw_addr).await,
+                Err(_) if current.is_some() => self.net.fhss_resume(),
+                Err(_) => {}
             }
             if self.kind.class == Class::Sleeping {
                 let _ = self.net.sleep().await;
             }
         }
-        if let Some((rec, _)) = outcome {
+        if let Ok(rec) = outcome {
             self.provision = Some(rec);
             self.paired_changed();
             self.misses = 0;
@@ -1112,7 +1123,7 @@ impl Node {
         &mut self,
         window: Duration,
         current: Option<Provisioned>,
-    ) -> Option<(Provisioned, bool)> {
+    ) -> Result<Provisioned, u8> {
         info!(target: "node", "pairing: looking for a gateway window, {} s", window.as_secs());
         self.led.set_background(Some(JOINING));
         let listening = self.kind.class == Class::Listening;
@@ -1129,7 +1140,7 @@ impl Node {
         let Some(peer) = joined else {
             warn!(target: "node", "pairing failed: no gateway window in range");
             self.led.set_background(idle_led);
-            return None;
+            return Err(mgmt::MGMT_TIMEOUT);
         };
         let rec = Provisioned {
             gw_addr: peer.addr,
@@ -1147,7 +1158,7 @@ impl Node {
         let Some(trial) = self.net.try_peer_key(rec.gw_addr, &rec.key) else {
             warn!(target: "node", "pairing: gateway 0x{:08x} is not a valid peer, discarded", rec.gw_addr);
             self.led.set_background(idle_led);
-            return None;
+            return Err(mgmt::MGMT_TIMEOUT);
         };
         Timer::after_millis(COMMIT_SETTLE_MS as u64).await;
         let mut attempt = 0u8;
@@ -1165,9 +1176,22 @@ impl Node {
                         if current.is_some() { ", the previous pairing stays" } else { ", try again" }
                     );
                     self.led.set_background(idle_led);
-                    return None;
+                    return Err(mgmt::MGMT_TIMEOUT);
                 }
             }
+        }
+        // Saved, or it did not happen: a pairing that works until the next reboot is found out
+        // when nobody remembers it, and the frames accepted under it would by then have written
+        // over the replay lane of the pairing that comes back.
+        if self.kv.scope(NS_APP).set(KEY_PROVISION, &rec).is_err() {
+            self.net.end_key_trial(trial);
+            warn!(
+                target: "node",
+                "pairing: cannot save the key of gateway 0x{:08x} (EEPROM), discarded; remove this node there",
+                rec.gw_addr
+            );
+            self.led.set_background(idle_led);
+            return Err(mgmt::MGMT_STORAGE);
         }
         if let Some(c) = current
             && c.gw_addr != rec.gw_addr
@@ -1175,20 +1199,15 @@ impl Node {
             self.net.remove_peer(c.gw_addr);
         }
         UNACKED.store(0, Ordering::Relaxed);
-        let persisted = self.kv.scope(NS_APP).set(KEY_PROVISION, &rec).is_ok();
-        if persisted {
-            info!(
-                target: "node",
-                "paired with gateway 0x{:08x} (uid {})",
-                rec.gw_addr,
-                UniqueId::read()
-            );
-        } else {
-            warn!(target: "node", "paired with gateway 0x{:08x} but not saved (lost at reboot)", rec.gw_addr);
-        }
+        info!(
+            target: "node",
+            "paired with gateway 0x{:08x} (uid {})",
+            rec.gw_addr,
+            UniqueId::read()
+        );
         self.led.set_background(None);
         self.led.flash(PAIRED_FLASH_MS);
-        Some((rec, persisted))
+        Ok(rec)
     }
 
     /// One commit attempt: the `Info`, confirmed, under the new key. No downlink window.
@@ -1226,14 +1245,13 @@ impl Node {
         PAIRING.signal(Pairing::Started);
         let outcome = self.pair(window).await;
         PAIRING.signal(match outcome {
-            Some(_) => Pairing::Paired,
-            None => Pairing::Failed,
+            Ok(_) => Pairing::Paired,
+            Err(_) => Pairing::Failed,
         });
         if let Some(req_id) = req {
             match outcome {
-                Some((rec, true)) => respond_record(req_id, &Joined { gw_addr: rec.gw_addr }).await,
-                Some((_, false)) => respond_empty(req_id, mgmt::MGMT_STORAGE).await,
-                None => respond_empty(req_id, mgmt::MGMT_TIMEOUT).await,
+                Ok(rec) => respond_record(req_id, &Joined { gw_addr: rec.gw_addr }).await,
+                Err(why) => respond_empty(req_id, why).await,
             }
         }
     }

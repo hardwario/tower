@@ -213,9 +213,26 @@ fn choose(ports: Vec<Port>, board: Option<Board>) -> Result<(String, bool)> {
     )
 }
 
+/// `port` as the OS lists it: a link (`/dev/serial/by-id/...`) followed, and macOS's dial-in name
+/// for a port turned into the call-out one ([`prefer_callout`]). Never opens the port.
+fn listed_name(port: &str) -> String {
+    if !port.starts_with("/dev/") {
+        return port.to_string(); // Windows: COM ports have one name
+    }
+    let real = std::fs::canonicalize(port)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| port.to_string());
+    match real.strip_prefix("/dev/tty.") {
+        Some(name) => format!("/dev/cu.{name}"),
+        None => real,
+    }
+}
+
 /// Whether `name` is the USB CDC console of a Core Module r1.x (looked up among the ports the OS
 /// lists now; a port that is not there is not one).
 pub fn is_native_usb_console(name: &str) -> Result<bool> {
+    let name = listed_name(name);
     Ok(enumerate("enumerating serial ports")?
         .iter()
         .any(|p| p.name == name && p.native_usb()))
@@ -290,23 +307,26 @@ fn reset_and_reattach(
 ) -> Result<Box<dyn serialport::SerialPort>> {
     // Asked before the reset: after it, the port is not there to be asked about.
     let native = is_native_usb_console(port).unwrap_or(false);
+    let listed = listed_name(port);
     pulse_reset_into_app(&mut *sp)?;
     tracing::info!("reset into application");
     if !native {
         return Ok(sp);
     }
     drop(sp);
-    let there = || usb_ports().is_ok_and(|ports| ports.iter().any(|p| p == port));
+    let there = || usb_ports().is_ok_and(|ports| ports.contains(&listed));
     let begin = Instant::now();
     while there() && begin.elapsed() < NATIVE_USB_GONE {
         std::thread::sleep(REATTACH_POLL);
     }
     loop {
-        match open() {
-            Ok(mut sp) => {
-                set_run_baseline(&mut *sp)?;
-                return Ok(sp);
-            }
+        // Both can fail while the device is still settling.
+        let attached = open().and_then(|mut sp| {
+            set_run_baseline(&mut *sp)?;
+            Ok(sp)
+        });
+        match attached {
+            Ok(sp) => return Ok(sp),
             Err(e) if begin.elapsed() >= NATIVE_USB_BACK => {
                 return Err(e.context(format!("{port} did not come back after the reset")));
             }
@@ -447,6 +467,20 @@ mod tests {
             "/dev/tty.usbserial-B",
         ]));
         assert_eq!(got, names(&["/dev/cu.usbserial-A", "/dev/cu.usbserial-B"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_is_known_by_its_other_names() {
+        assert_eq!(super::listed_name("COM3"), "COM3");
+        // Not there (unplugged): as it was given, macOS's twin aside.
+        assert_eq!(super::listed_name("/dev/cu.gone-tower"), "/dev/cu.gone-tower");
+        assert_eq!(super::listed_name("/dev/tty.gone-tower"), "/dev/cu.gone-tower");
+        // A link that every Unix has.
+        let stdin = std::fs::canonicalize("/dev/stdin");
+        if let Ok(real) = stdin {
+            assert_eq!(super::listed_name("/dev/stdin"), real.to_str().unwrap());
+        }
     }
 
     #[test]

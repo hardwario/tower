@@ -71,6 +71,8 @@ tower-host = { workspace = true, features = ["test-util"] }
 heapless.workspace = true
 assert_cmd = "2"
 predicates = "3"
+# The scenario file of the network commands' test (`tests/network.rs`).
+tempfile = "3"
 # Snapshots of both TUIs, rendered into ratatui's `TestBackend` (`src/snapshot.rs`, the `.snap`
 # files next to the TUI sources). No default features: `colors` only tints insta's own diff
 # output, and the snapshots are plain text. Reviewing a changed snapshot needs nothing else

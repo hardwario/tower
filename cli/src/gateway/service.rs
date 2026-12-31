@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 
 use tower_host::term::sanitize_line;
 use tower_mqtt::engine::{Event, RadioSample};
+use tower_mqtt::topics;
 
 /// The single choke point for every service line. Device logs, node names, shell ids and
 /// errors are attacker-influenced text: escape terminal controls AND newlines, so nothing
@@ -25,6 +26,7 @@ pub(crate) fn run(events: Receiver<Event>) {
     // The engine republishes an open pairing window every second (the TUI's countdown): the
     // log states its opening and its outcome once each.
     let mut pairing_open = false;
+    let mut registry = String::new();
     while let Ok(ev) = events.recv() {
         match ev {
             Event::Log(l) => line(&l),
@@ -35,21 +37,24 @@ pub(crate) fn run(events: Receiver<Event>) {
             )),
             // The engine's log line says where the dongle came back.
             Event::SerialPort(_) => {}
-            Event::Registry(nodes) => line(&format!(
-                "registry: {} node(s){}",
-                nodes.len(),
-                nodes
+            // Sent again with every change of a node: the log tells who the nodes are.
+            Event::Registry(nodes) => {
+                let names: String = nodes
                     .iter()
-                    .map(|n| format!(
-                        " · {}",
+                    .map(|n| {
                         if n.name.is_empty() {
-                            n.addr.to_string()
+                            format!(" · {}", topics::node_hex(n.addr))
                         } else {
-                            n.name.clone()
+                            format!(" · {}", n.name)
                         }
-                    ))
-                    .collect::<String>()
-            )),
+                    })
+                    .collect();
+                let now = format!("registry: {} node(s){names}", nodes.len());
+                if now != registry {
+                    line(&now);
+                    registry = now;
+                }
+            }
             Event::Shell { node, rsp } => {
                 if let Some(err) = &rsp.error {
                     line(&format!("shell {node:08x} #{}: error: {err}", rsp.id));

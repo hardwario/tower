@@ -139,6 +139,12 @@ impl ReplayLane {
         self.accepts.is_multiple_of(persist_period(period))
     }
 
+    /// The lane's record could not be stored: the next accept asks for it again, not the one a
+    /// whole period later (the window would grow by a period with every boot that failed so).
+    pub fn persist_failed(&mut self) {
+        self.accepts = u8::MAX;
+    }
+
     /// Raise the lane to `seen` (an imported last-seen, carried with a key moved from another
     /// device): nothing at or below it is fresh any more. Never lowers the lane. Returns whether
     /// it moved (the caller persists the lane then).
@@ -417,6 +423,20 @@ mod tests {
             let persist = lane.accept(counter);
             assert_eq!(persist, (n - 1) % P == 0, "accept #{n}");
         }
+    }
+
+    /// A record that could not be stored is asked for again at the next accept, and the cadence goes
+    /// on from there.
+    #[test]
+    fn a_failed_persist_is_tried_again() {
+        let mut lane = ReplayLane::new(0);
+        assert!(lane.accept(1));
+        lane.persist_failed();
+        assert!(lane.accept(2), "not a whole period later");
+        for counter in 3..=(P + 1) {
+            assert!(!lane.accept(counter), "accept {counter}");
+        }
+        assert!(lane.accept(P + 2), "a period after the one that was stored");
     }
 
     /// u32 ceiling: once last-seen sits at 2³²−1 nothing can ever be fresh again: the strict

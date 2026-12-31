@@ -389,6 +389,9 @@ fn the_backoff_seed_tells_nodes_and_starts_apart() {
         backoff_seed(0x1000, 1029),
         "the next start"
     );
+    // A node that never sent (a watermark of 0): every new board starts here, so the address alone
+    // has to tell two of them apart.
+    assert_ne!(backoff_seed(0x1000, 0), backoff_seed(0x1001, 0), "two new nodes");
     assert_eq!(backoff_seed(0, 0), 1);
 }
 

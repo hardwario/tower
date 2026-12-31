@@ -33,6 +33,14 @@ one r1, no Radio Dongle, no PPK2.
       the backoff), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
       model in its tests (three tries bring 38 % of such frames through today, over 95 % with a
       spread of 8, then 16 exchanges), measured by the example `net_collide` on three boards
+- [x] An independent review of the night's radio code (2026-12-31): eight findings, all fixed.
+      The ones that matter: a counter watermark whose EEPROM write reports success and did not take
+      let the next boot repeat up to 1024 nonces (older than tonight; it is read back now, and
+      sending stops if it is not there); on US 915 the gateway stayed on the pairing carrier for
+      30 s after a pairing that needed one, so the new node's first values took about twice as long
+      (it leaves 5 s after the node's last commit frame now); with no gateway in range the wider
+      retry spread made a listening node's button slower (the short spread after two unanswered
+      uplinks); a pairing whose key cannot be saved fails instead of lasting until the next reboot
 - [ ] The record: docs/firmware/results/2026-12-31.md
 
 ### T60. The terminal interface: clearer and better looking
@@ -1188,14 +1196,24 @@ contract tests, radio pre-compliance, environment, production test, release qual
       mutants survived the weekly run of 2026-12-29, the first since it came, as only
       `tower-mqtt` and `tower-hub` tested it; a test of its own in `tests/props.rs` catches both
       (2026-12-30)
+- [x] The bridge against a real Mosquitto (2026-12-31): `just mosquitto`, `tools/mosquitto.py`, a
+      step of CI's `host` job; 14 checks over TLS, logins, client certificates, a broker restart
+      and the last will. What its first runs showed in the service's log is fixed: a refused login
+      says so, an unnamed node has its hexadecimal address, the registry line comes once
+- [x] `tower nodes` and `tower net` end to end (2026-12-31): `cli/tests/network.rs` drives the
+      compiled binary against `tower gateway --service` on a simulated dongle (list, show with the
+      key, rename, remove, the shell, a command that waits for a sleeping node, OTA pairing, the
+      status, a reboot). `cargo llvm-cov` over the host crates had shown the two command files at
+      28 % and 9 % of their lines, against 89 % overall
+- [x] The four TUI layout defects the snapshots recorded: both screens are new (T60)
+- [x] `tower-net` and `tower-radio` again after T61 and T62 (2026-12-31): 373 mutants, two
+      survivors, each a missing test: a confirmation tag wrong in two bytes the same way (with
+      `^` for `|` in the constant-time compare, their differences cancel out), and the backoff
+      seeds of two nodes that never sent
 - [x] `firmware/tools/hwtest/soak.py`: soak accounting from an MQTT recording (layer 2's first
       step).
 
-**Remaining, no hardware needed:** `cargo-llvm-cov` and Kani proofs of the counter and replay
-kernels; mutation testing of tower-hmi, tower-strip and tower-flasher; a CI job against a real mosquitto (TLS, logins, a broker restart); the four TUI
-layout defects the snapshots record (console hints under the clock below 140 columns, the
-console prompt not scrolling, the gateway's footer chips cut at 100 columns, its node table
-below 100 columns); frames of the two wall-clock modals.
+**Remaining, no hardware needed:** Kani proofs of the counter and replay kernels; mutation testing of tower-hmi, tower-strip and tower-flasher.
 
 **Remaining, needs hardware:** 1 nightly HIL (a self-hosted runner on the bench machine, the
 bench left cabled); 2 long soak (the gateway and two or more nodes for 24 to 72 h, an MQTT

@@ -69,6 +69,13 @@ audit:
     cargo audit --file fuzz/Cargo.lock
     cd gui && npm audit --audit-level=moderate
 
+# `tower gateway` on its simulated dongle against a real Mosquitto: TLS, logins, client
+# certificates, a broker that restarts (tools/mosquitto.py). Needs mosquitto and openssl, so it is
+# not part of `check`; CI runs it on Linux.
+# Test the MQTT bridge against a real Mosquitto broker (`--keep`: leave the logs behind).
+mosquitto *args:
+    python3 tools/mosquitto.py {{args}}
+
 # THIRD-PARTY-NOTICES.md lists every crate and npm package the app and the CLI ship, with the
 # license texts (tools/notices.py). Its npm half builds the front end's bundle to see what is in
 # it, so it needs the front end's packages (`just gui install`); `check` runs it after

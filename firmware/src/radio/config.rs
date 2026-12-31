@@ -162,8 +162,8 @@ fn write_band_regs(spi: &mut Spirit1Spi, band: Band, channel: u8) -> Result<(), 
     Ok(())
 }
 
-/// PA ramp top index for full power (~+12 dBm: the reset PA table ramps -30..+12 dBm over its 8
-/// slots, about 6 dB a slot).
+/// PA ramp top index for full power (~+12 dBm: the reset PA table ramps -30..+12 dBm over its
+/// slots 1 to 7, about 6 dB a slot; its slot 0 is off, what leaks was heard 35 dB below slot 1).
 pub const PA_INDEX_FULL: u8 = 7;
 /// PA ramp top index for a short-range fixed-channel exchange on US 915 (OTA pairing): about
 /// -6 dBm, under FCC §15.249's 50 mV/m at 3 m (about -1.2 dBm EIRP) with margin for the antenna.

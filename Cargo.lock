@@ -6262,6 +6262,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "tempfile",
  "tower-flasher",
  "tower-host",
  "tower-hub",

@@ -644,7 +644,7 @@ mod tests {
         }
     }
 
-    /// `verify` needs the exact tag: wrong length, any flipped bit, or the other role's tag fail.
+    /// `verify` needs the exact tag: wrong length, or a flipped bit in one byte or in two, fail.
     #[test]
     fn verify_is_exact() {
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
@@ -659,6 +659,9 @@ mod tests {
             let mut bad = good;
             bad[i] ^= 0x01;
             assert!(!s.verify(Role::Node, &bad), "byte {i}");
+            // The same bit wrong in two bytes: the differences must add up, not cancel out.
+            bad[(i + 1) % TAG_LEN] ^= 0x01;
+            assert!(!s.verify(Role::Node, &bad), "bytes {i} and the next");
         }
     }
 

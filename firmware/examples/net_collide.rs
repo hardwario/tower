@@ -13,7 +13,7 @@
 //!
 //! Of two frames that collide the gateway still hears the one that is some 10 dB stronger, and the
 //! other node's retry is then alone on the air. The hard case is two nodes heard equally well, so the
-//! gateway prints how well it hears each, and the setting `power` (0 to 7, 6 dB a step) of the
+//! gateway prints how well it hears each, and the setting `power` (1 to 7, 6 dB a step) of the
 //! stronger node levels them: `system settings set power=5` works from the next round on.
 //!
 //! Two nodes of one kind that see the same event (motion, a mains switch, a gateway that came
@@ -54,7 +54,7 @@ const POWER: u8 = 0x10;
 static SETTINGS: &[Setting] = &[Setting {
     key: POWER,
     name: "power",
-    kind: Kind::Uint { min: 0, max: 7 },
+    kind: Kind::Uint { min: 1, max: 7 },
     default: "7",
 }];
 
