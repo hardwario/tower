@@ -448,6 +448,53 @@ if let Some(peer) = net.join(addr, PAIRING_WINDOW).await {
 }
 ```
 
+**Key renewal (X25519 under the present key).** *Decided and tested as a kernel
+(`tower_net::renewal`, the registry in `tower_gateway`); the firmware does not run it yet
+(TASKS.md, D37 and T67).* A node keeps one link key from its pairing on, so whoever gets hold of it
+opens everything recorded under it. A renewal replaces it: the two ends run the pairing's key
+agreement again, sealed under the key they have, and erase the old one. What was recorded before
+stays closed from then on.
+
+| # | Frame | Sender | Payload (bytes) | Sent when |
+|---|---|---|---|---|
+| 1 | REQUEST | gateway | `1 ‖ 1 ‖ E_gw` (34) | the node listens: at once, or after a sleeping node's uplink |
+| 2 | ANSWER | node | `1 ‖ 2 ‖ E_node ‖ tag_node` (42) | it has the new key, in RAM |
+| 3 | DONE | gateway | `1 ‖ 3 ‖ tag_gw` (10) | the new key is in its EEPROM, **next to** the old one |
+| 4 | any uplink, under the new key | node | | the new key is in its EEPROM, **in place of** the old one |
+
+- **Ordinary frames.** Each of the three is the payload of a confirmed DATA frame under the present
+  key, so its acknowledgement, its repeats, the duty cycle and the hop schedule are the link's, and
+  the replay lane takes it once. Nobody without the present key can start a renewal, answer one or
+  sit in the middle of it. The TX counters and the replay lanes go on across it: a device's
+  counter is never used twice under any key.
+- **Key schedule**: the pairing's, with the label `"tower renewal v1"` in the transcript and in
+  HKDF's `info`, and with the present key behind the shared secret, `ikm = shared ‖ old_key`. So the
+  new key is as good as the better of the two: a recording and the old key do not give it without
+  an ephemeral secret, and an attacker who could compute X25519 secrets (a quantum computer) but
+  does not hold the old key does not get it either. Tags, transcript, ephemerals (TRNG only, one per
+  exchange, zeroized) and the refusal of low-order points are the pairing's.
+- **The rule that carries it through power cuts**: *the key in the node's EEPROM is always one the
+  gateway holds, too.* The gateway saves the new key next to the old one before it says DONE, and
+  takes frames under either (`NodeKeys`). The node never holds two: it changes its key in one write,
+  on a valid DONE only, and until then goes on as before. The gateway lets go of the old key
+  only when a frame opens under the new one, the one proof that the node has it saved; a frame under
+  the old key proves nothing (whoever stole it can send one) and changes nothing.
+- **A renewal is offered, never demanded.** One that is cut off anywhere costs nothing: the node
+  goes on under the key it has, at once, a minute or a year later, and the next renewal replaces what
+  is left of the last. A listening node that has the new key and has not sent anything since is
+  reached with the second attempt: an unanswered downlink is repeated under the other key.
+- **Proved, not argued**: `crates/gateway/tests/renewal.rs` walks every order of power cuts between
+  any two EEPROM writes, failed writes, lost and late frames, reboots and frames from a thief with
+  the old keys, over three renewals, and checks after each step that the two still understand each
+  other and can finish a renewal.
+- **What it does not do.** Whoever holds the *present* key and transmits can renew in the node's name
+  and so lock it out, as they can take its place without a renewal; and a copy of a key made before a
+  renewal (a backup, a replacement gateway) is of no use after it.
+- **Why not EDHOC** (RFC 9528): the shape is the same (ephemeral X25519, a transcript hash bound into
+  the keys, both ends confirming), but the two ends here have one shared key and no
+  certificates or static key pairs to authenticate with, and the code is the pairing's, already in
+  every image. The options weighed are in TASKS.md, D37.
+
 **Keyed join (E4).** A node whose per-node key the host already holds joins under that key
 instead, with no window and no key on air. The host registered it with `add_peer` (the
 gateway's `NodeAdd`). The two cases it is for: a node whose key was provisioned by cable or in

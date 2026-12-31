@@ -24,6 +24,7 @@ power-switching USB hub, the PPK2).
 | `tower nodes` and `tower net` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
 | The LCD menus as pictures, every LED strip effect over time (layer 8) | `crates/hmi/tests/snapshots/`, `crates/strip/tests/snapshots/`, in `just test` | CI, every push |
+| The key renewal against every order of power cuts, failed writes, lost and late frames and reboots: a model of a node and its gateway walked exhaustively (75 000 states), with the real key decisions and the real registry in it | `crates/gateway/tests/renewal.rs`, in `just test` | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio, network security and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`), of the display, the LED strip and the flasher (`tower-hmi`, `tower-strip`, `tower-flasher`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |

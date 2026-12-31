@@ -20,6 +20,13 @@
 //! cap. The record layout is **persisted**: field order is load-bearing, and any layout
 //! change moves [`FORMAT`] (the app stores it at its own key and refuses buckets stamped
 //! with another marker; nothing is migrated).
+//!
+//! **A second key for a node whose key is being renewed** (`tower_net::renewal`): from the moment the
+//! gateway saves the new key until the node proves that it has it, too, the gateway needs both, for
+//! as long as that takes and through any power cut. The new keys have buckets of their own
+//! ([`NEXT_BUCKETS`], after the records'), as a second key in every record would not fit one value;
+//! mostly they are empty. What must hold after a power cut at any write: the key the node has is one
+//! of the two. `tests/renewal.rs` walks every order of cuts, lost frames and reboots to show it.
 
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
@@ -40,6 +47,14 @@ pub const MAX_NAME: usize = 16;
 /// Encoded-bucket ceiling, pinned by test. tower-kv's `MAX_VALUE` is 256.
 pub const MAX_BUCKET_BYTES: usize = 256;
 
+/// New keys per bucket: 8 × 21 B at most, one tower-kv value.
+pub const NEXT_PER_BUCKET: usize = 8;
+/// Buckets of the new keys, after the records': room for every node at once.
+pub const NEXT_BUCKETS: usize = 2;
+/// Every bucket a [`BucketIo`] serves: the records', then the new keys'.
+pub const ALL_BUCKETS: usize = BUCKETS + NEXT_BUCKETS;
+const _: () = assert!(NEXT_BUCKETS * NEXT_PER_BUCKET >= CAPACITY);
+
 /// One registered node, as persisted.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct NodeRecord {
@@ -56,6 +71,15 @@ pub struct NodeRecord {
 
 /// One bucket of records (a transient stack local, never resident).
 pub type Bucket = Vec<NodeRecord, PER_BUCKET>;
+
+/// The new key of a renewal its node has not proved yet, as persisted.
+#[derive(Serialize, Deserialize)]
+struct NextKey {
+    addr: u32,
+    key: [u8; 16],
+}
+
+type NextBucket = Vec<NextKey, NEXT_PER_BUCKET>;
 
 /// Why a mutation was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +135,7 @@ fn load_checked(io: &impl BucketIo, index: usize) -> Result<Bucket, Unreadable> 
     }
 }
 
-fn store(io: &mut impl BucketIo, index: usize, bucket: &Bucket) -> Result<(), RegistryError> {
+fn store(io: &mut impl BucketIo, index: usize, bucket: &impl Serialize) -> Result<(), RegistryError> {
     let mut buf = [0u8; MAX_BUCKET_BYTES];
     let bytes = postcard::to_slice(bucket, &mut buf).map_err(|_| RegistryError::Storage)?;
     let n = bytes.len();
@@ -134,12 +158,16 @@ pub fn find(io: &impl BucketIo, addr: u32) -> Option<NodeRecord> {
 }
 
 /// Add a node (or overwrite the record of an already-registered addr, the
-/// cable-pairing re-provision case).
+/// cable-pairing re-provision case). The new key of an unfinished renewal goes when the node gets
+/// another key; the record's own key again leaves it, as the node may have either.
 pub fn add(io: &mut impl BucketIo, rec: &NodeRecord) -> Result<(), RegistryError> {
     // Overwrite in place if the addr exists.
     for i in 0..BUCKETS {
         let mut bucket = load(io, i);
         if let Some(slot) = bucket.iter().position(|r| r.addr == rec.addr) {
+            if bucket[slot].key != rec.key {
+                clear_next(io, rec.addr)?;
+            }
             bucket[slot] = rec.clone();
             return store(io, i, &bucket);
         }
@@ -156,6 +184,8 @@ pub fn add(io: &mut impl BucketIo, rec: &NodeRecord) -> Result<(), RegistryError
             continue;
         };
         if bucket.len() < PER_BUCKET {
+            // `remove` leaves none; a stale one would open frames for whoever has that key.
+            clear_next(io, rec.addr)?;
             let _ = bucket.push(rec.clone()); // fits: len < PER_BUCKET just checked
             return store(io, i, &bucket);
         }
@@ -179,11 +209,13 @@ pub fn add_new(io: &mut impl BucketIo, rec: &NodeRecord) -> Result<(), RegistryE
     add(io, rec)
 }
 
-/// Remove a node.
+/// Remove a node, with the new key of an unfinished renewal. That one first: after a power cut in
+/// between the node is still listed, to be removed again, and no key is left without its node.
 pub fn remove(io: &mut impl BucketIo, addr: u32) -> Result<(), RegistryError> {
     for i in 0..BUCKETS {
         let mut bucket = load(io, i);
         if let Some(slot) = bucket.iter().position(|r| r.addr == addr) {
+            clear_next(io, addr)?;
             bucket.remove(slot);
             return store(io, i, &bucket);
         }
@@ -219,6 +251,96 @@ pub fn update(
     Err(RegistryError::NotFound)
 }
 
+/// Read bucket `index` of the new keys. One that does not decode reads as empty and is written
+/// over (a record's bucket is not, [`load_checked`]): a key nobody can read is of no use, and the
+/// node renews again. A failed read is an error, never "no key": what the bucket holds may be the
+/// key its node has.
+fn load_next(io: &impl BucketIo, index: usize) -> Result<NextBucket, RegistryError> {
+    let mut buf = [0u8; MAX_BUCKET_BYTES];
+    match io.load(BUCKETS + index, &mut buf) {
+        Ok(Some(n)) if n <= MAX_BUCKET_BYTES => Ok(postcard::from_bytes(&buf[..n]).unwrap_or_default()),
+        Ok(_) => Ok(NextBucket::new()),
+        Err(IoError) => Err(RegistryError::Storage),
+    }
+}
+
+/// The new key of a renewal that the node `addr` has not proved yet (after a boot, for
+/// `tower_net::renewal::NodeKeys::restored`).
+pub fn next_key(io: &impl BucketIo, addr: u32) -> Result<Option<[u8; 16]>, RegistryError> {
+    for i in 0..NEXT_BUCKETS {
+        if let Some(n) = load_next(io, i)?.iter().find(|n| n.addr == addr) {
+            return Ok(Some(n.key));
+        }
+    }
+    Ok(None)
+}
+
+/// Save the new key of a renewal next to the one the node has, `current`, before the node is told.
+/// It replaces the new key of an earlier renewal: this one was agreed on under `current`, so the node
+/// never took that one.
+///
+/// `current` is first made the record's key, if the record still names the one before it (a
+/// [`promote`] whose write failed): the entry replaced here can be the only place that holds it.
+pub fn set_next(
+    io: &mut impl BucketIo,
+    addr: u32,
+    current: &[u8; 16],
+    next: &[u8; 16],
+) -> Result<(), RegistryError> {
+    set_key(io, addr, current)?;
+    let mut room = None;
+    for i in 0..NEXT_BUCKETS {
+        let mut bucket = load_next(io, i)?;
+        if let Some(n) = bucket.iter_mut().find(|n| n.addr == addr) {
+            n.key = *next;
+            return store(io, BUCKETS + i, &bucket);
+        }
+        if !bucket.is_full() {
+            room = room.or(Some(i));
+        }
+    }
+    let i = room.ok_or(RegistryError::Full)?;
+    let mut bucket = load_next(io, i)?;
+    let _ = bucket.push(NextKey { addr, key: *next }); // fits: it has room
+    store(io, BUCKETS + i, &bucket)
+}
+
+/// The node has proved that it holds the new key, `current`: it becomes the record's key, and the old
+/// one is gone. The record is written **before** the new key's own entry goes. Between the two the
+/// registry names one key twice, which does no harm; in the other order it would name only the old
+/// one, and a power cut there would lock the node out.
+pub fn promote(io: &mut impl BucketIo, addr: u32, current: &[u8; 16]) -> Result<(), RegistryError> {
+    set_key(io, addr, current)?;
+    clear_next(io, addr)
+}
+
+/// Make `key` the key of the record, if it is not yet.
+fn set_key(io: &mut impl BucketIo, addr: u32, key: &[u8; 16]) -> Result<(), RegistryError> {
+    for i in 0..BUCKETS {
+        let mut bucket = load(io, i);
+        if let Some(rec) = bucket.iter_mut().find(|r| r.addr == addr) {
+            if rec.key == *key {
+                return Ok(());
+            }
+            rec.key = *key;
+            return store(io, i, &bucket);
+        }
+    }
+    Err(RegistryError::NotFound)
+}
+
+/// Drop the new key kept for `addr`; nothing is written when there is none.
+fn clear_next(io: &mut impl BucketIo, addr: u32) -> Result<(), RegistryError> {
+    for i in 0..NEXT_BUCKETS {
+        let mut bucket = load_next(io, i)?;
+        if let Some(slot) = bucket.iter().position(|n| n.addr == addr) {
+            bucket.swap_remove(slot);
+            store(io, BUCKETS + i, &bucket)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,12 +348,17 @@ mod tests {
     /// In-memory BucketIo for host tests.
     #[derive(Default)]
     struct Mem {
-        buckets: [Option<std::vec::Vec<u8>>; BUCKETS],
+        buckets: [Option<std::vec::Vec<u8>>; ALL_BUCKETS],
         fail_store: bool,
+        fail_load: bool,
+        stores: usize,
     }
 
     impl BucketIo for Mem {
         fn load(&self, index: usize, out: &mut [u8]) -> Result<Option<usize>, IoError> {
+            if self.fail_load {
+                return Err(IoError);
+            }
             match &self.buckets[index] {
                 Some(b) => {
                     out[..b.len()].copy_from_slice(b);
@@ -245,6 +372,7 @@ mod tests {
                 return Err(IoError);
             }
             self.buckets[index] = Some(bytes.to_vec());
+            self.stores += 1;
             Ok(())
         }
     }
@@ -520,5 +648,137 @@ mod tests {
         assert_eq!(max_name.len(), MAX_NAME);
         update(&mut io, 1, Some(max_name), None, None).unwrap();
         assert_eq!(find(&io, 1).unwrap().name.as_str(), max_name);
+    }
+
+    const OLD: [u8; 16] = [0xA0; 16];
+    const NEW: [u8; 16] = [0xB0; 16];
+    const LATER: [u8; 16] = [0xC0; 16];
+
+    fn node(addr: u32, key: [u8; 16]) -> NodeRecord {
+        NodeRecord {
+            key,
+            ..rec(addr, "kitchen")
+        }
+    }
+
+    /// Both keys of `addr`, as a boot reads them.
+    fn keys(io: &Mem, addr: u32) -> ([u8; 16], Option<[u8; 16]>) {
+        (find(io, addr).unwrap().key, next_key(io, addr).unwrap())
+    }
+
+    /// The course of a renewal: the new key next to the old one, then in its place, with the rest of
+    /// the record as it was.
+    #[test]
+    fn a_renewal_in_the_registry() {
+        let mut io = Mem::default();
+        add(&mut io, &node(5, OLD)).unwrap();
+        assert_eq!(keys(&io, 5), (OLD, None));
+        set_next(&mut io, 5, &OLD, &NEW).unwrap();
+        assert_eq!(keys(&io, 5), (OLD, Some(NEW)));
+        // Another renewal instead, as the node never heard the end of that one.
+        set_next(&mut io, 5, &OLD, &LATER).unwrap();
+        assert_eq!(keys(&io, 5), (OLD, Some(LATER)));
+        promote(&mut io, 5, &LATER).unwrap();
+        assert_eq!(keys(&io, 5), (LATER, None));
+        assert_eq!(find(&io, 5).unwrap(), node(5, LATER));
+        // Said again, it writes nothing.
+        let stores = io.stores;
+        promote(&mut io, 5, &LATER).unwrap();
+        assert_eq!(io.stores, stores);
+        // An unknown node has no keys to change.
+        assert_eq!(set_next(&mut io, 6, &OLD, &NEW), Err(RegistryError::NotFound));
+        assert_eq!(promote(&mut io, 6, &NEW), Err(RegistryError::NotFound));
+        assert_eq!(next_key(&io, 6), Ok(None));
+    }
+
+    /// The node proved the new key, and writing that down failed. The next renewal writes it down
+    /// before it replaces the one entry that had it.
+    #[test]
+    fn a_failed_promotion_is_made_up_for() {
+        let mut io = Mem::default();
+        add(&mut io, &node(5, OLD)).unwrap();
+        set_next(&mut io, 5, &OLD, &NEW).unwrap();
+        io.fail_store = true;
+        assert_eq!(promote(&mut io, 5, &NEW), Err(RegistryError::Storage));
+        assert_eq!(keys(&io, 5), (OLD, Some(NEW)));
+        assert_eq!(set_next(&mut io, 5, &NEW, &LATER), Err(RegistryError::Storage));
+        assert_eq!(keys(&io, 5), (OLD, Some(NEW)));
+        io.fail_store = false;
+        set_next(&mut io, 5, &NEW, &LATER).unwrap();
+        assert_eq!(keys(&io, 5), (NEW, Some(LATER)));
+    }
+
+    /// Every node can be in the middle of a renewal at once, and each bucket fits one value.
+    #[test]
+    fn a_new_key_for_every_node() {
+        let mut io = Mem::default();
+        let addrs = || (0..CAPACITY as u32).map(|i| 0xF000_0000 + i);
+        for a in addrs() {
+            add(&mut io, &node(a, OLD)).unwrap();
+            set_next(&mut io, a, &OLD, &[a as u8; 16]).unwrap();
+        }
+        for b in &io.buckets[BUCKETS..] {
+            assert_eq!(b.as_ref().unwrap().len(), 1 + NEXT_PER_BUCKET * 21);
+        }
+        for a in addrs() {
+            assert_eq!(keys(&io, a), (OLD, Some([a as u8; 16])));
+            promote(&mut io, a, &[a as u8; 16]).unwrap();
+        }
+        assert!(addrs().all(|a| keys(&io, a) == ([a as u8; 16], None)));
+        assert_eq!(io.buckets[BUCKETS..], [Some(std::vec![0]), Some(std::vec![0])]);
+        assert_eq!(count(&io), CAPACITY);
+    }
+
+    /// A node that is removed or gets another key leaves no new key behind; the same key given again
+    /// (a restored backup) does not touch it.
+    #[test]
+    fn a_new_key_goes_with_its_node() {
+        let mut io = Mem::default();
+        for a in [5, 6] {
+            add(&mut io, &node(a, OLD)).unwrap();
+            set_next(&mut io, a, &OLD, &NEW).unwrap();
+        }
+        add(&mut io, &node(5, OLD)).unwrap();
+        assert_eq!(keys(&io, 5), (OLD, Some(NEW)));
+        add(&mut io, &node(5, LATER)).unwrap();
+        assert_eq!(keys(&io, 5), (LATER, None));
+        remove(&mut io, 6).unwrap();
+        assert_eq!(next_key(&io, 6), Ok(None));
+        // One left over all the same goes before its node comes back.
+        let mut left = NextBucket::new();
+        let _ = left.push(NextKey { addr: 6, key: NEW });
+        store(&mut io, BUCKETS, &left).unwrap();
+        assert_eq!(next_key(&io, 6), Ok(Some(NEW)));
+        add_new(&mut io, &node(6, LATER)).unwrap();
+        assert_eq!(keys(&io, 6), (LATER, None));
+    }
+
+    /// A failed read is not "no key" (the renewal is refused, nothing is written over); a bucket
+    /// that does not decode is.
+    #[test]
+    fn new_keys_that_cannot_be_read() {
+        let mut io = Mem::default();
+        add(&mut io, &node(5, OLD)).unwrap();
+        set_next(&mut io, 5, &OLD, &NEW).unwrap();
+        io.fail_load = true;
+        assert_eq!(next_key(&io, 5), Err(RegistryError::Storage));
+        assert_eq!(clear_next(&mut io, 5), Err(RegistryError::Storage));
+        io.fail_load = false;
+        assert_eq!(keys(&io, 5), (OLD, Some(NEW)));
+        io.buckets[BUCKETS] = Some(std::vec![0xFF; 40]);
+        assert_eq!(keys(&io, 5), (OLD, None));
+        set_next(&mut io, 5, &OLD, &LATER).unwrap();
+        assert_eq!(keys(&io, 5), (OLD, Some(LATER)));
+    }
+
+    /// The new keys' layout is persisted as the records' is ([`FORMAT`] covers both).
+    #[test]
+    fn next_key_golden_bytes() {
+        let mut io = Mem::default();
+        add(&mut io, &node(0x0102_0304, OLD)).unwrap();
+        set_next(&mut io, 0x0102_0304, &OLD, &NEW).unwrap();
+        let mut expected = std::vec![0x01, 0x84, 0x86, 0x88, 0x08];
+        expected.extend(NEW);
+        assert_eq!(io.buckets[BUCKETS], Some(expected));
     }
 }

@@ -24,6 +24,11 @@
 //! tag_node = HMAC-SHA256(confirm_key, "node" ‖ th)[..8]
 //! ```
 //!
+//! The renewal of a node's key ([`renewal`](crate::renewal)) runs the same agreement with other
+//! frames and two differences ([`Purpose::Renewal`]): its label is `"tower renewal v1"` in every
+//! place above, and the present key goes into the key schedule behind the shared secret, `ikm =
+//! shared ‖ old_key`. So the new key is secret as long as **either** of the two is.
+//!
 //! Every public value (both addresses, both public keys) enters the transcript hash, so the link
 //! key and both tags bind all of them: a peer that saw anything different (a substituted key or
 //! address) derives a different key, its tag fails, and nothing is committed. The 2-byte vs
@@ -67,8 +72,10 @@ pub const REQ_LEN: usize = 1 + PUBLIC_LEN;
 pub const RESP_LEN: usize = 1 + PUBLIC_LEN + TAG_LEN;
 /// JOIN_CONFIRM payload: `VERSION ‖ tag_node`.
 pub const CONFIRM_LEN: usize = 1 + TAG_LEN;
-/// Domain label: the transcript prefix and the HKDF info.
+/// Domain label of the pairing: the transcript prefix and the HKDF info.
 pub const LABEL: &[u8; 16] = b"tower pairing v4";
+/// Domain label of a key renewal, in the same two places.
+pub const RENEWAL_LABEL: &[u8; 16] = b"tower renewal v1";
 /// Hardware TRNG output an [`Ephemeral`]'s 32-byte secret is condensed from.
 pub const ENTROPY_LEN: usize = 64;
 /// Domain label for hashing the TRNG entropy into an X25519 secret.
@@ -92,6 +99,25 @@ impl Role {
         match self {
             Role::Gateway => b"gw",
             Role::Node => b"node",
+        }
+    }
+}
+
+/// What a key agreement is for: it decides the label, and whether a key both ends already hold goes
+/// into the new one. (No `Debug`: it may hold a link key.)
+#[derive(Clone, Copy)]
+pub enum Purpose<'a> {
+    /// A new node: nothing shared before.
+    Pairing,
+    /// A new key for a paired node, with the link key it has mixed in.
+    Renewal(&'a [u8; LINK_KEY_LEN]),
+}
+
+impl Purpose<'_> {
+    fn label(self) -> &'static [u8; 16] {
+        match self {
+            Purpose::Pairing => LABEL,
+            Purpose::Renewal(_) => RENEWAL_LABEL,
         }
     }
 }
@@ -144,6 +170,7 @@ impl Ephemeral {
     #[must_use]
     pub fn session(
         &self,
+        purpose: Purpose<'_>,
         peer: &[u8; PUBLIC_LEN],
         own_role: Role,
         node_addr: u32,
@@ -155,6 +182,7 @@ impl Ephemeral {
             Role::Gateway => (peer, &self.public),
         };
         let s = key_schedule(
+            purpose,
             &shared,
             &Transcript {
                 node_addr,
@@ -194,12 +222,12 @@ pub struct Transcript<'a> {
 }
 
 impl Transcript<'_> {
-    /// The transcript hash `th = SHA-256("tower pairing v4" ‖ node_addr LE ‖ gw_addr LE ‖ E_node
-    /// ‖ E_gw)`: every field has a fixed length, so the encoding is unambiguous.
+    /// The transcript hash `th = SHA-256(label ‖ node_addr LE ‖ gw_addr LE ‖ E_node ‖ E_gw)`,
+    /// the label the [`Purpose`]'s: every field has a fixed length, so the encoding is unambiguous.
     #[must_use]
-    pub fn hash(&self) -> [u8; 32] {
+    pub fn hash(&self, purpose: Purpose<'_>) -> [u8; 32] {
         Sha256::new()
-            .chain_update(LABEL)
+            .chain_update(purpose.label())
             .chain_update(self.node_addr.to_le_bytes())
             .chain_update(self.gw_addr.to_le_bytes())
             .chain_update(self.e_node)
@@ -261,14 +289,26 @@ pub fn shared_secret(secret: &[u8; 32], peer: &[u8; PUBLIC_LEN]) -> Option<[u8; 
     Some(k)
 }
 
-/// The key schedule (see the module docs) from an X25519 `shared` secret and the transcript.
+/// The key schedule (see the module docs) from an X25519 `shared` secret, the present key of a
+/// renewal and the transcript.
 #[must_use]
-pub fn key_schedule(shared: &[u8; 32], t: &Transcript) -> Session {
-    let th = t.hash();
+pub fn key_schedule(purpose: Purpose<'_>, shared: &[u8; 32], t: &Transcript) -> Session {
+    let th = t.hash(purpose);
+    // `shared ‖ old_key`, both of a fixed length; a pairing has the shared secret alone.
+    let mut ikm = [0u8; 32 + LINK_KEY_LEN];
+    ikm[..32].copy_from_slice(shared);
+    let ikm_len = match purpose {
+        Purpose::Pairing => 32,
+        Purpose::Renewal(old_key) => {
+            ikm[32..].copy_from_slice(old_key);
+            ikm.len()
+        }
+    };
     let mut okm = [0u8; 2 * LINK_KEY_LEN];
-    Hkdf::<Sha256>::new(Some(&th), shared)
-        .expand(LABEL, &mut okm)
+    Hkdf::<Sha256>::new(Some(&th), &ikm[..ikm_len])
+        .expand(purpose.label(), &mut okm)
         .expect("32 B is far below HKDF-SHA256's 8160 B limit");
+    ikm.zeroize();
 
     let mut link_key = [0u8; LINK_KEY_LEN];
     link_key.copy_from_slice(&okm[..LINK_KEY_LEN]);
@@ -427,10 +467,10 @@ mod tests {
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
         let t = golden_transcript(&e_node, &e_gw);
         assert_eq!(
-            t.hash(),
+            t.hash(Purpose::Pairing),
             h32("dd49e4548adb02bd2ba7d054a61d95a9f9d8dd4c9278a26c9259d79caa9b75a6")
         );
-        let s = key_schedule(&h32(SHARED), &t);
+        let s = key_schedule(Purpose::Pairing, &h32(SHARED), &t);
         assert_eq!(s.link_key(), &LINK_KEY);
         assert_eq!(s.tag(Role::Gateway), &TAG_GW);
         assert_eq!(s.tag(Role::Node), &TAG_NODE);
@@ -442,9 +482,13 @@ mod tests {
     fn both_sides_agree() {
         let (n, g) = (node(), gateway());
         // JOIN_REQ carries E_node; the gateway runs its half before it answers.
-        let at_gw = g.session(n.public(), Role::Gateway, NODE, GW).unwrap();
+        let at_gw = g
+            .session(Purpose::Pairing, n.public(), Role::Gateway, NODE, GW)
+            .unwrap();
         // JOIN_RESP carries E_gw and the gateway's tag, JOIN_CONFIRM the node's.
-        let at_node = n.session(g.public(), Role::Node, NODE, GW).unwrap();
+        let at_node = n
+            .session(Purpose::Pairing, g.public(), Role::Node, NODE, GW)
+            .unwrap();
         assert_eq!(at_node.link_key(), at_gw.link_key());
         assert_eq!(at_node.link_key(), &LINK_KEY, "same as the golden schedule");
         assert!(at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
@@ -463,8 +507,12 @@ mod tests {
         let (n, g) = (node(), gateway());
         let mitm = Ephemeral::from_entropy(&[0x5a; ENTROPY_LEN]);
         // Towards the gateway the attacker plays the node; towards the node, the gateway.
-        let at_gw = g.session(mitm.public(), Role::Gateway, NODE, GW).unwrap();
-        let at_node = n.session(mitm.public(), Role::Node, NODE, GW).unwrap();
+        let at_gw = g
+            .session(Purpose::Pairing, mitm.public(), Role::Gateway, NODE, GW)
+            .unwrap();
+        let at_node = n
+            .session(Purpose::Pairing, mitm.public(), Role::Node, NODE, GW)
+            .unwrap();
         assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
         assert!(!at_gw.verify(Role::Node, at_node.tag(Role::Node)));
         assert_ne!(at_node.link_key(), at_gw.link_key());
@@ -476,7 +524,7 @@ mod tests {
     fn keys_and_tags_bind_every_value() {
         let (shared, e_node, e_gw) = (h32(SHARED), h32(ALICE_PK), h32(BOB_PK));
         let base_t = golden_transcript(&e_node, &e_gw);
-        let base = key_schedule(&shared, &base_t);
+        let base = key_schedule(Purpose::Pairing, &shared, &base_t);
         let all_differ = |s: &Session| {
             s.link_key() != base.link_key()
                 && s.tag(Role::Gateway) != base.tag(Role::Gateway)
@@ -489,7 +537,7 @@ mod tests {
                     a
                 };
                 assert!(
-                    all_differ(&key_schedule(&flip(shared), &base_t)),
+                    all_differ(&key_schedule(Purpose::Pairing, &flip(shared), &base_t)),
                     "shared[{byte}] bit {bit}"
                 );
                 let (fe_node, fe_gw) = (flip(e_node), flip(e_gw));
@@ -497,12 +545,18 @@ mod tests {
                     e_node: &fe_node,
                     ..base_t
                 };
-                assert!(all_differ(&key_schedule(&shared, &t)), "E_node[{byte}] bit {bit}");
+                assert!(
+                    all_differ(&key_schedule(Purpose::Pairing, &shared, &t)),
+                    "E_node[{byte}] bit {bit}"
+                );
                 let t = Transcript {
                     e_gw: &fe_gw,
                     ..base_t
                 };
-                assert!(all_differ(&key_schedule(&shared, &t)), "E_gw[{byte}] bit {bit}");
+                assert!(
+                    all_differ(&key_schedule(Purpose::Pairing, &shared, &t)),
+                    "E_gw[{byte}] bit {bit}"
+                );
             }
         }
         for bit in 0..32 {
@@ -510,12 +564,18 @@ mod tests {
                 node_addr: NODE ^ (1 << bit),
                 ..base_t
             };
-            assert!(all_differ(&key_schedule(&shared, &t)), "node {bit}");
+            assert!(
+                all_differ(&key_schedule(Purpose::Pairing, &shared, &t)),
+                "node {bit}"
+            );
             let t = Transcript {
                 gw_addr: GW ^ (1 << bit),
                 ..base_t
             };
-            assert!(all_differ(&key_schedule(&shared, &t)), "gw {bit}");
+            assert!(
+                all_differ(&key_schedule(Purpose::Pairing, &shared, &t)),
+                "gw {bit}"
+            );
         }
         // The roles are not interchangeable: swapped public keys or swapped addresses give a
         // different session.
@@ -524,13 +584,21 @@ mod tests {
             e_gw: &e_node,
             ..base_t
         };
-        assert!(all_differ(&key_schedule(&shared, &swapped_keys)));
+        assert!(all_differ(&key_schedule(
+            Purpose::Pairing,
+            &shared,
+            &swapped_keys
+        )));
         let swapped_addrs = Transcript {
             node_addr: GW,
             gw_addr: NODE,
             ..base_t
         };
-        assert!(all_differ(&key_schedule(&shared, &swapped_addrs)));
+        assert!(all_differ(&key_schedule(
+            Purpose::Pairing,
+            &shared,
+            &swapped_addrs
+        )));
     }
 
     /// A transcript the two sides disagree on (a public key replaced in flight, an address one of
@@ -539,13 +607,19 @@ mod tests {
     #[test]
     fn transcript_tamper_fails_confirmation() {
         let (n, g) = (node(), gateway());
-        let at_node = n.session(g.public(), Role::Node, NODE, GW).unwrap();
+        let at_node = n
+            .session(Purpose::Pairing, g.public(), Role::Node, NODE, GW)
+            .unwrap();
         // The gateway saw another key than the node sent: X25519 masks the top bit, so the shared
         // secret is the same and the transcript alone has to tell the two apart.
         let mut seen_by_gw = *n.public();
         seen_by_gw[31] ^= 0x80;
-        let tampered_key = g.session(&seen_by_gw, Role::Gateway, NODE, GW).unwrap();
-        let other_addr = g.session(n.public(), Role::Gateway, NODE + 1, GW).unwrap();
+        let tampered_key = g
+            .session(Purpose::Pairing, &seen_by_gw, Role::Gateway, NODE, GW)
+            .unwrap();
+        let other_addr = g
+            .session(Purpose::Pairing, n.public(), Role::Gateway, NODE + 1, GW)
+            .unwrap();
         for at_gw in [tampered_key, other_addr] {
             assert_ne!(at_node.link_key(), at_gw.link_key());
             assert!(!at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
@@ -563,7 +637,7 @@ mod tests {
         let order8 = h32("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800");
         for p in [[0u8; 32], one, order8] {
             assert!(shared_secret(&h32(ALICE_SK), &p).is_none());
-            assert!(me.session(&p, Role::Node, NODE, GW).is_none());
+            assert!(me.session(Purpose::Pairing, &p, Role::Node, NODE, GW).is_none());
         }
     }
 
@@ -582,7 +656,10 @@ mod tests {
         );
         assert_eq!(k.iter().fold(0u8, |acc, &b| acc ^ b), 0, "the vector's point");
         let e = Ephemeral::from_secret(&sk);
-        assert!(e.session(&h32(BOB_PK), Role::Node, NODE, GW).is_some());
+        assert!(
+            e.session(Purpose::Pairing, &h32(BOB_PK), Role::Node, NODE, GW)
+                .is_some()
+        );
     }
 
     /// `zeroize` wipes the secret (what `Option<Ephemeral>::zeroize` runs on the bytes a `take`
@@ -612,7 +689,11 @@ mod tests {
         assert_eq!(e.secret, [0; 32]);
 
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
-        let mut s = ManuallyDrop::new(key_schedule(&h32(SHARED), &golden_transcript(&e_node, &e_gw)));
+        let mut s = ManuallyDrop::new(key_schedule(
+            Purpose::Pairing,
+            &h32(SHARED),
+            &golden_transcript(&e_node, &e_gw),
+        ));
         assert_ne!(s.link_key, [0; LINK_KEY_LEN]);
         assert_ne!(s.tag_gw, [0; TAG_LEN]);
         assert_ne!(s.tag_node, [0; TAG_LEN]);
@@ -648,7 +729,7 @@ mod tests {
     #[test]
     fn verify_is_exact() {
         let (e_node, e_gw) = (h32(ALICE_PK), h32(BOB_PK));
-        let s = key_schedule(&h32(SHARED), &golden_transcript(&e_node, &e_gw));
+        let s = key_schedule(Purpose::Pairing, &h32(SHARED), &golden_transcript(&e_node, &e_gw));
         let good = *s.tag(Role::Node);
         assert!(s.verify(Role::Node, &good));
         assert!(!s.verify(Role::Node, &good[..TAG_LEN - 1]));

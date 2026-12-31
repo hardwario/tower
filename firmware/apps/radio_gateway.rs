@@ -67,11 +67,11 @@ use tower_protocol::{MsgType, decode_frame, props};
 /// clear of every other product app's, so a node board that serves as a gateway for a while
 /// comes back paired, and a gateway's registry outlives a node app (docs/firmware/taf.md).
 const KEY_FORMAT: u8 = APP_GATEWAY_FORMAT;
-/// Registry buckets, locals `0x81..=0x83` (one `tower-gateway` bucket per KV value;
-/// `registry::BUCKETS` = 3). `0x84..=0x86` stay reserved for bucket growth. The gateway's
-/// own radio address is the `addr` base setting (`shell::radio_addr`).
+/// Registry buckets (one `tower-gateway` bucket per KV value): the node records at locals
+/// `0x81..=0x83`, the new keys of unfinished renewals at `0x84..=0x85`; `0x86` stays reserved. The
+/// gateway's own radio address is the `addr` base setting (`shell::radio_addr`).
 const KEY_BUCKET_BASE: u8 = APP_GATEWAY_BUCKETS;
-const _: () = assert!(registry::BUCKETS <= APP_GATEWAY_BUCKETS_MAX);
+const _: () = assert!(registry::ALL_BUCKETS <= APP_GATEWAY_BUCKETS_MAX);
 
 /// The registry's bucket store: `NS_APP` locals `0x81..=0x86`.
 #[derive(Clone, Copy)]

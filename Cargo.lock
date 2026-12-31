@@ -6299,6 +6299,7 @@ dependencies = [
  "heapless",
  "postcard",
  "serde",
+ "tower-net",
 ]
 
 [[package]]

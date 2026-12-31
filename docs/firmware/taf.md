@@ -192,7 +192,8 @@ collide). An app's own records go in `NS_APP`, whose locals are allocated here:
 | `0x41`, `0x42` | `radio_control` (the last state of the Power Module's relay and of the Relay Module's, for `relay-boot last`) |
 | `0x50..=0x5E` | `lcd_games` (the best score of each game and control) |
 | `0x80` | `radio_gateway` (the registry's format marker) |
-| `0x81..=0x83` | `radio_gateway` (the node registry's buckets; `0x84..=0x86` reserved for more) |
+| `0x81..=0x83` | `radio_gateway` (the node registry's buckets) |
+| `0x84..=0x85` | `radio_gateway` (the new keys of unfinished key renewals; `0x86` is reserved) |
 
 The data EEPROM outlives a reflash, so every product app takes locals of its own, the gateway
 included: a board that serves as a gateway for a while and is flashed back with its node app is

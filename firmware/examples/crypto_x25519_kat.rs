@@ -27,7 +27,7 @@ use embassy_time::{Duration, Instant, Timer};
 use log::{error, info};
 use tower::radio::net::PEER_KEX_TIME;
 use tower::{app, board::Board, stack};
-use tower_net::handshake::{Ephemeral, Role, Transcript, key_schedule, shared_secret};
+use tower_net::handshake::{Ephemeral, Purpose, Role, Transcript, key_schedule, shared_secret};
 
 /// Parse a 64-hex-digit test vector (compile-time constants, so a typo fails the KAT loudly
 /// rather than panicking: an invalid digit reads as 0 and the vector mismatches).
@@ -163,7 +163,7 @@ async fn run(_b: Board) {
         e_gw: &BOB_PK,
     };
     let t0 = Instant::now();
-    let schedule = key_schedule(&SHARED, &transcript);
+    let schedule = key_schedule(Purpose::Pairing, &SHARED, &transcript);
     let t_schedule = t0.elapsed();
     check(
         &mut pass,
@@ -175,10 +175,10 @@ async fn run(_b: Board) {
     );
     Timer::after_millis(10).await;
     let t0 = Instant::now();
-    let at_gw = bob.session(alice.public(), Role::Gateway, NODE, GW);
+    let at_gw = bob.session(Purpose::Pairing, alice.public(), Role::Gateway, NODE, GW);
     let t_handshake = t0.elapsed();
     Timer::after_millis(10).await;
-    let at_node = alice.session(bob.public(), Role::Node, NODE, GW);
+    let at_node = alice.session(Purpose::Pairing, bob.public(), Role::Node, NODE, GW);
     let agree = match (&at_gw, &at_node) {
         (Some(g), Some(n)) => {
             g.link_key() == schedule.link_key()

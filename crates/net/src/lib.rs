@@ -34,6 +34,7 @@ pub mod epoch;
 pub mod handshake;
 pub mod nonce;
 pub mod pairing;
+pub mod renewal;
 pub mod replay;
 pub mod slot;
 pub mod txctr;

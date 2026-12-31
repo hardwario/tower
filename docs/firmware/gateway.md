@@ -333,6 +333,14 @@ bucket that is present but cannot be read or decoded reads as empty (its nodes s
 the rest of the network does not) and is never written over: a new node goes to another bucket,
 or the add answers `MGMT_STORAGE`.
 
+Two more buckets (`NEXT_BUCKETS`, locals `0x84..=0x85`) hold the new keys of key renewals that
+their node has not proved yet ([radio.md](radio.md), *Key renewal*), up to one for every node;
+mostly they are empty. `set_next` saves a new key next to the record's, `promote` makes it the
+record's once the node has proved it, and in that order: the record first, then the new key's entry
+goes, so a power cut in between leaves one key named twice, never the wrong one alone. Removing a
+node, or giving it another key, takes its new key along. The gateway does not renew keys yet
+(TASKS.md, T67).
+
 ### Downlink queue (`tower_gateway::queue`, RAM-only)
 
 Opaque host-built `NodeCmd` envelopes awaiting delivery: after a sleeping node's next uplink, or

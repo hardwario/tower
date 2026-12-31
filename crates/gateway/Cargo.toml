@@ -15,3 +15,7 @@ description = "no_std, hardware-free decision core of the HARDWARIO TOWER Radio 
 serde.workspace = true
 postcard.workspace = true
 heapless.workspace = true
+
+# tests/renewal.rs: the registry and the key renewal's kernel together.
+[dev-dependencies]
+tower-net.workspace = true

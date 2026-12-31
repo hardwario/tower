@@ -19,6 +19,41 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T67. The node keys are renewed
+
+Status: in progress (2026-12-31); the rules and the registry are done, the firmware is next. D37: a
+stolen key must not open the traffic recorded before the last renewal. It changes the radio protocol,
+so it belongs before the first users (T14).
+
+What it has to keep to:
+- A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
+  back under the key it has, works at once and renews later.
+- The gateway keeps the old key next to the new one until the node says that it has saved the new
+  one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
+  comes back with either key and is understood. That is a second key for each of the 16 nodes.
+- The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
+  is compacted), else nothing is gained.
+- Both ends compute for about 2.4 s, so the renewals of a network are spread out, one at a time.
+
+The plan:
+- [x] The frames and the states: `tower_net::renewal` (golden values from an independent script),
+      the second key in `tower_gateway::registry`, a model of both ends walked through every order of
+      power cuts, lost frames and reboots (`crates/gateway/tests/renewal.rs`; it catches each of five
+      deliberate mistakes), the fuzzer; docs/firmware/radio.md, *Key renewal*, with what differs from
+      EDHOC
+- [ ] The link: a flag that marks the three frames; the gateway's peer table with two keys (about
+      270 B), downlinks under the other key after an unanswered one, ACKs under the key a frame
+      opened with; the replay lane kept across the change
+- [ ] The node (taf) and the gateway: the exchange (the gateway's ephemeral drawn ahead, the node
+      quiet until DONE or 4 s), the old key erased from the EEPROM log (`tower_kv::compact`, done again
+      at boot if the power went first); flash and RAM of `radio_control` and `radio_thermostat`
+- [ ] Renewal on request: the RPC, `tower nodes`, TOWER Playground, MCP; what `NodeRevealKey` answers
+      in the middle of one; the docs, the security model
+- [ ] On the bench: the power cut at every step on either end, the gateway away in between, a node
+      that comes back after the gateway renewed; an independent review
+- [ ] Then by itself every month, started by the gateway when a node reports (the gateway has no clock:
+      who knows the key's age is open)
+
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
 Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR
@@ -471,31 +506,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   non-admin token.
 
 ## Tasks
-
-### T67. The node keys are renewed
-
-Status: open; the flash (T32) and the RAM (T68) for it are there. D37: a stolen key must not open the traffic recorded
-before the last renewal. It changes the radio protocol, so it belongs before the first users (T14).
-
-What it has to keep to:
-- A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
-  back under the key it has, works at once and renews later.
-- The gateway keeps the old key next to the new one until the node says that it has saved the new
-  one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
-  comes back with either key and is understood. That is a second key for each of the 16 nodes.
-- The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
-  is compacted), else nothing is gained.
-- Both ends compute for about 2.4 s, so the renewals of a network are spread out, one at a time.
-
-The plan:
-- [ ] The frames and the states in `crates/net` (host tests, the fuzzer), described in
-      docs/firmware/radio.md so that a reviewer can compare them with EDHOC's
-- [ ] The node (taf) and the gateway; flash and RAM of `radio_control` and `radio_thermostat`
-      (128 B and 232 B above the RAM floor are tighter than the flash)
-- [ ] Renewal on request: the RPC, `tower nodes`, TOWER Playground, MCP; the docs, the security model
-- [ ] On the bench: the power cut at every step on either end, the gateway away in between, a node
-      that comes back after the gateway renewed; an independent review
-- [ ] Then by itself every month, started by the gateway when a node reports
 
 ### T66. Flashing over the USB bridge takes twice as long as it needs to
 
@@ -1520,7 +1530,7 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   program over the radio, the crash record after a panic and a watchdog reset. Not tried, for the day it
   is needed: `Net`'s LBT + AFA state in one place with the hop schedule's (136 B), the board's parts,
   stored twice in the main task (64 B); the LCD on the r1's thermostat, which now has 2.0 KB above the
-  floor. 2026-12-31.
+  floor. 2026-12-31 (b9c9263).
 
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values

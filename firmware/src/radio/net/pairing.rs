@@ -65,7 +65,7 @@ use embassy_time::{Duration, Instant, Timer};
 // answered / which response is ours) live in the host-testable `tower_net` kernels; the TRNG
 // draw, the windows and the JOIN frame exchange stay here.
 use tower_net::handshake::{
-    CONFIRM_LEN, ENTROPY_LEN, Ephemeral, PUBLIC_LEN, REQ_LEN, RESP_LEN, Role, Session, VERSION,
+    CONFIRM_LEN, ENTROPY_LEN, Ephemeral, PUBLIC_LEN, Purpose, REQ_LEN, RESP_LEN, Role, Session, VERSION,
 };
 use tower_net::pairing::{
     handshake_fits, join_request_admissible, join_response_for, keyed_req_admit, keyed_req_valid,
@@ -203,7 +203,7 @@ fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
 fn handshake(own: &Ephemeral, peer: &[u8], role: Role, node_addr: u32, gw_addr: u32) -> Option<Session> {
     let mut e = [0u8; PUBLIC_LEN];
     e.copy_from_slice(peer);
-    own.session(&e, role, node_addr, gw_addr)
+    own.session(Purpose::Pairing, &e, role, node_addr, gw_addr)
 }
 
 /// Why a keyed join ([`Net::join_keyed`]) returned without a host address.

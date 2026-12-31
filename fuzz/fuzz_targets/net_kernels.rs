@@ -15,13 +15,18 @@
 //! * **The pairing handshake** ([`handshake`]): both ends that saw the same values share a key and
 //!   accept each other's tag; an end that saw any other address or public key (whatever an attacker
 //!   puts on the air) derives another key, and its tag is refused; no input panics.
+//! * **A key renewal** ([`renewal`]): the same of its exchange, from payload to payload, and whoever
+//!   does not hold the node's present key gets neither the new one nor a tag accepted. Any bytes are
+//!   either no message or one that encodes to the same bytes. (Its states, under power cuts and lost
+//!   frames, are walked in full by `crates/gateway/tests/renewal.rs`.)
 #![no_main]
 
 use std::collections::BTreeSet;
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use tower_net::handshake::{ENTROPY_LEN, Ephemeral, PUBLIC_LEN, Role, TAG_LEN};
+use tower_net::handshake::{ENTROPY_LEN, Ephemeral, LINK_KEY_LEN, PUBLIC_LEN, Purpose, Role, TAG_LEN};
+use tower_net::renewal::{MAX_LEN, Message};
 use tower_net::replay::{LaneRecord, ReplayLane, ReplayVerdict, assign_lane, persist_period};
 use tower_net::txctr::TxCounter;
 
@@ -42,6 +47,7 @@ enum Input<'a> {
         used: u32,
     },
     Pair(Box<Pairing<'a>>),
+    Renew(Box<Renewing<'a>>),
 }
 
 /// What happens to an EEPROM write.
@@ -337,10 +343,10 @@ fn check_pairing(p: &Pairing<'_>) {
     let (node, gw) = (Ephemeral::from_entropy(&p.node), Ephemeral::from_entropy(&p.gw));
     let (node_addr, gw_addr) = p.addrs;
     let at_node = node
-        .session(gw.public(), Role::Node, node_addr, gw_addr)
+        .session(Purpose::Pairing, gw.public(), Role::Node, node_addr, gw_addr)
         .expect("a real key");
     let at_gw = gw
-        .session(node.public(), Role::Gateway, node_addr, gw_addr)
+        .session(Purpose::Pairing, node.public(), Role::Gateway, node_addr, gw_addr)
         .expect("a real key");
     assert_eq!(at_node.link_key(), at_gw.link_key());
     assert!(at_node.verify(Role::Gateway, at_gw.tag(Role::Gateway)));
@@ -362,7 +368,7 @@ fn check_pairing(p: &Pairing<'_>) {
             continue;
         }
         // `None`: a low-order point, refused.
-        if let Some(s) = gw.session(key, Role::Gateway, addr, gw_addr) {
+        if let Some(s) = gw.session(Purpose::Pairing, key, Role::Gateway, addr, gw_addr) {
             assert_ne!(s.link_key(), at_node.link_key());
             assert!(!s.verify(Role::Node, at_node.tag(Role::Node)));
             assert!(!at_node.verify(Role::Gateway, s.tag(Role::Gateway)));
@@ -371,6 +377,70 @@ fn check_pairing(p: &Pairing<'_>) {
     // Whatever bytes arrive as a tag: only the tag is one.
     let is_tag = p.tag.len() == TAG_LEN && p.tag == at_gw.tag(Role::Node);
     assert_eq!(at_gw.verify(Role::Node, p.tag), is_tag);
+}
+
+#[derive(Arbitrary, Debug)]
+struct Renewing<'a> {
+    node: [u8; ENTROPY_LEN],
+    gw: [u8; ENTROPY_LEN],
+    addrs: (u32, u32),
+    old: [u8; LINK_KEY_LEN],
+    /// The present key an attacker, or a gateway with another record, has instead.
+    other: [u8; LINK_KEY_LEN],
+    /// What one bit of the ANSWER on its way is flipped to, if any.
+    flip: Option<u16>,
+    payload: &'a [u8],
+}
+
+fn check_renewal(r: &Renewing<'_>) {
+    let (node, gw) = (Ephemeral::from_entropy(&r.node), Ephemeral::from_entropy(&r.gw));
+    let (node_addr, gw_addr) = r.addrs;
+    let session = |own: &Ephemeral, peer: &[u8; PUBLIC_LEN], role, old| {
+        own.session(Purpose::Renewal(old), peer, role, node_addr, gw_addr)
+    };
+    let mut frame = [0u8; MAX_LEN];
+    let n = Message::Request { e_gw: gw.public() }.encode(&mut frame);
+    let Ok(Message::Request { e_gw }) = Message::parse(&frame[..n]) else {
+        panic!("a REQUEST is one")
+    };
+    let at_node = session(&node, e_gw, Role::Node, &r.old).expect("a real key");
+    let mut answer = [0u8; MAX_LEN];
+    let n = Message::Answer {
+        e_node: node.public(),
+        tag: at_node.tag(Role::Node),
+    }
+    .encode(&mut answer);
+    if let Some(bit) = r.flip {
+        let bit = usize::from(bit) % (8 * n);
+        answer[bit / 8] ^= 1 << (bit % 8);
+    }
+    if let Ok(Message::Answer { e_node, tag }) = Message::parse(&answer[..n]) {
+        // `None`: a low-order point, refused.
+        if let Some(at_gw) = session(&gw, e_node, Role::Gateway, &r.old) {
+            assert_eq!(at_gw.verify(Role::Node, tag), r.flip.is_none());
+            let done = at_gw.tag(Role::Gateway);
+            assert_eq!(at_node.verify(Role::Gateway, done), e_node == node.public());
+            assert_eq!(at_node.link_key() == at_gw.link_key(), e_node == node.public());
+        }
+    } else {
+        assert!(r.flip.is_some(), "an ANSWER is one");
+    }
+    if r.other != r.old {
+        let s = session(&gw, node.public(), Role::Gateway, &r.other).expect("a real key");
+        assert_ne!(s.link_key(), at_node.link_key());
+        assert!(!s.verify(Role::Node, at_node.tag(Role::Node)));
+        assert!(!at_node.verify(Role::Gateway, s.tag(Role::Gateway)));
+    }
+    // A pairing of the same keys is not a renewal.
+    let p = gw
+        .session(Purpose::Pairing, node.public(), Role::Gateway, node_addr, gw_addr)
+        .expect("a real key");
+    assert_ne!(p.link_key(), at_node.link_key());
+    assert!(!at_node.verify(Role::Gateway, p.tag(Role::Gateway)));
+    if let Ok(m) = Message::parse(r.payload) {
+        let n = m.encode(&mut frame);
+        assert_eq!(&frame[..n], r.payload);
+    }
 }
 
 fuzz_target!(|input: Input<'_>| {
@@ -384,5 +454,6 @@ fuzz_target!(|input: Input<'_>| {
             used,
         } => check_assign(addr, kcv, &records, used),
         Input::Pair(p) => check_pairing(&p),
+        Input::Renew(r) => check_renewal(&r),
     }
 });
