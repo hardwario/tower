@@ -50,10 +50,13 @@ pub fn gateway_network_key(addr: u32) -> [u8; 16] {
 }
 pub use pairing::{
     HOST_HANDSHAKE_TIME, JOIN_FRAME_KEY, JoinError, PAIRING_WINDOW, PEER_KEX_TIME, PairedPeer, PairingHost,
+    key_agreement, trng_ephemeral,
 };
 /// The joiner's commit round after [`Net::join`] (docs/firmware/radio.md "OTA pairing"): the key stays
 /// provisional until a confirmed uplink under it is acknowledged.
 pub use tower_net::pairing::{COMMIT_SETTLE_MS, CommitStep, commit_step};
+
+use core::ops::Range;
 
 use embassy_time::{Duration, Instant, Timer};
 // The security-critical *decision* kernels (replay rule, TX-counter watermark/fail-closed,
@@ -64,6 +67,7 @@ use tower_net::ack::{ACK_LEN, AckVerdict, AckWait, ack_flags, ack_meta};
 /// Reserved-address rules shared by pairing, the gateway's `NodeAdd`, a node's `Provision` and
 /// [`Net::add_peer`] (docs/firmware/radio.md "Reserved IDs").
 pub use tower_net::addr::{ADDR_BROADCAST, ADDR_UNASSIGNED, is_reserved_addr, peer_addr_valid};
+use tower_net::renewal::{NodeKeys, Opened};
 /// Confirmed-send repetition ceiling (`reps` is clamped to `1..=MAX_REPS`); also bounds the
 /// receiver's re-ACKs per counter (`tower_net::replay::MAX_REACKS`).
 pub use tower_net::replay::MAX_REPS;
@@ -145,7 +149,7 @@ const KEY_FHSS_EPOCH: u8 = 0x02;
 /// Peer-table capacity. A gateway in a star holds up to 16 nodes; a P2P device
 /// holds up to 8 peers (docs/firmware/radio.md). One table size covers both: the topology
 /// is a usage policy, not a different type. Sized at 16 (was 64, then 32): the
-/// table (`[Option<Peer>; MAX_PEERS]`, ~36 B/slot) lives in every Net app's
+/// table (`[Option<Peer>; MAX_PEERS]`, ~52 B/slot) lives in every Net app's
 /// statically-allocated future, and with flip-link each slot is stack headroom the
 /// 20 KB part loses; the gateway product's boot peak is what forced the last
 /// halving (2026-07-11: 32 slots left it ~0.7 KB under the ~9 KB measured Net-app
@@ -162,14 +166,15 @@ const KEY_LASTSEEN_BASE: u8 = 0x10;
 #[must_use = "end the trial if the peer does not take the key"]
 pub struct KeyTrial {
     peer_addr: u32,
-    before: Option<([u8; 16], ReplayLane)>,
+    before: Option<(NodeKeys, ReplayLane)>,
 }
 
 /// A registered peer: its address, per-peer AES key, and replay state (docs/firmware/radio.md).
 #[derive(Clone, Copy)]
 struct Peer {
     addr: u32,
-    key: [u8; 16],
+    /// The peer's key and, on a gateway while that key is being renewed, the new one next to it.
+    keys: NodeKeys,
     /// The peer's replay lane (last-seen + lazy-persist cadence, `tower_net::replay`).
     lane: ReplayLane,
     /// KV local (`NS_NET`) where this peer's replay lane is persisted. Bound by *peer addr*
@@ -181,6 +186,9 @@ struct Peer {
     /// uplink that should learn it arrives: the ACK goes out inside [`Net::recv`],
     /// before the app sees the frame.
     pending: bool,
+    /// It proved its new key, and the app does not know yet ([`Net::take_renewed`]). Per peer: two can
+    /// prove theirs between two asks, one by a frame and one by an ACK.
+    renewed: bool,
 }
 
 /// Outcome of a [`Net::send`]. Inspect it: a `NotDelivered`/`Busy`/`DutyLimited`
@@ -246,6 +254,8 @@ pub struct Received {
     pub lqi: u8,
     /// Whether the sender requested confirmation (an ACK was sent back).
     pub confirmed: bool,
+    /// The payload is a message of a key renewal (`tower_net::renewal`), not the application's.
+    pub renewal: bool,
     len: usize,
     buf: [u8; MAX_PAYLOAD],
 }
@@ -526,7 +536,7 @@ impl<const P: usize> Net<P> {
     /// Store the replay lane of the peer in slot `i` as it is now. `false` = the write failed.
     fn store_lane(&mut self, i: usize) -> bool {
         let p = self.peers[i].as_ref().unwrap();
-        let (addr, local, seen, key) = (p.addr, p.lane_local, p.lane.last_seen(), p.key);
+        let (addr, local, seen, key) = (p.addr, p.lane_local, p.lane.last_seen(), *p.keys.current());
         // The KCV is recomputed (one AES block per record written) rather than kept resident:
         // 4 B × MAX_PEERS of statics is stack the gateway can't spare.
         let kcv = self.ccm.key_check(&key);
@@ -550,7 +560,62 @@ impl<const P: usize> Net<P> {
     /// address would collide CCM nonces). Check the return in production code. Up to
     /// [`MAX_PEERS`] peers (star ≤16 / P2P ≤8 by policy, docs/firmware/radio.md).
     pub fn add_peer(&mut self, peer_addr: u32, key: &[u8; 16]) -> bool {
-        self.bind_peer(peer_addr, key, true)
+        self.bind_peer(peer_addr, NodeKeys::new(*key), true)
+    }
+
+    /// [`add_peer`](Self::add_peer) for a gateway that boots with a key renewal unfinished: `next` is
+    /// the new key it had saved next to `key`, and the peer may have either.
+    pub fn restore_peer(&mut self, peer_addr: u32, key: &[u8; 16], next: Option<[u8; 16]>) -> bool {
+        self.bind_peer(peer_addr, NodeKeys::restored(*key, next), true)
+    }
+
+    /// Gateway: the new key of a renewal is **in the EEPROM** next to the peer's present one. From
+    /// now on its frames are taken under either, until one opens under the new key
+    /// ([`take_renewed`](Self::take_renewed)). `false` if the peer is not registered.
+    pub fn next_key_saved(&mut self, peer_addr: u32, next: [u8; 16]) -> bool {
+        self.peer_slot(peer_addr)
+            .map(|i| self.peers[i].as_mut().unwrap().keys.saved(next))
+            .is_some()
+    }
+
+    /// Gateway: a peer that proved its new key, each told once: the old key is gone from here, and is
+    /// to go from the EEPROM (`tower_gateway::registry::promote` with [`peer_key`](Self::peer_key)).
+    /// Ask on every turn of the loop.
+    pub fn take_renewed(&mut self) -> Option<u32> {
+        let p = self.peers.iter_mut().flatten().find(|p| p.renewed)?;
+        p.renewed = false;
+        Some(p.addr)
+    }
+
+    /// The key of a registered peer: the one a renewal goes out from.
+    #[must_use]
+    pub fn peer_key(&self, peer_addr: u32) -> Option<[u8; 16]> {
+        self.peer_slot(peer_addr)
+            .map(|i| *self.peers[i].as_ref().unwrap().keys.current())
+    }
+
+    /// Node: a renewal gave the peer a new key, and it is **in the EEPROM** in place of the old one.
+    /// Unlike a re-pairing it does not touch the replay lane: the peer's counter goes on, and a lane
+    /// put back to 0 would only open it to what the peer sends from here on. `false` if the peer is
+    /// not registered.
+    pub fn renew_peer_key(&mut self, peer_addr: u32, key: &[u8; 16]) -> bool {
+        let Some(i) = self.peer_slot(peer_addr) else {
+            return false;
+        };
+        self.peers[i].as_mut().unwrap().keys = NodeKeys::new(*key);
+        // The record names the key it belongs to. Without this write (or if the power goes before it)
+        // the next boot starts the lane at 0: harmless, as nothing was sent under the new key yet.
+        self.store_lane(i);
+        true
+    }
+
+    /// The peer in slot `i` was heard under key `by`. Under the new one of a renewal, that key is the
+    /// peer's from here on; returns that, for the lane's record to be written under it.
+    fn key_heard(&mut self, i: usize, by: Opened) -> bool {
+        let p = self.peers[i].as_mut().unwrap();
+        let renewed = p.keys.accepted(by);
+        p.renewed |= renewed;
+        renewed
     }
 
     /// Use `key` for a peer without a trace of it in the EEPROM, until the peer has proved it
@@ -564,9 +629,9 @@ impl<const P: usize> Net<P> {
     pub fn try_peer_key(&mut self, peer_addr: u32, key: &[u8; 16]) -> Option<KeyTrial> {
         let before = self.peer_slot(peer_addr).map(|i| {
             let p = self.peers[i].as_ref().unwrap();
-            (p.key, p.lane)
+            (p.keys, p.lane)
         });
-        self.bind_peer(peer_addr, key, false)
+        self.bind_peer(peer_addr, NodeKeys::new(*key), false)
             .then_some(KeyTrial { peer_addr, before })
     }
 
@@ -574,11 +639,11 @@ impl<const P: usize> Net<P> {
     /// the table if it was not in it.
     pub fn end_key_trial(&mut self, trial: KeyTrial) {
         match (self.peer_slot(trial.peer_addr), trial.before) {
-            (Some(i), Some((key, lane))) => {
+            (Some(i), Some((keys, lane))) => {
                 let p = self.peers[i].as_mut().unwrap();
                 // A frame accepted during the trial stored its lane over this one's record.
-                let stored = p.key != key && p.lane.last_seen() != 0;
-                (p.key, p.lane) = (key, lane);
+                let stored = p.keys.current() != keys.current() && p.lane.last_seen() != 0;
+                (p.keys, p.lane) = (keys, lane);
                 if stored {
                     self.store_lane(i);
                 }
@@ -592,11 +657,11 @@ impl<const P: usize> Net<P> {
     }
 
     /// [`add_peer`](Self::add_peer); `store` off leaves the lane records in the EEPROM alone.
-    fn bind_peer(&mut self, peer_addr: u32, key: &[u8; 16], store: bool) -> bool {
+    fn bind_peer(&mut self, peer_addr: u32, keys: NodeKeys, store: bool) -> bool {
         if !peer_addr_valid(peer_addr, self.addr) {
             return false;
         }
-        let kcv = self.ccm.key_check(key);
+        let kcv = self.ccm.key_check(keys.current());
         if let Some(i) = self.peer_slot(peer_addr) {
             // Re-key in place. A *changed* key is a disjoint CCM nonce space (docs/firmware/radio.md:
             // "a re-key resets both ends"), so the old last-seen is meaningless, and if the
@@ -605,13 +670,12 @@ impl<const P: usize> Net<P> {
             // doesn't restore the pre-re-key value. An idempotent re-add with the SAME key
             // (e.g. the boot mirror then a NodeAdd of an already-known peer) keeps the lane;
             // resetting it there would needlessly reopen the replay window.
-            let changed = self.peers[i].as_ref().unwrap().key != *key;
-            {
-                let p = self.peers[i].as_mut().unwrap();
-                p.key = *key;
-                if changed {
-                    p.lane = ReplayLane::new(0);
-                }
+            // So does the new key of a renewal the peer has not proved yet: it may have either.
+            let p = self.peers[i].as_mut().unwrap();
+            let changed = p.keys.current() != keys.current();
+            if changed {
+                p.keys = keys;
+                p.lane = ReplayLane::new(0);
             }
             if changed && store {
                 self.store_lane(i);
@@ -637,9 +701,11 @@ impl<const P: usize> Net<P> {
             .iter()
             .flatten()
             .fold(0u32, |m, p| m | 1 << (p.lane_local - KEY_LASTSEEN_BASE));
+        // The lane of a peer with an unfinished renewal is on record under either of its keys.
+        let next_kcv = keys.next().map_or(kcv, |next| self.ccm.key_check(next));
         // A free table slot guarantees a free local (≤ MAX_PEERS-1 live peers here), so
         // `assign_lane` returns Some, but fail closed to no-op if that ever changes.
-        let Some(bind) = assign_lane(peer_addr, kcv, &records, used) else {
+        let Some(bind) = assign_lane(peer_addr, &[kcv, next_kcv], &records, used) else {
             return false;
         };
         let local = KEY_LASTSEEN_BASE + bind.index as u8;
@@ -649,10 +715,11 @@ impl<const P: usize> Net<P> {
         }
         self.peers[slot] = Some(Peer {
             addr: peer_addr,
-            key: *key,
+            keys,
             lane: ReplayLane::new(bind.seen),
             lane_local: local,
             pending: false,
+            renewed: false,
         });
         true
     }
@@ -751,11 +818,32 @@ impl<const P: usize> Net<P> {
         self.default_lane_enabled || self.peer_slot(dest).is_some()
     }
 
-    /// AES key for `peer_addr`: the peer's key if registered, else the default key.
+    /// AES key to seal a frame for `peer_addr` with, and to open its answer: the peer's key if
+    /// registered (of the two during a renewal, the one it is taken to have), else the default key.
     fn key_for(&self, peer_addr: u32) -> [u8; 16] {
         match self.peer_slot(peer_addr) {
-            Some(i) => self.peers[i].as_ref().unwrap().key,
+            Some(i) => *self.peers[i].as_ref().unwrap().keys.sealing(),
             None => self.default_key,
+        }
+    }
+
+    /// Open a frame from `src` in place: under the peer's key, or its new one while a renewal is
+    /// unfinished, or the default key of a sender that is not registered. With which of the two.
+    fn open_from(&mut self, src: u32, buf: &mut [u8]) -> Option<(Header, Range<usize>, Opened)> {
+        let ccm = &mut self.ccm;
+        let keys = match self.peers.iter().flatten().find(|p| p.addr == src) {
+            Some(p) => &p.keys,
+            None => &NodeKeys::new(self.default_key),
+        };
+        keys.open(|key| frame::open_frame(ccm, key, buf).ok())
+            .map(|((hdr, range), by)| (hdr, range, by))
+    }
+
+    /// A confirmed frame to `dest` got no acknowledgement: with two keys held, the peer may have the
+    /// other one ([`NodeKeys::unanswered`]).
+    fn unanswered(&mut self, dest: u32) {
+        if let Some(i) = self.peer_slot(dest) {
+            self.peers[i].as_mut().unwrap().keys.unanswered();
         }
     }
 
@@ -834,7 +922,30 @@ impl<const P: usize> Net<P> {
     /// Send `data` to `dest`. Confirmed sends open an ACK window and retransmit
     /// the byte-identical frame up to `reps` times; unconfirmed sends transmit
     /// once. The transfer consumes exactly one TX counter value (docs/firmware/radio.md).
-    pub async fn send(&mut self, dest: u32, data: &[u8], confirmed: bool, reps: u8) -> SendResult {
+    pub fn send(
+        &mut self,
+        dest: u32,
+        data: &[u8],
+        confirmed: bool,
+        reps: u8,
+    ) -> impl Future<Output = SendResult> {
+        self.send_frame(dest, data, if confirmed { flags::CONFIRMED } else { 0 }, reps)
+    }
+
+    /// Send a message of a key renewal (`tower_net::renewal`), confirmed: up to `reps` times, or,
+    /// hopping (US 915), once in the current slot ([`fhss_send`](Self::fhss_send)).
+    pub async fn send_renewal(&mut self, dest: u32, message: &[u8], reps: u8) -> SendResult {
+        const FLAGS: u8 = flags::CONFIRMED | flags::KEY_RENEWAL;
+        if self.access == Access::Fhss {
+            self.fhss_send_frame(dest, message, FLAGS).await
+        } else {
+            self.send_frame(dest, message, FLAGS, reps).await
+        }
+    }
+
+    /// [`send`](Self::send) with the header's `flags` ([`frame::flags`]).
+    pub(crate) async fn send_frame(&mut self, dest: u32, data: &[u8], flags: u8, reps: u8) -> SendResult {
+        let confirmed = flags & flags::CONFIRMED != 0;
         self.last_ack = None; // stale ACK metadata must not outlive its send
         if self.txc.locked() {
             return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
@@ -862,7 +973,7 @@ impl<const P: usize> Net<P> {
         };
         let hdr = Header {
             frame_type: FrameType::Data,
-            flags: if confirmed { flags::CONFIRMED } else { 0 },
+            flags,
             src: self.addr,
             dest,
             counter,
@@ -908,6 +1019,9 @@ impl<const P: usize> Net<P> {
                 result = SendResult::Delivered;
                 break;
             }
+        }
+        if confirmed && matches!(result, SendResult::NotDelivered) {
+            self.unanswered(dest);
         }
         result
     }
@@ -955,12 +1069,10 @@ impl<const P: usize> Net<P> {
             // dropped on its clear header: no CCM, no ACK, no default-lane EEPROM write.
             return None;
         }
-        let key = self.key_for(peek.src);
-
         // CCM-verify first (authenticates the header incl. counter), then decide. The
         // counter/replay rule is the lane kernel's (`tower_net::replay`); see its docs
         // for why classification must only ever run on an authenticated frame.
-        let (hdr, range) = frame::open_frame(&mut self.ccm, &key, &mut buf[..len]).ok()?;
+        let (hdr, range, by) = self.open_from(peek.src, &mut buf[..len])?;
 
         // Only application DATA frames surface here. An authenticated ACK / Join / Bulk /
         // Beacon addressed to us (e.g. a node's ACK arriving *after* our send's window
@@ -974,8 +1086,9 @@ impl<const P: usize> Net<P> {
 
         match self.lane(hdr.src).classify(hdr.counter) {
             ReplayVerdict::Fresh => {
-                // Fresh: accept, advance the sender's lane, ACK if requested.
-                self.lane_accept(hdr.src, hdr.counter);
+                // Fresh: accept, advance the sender's lane, ACK if requested (under the key the
+                // frame opened with: `accept_frame` makes that the sealing one).
+                self.accept_frame(hdr.src, hdr.counter, by);
                 let confirmed = hdr.flags & flags::CONFIRMED != 0;
                 if confirmed {
                     self.send_ack(hdr.src, hdr.counter, q.rssi).await;
@@ -989,6 +1102,7 @@ impl<const P: usize> Net<P> {
                     rssi: q.rssi,
                     lqi: q.lqi,
                     confirmed,
+                    renewal: hdr.flags & flags::KEY_RENEWAL != 0,
                     len: plen,
                     buf: out,
                 })
@@ -1003,6 +1117,9 @@ impl<const P: usize> Net<P> {
                 // so only re-ACK confirmed ones, and at most `MAX_REACKS` times per counter (the
                 // most a legitimate sender can ask for): a byte-identical capture needs no key, so
                 // an unbounded re-ACK let anyone spend our TX counters and duty budget.
+                // (Accepted before, but maybe not under a key held here then: the power can go
+                // between the lane's write and that of the peer's new key.)
+                self.retransmit_heard(hdr.src, by);
                 if hdr.flags & flags::CONFIRMED != 0 && self.lane_reack(hdr.src) {
                     self.send_ack(hdr.src, hdr.counter, q.rssi).await;
                 }
@@ -1017,6 +1134,28 @@ impl<const P: usize> Net<P> {
                 }
                 None
             }
+        }
+    }
+
+    /// Accept a frame from `src` that opened under key `by`: its lane, and what the key says
+    /// ([`key_heard`](Self::key_heard)).
+    fn accept_frame(&mut self, src: u32, counter: u32, by: Opened) {
+        let slot = self.peer_slot(src);
+        let renewed = slot.is_some_and(|i| self.key_heard(i, by));
+        self.lane_accept(src, counter);
+        if renewed && let Some(i) = slot {
+            // Before the registry's write (the caller's, after `take_renewed`): a boot in between
+            // finds the lane under one of the two keys it still holds, one after it under the only one.
+            self.store_lane(i);
+        }
+    }
+
+    /// The last accepted frame of `src` came again, opened under key `by`.
+    fn retransmit_heard(&mut self, src: u32, by: Opened) {
+        if let Some(i) = self.peer_slot(src)
+            && self.key_heard(i, by)
+        {
+            self.store_lane(i);
         }
     }
 
@@ -1107,6 +1246,14 @@ impl<const P: usize> Net<P> {
                 // Keep the resolving ACK's metadata (receiver RSSI + the
                 // pending-downlink flag) for `last_ack()`: the sleeping-node cue.
                 self.last_ack = ack_meta(&buf[range]);
+                // The peer has the key the frame was sealed with.
+                if let Some(i) = self.peer_slot(dest) {
+                    let p = self.peers[i].as_mut().unwrap();
+                    if p.keys.answered() {
+                        p.renewed = true;
+                        self.store_lane(i);
+                    }
+                }
                 return true;
             }
         }

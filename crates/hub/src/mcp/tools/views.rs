@@ -173,6 +173,7 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
         "rssi_dbm": n.node.rssi,
         "uplinks": n.node.uplinks,
         "queued": n.node.queued,
+        "key_being_replaced": n.node.renewing,
         "values": values,
         "settings": settings,
     });
@@ -456,6 +457,7 @@ mod tests {
                 rssi: Some(-70),
                 uplinks: 12,
                 queued: 1,
+                renewing: false,
             },
             addr_num: 7,
             pending: Vec::new(),

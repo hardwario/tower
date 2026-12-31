@@ -148,6 +148,10 @@ pub enum RadioStat {
         outcome: u8,
         ack_rssi: Option<i8>,
     },
+    /// The node proved that it holds the new key of a renewal
+    /// ([`MgmtOp::NodeRenewKey`](crate::mgmt::MgmtOp::NodeRenewKey)): the old one is gone from
+    /// both ends.
+    KeyRenewed { node: u32 },
 }
 
 /// Host → target: a shell command line. `cmd_id` correlates the response.

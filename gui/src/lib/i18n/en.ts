@@ -107,6 +107,8 @@ export const en = {
     renameHint: "Up to 16 bytes; Enter saves, Escape cancels",
     removeConfirm: "Remove {name}? Its key is forgotten; pair it again to use it.",
     removed: "{name} removed",
+    renewKey: "Give it a new key",
+    renewing: "Waiting for a new key: a sleeping node gets it after its next report",
     copyAddress: "Copy the address",
   },
   kinds: {

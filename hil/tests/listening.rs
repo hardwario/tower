@@ -3,6 +3,8 @@
 //! downlink at once instead of holding it for the node's next uplink (docs/firmware/taf.md, "Classes"):
 //! here a property `Set` and a remote shell line each complete, end to end (queued on the gateway,
 //! delivered, run, answered over the radio), within [`LISTEN_BUDGET`], with nothing waking the node.
+//! Then the node's key is replaced (docs/firmware/radio.md, "Key renewal"), within [`RENEW_BUDGET`],
+//! and the next command, under the new key, is as quick as those before.
 //! The sleeping path is `gateway.rs` (a click wakes the node) and `sleeping.rs` (its own uplink).
 //!
 //! The band is the gateway's: its `band` setting, read with `Describe` and handed to the node with
@@ -27,6 +29,9 @@ use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 /// Queued on the gateway to answered by the node. The bench measures about 0.7 s for an MQTT `set`
 /// (one downlink, its ACK, the node's report); the budget leaves room for one retry.
 const LISTEN_BUDGET: Duration = Duration::from_millis(2500);
+/// A key renewal, asked to proved. The bench measures about 1.9 s on EU 868, most of it the two
+/// boards' key agreements; the budget has room for a second exchange after a lost message.
+const RENEW_BUDGET: Duration = Duration::from_secs(20);
 /// US 915: a provisioned node's boot to its first uplink. It needs two passes of the gateway over
 /// the rendezvous channel, a hop cycle (24 s) apart, the first up to a cycle away; the budget has
 /// room for one pass it does not hear.
@@ -331,7 +336,13 @@ fn listening_node_takes_downlinks_at_once() {
     );
     assert!(replied.is_some(), "the node answered within {LISTEN_BUDGET:?}");
 
-    // Leave the relay off.
+    // 3. A new key for the node: asked at once, as it listens.
+    let took = gw
+        .renew_key(20, node_addr, RENEW_BUDGET)
+        .expect("the node's key renewed");
+    println!("key renewed in {took:?}");
+
+    // Leave the relay off: the first command under the new key.
     let t0 = Instant::now();
     let item = queue(
         &mut gw,

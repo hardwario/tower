@@ -45,14 +45,14 @@ On every (re)connect to the broker the bridge republishes its whole retained sta
 first and keeps state and events (the oldest held events are shed only after a long outage).
 
 **Last will.** The bridge connects with a last will on `gateway/status`: retained, QoS 1,
-payload `{"state":"offline","schema":6}`. The broker publishes it when the bridge's connection
+payload `{"state":"offline","schema":7}`. The broker publishes it when the bridge's connection
 drops (the process exits or is killed, or its link stays silent for one and a half keep-alive
 periods; the bridge uses 15 s), so a subscriber sees a dead gateway without timing anything
 itself. The embedded broker lives in the bridge process and goes away with it, so the last will
 matters on an external broker.
 
 **Schema version.** `gateway/status` carries `schema`, the version of this whole topic and
-payload tree, currently **6**. It is bumped with any change a subscriber would notice: a topic
+payload tree, currently **7**. It is bumped with any change a subscriber would notice: a topic
 or key renamed, removed or retyped. Additions (a new key, a new topic) do not bump it, so ignore
 keys you do not know. A client reads the retained `gateway/status` (the last will carries
 `schema` too) and, if `schema` is not the version it was written for, refuses to interpret the
@@ -129,6 +129,7 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | `nodes/{addr}/event/{prop}` | gateway | no | [Property event](#nodesaddreventprop) |
 | `nodes/{addr}/set/{prop}` | client | **never** | [Set a property](#nodesaddrsetprop) |
 | `nodes/{addr}/uplink` | gateway | no | [Raw uplink](#nodesaddruplink) (diagnostic) |
+| `nodes/{addr}/key-renewed` | gateway | no | [Key renewed](#nodesaddrkey-renewed) |
 | `nodes/{addr}/shell/req` | client | **never** | [Shell request](#5-remote-shell) |
 | `nodes/{addr}/shell/rsp` | gateway | no | [Shell response chunk](#5-remote-shell) |
 | `nodes/{addr}/shell/pending` | gateway | yes | [Pending queue mirror](#nodesaddrshellpending) |
@@ -149,7 +150,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `state` | string | `online` (the dongle's serial link is up), `degraded` (the bridge runs but has lost the dongle; nothing new arrives and requests fail at once), `offline` (the last will: the bridge is gone) |
-| `schema` | number | Version of this API (section 1), currently `6` |
+| `schema` | number | Version of this API (section 1), currently `7` |
 | `gateway` | string | The dongle's radio address, `0x%08x` |
 | `firmware` | string | Firmware name the dongle reports (`radio_gateway`) |
 | `firmware_version` | string | Its version string, e.g. `v0.1.0` |
@@ -159,13 +160,13 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | `serial_up` | bool | The serial link to the dongle is up |
 
 ```json
-{"state":"online","schema":6,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
+{"state":"online","schema":7,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
 ```
 
 The last will carries only two keys, so parse every other field as optional:
 
 ```json
-{"state":"offline","schema":6}
+{"state":"offline","schema":7}
 ```
 
 ### `gateway/stats`
@@ -232,9 +233,10 @@ queued for it, and on every broker (re)connect. The same object is an element of
 | `rssi` | number or `null` | RSSI of the last uplink, dBm; `null` = none yet |
 | `uplinks` | number | Uplinks since the dongle booted |
 | `queued` | number | Commands for this node not yet delivered: the items queued on the gateway (at least the commands this bridge queued there and the node has not taken; kept current by the bridge as it queues them and the node takes them, so the object is published again then) and the sets waiting in the bridge for room |
+| `renewing` | bool | The node's key is being replaced: asked for with [`renew_key`](#renew_key) and not finished. A renewal the dongle begins by itself shows at its end only ([`key-renewed`](#nodesaddrkey-renewed)) |
 
 ```json
-{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1}
+{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}
 ```
 
 On an external broker, a retained `nodes/{addr}` left by an earlier bridge run is not cleared
@@ -425,6 +427,21 @@ Not retained, diagnostic. Every uplink of a registered node as received, before 
 {"counter":5,"rssi":-67,"lqi":30,"len":3,"hex":"aabbcc","ts":1700000000}
 ```
 
+### `nodes/{addr}/key-renewed`
+
+Not retained. The node proved that it holds the new key of a renewal, one asked for with
+[`renew_key`](#renew_key) or one the dongle began by itself, as it does when a key is 30 days old
+([`docs/firmware/gateway.md`](../firmware/gateway.md), `key-renewal`); the old key is of no use any
+more. The node's `renewing` turns `false` right after it.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `ts` | number | Unix time, seconds |
+
+```json
+{"ts":1700000000}
+```
+
 ### `nodes/{addr}/shell/pending`
 
 Retained. A JSON array mirroring the remote shell commands this bridge has accepted for the node
@@ -575,6 +592,7 @@ Errors common to the ops (all but the last come from requests that reach the don
 | [`node_rename`](#node_rename) | `addr`, `name` | none |
 | [`node_remove`](#node_remove) | `addr` | none |
 | [`reveal_key`](#reveal_key) (secret) | `addr` | `{addr, key, rx_floor, tx_floor}` |
+| [`renew_key`](#renew_key) | `addr` | none |
 | [`queue_list`](#queue_list) | `addr`? | array of `{addr, age, ref, ttl}` |
 | [`queue_drop`](#queue_drop) | `addr`, `ref`? | none |
 | [`stats_config`](#stats_config) | `period_ms`? | none |
@@ -608,7 +626,7 @@ was lost)` and the bridge lists the registry again by itself.
 {"id":"u-l","op":"node_list"}
 ```
 ```json
-{"id":"u-l","ok":true,"data":[{"addr":"0x0000ab12","kind":"button","last_seen":3,"name":"kitchen","queued":0,"rssi":-60,"sleeping":true,"unnamed":false,"uplinks":5}]}
+{"id":"u-l","ok":true,"data":[{"addr":"0x0000ab12","kind":"button","last_seen":3,"name":"kitchen","queued":0,"renewing":false,"rssi":-60,"sleeping":true,"unnamed":false,"uplinks":5}]}
 ```
 
 #### `node_add`
@@ -757,13 +775,40 @@ two counter floors that must travel with it (section 4.3).
 | `tx_floor` | The gateway's TX counter floor: above every counter it has sent under any key; `4294967295` = its history is unknown and the key cannot move |
 | `rx_floor` | The highest counter the gateway accepted from this node (`0` if never heard) |
 
-Errors: `unknown node`, `not found`.
+Errors: `unknown node`, `not found`, `busy (conflicting operation in flight)` while the key is
+being replaced ([`renew_key`](#renew_key)): the node may hold the old key or the new one.
 
 ```json
 {"id":"u-k","op":"reveal_key","params":{"addr":"0x0000ab12"}}
 ```
 ```json
 {"id":"u-k","ok":true,"data":{"addr":"0x0000ab12","key":"0123456789abcdef0001020304050607","rx_floor":42,"tx_floor":3073}}
+```
+
+#### `renew_key`
+
+Replaces a node's key over the air, without pairing it again: the two ends agree on a new one
+under the old one ([`docs/firmware/radio.md`](../firmware/radio.md), *Key renewal*). Whoever got
+hold of the old key can no longer read the node or speak for it.
+
+| Param | Type | Meaning |
+|-------|------|---------|
+| `addr` | string | The node (address or current name) |
+
+`ok` says that the dongle will ask the node, not that the key is new. A listening node is asked at
+once, a sleeping one after its next uplink, and one that is away when it is back; the dongle asks
+again, less and less often, until the exchange is done. The node's [`renewing`](#nodesaddr) is
+`true` until then, and the end is a message on [`nodes/{addr}/key-renewed`](#nodesaddrkey-renewed).
+The dongle keeps its list in RAM: when it restarts, a request whose exchange has not begun is lost
+(`renewing` turns `false` without that message), so ask again. An exchange that has begun goes on.
+The node works all the time, its commands and reports pass as before. Errors: `unknown node`,
+`not found`.
+
+```json
+{"id":"u-n","op":"renew_key","params":{"addr":"kitchen"}}
+```
+```json
+{"id":"u-n","ok":true}
 ```
 
 #### `queue_list`
@@ -969,7 +1014,7 @@ mosquitto_sub -h 127.0.0.1 -t 'tower/#' -v
 
 ```sh
 mosquitto_sub -h 127.0.0.1 -t tower/gateway/status -C 1 -W 5
-# {"state":"online","schema":6,"gateway":"0x0000ab12",...}
+# {"state":"online","schema":7,"gateway":"0x0000ab12",...}
 ```
 
 **Every thermometer of every node** (the group `temperature`; retained, so the latest values

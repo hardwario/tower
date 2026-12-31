@@ -1,6 +1,6 @@
 <script lang="ts">
   // The registry as a table (docs/gui/design.md, *Nodes*): health, name (renamed in place), kind,
-  // address, class, when last heard, signal, queued downlinks; remove with an inline confirm.
+  // address, class, when last heard, signal, queued downlinks; a new key; remove with an inline confirm.
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
   import { NAME_MAX_BYTES, ago, explain, health, nameBytes, shortAddr } from "../../lib/format";
@@ -58,10 +58,11 @@
     }
   }
 
-  async function remove(n: Node) {
+  /** One request to the gateway about a node: its error shows under the row. */
+  async function ask(n: Node, request: () => Promise<void>) {
     busy = n.addr;
     try {
-      await api.removeNode(n.addr);
+      await request();
       confirming = null;
       error = null;
     } catch (e) {
@@ -115,6 +116,11 @@
               {#if n.queued}
                 <span class="badge" title={plural(t().nodes.queued, n.queued)}>{n.queued}</span>
               {/if}
+              {#if n.renewing}
+                <span class="badge" role="img" aria-label={t().nodes.renewing} title={t().nodes.renewing}>
+                  <Icon name="key" size={11} />
+                </span>
+              {/if}
             {/if}
           </div></td>
           <td>{kindName(t(), n.kind)}</td>
@@ -129,13 +135,28 @@
               </button>
               <button class="btn ghost" type="button" onclick={() => (editing = null)}>{t().common.cancel}</button>
             {:else if confirming === n.addr}
-              <button class="btn danger" type="button" disabled={busy === n.addr} onclick={() => remove(n)}>
+              <button
+                class="btn danger"
+                type="button"
+                disabled={busy === n.addr}
+                onclick={() => ask(n, () => api.removeNode(n.addr))}
+              >
                 {t().common.remove}
               </button>
               <button class="btn ghost" type="button" onclick={() => (confirming = null)}>{t().common.cancel}</button>
             {:else}
               <button class="btn ghost icon" type="button" aria-label={t().common.rename} title={t().common.rename} onclick={() => edit(n)}>
                 <Icon name="edit" size={14} />
+              </button>
+              <button
+                class="btn ghost icon"
+                type="button"
+                aria-label={t().nodes.renewKey}
+                title={t().nodes.renewKey}
+                disabled={n.renewing || busy === n.addr}
+                onclick={() => ask(n, () => api.renewNodeKey(n.addr))}
+              >
+                <Icon name="key" size={14} />
               </button>
               <button
                 class="btn ghost icon"

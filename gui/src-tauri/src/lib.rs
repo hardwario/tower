@@ -48,6 +48,7 @@ pub fn run() {
             commands::cancel_pairing,
             commands::rename_node,
             commands::remove_node,
+            commands::renew_node_key,
             commands::reboot_gateway,
             commands::get_gateway_log,
             commands::save_settings,

@@ -19,42 +19,6 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
-### T67. The node keys are renewed
-
-Status: in progress (2026-12-31); the rules and the registry are done, the firmware is next. D37: a
-stolen key must not open the traffic recorded before the last renewal. It changes the radio protocol,
-so it belongs before the first users (T14).
-
-What it has to keep to:
-- A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
-  back under the key it has, works at once and renews later.
-- The gateway keeps the old key next to the new one until the node says that it has saved the new
-  one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
-  comes back with either key and is understood. That is a second key for each of the 16 nodes.
-- The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
-  is compacted), else nothing is gained.
-- Both ends compute for about 0.4 s (T69; 2.4 s before it), so the renewals of a network are spread
-  out, one at a time.
-
-The plan:
-- [x] The frames and the states: `tower_net::renewal` (golden values from an independent script),
-      the second key in `tower_gateway::registry`, a model of both ends walked through every order of
-      power cuts, lost frames and reboots (`crates/gateway/tests/renewal.rs`; it catches each of five
-      deliberate mistakes), the fuzzer; docs/firmware/radio.md, *Key renewal*, with what differs from
-      EDHOC
-- [ ] The link: a flag that marks the three frames; the gateway's peer table with two keys (about
-      270 B), downlinks under the other key after an unanswered one, ACKs under the key a frame
-      opened with; the replay lane kept across the change
-- [ ] The node (taf) and the gateway: the exchange (the gateway's ephemeral drawn ahead, the node
-      quiet until DONE or 4 s), the old key erased from the EEPROM log (`tower_kv::compact`, done again
-      at boot if the power went first); flash and RAM of `radio_control` and `radio_thermostat`
-- [ ] Renewal on request: the RPC, `tower nodes`, TOWER Playground, MCP; what `NodeRevealKey` answers
-      in the middle of one; the docs, the security model
-- [ ] On the bench: the power cut at every step on either end, the gateway away in between, a node
-      that comes back after the gateway renewed; an independent review
-- [ ] Then by itself every month, started by the gateway when a node reports (the gateway has no clock:
-      who knows the key's age is open)
-
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
 Status: waiting (a PIR Module from rev 1.3 on), 2026-12-30. On the Core Module r1 with a PIR
@@ -507,6 +471,19 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   non-admin token.
 
 ## Tasks
+
+### T70. A command right after a listening node's start takes 8 to 9 s
+
+Status: open (found 2026-12-31 on the bench of T67; the firmware before it, 8a2db4f, does the same).
+A command queued just after `radio_control` was reset arrives after 8 to 9 s, once after more than
+30 s, not after the usual 0.7 s. The likely cause: the node sends its `Info` and its full report one
+after another, the gateway sends the command in between, the two talk over each other, and each miss
+doubles the gateway's pause (`tower_gateway::listen`, 2 s and up).
+
+- [ ] The cause confirmed on both consoles
+- [ ] The likely fix, on EU 868: a listening node that is told PENDING in an ACK listens before it sends
+      its next uplink, as a sleeping node does
+- [ ] On the bench: 20 resets, each command within `tests/listening.rs`'s budget (2.5 s)
 
 ### T66. Flashing over the USB bridge takes twice as long as it needs to
 
@@ -1530,7 +1507,7 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   64,000 inputs equal x25519-dalek's results and 72,000 a plain reference's, in an emulator; the field
   arithmetic on inputs solved for the rare carries (`just x25519`, in CI; it finds 259 of 261 planted
   mistakes, the other two change no result); on the board the RFC 7748 vectors and the same 3,230,808
-  cycles for six very unlike inputs; 12 pairings of 12. 2026-12-31.
+  cycles for six very unlike inputs; 12 pairings of 12. 2026-12-31 (8a2db4f).
 
 - **T68. RAM headroom of the radio nodes**, before T67. `radio_control` and `radio_thermostat` on the r2
   have 1.0 and 1.1 KB above the 8 KB floor of stack, not 0.1 and 0.2 KB, and a pairing over the air
@@ -1544,6 +1521,21 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   is needed: `Net`'s LBT + AFA state in one place with the hop schedule's (136 B), the board's parts,
   stored twice in the main task (64 B); the LCD on the r1's thermostat, which now has 2.0 KB above the
   floor. 2026-12-31 (b9c9263).
+
+- **T67. The node keys are renewed** (D37): a stolen key no longer opens the traffic recorded before the
+  last renewal. The gateway and the node run the pairing's X25519 agreement again under the key they
+  have (`tower_net::renewal`; docs/firmware/radio.md, *Key renewal*), by itself once a key is 30 days of
+  the gateway's running time old (its setting `key-renewal`), and on request: `tower nodes renew-key`,
+  TOWER Playground, MCP, the MQTT API's `renew_key` (schema 7). A renewal is offered, never demanded: a
+  node that was off for a year comes back under the key it has. The gateway keeps both keys until the
+  node has proved the new one, so a power cut anywhere leaves two ends that understand each other; the
+  old key is erased from both EEPROMs. Checked: a model of both ends through every order of power cuts,
+  failed writes, lost frames and reboots; an independent review, seven mistakes fixed, one limit now in
+  docs/security-model.md; on two r2 boards, EU 868 and US 915, with resets at random moments
+  (docs/firmware/results/2026-12-31.md); the HIL groups `listening` and `sleeping` do a renewal each.
+  The price: 5.1 to 5.8 KB of flash in a node (2.8 KB are left in `radio_thermostat`) and 9.9 KB in the
+  gateway, 160 and 720 B of static RAM. The registry has a new format: a gateway from before has to be
+  wiped and its nodes paired again. 2026-12-31.
 
 - **T65. A page for somebody who just got a kit**
   ([docs/getting-started.md](docs/getting-started.md)): install, flash, pair, look, use the values

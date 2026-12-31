@@ -280,6 +280,7 @@ fn chunking_budget_holds() {
         rssi: i8::MIN,
         uplinks: u32::MAX,
         queued: u8::MAX,
+        renewing: true,
     };
     let mut buf = [0u8; 64];
     let used = postcard::to_slice(&entry, &mut buf).unwrap().len();
@@ -481,6 +482,11 @@ fn every_message_roundtrips() {
         },
     );
     roundtrip(
+        MsgType::RadioStat,
+        10,
+        &RadioStat::KeyRenewed { node: 0x1234_5678 },
+    );
+    roundtrip(
         MsgType::ShellCommand,
         11,
         &ShellCommand {
@@ -584,6 +590,7 @@ fn every_mgmt_op_roundtrips() {
             kind: Some(5),
         },
         MgmtOp::NodeRevealKey { addr: 10 },
+        MgmtOp::NodeRenewKey { addr: 11 },
         MgmtOp::PairingOpen { window: 60 },
         MgmtOp::PairingCancel,
         MgmtOp::QueuePush {
@@ -652,6 +659,7 @@ fn every_mgmt_record_roundtrips() {
         rssi: RSSI_NONE,
         uplinks: 99,
         queued: 2,
+        renewing: true,
     };
     assert_eq!(rec_roundtrip(&entry, &mut buf), entry);
     let nk = NodeKey {
@@ -695,6 +703,7 @@ fn mgmt_response_record_stream_reassembles() {
             rssi: -50,
             uplinks: 1,
             queued: 0,
+            renewing: false,
         },
         NodeEntry {
             addr: 2,
@@ -705,6 +714,7 @@ fn mgmt_response_record_stream_reassembles() {
             rssi: -70,
             uplinks: 9,
             queued: 2,
+            renewing: true,
         },
         NodeEntry {
             addr: 3,
@@ -715,6 +725,7 @@ fn mgmt_response_record_stream_reassembles() {
             rssi: -90,
             uplinks: 0,
             queued: 1,
+            renewing: false,
         },
     ];
     let mut stream = Vec::new();

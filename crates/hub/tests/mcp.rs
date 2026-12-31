@@ -482,6 +482,7 @@ fn pair_read_switch_rename_remove() {
         "start_pairing",
         "set_property",
         "remove_node",
+        "renew_node_key",
         "node_shell",
     ] {
         assert!(tools.contains(&tool.to_string()), "{tool} in {tools:?}");
@@ -584,7 +585,17 @@ fn pair_read_switch_rename_remove() {
         json!(joined)
     );
 
-    // 5. Remove it, by its name.
+    // 5. Give it a new key: the answer is that the gateway will.
+    let renew = call(port, "renew_node_key", json!({ "node": "mcp-test" }));
+    assert_eq!(
+        (&renew["renewing"], &renew["name"]),
+        (&json!(joined), &json!("mcp-test"))
+    );
+    wait_for(10, "the new key", || {
+        call(port, "get_node", json!({ "node": "mcp-test" }))["key_being_replaced"] == false
+    });
+
+    // 6. Remove it, by its name.
     call(port, "remove_node", json!({ "node": "mcp-test" }));
     wait_for(10, "the node gone", || {
         call(port, "list_nodes", json!({}))["count"] == json!(before)

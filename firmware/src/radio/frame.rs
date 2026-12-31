@@ -86,6 +86,9 @@ pub mod flags {
     pub const LAST_CHUNK: u8 = 1 << 2;
     /// bit3: bulk-announce (DATA frame announcing a pending bulk).
     pub const BULK_ANNOUNCE: u8 = 1 << 3;
+    /// bit4: the payload is a message of a key renewal (`tower_net::renewal`), not the
+    /// application's (DATA only).
+    pub const KEY_RENEWAL: u8 = 1 << 4;
 }
 
 /// Parsed/clear frame header (the AAD).
@@ -240,7 +243,8 @@ pub fn seal_frame(
 }
 
 /// Parse + authenticate + decrypt an on-air frame in place. On success returns
-/// the header and the byte range of the recovered plaintext within `buf`.
+/// the header and the byte range of the recovered plaintext within `buf`; a frame that fails is
+/// left as it came, so another key can be tried on it.
 pub fn open_frame(
     ccm: &mut Ccm,
     key: &[u8; 16],

@@ -14,8 +14,11 @@
 //! gw    REQUEST   VERSION ‖ 1 ‖ E_gw
 //! node  ANSWER    VERSION ‖ 2 ‖ E_node ‖ tag_node
 //! gw    DONE      VERSION ‖ 3 ‖ tag_gw          once the new key is in the gateway's EEPROM
-//! node  any uplink, under the new key           once it is in the node's
+//! node  SAVED     VERSION ‖ 4                    under the new key, once it is in the node's
 //! ```
+//!
+//! SAVED is what the node says at once, so that the old key can go. It carries nothing: the key it is
+//! sealed with says it all, and any other uplink says the same, if this one is lost.
 //!
 //! Each is the payload of an ordinary confirmed link frame, so each is sealed under the present key,
 //! acknowledged, repeated when it is lost, and accepted once (the replay lanes). Nobody without the
@@ -52,6 +55,8 @@ pub const REQUEST_LEN: usize = 2 + PUBLIC_LEN;
 pub const ANSWER_LEN: usize = 2 + PUBLIC_LEN + TAG_LEN;
 /// DONE payload: `VERSION ‖ 3 ‖ tag_gw`.
 pub const DONE_LEN: usize = 2 + TAG_LEN;
+/// SAVED payload: `VERSION ‖ 4`.
+pub const SAVED_LEN: usize = 2;
 /// The longest payload of the exchange.
 pub const MAX_LEN: usize = ANSWER_LEN;
 
@@ -70,6 +75,8 @@ pub enum Message<'a> {
     },
     /// Gateway: the proof that I have it, too, and it is saved.
     Done { tag: &'a [u8; TAG_LEN] },
+    /// Node, under the new key: I have it saved.
+    Saved,
 }
 
 /// Why a payload is no [`Message`].
@@ -107,6 +114,7 @@ impl<'a> Message<'a> {
                 })
             }),
             3 => body.try_into().ok().map(|tag| Message::Done { tag }),
+            4 => body.is_empty().then_some(Message::Saved),
             _ => None,
         }
         .ok_or(MessageError::Malformed)
@@ -131,6 +139,10 @@ impl<'a> Message<'a> {
                 out[1] = 3;
                 out[2..DONE_LEN].copy_from_slice(*tag);
                 DONE_LEN
+            }
+            Message::Saved => {
+                out[1] = 4;
+                SAVED_LEN
             }
         }
     }
@@ -228,6 +240,17 @@ impl NodeKeys {
                 false
             }
         }
+    }
+
+    /// The node acknowledged a frame, so it has the key that one was sealed with (see
+    /// [`sealing`](Self::sealing)). `true` as for [`accepted`](Self::accepted).
+    #[must_use]
+    pub fn answered(&mut self) -> bool {
+        self.accepted(if self.seal_next {
+            Opened::Next
+        } else {
+            Opened::Current
+        })
     }
 
     /// The node did not acknowledge a frame. With two keys held, it may have the other one: the next
@@ -360,6 +383,7 @@ mod tests {
                 ANSWER_LEN,
             ),
             (Message::Done { tag: &tag }, DONE_LEN),
+            (Message::Saved, SAVED_LEN),
         ];
         for (m, len) in messages {
             let mut out = [0u8; MAX_LEN];
@@ -384,7 +408,7 @@ mod tests {
                 Message::parse(&out[..len]),
                 Err(MessageError::Version(VERSION + 1))
             );
-            (out[0], out[1]) = (VERSION, 4);
+            (out[0], out[1]) = (VERSION, 5);
             assert_eq!(
                 Message::parse(&out[..len]),
                 Err(MessageError::Malformed),
@@ -392,7 +416,7 @@ mod tests {
             );
         }
         assert_eq!(Message::parse(&[]), Err(MessageError::Malformed));
-        assert_eq!((REQUEST_LEN, ANSWER_LEN, DONE_LEN), (34, 42, 10));
+        assert_eq!((REQUEST_LEN, ANSWER_LEN, DONE_LEN, SAVED_LEN), (34, 42, 10, 2));
     }
 
     const A: [u8; 16] = [0xA; 16];
@@ -459,6 +483,20 @@ mod tests {
         assert_eq!(k.sealing(), &B);
         assert_eq!(from_node(&mut k, A), Some(false));
         assert_eq!(k.sealing(), &A, "it is still on the old one");
+    }
+
+    /// An acknowledgement comes from a node that has the key the frame was sealed with.
+    #[test]
+    fn an_acknowledgement_proves_the_key_it_answers() {
+        let mut k = NodeKeys::new(A);
+        assert!(!k.answered());
+        k.saved(B);
+        assert!(!k.answered(), "of a frame under the old key");
+        assert_eq!(held(&k), (A, Some(B), A));
+        k.unanswered();
+        assert!(k.answered(), "of one under the new key");
+        assert_eq!(held(&k), (B, None, B));
+        assert!(!k.answered(), "said once");
     }
 
     /// The registry can name one key twice after a cut: that is a node with one key.

@@ -116,7 +116,8 @@ Little-endian frame, fits the 96-byte FIFO:
 - first byte: bits[7:5] the frame format marker (`frame::FORMAT` = 1, fixed; another value is
   `FrameError::BadFormat`, dropped), bits[4:0] the frame type
   (`Data`, `Ack`, `BulkReq`, `BulkData`, `JoinReq`, `JoinResp`, `JoinConfirm`, `Beacon`).
-- `flags`: `CONFIRMED`, `KEYED` (JOIN frames only), `LAST_CHUNK`, `BULK_ANNOUNCE`.
+- `flags`: `CONFIRMED`, `KEYED` (JOIN frames only), `LAST_CHUNK`, `BULK_ANNOUNCE`, `KEY_RENEWAL`
+  (a DATA frame that carries a message of a key renewal, not the application's).
 - The whole cleartext header is the CCM **AAD**; the payload is encrypted.
 - **Nonce** (13 B, not transmitted, reconstructed from the header):
   `nonce_for(src, counter, bulk_index)` = `src ‖ counter ‖ bulk_index ‖ 0x0000`.
@@ -449,23 +450,25 @@ if let Some(peer) = net.join(addr, PAIRING_WINDOW).await {
 }
 ```
 
-**Key renewal (X25519 under the present key).** *Decided and tested as a kernel
-(`tower_net::renewal`, the registry in `tower_gateway`); the firmware does not run it yet
-(TASKS.md, D37 and T67).* A node keeps one link key from its pairing on, so whoever gets hold of it
-opens everything recorded under it. A renewal replaces it: the two ends run the pairing's key
-agreement again, sealed under the key they have, and erase the old one. What was recorded before
-stays closed from then on.
+**Key renewal (X25519 under the present key).** `radio_gateway` and every taf app; the rules are
+kernels (`tower_net::renewal`, `tower_gateway::renewals` and `registry`). A node would keep one link
+key from its pairing on, and whoever gets hold of it opens everything recorded under it. A renewal
+replaces it: the two ends run the pairing's key agreement again, sealed under the key they have, and
+erase the old one. What was recorded before stays closed from then on. The gateway does it by itself
+once a key is 30 days old (its `key-renewal` setting, [gateway.md](gateway.md)), and when the host asks
+(`tower nodes renew-key`, the MQTT API's `renew_key`, `MgmtOp::NodeRenewKey`).
 
 | # | Frame | Sender | Payload (bytes) | Sent when |
 |---|---|---|---|---|
 | 1 | REQUEST | gateway | `1 ‖ 1 ‖ E_gw` (34) | the node listens: at once, or after a sleeping node's uplink |
 | 2 | ANSWER | node | `1 ‖ 2 ‖ E_node ‖ tag_node` (42) | it has the new key, in RAM |
 | 3 | DONE | gateway | `1 ‖ 3 ‖ tag_gw` (10) | the new key is in its EEPROM, **next to** the old one |
-| 4 | any uplink, under the new key | node | | the new key is in its EEPROM, **in place of** the old one |
+| 4 | SAVED, **under the new key** | node | `1 ‖ 4` (2) | the new key is in its EEPROM, **in place of** the old one |
 
-- **Ordinary frames.** Each of the three is the payload of a confirmed DATA frame under the present
-  key, so its acknowledgement, its repeats, the duty cycle and the hop schedule are the link's, and
-  the replay lane takes it once. Nobody without the present key can start a renewal, answer one or
+- **Ordinary frames.** Each is the payload of a confirmed DATA frame (flag `KEY_RENEWAL`), the first
+  three under the present key, so its acknowledgement, its repeats, the duty cycle and the hop
+  schedule are the link's, and the replay lane takes it once. SAVED carries nothing: the key it is
+  sealed with says it all, and if it is lost, the node's next uplink says the same. Nobody without the present key can start a renewal, answer one or
   sit in the middle of it. The TX counters and the replay lanes go on across it: a device's
   counter is never used twice under any key.
 - **Key schedule**: the pairing's, with the label `"tower renewal v1"` in the transcript and in
@@ -479,18 +482,37 @@ stays closed from then on.
   takes frames under either (`NodeKeys`). The node never holds two: it changes its key in one write,
   on a valid DONE only, and until then goes on as before. The gateway lets go of the old key
   only when a frame opens under the new one, the one proof that the node has it saved; a frame under
-  the old key proves nothing (whoever stole it can send one) and changes nothing.
+  the old key proves nothing (whoever stole it can send one), so both stay.
 - **A renewal is offered, never demanded.** One that is cut off anywhere costs nothing: the node
   goes on under the key it has, at once, a minute or a year later, and the next renewal replaces what
   is left of the last. A listening node that has the new key and has not sent anything since is
   reached with the second attempt: an unanswered downlink is repeated under the other key.
+- **When.** The gateway renews one key at a time and draws its ephemeral before it asks. A listening
+  node is asked at once, a sleeping one after its next uplink, whose ACK says `PENDING`. A node that
+  does not take the request is asked again after 2 s, then less and less often up to every 64 s, and
+  as soon as it is heard; one that takes it and then does not finish after 10 s, up to every hour. The
+  list is in RAM: after a reboot of the gateway it holds the keys that are old and the exchanges whose
+  new key was saved; for the others the host asks again. An exchange takes about 2 s; the node sends nothing
+  else meanwhile, and gives up 3 s after its ANSWER if there is no DONE.
+- **What reads back counts.** Both ends read the new key back from the EEPROM before they rely on it,
+  the gateway before DONE, the node before SAVED, and go by that, not by what the write reported. A
+  worn cell can take a write and keep the old value, or report an error for one that landed; either way
+  the two would part at the next reset.
+- **The old key is erased, not only replaced.** The EEPROM log keeps a replaced record until its half
+  is compacted, so both ends ask for a compaction right after the change (`Nv::erase_old_link_keys`;
+  [storage.md](storage.md)). It runs in the background, some seconds on a node that runs on its
+  battery and about half a minute with a computer attached, and again after a reboot if the power
+  went first. Removing a node and pairing one over an old key do the same.
 - **Proved, not argued**: `crates/gateway/tests/renewal.rs` walks every order of power cuts between
-  any two EEPROM writes, failed writes, lost and late frames, reboots and frames from a thief with
-  the old keys, over three renewals, and checks after each step that the two still understand each
+  any two EEPROM writes, failed writes, lost and late frames, reboots and ordinary frames from a thief
+  with the old keys, over three renewals, and checks after each step that the two still understand each
   other and can finish a renewal.
 - **What it does not do.** Whoever holds the *present* key and transmits can renew in the node's name
-  and so lock it out, as they can take its place without a renewal; and a copy of a key made before a
-  renewal (a backup, a replacement gateway) is of no use after it.
+  and so lock it out, as they can take its place without a renewal. The key a renewal replaces counts as
+  present until the node has proved the new one, usually well under a second after DONE, but as long as
+  its SAVED and its uplinks do not get through: to the gateway an ANSWER under that key is a node that
+  missed DONE. A copy of a key made before a renewal (a backup, a replacement gateway) is of no use
+  after it.
 - **Why not EDHOC** (RFC 9528): the shape is the same (ephemeral X25519, a transcript hash bound into
   the keys, both ends confirming), but the two ends here have one shared key and no
   certificates or static key pairs to authenticate with, and the code is the pairing's, already in

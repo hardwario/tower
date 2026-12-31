@@ -157,6 +157,11 @@ pub async fn remove_node(state: State<'_, AppState>, addr: String) -> CmdResult<
     ask_gateway(state, GatewayOp::Remove { addr }).await
 }
 
+#[tauri::command(rename_all = "snake_case")]
+pub async fn renew_node_key(state: State<'_, AppState>, addr: String) -> CmdResult<Value> {
+    ask_gateway(state, GatewayOp::RenewKey { addr }).await
+}
+
 #[tauri::command]
 pub async fn reboot_gateway(state: State<'_, AppState>) -> CmdResult<Value> {
     ask_gateway(state, GatewayOp::Reboot).await

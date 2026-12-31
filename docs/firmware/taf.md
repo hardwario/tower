@@ -194,6 +194,7 @@ collide). An app's own records go in `NS_APP`, whose locals are allocated here:
 | `0x80` | `radio_gateway` (the registry's format marker) |
 | `0x81..=0x83` | `radio_gateway` (the node registry's buckets) |
 | `0x84..=0x85` | `radio_gateway` (the new keys of unfinished key renewals; `0x86` is reserved) |
+| `0x87` | `radio_gateway` (the hours it has run, which the age of a node key is measured in) |
 
 The data EEPROM outlives a reflash, so every product app takes locals of its own, the gateway
 included: a board that serves as a gateway for a while and is flashed back with its node app is

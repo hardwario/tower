@@ -205,3 +205,22 @@ fn key_check_value_kat() {
     assert_eq!(ccm.key_check(&[0u8; 16]), 0xd44b_e966);
     assert_ne!(ccm.key_check(&[0u8; 16]), ccm.key_check(&[1u8; 16]));
 }
+
+/// A frame that does not open is left as it came, so the peer's other key can be tried on it.
+#[test]
+fn a_failed_open_leaves_the_ciphertext() {
+    let (key, other) = ([0x11; 16], [0x22; 16]);
+    let nonce = [7u8; NONCE_LEN];
+    let aad = [1u8; 14];
+    let mut ccm = Ccm::new(SoftAes);
+    for len in [0, 1, 16, 42, 74] {
+        let plain: [u8; 74] = core::array::from_fn(|i| i as u8);
+        let mut data = plain;
+        let tag = ccm.seal(&key, &nonce, &aad, &mut data[..len]);
+        let sealed = data;
+        assert!(!ccm.open(&other, &nonce, &aad, &mut data[..len], &tag));
+        assert_eq!(data, sealed);
+        assert!(ccm.open(&key, &nonce, &aad, &mut data[..len], &tag));
+        assert_eq!(data, plain);
+    }
+}

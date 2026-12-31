@@ -256,6 +256,7 @@ mod tests {
             rssi: None,
             uplinks: 0,
             queued: 0,
+            renewing: false,
         };
         Watch {
             prefix: "tower/".into(),
@@ -338,7 +339,7 @@ mod tests {
             watch.hear(&publish(&topic, r#"{"value":false,"ts":1700000120}"#)),
             None
         );
-        assert_eq!(watch.hear(&publish("tower/nodes/0x0000cd34", r#"{"addr":"0x0000cd34","name":"lamp","kind":"control","sleeping":false,"unnamed":false,"last_seen":0,"rssi":-60,"uplinks":1,"queued":0}"#)), None);
+        assert_eq!(watch.hear(&publish("tower/nodes/0x0000cd34", r#"{"addr":"0x0000cd34","name":"lamp","kind":"control","sleeping":false,"unnamed":false,"last_seen":0,"rssi":-60,"uplinks":1,"queued":0,"renewing":false}"#)), None);
         let line = untimed(watch.hear(&publish(
             "tower/nodes/0x0000cd34/state/color",
             r#"{"value":65280,"ts":1700000000}"#,

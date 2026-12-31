@@ -170,6 +170,54 @@ fn nodes_are_listed_shown_renamed_and_removed() {
 }
 
 #[test]
+fn a_node_gets_a_new_key() {
+    let gateway = Gateway::start();
+    let key = |node: &str| {
+        let shown = json(&gateway.nodes(&["show", node, "--json", "--keys"]).success());
+        shown["key"].as_str().expect("the key").to_string()
+    };
+    let old = key("lamp");
+    gateway
+        .nodes(&["renew-key", "lamp"])
+        .success()
+        .stdout(contains(format!("{LAMP} has a new key")));
+    assert_ne!(key("lamp"), old);
+
+    // Out of range: the gateway goes on asking, and tells no key meanwhile.
+    gateway
+        .nodes(&["renew-key", "hall", "--timeout", "300"])
+        .code(124)
+        .stderr(contains("has no new key yet"));
+    let shown = json(&gateway.nodes(&["show", "hall", "--json"]).success());
+    assert_eq!(shown["renewing"], true);
+    gateway
+        .nodes(&["show", "hall", "--keys"])
+        .code(1)
+        .stderr(contains("busy"));
+
+    // A restart of the gateway loses the request, which whoever waits for it is told.
+    let mut waits = tower()
+        .args(["nodes", "--mqtt", &gateway.broker, "renew-key", "hall"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    gateway.run("net", &["reboot"]).success();
+    let mut told = String::new();
+    std::io::Read::read_to_string(&mut waits.stderr.take().unwrap(), &mut told).unwrap();
+    assert_eq!(waits.wait().unwrap().code(), Some(1), "{told}");
+    assert!(told.contains("forgot the request"), "{told}");
+
+    // Not waiting for it still asks for it.
+    gateway
+        .nodes(&["renew-key", "hall", "--no-wait"])
+        .success()
+        .stdout(contains(HALL));
+    gateway.eventually(&["show", "hall", "--json"], |hall| hall["renewing"] == true);
+    gateway.nodes(&["renew-key", "attic"]).code(1);
+}
+
+#[test]
 fn a_node_answers_its_shell_and_a_sleeping_one_keeps_its_commands() {
     let gateway = Gateway::start();
     gateway

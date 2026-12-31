@@ -217,8 +217,10 @@ pub struct LaneBinding {
 /// never share a local; a removed peer's record stays behind for resume-on-re-add while its local
 /// becomes reusable). Priority:
 ///
-/// 1. **This addr's own record** at a free local. Restored when its KCV matches `kcv`. If the
-///    addr's only record carries a *different* KCV, the peer was re-added under a **new key**: a new key is a disjoint nonce
+/// 1. **This addr's own record** at a free local. Restored when its KCV is one of `kcvs`: the key
+///    the peer has or, while its key is being renewed ([`renewal`](crate::renewal)), either of its
+///    two (the counter goes on across a renewal, and the power can go between the write of the
+///    lane and that of the key). If the addr's only record carries a *different* KCV, the peer was re-added under a **new key**: a new key is a disjoint nonce
 ///    space and the peer may have restarted its counter (a factory-reset / re-paired node), so
 ///    restoring the old high last-seen would classify all its fresh frames as replays and drop
 ///    them silently. That local is reused, fresh at 0 (at most one record per addr). Among
@@ -235,7 +237,12 @@ pub struct LaneBinding {
 /// `None` only if every local is bound to a live peer, which the caller prevents by only calling
 /// when it has a free table slot. `records.len()` ≤ 32 (the `used` bitmask width).
 #[must_use]
-pub fn assign_lane(addr: u32, kcv: u32, records: &[Option<LaneRecord>], used: u32) -> Option<LaneBinding> {
+pub fn assign_lane(
+    addr: u32,
+    kcvs: &[u32],
+    records: &[Option<LaneRecord>],
+    used: u32,
+) -> Option<LaneBinding> {
     let free = |l: usize| used & (1 << l) == 0;
     let fresh = |index| {
         Some(LaneBinding {
@@ -252,7 +259,7 @@ pub fn assign_lane(addr: u32, kcv: u32, records: &[Option<LaneRecord>], used: u3
         if r.addr != addr || !free(l) {
             continue;
         }
-        if r.kcv != kcv {
+        if !kcvs.contains(&r.kcv) {
             stale_own.get_or_insert(l);
         } else if restore.is_none_or(|b| r.seen > b.seen) {
             // KCV match: restore (no write needed).
@@ -569,8 +576,8 @@ mod tests {
     #[test]
     fn assign_lane_claims_lowest_free() {
         let records = [None, None, None, None];
-        assert_eq!(assign_lane(0xAAAA, K1, &records, 0), bind(0, 0, true));
-        assert_eq!(assign_lane(0xAAAA, K1, &records, 0b0001), bind(1, 0, true));
+        assert_eq!(assign_lane(0xAAAA, &[K1], &records, 0), bind(0, 0, true));
+        assert_eq!(assign_lane(0xAAAA, &[K1], &records, 0b0001), bind(1, 0, true));
     }
 
     /// A peer finds its OWN record by addr, at whatever local it sits: the restore path (same
@@ -583,8 +590,8 @@ mod tests {
             rec(0xC, 30, K1),
             rec(0xD, 40, K2),
         ];
-        assert_eq!(assign_lane(0xC, K1, &records, 0), bind(2, 30, false));
-        assert_eq!(assign_lane(0xD, K2, &records, 0), bind(3, 40, false));
+        assert_eq!(assign_lane(0xC, &[K1], &records, 0), bind(2, 30, false));
+        assert_eq!(assign_lane(0xD, &[K2], &records, 0), bind(3, 40, false));
     }
 
     /// THE slot-shift regression: A,B,C,D registered (records A@0,B@1,C@2,D@3) → B removed (its
@@ -599,17 +606,17 @@ mod tests {
             rec(0xD, 40, K1),
         ];
         let mut used = 0u32;
-        let a = assign_lane(0xA, K1, &records, used).unwrap();
+        let a = assign_lane(0xA, &[K1], &records, used).unwrap();
         assert_eq!((a.index, a.seen, a.fresh), (0, 10, false));
         used |= 1 << a.index;
-        let c = assign_lane(0xC, K1, &records, used).unwrap();
+        let c = assign_lane(0xC, &[K1], &records, used).unwrap();
         assert_eq!(
             (c.index, c.seen, c.fresh),
             (2, 30, false),
             "C must restore, not reset"
         );
         used |= 1 << c.index;
-        let d = assign_lane(0xD, K1, &records, used).unwrap();
+        let d = assign_lane(0xD, &[K1], &records, used).unwrap();
         assert_eq!(
             (d.index, d.seen, d.fresh),
             (3, 40, false),
@@ -624,13 +631,13 @@ mod tests {
     fn assign_lane_prefers_never_written_over_removed_peers_record() {
         // A was at local 0 (last-seen 500), then removed: nothing live.
         let mut records = [rec(0xA, 500, K1), None, None, None];
-        let b = assign_lane(0xB, K2, &records, 0).unwrap();
+        let b = assign_lane(0xB, &[K2], &records, 0).unwrap();
         assert_eq!(
             b.index, 1,
             "B must not evict removed A's record while never-written locals remain"
         );
         records[b.index] = rec(0xB, 0, K2);
-        let a = assign_lane(0xA, K1, &records, 1 << b.index).unwrap();
+        let a = assign_lane(0xA, &[K1], &records, 1 << b.index).unwrap();
         assert_eq!(
             a,
             LaneBinding {
@@ -652,16 +659,27 @@ mod tests {
             rec(0xD, 40, K1),
         ];
         let used = 0b1101; // A@0, C@2, D@3 live; local 1 holds removed B's record.
-        assert_eq!(assign_lane(0xE, K1, &records, used), bind(1, 0, true));
+        assert_eq!(assign_lane(0xE, &[K1], &records, used), bind(1, 0, true));
     }
 
     /// Finding #5(b): a peer re-added under a DIFFERENT key must not inherit the old key's
     /// last-seen: its counter may have restarted (factory reset / re-pair), and restoring would
     /// drop every fresh frame as a replay. Its own local is reused, fresh at 0, persisted.
     #[test]
+    fn assign_lane_takes_either_key_of_a_renewal() {
+        let records = [None, rec(0xA, 500, K1), rec(0xB, 9, K2)];
+        assert_eq!(assign_lane(0xA, &[K1, K2], &records, 0), bind(1, 500, false));
+        assert_eq!(assign_lane(0xA, &[K2, K1], &records, 0), bind(1, 500, false));
+        assert_eq!(assign_lane(0xB, &[K1, K2], &records, 0), bind(2, 9, false));
+        // Both on record (a failed claim write): the higher last-seen, as for one key.
+        let records = [rec(0xA, 7, K2), rec(0xA, 500, K1)];
+        assert_eq!(assign_lane(0xA, &[K1, K2], &records, 0), bind(1, 500, false));
+    }
+
+    #[test]
     fn assign_lane_key_change_starts_fresh_at_own_local() {
         let records = [rec(0xB, 7, K1), rec(0xA, 900, K1), None];
-        assert_eq!(assign_lane(0xA, K2, &records, 0), bind(1, 0, true));
+        assert_eq!(assign_lane(0xA, &[K2], &records, 0), bind(1, 0, true));
     }
 
     /// Duplicate own records (only after a failed claim write): the highest acceptable last-seen
@@ -669,17 +687,17 @@ mod tests {
     #[test]
     fn assign_lane_duplicates_restore_highest_acceptable() {
         let records = [rec(0xA, 10, K1), rec(0xA, 9999, K2), rec(0xA, 50, K1), None];
-        assert_eq!(assign_lane(0xA, K1, &records, 0), bind(2, 50, false));
+        assert_eq!(assign_lane(0xA, &[K1], &records, 0), bind(2, 50, false));
         // Equal last-seen: the lowest local, so the same peer binds the same local on every boot.
         let records = [None, rec(0xA, 50, K1), rec(0xA, 50, K1)];
-        assert_eq!(assign_lane(0xA, K1, &records, 0), bind(1, 50, false));
+        assert_eq!(assign_lane(0xA, &[K1], &records, 0), bind(1, 50, false));
     }
 
     /// No free local (every local bound to a live peer) → None.
     #[test]
     fn assign_lane_none_when_full() {
         let records = [rec(0xA, 1, K1), rec(0xB, 2, K1)];
-        assert_eq!(assign_lane(0xC, K1, &records, 0b11), None);
+        assert_eq!(assign_lane(0xC, &[K1], &records, 0b11), None);
     }
 
     /// An addr-match at a local already held by a live peer is skipped (no two live peers on one
@@ -687,6 +705,6 @@ mod tests {
     #[test]
     fn assign_lane_skips_addr_match_at_occupied_local() {
         let records = [rec(0xA, 10, K1), None];
-        assert_eq!(assign_lane(0xA, K1, &records, 0b01), bind(1, 0, true));
+        assert_eq!(assign_lane(0xA, &[K1], &records, 0b01), bind(1, 0, true));
     }
 }

@@ -677,7 +677,13 @@ impl<const P: usize> Net<P> {
     /// occupancy is bounded structurally (the hop schedule), so no airtime governor
     /// gates the TX; consumed airtime is recorded for the compliance histogram. One
     /// TX counter is consumed.
-    pub async fn fhss_send(&mut self, dest: u32, data: &[u8], confirmed: bool) -> SendResult {
+    pub fn fhss_send(&mut self, dest: u32, data: &[u8], confirmed: bool) -> impl Future<Output = SendResult> {
+        self.fhss_send_frame(dest, data, if confirmed { frame::flags::CONFIRMED } else { 0 })
+    }
+
+    /// [`fhss_send`](Self::fhss_send) with the header's `flags` ([`frame::flags`]).
+    pub(crate) async fn fhss_send_frame(&mut self, dest: u32, data: &[u8], flags: u8) -> SendResult {
+        let confirmed = flags & frame::flags::CONFIRMED != 0;
         // As in `send`: an earlier send's ACK must not answer for this one. (A stale pending
         // flag held a node in receive for a downlink nobody announced.)
         self.last_ack = None;
@@ -731,7 +737,7 @@ impl<const P: usize> Net<P> {
         let key = self.key_for(dest);
         let hdr = Header {
             frame_type: FrameType::Data,
-            flags: if confirmed { frame::flags::CONFIRMED } else { 0 },
+            flags,
             src: self.addr,
             dest,
             counter,
@@ -752,7 +758,10 @@ impl<const P: usize> Net<P> {
             // Unconfirmed → delivered once sent; confirmed → wait for the ACK (to the slot's cut
             // at the latest, `fhss_ack_window`).
             Ok(()) if !confirmed || self.await_ack(dest, counter).await => SendResult::Delivered,
-            Ok(()) => SendResult::NotDelivered,
+            Ok(()) => {
+                self.unanswered(dest);
+                SendResult::NotDelivered
+            }
             Err(e) => SendResult::Error(e),
         }
     }

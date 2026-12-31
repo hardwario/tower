@@ -42,7 +42,7 @@ enum Input<'a> {
     },
     Assign {
         addr: u32,
-        kcv: u32,
+        kcvs: [u32; 2],
         records: Vec<Option<(u32, u32, u32)>>,
         used: u32,
     },
@@ -277,9 +277,10 @@ fn check_replay(period: u8, ops: &[LaneOp]) {
 }
 
 /// `assign_lane` as its documentation says it, step by step.
-fn check_assign(addr: u32, kcv: u32, records: &[Option<(u32, u32, u32)>], used: u32) {
+fn check_assign(addr: u32, kcvs: [u32; 2], records: &[Option<(u32, u32, u32)>], used: u32) {
     // Few distinct addresses and keys, so that records of one peer meet.
-    let (addr, kcv) = (addr % 4, kcv % 3);
+    // (The same key twice is a peer with one.)
+    let (addr, kcvs) = (addr % 4, kcvs.map(|k| k % 3));
     let records: Vec<_> = records
         .iter()
         .take(32)
@@ -292,9 +293,9 @@ fn check_assign(addr: u32, kcv: u32, records: &[Option<(u32, u32, u32)>], used: 
         })
         .collect();
     let free: Vec<usize> = (0..records.len()).filter(|l| used & (1 << l) == 0).collect();
-    let got = assign_lane(addr, kcv, &records, used);
+    let got = assign_lane(addr, &kcvs, &records, used);
     let own = |l: &&usize| records[**l].is_some_and(|r| r.addr == addr);
-    let same_key = |l: &&usize| records[**l].is_some_and(|r| r.kcv == kcv);
+    let same_key = |l: &&usize| records[**l].is_some_and(|r| kcvs.contains(&r.kcv));
     let Some(got) = got else {
         assert!(free.is_empty(), "refused with a free local");
         return;
@@ -311,7 +312,7 @@ fn check_assign(addr: u32, kcv: u32, records: &[Option<(u32, u32, u32)>], used: 
             !got.fresh && got.seen == seen,
             "the peer's own lane was not restored"
         );
-        assert_eq!(records[got.index], Some(LaneRecord { addr, seen, kcv }));
+        assert!(records[got.index].is_some_and(|r| (r.addr, r.seen) == (addr, seen) && kcvs.contains(&r.kcv)));
         return;
     }
     assert!(got.fresh && got.seen == 0);
@@ -449,10 +450,10 @@ fuzz_target!(|input: Input<'_>| {
         Input::Replay { period, ops } => check_replay(period, &ops),
         Input::Assign {
             addr,
-            kcv,
+            kcvs,
             records,
             used,
-        } => check_assign(addr, kcv, &records, used),
+        } => check_assign(addr, kcvs, &records, used),
         Input::Pair(p) => check_pairing(&p),
         Input::Renew(r) => check_renewal(&r),
     }

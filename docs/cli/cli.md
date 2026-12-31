@@ -309,6 +309,7 @@ tower nodes add --ota [--window 60] [--name N]     # pair over the air (hold the
 tower nodes add --port <SERIAL> [--name N]         # pair a node over its USB cable
 tower nodes rename <node> <name>
 tower nodes remove <node>
+tower nodes renew-key <node> [--timeout MS] [--no-wait]   # a new link key, over the air
 tower nodes values <node> [property] [--json]      # what it reports, and what can be set to what
 tower nodes watch [node] [--json | --csv]           # what the nodes report, as it comes
 tower nodes set <node> <property> <value> [--timeout MS] [--no-wait]   # done when the node reports it
@@ -354,6 +355,15 @@ tower nodes watch hall --csv > hall.csv
 # time,address,name,type,property,value,unit
 # 2026-12-31 02:33:52,0x0000ab12,hall,state,temperature/climate,22.84,°C
 ```
+
+**A new key.** `tower nodes renew-key <node>` replaces the key the node shares with the gateway,
+without pairing it again: whoever got hold of the old key can no longer read the node or speak for
+it, and does not get what was recorded before the last renewal. It waits until the node has the new
+key: about 2 s for a listening node, for a sleeping one until its next uplink (`--timeout`, default 2
+min, then exit `124`; the gateway goes on asking the node all the same). The node works meanwhile. A
+copy of the old key (`nodes show --keys`) is of no use after it. The gateway does the same by itself
+when a key is 30 days old (its `key-renewal` setting, `system settings set key-renewal <days>` on its
+console, `0` = never); the command is for a key you do not trust any more.
 
 **Pairing over the air.** `tower nodes add --ota` opens the gateway's window; then hold
 the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its

@@ -83,6 +83,7 @@ function node(num: number, kind: string, name: string, sleeping: boolean, silent
     rssi: -58 - (num % 7) * 6,
     uplinks: 40 + (num % 13),
     queued: num === 0xab12 ? 1 : 0,
+    renewing: false,
     pending: [],
     states: { heartbeat: { value: 900, ts: heard } },
     heard_ts: heard,
@@ -148,7 +149,7 @@ function snapshot(): Snapshot {
     status: online
       ? {
           state: "online",
-          schema: 6,
+          schema: 7,
           gateway: "0x00a1b2c3",
           firmware: "radio_gateway",
           firmware_version: pkg.version,
@@ -371,6 +372,15 @@ mockIPC(
         nodes = nodes.filter((n) => n.addr !== a.addr);
         void emit("nodes", nodes);
         return null;
+      case "renew_node_key": {
+        const mark = (renewing: boolean) => {
+          nodes = nodes.map((n) => (n.addr === a.addr ? { ...n, renewing } : n));
+          void emit("nodes", nodes);
+        };
+        mark(true);
+        setTimeout(() => mark(false), 3000);
+        return null;
+      }
       case "reboot_gateway":
         return null;
       case "get_gateway_log":

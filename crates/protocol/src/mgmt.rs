@@ -16,6 +16,7 @@
 //! | [`MgmtOp::NodeRemove`]    | gateway   | none                |
 //! | [`MgmtOp::NodeUpdate`]    | gateway   | none                |
 //! | [`MgmtOp::NodeRevealKey`] | gateway   | one [`NodeKey`]     |
+//! | [`MgmtOp::NodeRenewKey`]  | gateway   | none (the end: [`RadioStat::KeyRenewed`](crate::msg::RadioStat::KeyRenewed)) |
 //! | [`MgmtOp::PairingOpen`]   | gateway   | one [`Paired`] (delayed; see below) |
 //! | [`MgmtOp::PairingCancel`] | gateway   | none                |
 //! | [`MgmtOp::QueuePush`]     | gateway   | one [`QueueId`]     |
@@ -156,8 +157,15 @@ pub enum MgmtOp<'a> {
         kind: Option<u8>,
     },
     /// Return the node's AES key as a [`NodeKey`] record (the only path that ever
-    /// discloses a stored key). Gateway.
+    /// discloses a stored key). [`MGMT_BUSY`] while a renewal of it is unfinished: the node may
+    /// have the old key or the new one. Gateway.
     NodeRevealKey { addr: u32 },
+    /// Have the node's AES key replaced over the air (docs/firmware/radio.md, "Key renewal"). The
+    /// answer says that it is on the gateway's list, not that it is done: a sleeping node is asked
+    /// after its next uplink, and one that is away when it is back. The end is a
+    /// [`RadioStat::KeyRenewed`](crate::msg::RadioStat::KeyRenewed); until then
+    /// [`NodeEntry::renewing`] is set. The list is in RAM. Gateway.
+    NodeRenewKey { addr: u32 },
     /// Open the OTA pairing window for `window` seconds (the link key is derived by the
     /// pairing's X25519 key agreement). Replies (delayed) [`Paired`] or [`MGMT_TIMEOUT`].
     /// Gateway.
@@ -249,6 +257,8 @@ pub struct NodeEntry<'a> {
     pub uplinks: u32,
     /// Downlink items currently queued for this node.
     pub queued: u8,
+    /// The node's key is to be renewed ([`MgmtOp::NodeRenewKey`]) or its new one is not proved yet.
+    pub renewing: bool,
 }
 
 /// Reply record for [`MgmtOp::NodeRevealKey`]: the key plus the counter history that must

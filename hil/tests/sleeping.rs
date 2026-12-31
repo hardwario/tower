@@ -1,6 +1,6 @@
 //! HIL sleeping-node group: Dongle = `radio_gateway`, Core = `radio_button`, a taf **sleeping**
 //! node (battery powered: its radio wakes only to send, and it hears a downlink in the window
-//! right after an uplink; docs/firmware/taf.md, "Classes"). Two paths the other groups leave out
+//! right after an uplink; docs/firmware/taf.md, "Classes"). Three paths the other groups leave out
 //! (they pair over the cable and wake the node with a simulated click):
 //!
 //! 1. **OTA pairing, without hands.** The gateway opens its window (`PairingOpen`, what `tower
@@ -10,6 +10,8 @@
 //! 2. **A `set` for a node that sleeps.** Queued on the gateway, it stays there until the node's
 //!    next uplink of its own (no click, no console command), goes out in that uplink's window, is
 //!    stored by the node and confirmed by its settings report.
+//! 3. **A new key for a node that sleeps** (docs/firmware/radio.md, "Key renewal"). Asked while it
+//!    sleeps, the exchange runs after the node's next uplink of its own, within the same silence.
 //!
 //! How long a set can wait is the node's longest silence. A sleeping node samples every
 //! `report-period` and sends a value that moved by `report-delta`, or one whose last send is a
@@ -39,6 +41,8 @@ const REPORT_PERIOD_S: u64 = 5;
 /// goes out again once its last send is a heartbeat old, looked at every report period), plus
 /// the exchange itself (the uplink, the downlink in its window, the settings report) and slack.
 const SET_BUDGET: Duration = Duration::from_secs(HEARTBEAT_S + REPORT_PERIOD_S + 10);
+/// A new key asked for to proved: the same silence, plus the exchange (about 2 s on EU 868).
+const RENEW_BUDGET: Duration = Duration::from_secs(HEARTBEAT_S + REPORT_PERIOD_S + 15);
 
 fn describe(console: &mut Console, req_id: u16) -> (DeviceRole, u32) {
     // 10 s: the first mgmt op after a reset (see gateway.rs).
@@ -296,6 +300,18 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     println!("set led: the node woke {woke:?}, delivered {delivered:?}, confirmed {confirmed:?}");
     let stored = setting(&mut node, 30, "led");
 
+    // --- 3. A new key while the node sleeps ---
+    // Past the settings report the set brought: the node sleeps again. Failed below, after the
+    // board's settings are back.
+    await_quiet(
+        &mut gw,
+        node_addr,
+        Duration::from_secs(REPORT_PERIOD_S + 2),
+        Duration::from_secs(60),
+    );
+    let renewed = gw.renew_key(31, node_addr, RENEW_BUDGET);
+    println!("key renewal: {renewed:?}");
+
     // The board's own settings back, before anything fails (best effort: the verdict is below).
     for (i, (name, value)) in before.iter().enumerate() {
         if set_setting(&mut node, 40 + i as u16, name, value) != 0 {
@@ -313,9 +329,10 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         "the node reported led off within {SET_BUDGET:?}"
     );
     assert_eq!(stored, "off", "the node stored the setting");
+    renewed.expect("the node's key renewed after its next uplink");
     assert_eq!(gw.seq_gaps(), 0, "no frames lost on the gateway console");
 
-    // --- 3. The node's status right after a reset ---
+    // --- 4. The node's status right after a reset ---
     node.reset_into_app().expect("reset node");
     let hello = node
         .wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }))

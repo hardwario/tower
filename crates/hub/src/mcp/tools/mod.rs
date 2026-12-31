@@ -148,6 +148,7 @@ tools![
     SetProperty,
     RenameNode,
     RemoveNode,
+    RenewNodeKey,
     RebootGateway,
     ResetDevice,
     FlashFirmware,
@@ -236,6 +237,7 @@ impl Tool {
             | Self::SetProperty
             | Self::RenameNode
             | Self::RemoveNode
+            | Self::RenewNodeKey
             | Self::RebootGateway
             | Self::NodeShell
             | Self::MqttPublish => true,
@@ -480,6 +482,16 @@ impl Tool {
                 "Remove a node from the gateway: it is no longer heard and must be paired again.",
                 vec![node_param()],
             ),
+            Self::RenewNodeKey => def(
+                "renew_node_key",
+                "Replace a node's key",
+                CONTROL,
+                "Replace the key a node shares with the gateway, over the radio; the node stays \
+                 paired and works meanwhile. The answer means that the gateway will do it: a \
+                 listening node at once, a sleeping one after its next uplink. get_node's \
+                 key_being_replaced turns false when it is done.",
+                vec![node_param()],
+            ),
             Self::RebootGateway => def(
                 "reboot_gateway",
                 "Restart the dongle",
@@ -578,6 +590,7 @@ impl Tool {
             Self::SetProperty => parse(args).map(Call::SetProperty),
             Self::RenameNode => parse(args).map(Call::RenameNode),
             Self::RemoveNode => parse(args).map(Call::RemoveNode),
+            Self::RenewNodeKey => parse(args).map(Call::RenewNodeKey),
             Self::RebootGateway => none(Call::RebootGateway),
             Self::ResetDevice => parse(args).map(Call::ResetDevice),
             Self::FlashFirmware => parse(args).map(Call::FlashFirmware),
@@ -607,6 +620,7 @@ enum Call {
     SetProperty(SetArgs),
     RenameNode(RenameArgs),
     RemoveNode(NodeArgs),
+    RenewNodeKey(NodeArgs),
     RebootGateway,
     ResetDevice(PortArgs),
     FlashFirmware(FlashArgs),
@@ -739,6 +753,14 @@ impl Call {
                     addr: node.node.addr.clone(),
                 })?;
                 Ok(json!({ "removed": node.node.addr, "name": node.node.name }))
+            }
+            Self::RenewNodeKey(args) => {
+                let s = state.snapshot();
+                let node = find_node(&s.nodes, &args.node)?;
+                handle.ask_gateway(GatewayOp::RenewKey {
+                    addr: node.node.addr.clone(),
+                })?;
+                Ok(json!({ "renewing": node.node.addr, "name": node.node.name }))
             }
             Self::RebootGateway => {
                 handle.ask_gateway(GatewayOp::Reboot)?;

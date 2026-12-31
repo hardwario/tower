@@ -421,7 +421,7 @@ fn hello(session_id: u32) -> Input {
 
 /// One session that makes the bridge publish on every topic it has: start, the broker link, a
 /// dongle boot, radio statistics, a thermostat's heartbeat, report and event, a remote shell
-/// dialog, a set, an OTA pairing, a refused request and a removal.
+/// dialog, a set, a key renewal, an OTA pairing, a refused request and a removal.
 fn session() -> Bridge {
     let mut b = Bridge::with_kitchen();
     let out = b.handle(Input::MqttUp);
@@ -480,6 +480,14 @@ fn session() -> Bridge {
         &postcard::to_stdvec(&QueueId { item: 10 }).unwrap(),
     );
     b.settle(out);
+
+    // A key renewal, asked for and finished.
+    let out = b.rpc("r-key", "renew_key", &serde_json::json!({ "addr": "kitchen" }));
+    let out = b.answer(&out, MGMT_OK, &[]);
+    b.settle(out);
+    b.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::KeyRenewed {
+        node: A,
+    })));
 
     // An OTA pairing window: open, counting down, closed by node B's join.
     let out = b.rpc("r-ota", "node_add_ota", &serde_json::json!({ "window": 30 }));
@@ -568,6 +576,7 @@ fn every_documented_topic_is_classified() {
             Published::Event(..) => "nodes/{addr}/event/{prop}",
             Published::Set(..) => "nodes/{addr}/set/{prop}",
             Published::Uplink(_) => "nodes/{addr}/uplink",
+            Published::KeyRenewed(_) => "nodes/{addr}/key-renewed",
             Published::ShellReq(_) => "nodes/{addr}/shell/req",
             Published::ShellRsp(_) => "nodes/{addr}/shell/rsp",
             Published::ShellPending(_) => "nodes/{addr}/shell/pending",
@@ -766,6 +775,9 @@ fn the_payload_examples_are_real() {
     examples("nodes/{addr}/uplink")
         .iter()
         .for_each(round_trips::<payload::UplinkDebug>);
+    examples("nodes/{addr}/key-renewed")
+        .iter()
+        .for_each(round_trips::<payload::KeyRenewed>);
     examples("nodes/{addr}/shell/pending")
         .iter()
         .for_each(round_trips::<Vec<PendingEntry>>);
@@ -956,6 +968,11 @@ fn op_case(op: &str) -> (Value, &'static [&'static str], Vec<u8>) {
                 rx_floor: 42,
             })
             .unwrap(),
+        ),
+        "renew_key" => (
+            serde_json::json!({ "addr": addr }),
+            &["NodeRenewKey", "addr: 43794"],
+            Vec::new(),
         ),
         "queue_list" => (
             serde_json::json!({ "addr": addr }),

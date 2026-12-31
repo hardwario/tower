@@ -16,6 +16,7 @@ function node(heard: number | null, heartbeat?: number): Node {
     rssi: null,
     uplinks: 0,
     queued: 0,
+    renewing: false,
     pending: [],
     states: heartbeat === undefined ? {} : { heartbeat: { value: heartbeat, ts: 0 } },
     heard_ts: heard,

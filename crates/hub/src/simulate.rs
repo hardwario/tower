@@ -134,6 +134,8 @@ struct Node {
     rssi: i8,
     period: Option<Duration>,
     offline: bool,
+    /// Its key is replaced with its next uplink.
+    renewing: bool,
 }
 
 impl Node {
@@ -264,6 +266,7 @@ impl FakeDongle {
             rssi,
             period: None,
             offline: false,
+            renewing: false,
         });
         self.nodes.last_mut().expect("just added")
     }
@@ -419,6 +422,7 @@ impl FakeDongle {
                         },
                         uplinks: n.uplinks,
                         queued: queued.min(255) as u8,
+                        renewing: n.renewing,
                     }));
                 }
                 ok(data)
@@ -473,12 +477,20 @@ impl FakeDongle {
                 None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
             },
             MgmtOp::NodeRevealKey { addr } => match self.nodes.iter().find(|n| n.addr == addr) {
+                Some(n) if n.renewing => (mgmt::MGMT_BUSY, Vec::new()),
                 Some(n) => ok(record(&NodeKey {
                     addr,
                     key: n.key,
                     tx_floor: 1,
                     rx_floor: n.counter,
                 })),
+                None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+            },
+            MgmtOp::NodeRenewKey { addr } => match self.node_mut(addr) {
+                Some(n) => {
+                    n.renewing = true;
+                    ok(Vec::new())
+                }
                 None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
             },
             MgmtOp::PairingOpen { window } => {
@@ -569,6 +581,10 @@ impl FakeDongle {
     fn reboot(&mut self, out: &mut Vec<SerialMsg>) {
         self.session_id += 1;
         self.queue.clear();
+        // The list of the key renewals is in RAM, too.
+        for n in &mut self.nodes {
+            n.renewing = false;
+        }
         // A reboot ends the window without an answer; the engine times the request out.
         self.window = None;
         out.push(SerialMsg::Hello {
@@ -689,6 +705,13 @@ impl FakeDongle {
             lqi: 30,
             data,
         });
+        // The dongle asks a node for a new key when it hears it (docs/firmware/radio.md).
+        if std::mem::take(&mut n.renewing) {
+            let node = n.addr;
+            let key = std::array::from_fn(|_| self.random() as u8);
+            self.nodes[i].key = key;
+            out.push(SerialMsg::Stat(RadioStat::KeyRenewed { node }));
+        }
     }
 
     /// Deliver queue item `id`: the gateway's TX report, then the node's answer (none from a
@@ -1099,6 +1122,42 @@ mod tests {
         tx.send(request(11, &MgmtOp::PairingCancel)).unwrap();
         assert_eq!(reply_to(&rx, 10, Duration::from_secs(1)).0, mgmt::MGMT_TIMEOUT);
         assert_eq!(reply_to(&rx, 11, Duration::from_secs(1)).0, mgmt::MGMT_OK);
+    }
+
+    /// A renewal waits for the node's next uplink, its key is not told meanwhile, and it is another
+    /// one after the end.
+    #[test]
+    fn a_key_renewal_ends_with_the_nodes_next_uplink() {
+        let (tx, rx) = running();
+        let key = |req_id: u16| {
+            let node = FIRST_NODE;
+            tx.send(request(req_id, &MgmtOp::NodeRevealKey { addr: node }))
+                .unwrap();
+            let (result, data) = reply_to(&rx, req_id, Duration::from_secs(2));
+            (result, postcard::from_bytes::<NodeKey>(&data).ok().map(|k| k.key))
+        };
+        let (_, old) = key(1);
+        tx.send(request(2, &MgmtOp::NodeRenewKey { addr: 0xFFFF }))
+            .unwrap();
+        assert_eq!(reply_to(&rx, 2, Duration::from_secs(1)).0, mgmt::MGMT_NOT_FOUND);
+        tx.send(request(3, &MgmtOp::NodeRenewKey { addr: FIRST_NODE }))
+            .unwrap();
+        assert_eq!(reply_to(&rx, 3, Duration::from_secs(1)).0, mgmt::MGMT_OK);
+        assert_eq!(key(4).0, mgmt::MGMT_BUSY);
+        let until = Instant::now() + Pace::DEMO.sleeping_period + Duration::from_secs(5);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left).expect("the renewal ends") {
+                Input::SerialFrame(SerialMsg::Stat(RadioStat::KeyRenewed { node })) => {
+                    assert_eq!(node, FIRST_NODE);
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        let (result, new) = key(5);
+        assert_eq!(result, mgmt::MGMT_OK);
+        assert!(new.is_some() && new != old);
     }
 
     /// `help` answers what the prompt of every front end promises, whole, over as many packets as it

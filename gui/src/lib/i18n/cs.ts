@@ -113,6 +113,8 @@ export const cs: Messages = {
     renameHint: "Nejvýše 16 bajtů; Enter uloží, Escape zruší",
     removeConfirm: "Odebrat {name}? Jeho klíč se zapomene; pro další použití ho spárujte znovu.",
     removed: "{name} odebrán",
+    renewKey: "Dát mu nový klíč",
+    renewing: "Čeká na nový klíč: spící uzel ho dostane po svém příštím hlášení",
     copyAddress: "Zkopírovat adresu",
   },
   kinds: {

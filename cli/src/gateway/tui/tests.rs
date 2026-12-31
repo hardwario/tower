@@ -81,6 +81,7 @@ fn node(addr: u32, name: &str, kind: &str) -> NodeView {
         rssi: Some(-67),
         uplinks: 12,
         queued: 0,
+        renewing: false,
         pending: Vec::new(),
     }
 }
@@ -117,6 +118,7 @@ fn kitchen() -> NodeView {
             entry(10, "led blink"),
         ],
         queued: 2,
+        renewing: false,
         ..node(KITCHEN, "kitchen", "climate")
     }
 }
@@ -826,6 +828,7 @@ fn what_waits_is_taken_back() {
     press(&mut app, KeyCode::Enter);
     app.on_event(Event::Registry(vec![NodeView {
         queued: 1,
+        renewing: false,
         pending: Vec::new(),
         ..kitchen()
     }]));

@@ -33,7 +33,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tower_protocol::mgmt::MgmtOp;
+use tower_protocol::mgmt::{self, MgmtOp, NodeKey};
 use tower_protocol::msg::{Event, Hello, Level, Log, MgmtRequest, MgmtResponse, Print, RadioStat, Uplink};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
@@ -748,6 +748,41 @@ impl Console {
             "HIL: mgmt req {req_id} got no complete reply{}",
             self.decode_note()
         ))
+    }
+
+    /// Have the gateway on this console replace `node`'s key (`NodeRenewKey`,
+    /// docs/firmware/radio.md, "Key renewal"), asked at once or after the node's next uplink. Waits
+    /// up to `within` for the node's proof (`RadioStat::KeyRenewed`) and returns when it came;
+    /// checks that the registry holds another key than before. Takes `req_id` and the two after it.
+    /// The keys are compared, never shown.
+    pub fn renew_key(&mut self, req_id: u16, node: u32, within: Duration) -> Result<Duration, String> {
+        let old = self.node_key(req_id, node)?;
+        let t0 = Instant::now();
+        let op = MgmtOp::NodeRenewKey { addr: node };
+        let (result, _) = self.mgmt_roundtrip(req_id + 1, &op, Duration::from_secs(4))?;
+        if result != mgmt::MGMT_OK {
+            return Err(format!("HIL: NodeRenewKey: result {result}"));
+        }
+        let left = within.saturating_sub(t0.elapsed());
+        let renewed = |f: &Frame| matches!(f, Frame::Stat(RadioStat::KeyRenewed { node: n }) if *n == node);
+        if self.wait_for(left, renewed)?.is_none() {
+            return Err(format!("HIL: no new key for {node:#010x} within {within:?}"));
+        }
+        let took = t0.elapsed();
+        if self.node_key(req_id + 2, node)? == old {
+            return Err(format!("HIL: {node:#010x} still has its old key"));
+        }
+        Ok(took)
+    }
+
+    /// The key the gateway on this console holds for `node` (`NodeRevealKey`). Never print it.
+    fn node_key(&mut self, req_id: u16, node: u32) -> Result<[u8; 16], String> {
+        let op = MgmtOp::NodeRevealKey { addr: node };
+        let (result, data) = self.mgmt_roundtrip(req_id, &op, Duration::from_secs(4))?;
+        match postcard::from_bytes::<NodeKey>(&data) {
+            Ok(record) if result == mgmt::MGMT_OK => Ok(record.key),
+            _ => Err(format!("HIL: NodeRevealKey: result {result}")),
+        }
     }
 
     /// Pulse NRST so the board reboots into its application, WITHOUT re-opening the tty (a second

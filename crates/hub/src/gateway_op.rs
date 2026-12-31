@@ -28,6 +28,9 @@ pub enum GatewayOp {
     Rename { addr: String, name: String },
     /// Remove a node from the gateway's registry.
     Remove { addr: String },
+    /// Replace a node's key over the air. It answers when the gateway has it on its list; the
+    /// node's `renewing` says when the key is new.
+    RenewKey { addr: String },
     /// Reboot the gateway through its reset line; it answers at once, before the reboot.
     Reboot,
 }
@@ -88,6 +91,7 @@ impl GatewayOp {
             Self::CancelPairing => "pairing_cancel",
             Self::Rename { .. } => "node_rename",
             Self::Remove { .. } => "node_remove",
+            Self::RenewKey { .. } => "renew_key",
             Self::Reboot => "reboot",
         }
     }
@@ -104,7 +108,7 @@ impl GatewayOp {
             }),
             Self::OpenPairing(window) => serde_json::json!({ "window": window.as_secs() }),
             Self::Rename { addr, name } => serde_json::json!({ "addr": addr, "name": name.trim() }),
-            Self::Remove { addr } => serde_json::json!({ "addr": addr }),
+            Self::Remove { addr } | Self::RenewKey { addr } => serde_json::json!({ "addr": addr }),
             Self::Describe | Self::CancelPairing | Self::Reboot => serde_json::json!({}),
         }
     }
@@ -118,6 +122,7 @@ impl GatewayOp {
             | Self::CancelPairing
             | Self::Rename { .. }
             | Self::Remove { .. }
+            | Self::RenewKey { .. }
             | Self::Reboot => ANSWER_WITHIN,
         }
     }
@@ -169,6 +174,12 @@ mod tests {
             (
                 GatewayOp::Remove { addr: addr() },
                 "node_remove",
+                json!({ "addr": addr() }),
+                answer,
+            ),
+            (
+                GatewayOp::RenewKey { addr: addr() },
+                "renew_key",
                 json!({ "addr": addr() }),
                 answer,
             ),

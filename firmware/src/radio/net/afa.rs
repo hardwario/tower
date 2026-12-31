@@ -201,6 +201,9 @@ impl<const P: usize> Net<P> {
                 break;
             }
         }
+        if confirmed && matches!(result, SendResult::NotDelivered) {
+            self.unanswered(dest);
+        }
         result
     }
 

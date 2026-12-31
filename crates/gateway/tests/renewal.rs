@@ -7,8 +7,14 @@
 //! `tower_net::renewal`), so a state is small and all of them can be visited.
 //!
 //! What must hold in every one of them: the key in the node's EEPROM is one the gateway holds, in
-//! its EEPROM and in its RAM, whatever a thief with the node's old keys sends; and from every one of them, once the faults end, the two talk to each
-//! other at once and can finish a renewal that leaves one key on each side.
+//! its EEPROM and in its RAM, whatever ordinary frames a thief with the node's old keys sends; and from
+//! every one of them, once the faults end, the two talk to each other at once and can finish a renewal
+//! that leaves one key on each side.
+//!
+//! Two things it takes for granted. The node goes by what its EEPROM reads back, so the key in its RAM is
+//! the one in its EEPROM (`firmware/src/taf/node.rs`, `run_renewal`). And the thief does not answer a
+//! REQUEST: one who does, between DONE and the node's proof, takes the node's place
+//! (docs/security-model.md, residual risk 2).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -118,6 +124,9 @@ struct State {
     // What was drawn so far.
     rounds: u8,
     e_nodes: u8,
+    /// The gateway writes the proof down after what else the frame says, as its firmware does, not
+    /// before. The same in every state of a walk.
+    proof_last: bool,
 }
 
 /// The key that two ephemeral keys agree on under an old key: another number for each combination.
@@ -138,13 +147,14 @@ fn node_keys(k: &(Key, Option<Key>, Key)) -> NodeKeys {
 }
 
 impl State {
-    fn new() -> Self {
+    fn new(proof_last: bool) -> Self {
         let mut store = Store {
             buckets: Default::default(),
         };
         let rec = NodeRecord {
             addr: NODE,
             key: bytes(PAIRED),
+            key_day: 0,
             flags: 0,
             kind: 0,
             name: Default::default(),
@@ -167,6 +177,7 @@ impl State {
             up: VecDeque::new(),
             rounds: 0,
             e_nodes: 0,
+            proof_last,
         }
     }
 
@@ -227,19 +238,26 @@ impl State {
             cut: false,
         };
         let mut done = None;
-        if promoted {
-            // A failed write is made up for by the next `set_next`, or by the next boot.
-            let _: Result<(), RegistryError> = registry::promote(&mut io, NODE, keys.current());
+        let proved = bytes(keys.current()[0]);
+        // A failed write is made up for by the next `set_next`, or by the next boot.
+        let promote = |io: &mut Io| {
+            let _: Result<(), RegistryError> = registry::promote(io, NODE, &proved, 0);
+        };
+        if promoted && !self.proof_last {
+            promote(&mut io);
         }
         if let (Says::Answer { e_node, new }, Some(e_gw), false) = (f.says, self.e_gw, io.cut)
             && agreed(f.sealed, e_gw, e_node) == new
-            && registry::set_next(&mut io, NODE, keys.current(), &bytes(new)).is_ok()
+            && registry::set_next(&mut io, NODE, keys.current(), &bytes(new), 0).is_ok()
         {
             keys.saved(bytes(new));
             done = Some(Frame {
                 sealed: f.sealed,
                 says: Says::Done { new },
             });
+        }
+        if promoted && self.proof_last && !io.cut {
+            promote(&mut io);
         }
         let (made, cut) = (io.made, io.cut);
         self.set_keys(&keys);
@@ -406,10 +424,19 @@ impl State {
 
 #[test]
 fn every_order_of_faults() {
+    walk(State::new(false));
+}
+
+#[test]
+fn every_order_of_faults_with_the_proof_last() {
+    walk(State::new(true));
+}
+
+fn walk(start: State) {
     let mut seen: HashSet<State> = HashSet::new();
     let mut parents: Vec<(usize, String)> = vec![(0, "start".into())];
-    let mut todo = VecDeque::from([(State::new(), 0usize)]);
-    seen.insert(State::new());
+    let mut todo = VecDeque::from([(start.clone(), 0usize)]);
+    seen.insert(start);
     let (mut renewed, mut both) = (0usize, 0usize);
     while let Some((state, id)) = todo.pop_front() {
         if let Err(what) = state.check().and_then(|()| state.check_recovers()) {

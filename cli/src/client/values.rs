@@ -295,6 +295,7 @@ mod tests {
             rssi: None,
             uplinks: 0,
             queued: 0,
+            renewing: false,
         };
         let why = |kind: &str| check(&node(kind), "led", "on").unwrap_err().to_string();
         assert!(why("").contains("does not know yet what 0x0000ab12 is"));

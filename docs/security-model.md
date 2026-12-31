@@ -168,6 +168,16 @@ registered address by design (an authenticated host action: the re-provision pat
    example `firmware/examples/net_keyed_join.rs` initiates one (`Net::join_keyed`): the product
    push button does not, and the product gateway only answers keyed joins.
 
+**Renewing a key** (`tower nodes renew-key`, TASKS.md D37): the two ends of a pairing agree on a new
+link key over the air, with the pairing's X25519 key agreement run in confirmed frames under the
+present key, which also goes into the derivation ([radio.md](firmware/radio.md), *Key renewal*). Only
+a holder of the present key can start, answer or sit in the middle of one. The gateway saves the new
+key next to the old one before the node may use it, and drops the old one when a frame opens under the
+new one, so a power cut at any point leaves two ends that understand each other. Both then erase the
+old key from the EEPROM, not only its place in the store: a board read out later does not open what
+was recorded before. Counters and replay lanes go on across the change. The present key is never told
+in the middle of one (`NodeRevealKey` answers `MGMT_BUSY`).
+
 ### 4.3 USB console (`crates/protocol`, `firmware/src/console.rs`, `cli/`)
 
 - No cryptography: physical access to the cable is the trust boundary.
@@ -358,10 +368,15 @@ run node shell lines, publish on the broker.
    that hand can make either, or the USB console: `button simulate` (up to 30 s) is console-only,
    refused over the radio, so a broker-level intruder can neither run them fleet-wide nor inject
    clicks.
-2. **No forward secrecy for data.** Link keys are static per node; whoever obtains a key (e.g. a
-   board without RDP) can decrypt recorded past traffic of that node and impersonate it until it
-   is re-keyed. A renewal of the key will close it (D37, T67 in [TASKS.md](../TASKS.md); not
-   built yet).
+2. **Forward secrecy only from one key renewal to the next.** Whoever obtains a link key (e.g. from
+   a board without RDP) can decrypt what was recorded under it and speak for the node until the next
+   renewal (section 4.2). A renewal closes what came before it, and shuts out a thief who only has a
+   copy of the key. It does not shut out one who holds the present key and transmits: they can
+   take part in the renewal in the node's place, and the node itself is then left without its gateway
+   (it shows as a node that is no longer heard). A key just replaced counts as present until the node has
+   proved the new one, which a jammer can put off ([radio.md](firmware/radio.md), *Key renewal*). The
+   gateway renews each key after 30 days of its running time (`key-renewal`), and at once when an
+   operator asks; a node that is never heard keeps its key.
 3. **Keys at rest are readable without RDP.** Development boards are open by default.
 4. **No firmware authenticity.** Anyone with bootloader access can flash arbitrary firmware; RDP
    level 1 protects readout, not code integrity. There is no secure boot or signed update.

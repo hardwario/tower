@@ -61,6 +61,8 @@ pub struct NodeEntryOwned {
     pub rssi: i8,
     pub uplinks: u32,
     pub queued: u8,
+    /// The node's key is being replaced (`NodeEntry::renewing`).
+    pub renewing: bool,
 }
 
 impl From<NodeEntry<'_>> for NodeEntryOwned {
@@ -74,6 +76,7 @@ impl From<NodeEntry<'_>> for NodeEntryOwned {
             rssi: e.rssi,
             uplinks: e.uplinks,
             queued: e.queued,
+            renewing: e.renewing,
         }
     }
 }
@@ -452,6 +455,7 @@ mod tests {
             rssi: -60,
             uplinks: 2,
             queued: 0,
+            renewing: false,
         };
         let b = NodeEntry {
             addr: 2,
@@ -462,6 +466,7 @@ mod tests {
             rssi: i8::MAX,
             uplinks: 0,
             queued: 1,
+            renewing: true,
         };
         let mut stream = postcard::to_stdvec(&a).unwrap();
         stream.extend(postcard::to_stdvec(&b).unwrap());

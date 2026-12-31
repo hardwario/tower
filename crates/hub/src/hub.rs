@@ -584,6 +584,10 @@ impl Hub {
                     self.observer.node_event(&self.state, &sample);
                 }
             }
+            // The node's own message says that the renewal is over.
+            Published::KeyRenewed(addr) => {
+                tracing::info!("node {} has a new link key", topics::node_hex(addr));
+            }
             Published::ShellRsp(addr) => {
                 if let Some(rsp) = self.parse::<payload::ShellRsp>(topic, payload) {
                     self.observer.shell(&self.state, addr, &rsp);

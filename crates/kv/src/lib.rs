@@ -867,6 +867,42 @@ pub fn live_bytes<S: Eeprom>(store: &S, capacity: u32) -> Result<u32, KvError<S:
     Ok(total)
 }
 
+/// Whether the active half still holds an **old value** of a key that `secret` picks: one that a
+/// later write replaced, or a deletion. A pure read.
+///
+/// The log keeps what it replaces until the next flip, so a secret (a link key) that was replaced
+/// or deleted can still be read out of the EEPROM. Whoever replaced one asks for a flip
+/// ([`MaintState::request_flip`]), and [`maintain`] then erases it: the flip leaves it behind, and the
+/// pre-blanking after it clears the half it was left in. That request is in RAM; after a reboot this
+/// function tells whether it is to be made again (the pre-blanking starts over by itself).
+pub fn holds_old<S: Eeprom>(
+    store: &S,
+    capacity: u32,
+    secret: impl Fn(u16) -> bool,
+) -> Result<bool, KvError<S::Error>> {
+    let Some((h, _)) = active(store, capacity)? else {
+        return Ok(false);
+    };
+    let mut latest: [(u16, u32); MAX_KEYS] = [(0, 0); MAX_KEYS];
+    let mut nkeys = 0usize;
+    let mut tmp = [0u8; RECORD_MAX];
+    let base = half_base(capacity, h);
+    let end = walk_latest(store, base, half_len(capacity), &mut latest, &mut nkeys, &mut tmp)?;
+    let mut o = 0u32;
+    while o < end {
+        let mut hdr = [0u8; KV_HEADER];
+        store.read(base + o, &mut hdr).map_err(KvError::Backend)?;
+        let tag = u16::from_le_bytes([hdr[0], hdr[1]]);
+        let len = u16::from_le_bytes([hdr[2], hdr[3]]);
+        // (An old tombstone holds nothing.)
+        if len != 0 && secret(tag) && !latest[..nkeys].contains(&(tag, o)) {
+            return Ok(true);
+        }
+        o += record_size(len as usize);
+    }
+    Ok(false)
+}
+
 /// Whether the dead (inactive) half is fully blank, a pure read; `true` on an un-initialized
 /// region. Exactly the condition under which the next flip's blank pass costs nothing.
 pub fn dead_half_blank<S: Eeprom>(store: &S, capacity: u32) -> Result<bool, KvError<S::Error>> {
@@ -1141,6 +1177,7 @@ pub fn flip_commit<S: Eeprom>(
 pub struct MaintState {
     blank: BlankCursor,
     flip: Option<FlipState>,
+    flip_requested: bool,
 }
 
 impl MaintState {
@@ -1149,7 +1186,15 @@ impl MaintState {
         Self {
             blank: BlankCursor::new(),
             flip: None,
+            flip_requested: false,
         }
+    }
+
+    /// Have [`maintain`] run a flip however much space is free, to erase the values replaced or
+    /// deleted so far ([`holds_old`]). It is a flip planned after this call: one that is under way
+    /// may have planned the old value as the latest, and is followed by another.
+    pub fn request_flip(&mut self) {
+        self.flip_requested = true;
     }
 
     /// The pending incremental-flip slot, for [`set_bytes_with`]/[`compact_with`].
@@ -1166,8 +1211,8 @@ impl Default for MaintState {
 
 /// One bounded maintenance slice (at most `budget_words` EEPROM word-programs). In priority
 /// order: (1) advance/commit a pending incremental flip, (2) start one when the active half's
-/// free space is below `threshold` (see [`FLIP_THRESHOLD`]) *and* a flip would restore it,
-/// (3) pre-blank the dead half. Returns whether work remains; call again (after yielding to
+/// free space is below `threshold` (see [`FLIP_THRESHOLD`]) *and* a flip would restore it, or when
+/// one was requested ([`MaintState::request_flip`]), (3) pre-blank the dead half. Returns whether work remains; call again (after yielding to
 /// other tasks) until `false`, then sleep until the next store write.
 ///
 /// The commit slice is the one call that can exceed the budget: it also copies the tail of
@@ -1203,8 +1248,9 @@ pub fn maintain<S: Eeprom>(
     // (whose blank pass the pre-blanked dead half already halves).
     let half = half_len(capacity);
     let (end, _) = scan_half(store, half_base(capacity, h), half, 0)?;
-    if half - end < threshold && live_bytes(store, capacity)? + threshold <= half {
+    if m.flip_requested || half - end < threshold && live_bytes(store, capacity)? + threshold <= half {
         m.flip = flip_start(store, capacity)?;
+        m.flip_requested = false;
         return Ok(true); // pass-1 was reads only; the next slice starts programming
     }
 
@@ -2118,6 +2164,105 @@ mod tests {
             "maintenance ends with a blank dead half"
         );
         assert_eq!(get_vec(&ram, 1).unwrap(), [9u8; 20]);
+    }
+
+    /// A secret and its successor, and whether the old one's bytes are anywhere in the region.
+    const OLD_SECRET: [u8; 16] = *b"the old link key";
+    const NEW_SECRET: [u8; 16] = *b"THE NEW LINK KEY";
+    fn readable(ram: &Ram, secret: &[u8]) -> bool {
+        ram.buf.windows(secret.len()).any(|w| w == secret)
+    }
+
+    #[test]
+    fn old_values_are_told_from_live_ones() {
+        let secret = |tag| tag == 5;
+        let mut ram = Ram::new(CAP as usize);
+        assert!(!holds_old(&ram, CAP, secret).unwrap(), "an un-initialized region");
+        set(&mut ram, 5, &OLD_SECRET).unwrap();
+        set(&mut ram, 6, b"x").unwrap();
+        set(&mut ram, 6, b"y").unwrap();
+        assert!(
+            !holds_old(&ram, CAP, secret).unwrap(),
+            "only another key has an old value"
+        );
+        assert!(holds_old(&ram, CAP, |tag| tag == 6).unwrap());
+        set(&mut ram, 5, &NEW_SECRET).unwrap();
+        assert!(holds_old(&ram, CAP, secret).unwrap(), "replaced");
+        compact(&mut ram, CAP).unwrap();
+        assert!(!holds_old(&ram, CAP, secret).unwrap(), "left behind by the flip");
+        delete(&mut ram, CAP, 5).unwrap();
+        assert!(holds_old(&ram, CAP, secret).unwrap(), "deleted");
+        compact(&mut ram, CAP).unwrap();
+        assert!(!holds_old(&ram, CAP, secret).unwrap());
+        set(&mut ram, 5, &NEW_SECRET).unwrap();
+        assert!(!holds_old(&ram, CAP, secret).unwrap());
+        // An old tombstone is no old value.
+        delete(&mut ram, CAP, 5).unwrap();
+        compact(&mut ram, CAP).unwrap();
+        delete(&mut ram, CAP, 6).unwrap();
+        set(&mut ram, 6, b"z").unwrap();
+        assert!(
+            holds_old(&ram, CAP, |tag| tag == 6).unwrap(),
+            "its `y` is one, though"
+        );
+        compact(&mut ram, CAP).unwrap();
+        assert!(!holds_old(&ram, CAP, |tag| tag == 6).unwrap());
+    }
+
+    /// A replaced secret is erased by the flip the maintenance is asked for, with the power cut after
+    /// any of its slices, and with a flip under way that had planned the old value as the live one.
+    #[test]
+    fn a_requested_flip_erases_the_replaced_value() {
+        const T: u32 = 8; // no flip of its own
+        let secret = |tag| tag == 5;
+        let quiesce = |ram: &mut Ram, m: &mut MaintState| {
+            let slices = (0..1000)
+                .take_while(|_| maintain(ram, CAP, m, 4, T).unwrap())
+                .count();
+            assert!(slices < 1000, "maintenance never quiesced");
+            slices
+        };
+        for underway in [false, true] {
+            let mut slices = 1;
+            let mut cut = 0;
+            while cut < slices {
+                let mut ram = Ram::new(CAP as usize);
+                let mut m = MaintState::new();
+                set(&mut ram, 1, b"other").unwrap();
+                set(&mut ram, 5, &OLD_SECRET).unwrap();
+                quiesce(&mut ram, &mut m);
+                if underway {
+                    m.request_flip();
+                    for _ in 0..3 {
+                        assert!(maintain(&mut ram, CAP, &mut m, 4, T).unwrap());
+                    }
+                    assert!(m.pending().is_some(), "a flip is under way");
+                }
+                set(&mut ram, 5, &NEW_SECRET).unwrap();
+                m.request_flip();
+                if cut == 0 {
+                    slices = quiesce(&mut ram, &mut m);
+                } else {
+                    for _ in 0..cut {
+                        assert!(maintain(&mut ram, CAP, &mut m, 4, T).unwrap());
+                    }
+                    // The power goes here, and what was in RAM with it.
+                    m = MaintState::new();
+                    if holds_old(&ram, CAP, secret).unwrap() {
+                        m.request_flip();
+                    }
+                    quiesce(&mut ram, &mut m);
+                }
+                assert!(
+                    !readable(&ram, &OLD_SECRET),
+                    "underway {underway}, cut after {cut}"
+                );
+                assert_eq!(get_vec(&ram, 5).unwrap(), NEW_SECRET);
+                assert_eq!(get_vec(&ram, 1).unwrap(), b"other");
+                cut += 1;
+            }
+            assert!(slices > 5, "{slices} slices");
+        }
     }
 
     #[test]

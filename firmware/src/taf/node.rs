@@ -13,6 +13,8 @@ use embassy_futures::select::{Either4, select4};
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
+use tower_net::handshake::{PUBLIC_LEN, Purpose, Role};
+use tower_net::renewal::{self, Message};
 use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, Joined, MgmtOp, ProvisionAck};
 use tower_protocol::msg::MgmtRequest;
 use tower_protocol::props::{self, Access, Class, Kind};
@@ -26,10 +28,11 @@ use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, WAKE};
 use crate::board::UniqueId;
 use crate::radio::Spirit1;
 use crate::radio::config::{self, Band};
+use crate::radio::frame::flags;
 use crate::radio::net::{
     Access as NetAccess, COMMIT_SETTLE_MS, CommitStep, FhssConfig, FhssRole, FhssState, Net, NetConfig,
     PAIRING_WINDOW, Received, RetrySpread, SendResult, commit_step, gateway_network_key, is_reserved_addr,
-    peer_addr_valid,
+    key_agreement, peer_addr_valid, trng_ephemeral,
 };
 use crate::shell::{self, Setting};
 use crate::storage::{self, APP_NODE_PROVISION, NS_APP, NS_SHELL, Nv};
@@ -78,6 +81,10 @@ const UNPAIRED_CUE: Duration = Duration::from_secs(180);
 const DOWNLINK_WINDOW: Duration = Duration::from_secs(1);
 /// Remote-shell reply chunks go up with extra reps: the gateway may be busy retrying a downlink.
 const CHUNK_REPS: u8 = 5;
+/// How long the node waits for the gateway's DONE in a key renewal: the gateway's key agreement
+/// (0.2 s), two EEPROM writes, and the frame with its repeats, on US 915 one per hop slot. A longer
+/// wait (its store compacts, 5 s at worst) is not worth the receive current: the gateway asks again.
+const RENEWAL_DONE_WAIT: Duration = Duration::from_secs(3);
 /// Reps of an event or report uplink (the gesture events of the button app used 5; 3 is enough
 /// for the rest, and costs less airtime).
 const UPLINK_REPS: u8 = 3;
@@ -146,6 +153,14 @@ enum Held {
     PowerUp(u8),
 }
 
+/// How the node's half of a key renewal ended ([`Node::agree_key`]).
+enum Agreed {
+    Key([u8; 16]),
+    /// An ordinary downlink of this length came instead: the gateway closed the exchange.
+    Downlink(usize),
+    No,
+}
+
 /// Everything the loop carries.
 struct Node {
     net: Net<NODE_PEERS>,
@@ -194,6 +209,9 @@ struct Node {
     downlink_due: bool,
     /// A listening node on US 915: its loop holds the gateway's hop schedule (as last logged).
     locked: bool,
+    /// The gateway asked for a key renewal: its public key. Run at the loop's top level (RAM, as
+    /// below).
+    renewal_due: Option<[u8; PUBLIC_LEN]>,
     /// An OTA pairing to run from the loop: its window, and the cable request (`JoinOpen`) waiting
     /// for its outcome. Run at the loop's top level, not inside whatever asked for it (RAM, as for
     /// [`downlink_due`](Self::downlink_due)).
@@ -318,6 +336,9 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
     // is RAM only). The wear is one small record per command: a relay switched a thousand times a
     // day compacts the store about ten times a day (docs/security-model.md, docs/firmware/storage.md).
     net.set_lane_persist_period(1);
+    // A key this node had before may still be in the store: the power went right after a renewal or a
+    // pairing.
+    kv.erase_old_link_keys();
     if let Some(p) = provision
         && !net.add_peer(p.gw_addr, &p.key)
     {
@@ -369,6 +390,7 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
         report_due: false,
         downlink_due: false,
         locked: false,
+        renewal_due: None,
         pair_due: None,
     };
     node.paired_changed();
@@ -445,7 +467,17 @@ impl Node {
                     self.on_cable(cable).await;
                 }
             }
-            self.serve_downlinks().await;
+            loop {
+                self.serve_downlinks().await;
+                if self.renewal_due.is_none() {
+                    break;
+                }
+                let mut data = [0u8; MAX_RADIO_PAYLOAD];
+                if let Some(n) = self.run_renewal(&mut data).await {
+                    self.on_downlink(&data[..n]).await;
+                    self.downlink_due = true; // whatever else waits, and then the radio sleeps
+                }
+            }
             self.run_pairing().await;
         }
     }
@@ -460,7 +492,11 @@ impl Node {
                 // local's bytes until its scope ends), it would sit in this future's state for as
                 // long as the downlink takes (a remote shell command streams its output), and that
                 // path sizes `run`'s future, the main task of every taf app (T32: 92 B).
-                let n = match self.listen_slice().await {
+                let mut n = match self.listen_slice().await {
+                    Some(rx) if Some(rx.src) == self.gw() && rx.renewal => {
+                        self.on_renewal(rx.data());
+                        None
+                    }
                     Some(rx) if Some(rx.src) == self.gw() => {
                         let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
                         data[..n].copy_from_slice(&rx.data()[..n]);
@@ -468,6 +504,10 @@ impl Node {
                     }
                     _ => None,
                 };
+                // A downlink in `data` goes first: it was acknowledged, and the renewal can wait.
+                if n.is_none() && self.renewal_due.is_some() {
+                    n = self.run_renewal(&mut data).await;
+                }
                 if let Some(n) = n {
                     self.on_downlink(&data[..n]).await;
                 }
@@ -934,7 +974,7 @@ impl Node {
                 warn!(target: "node", "uplink not encoded");
                 return false;
             };
-            radio_send(&mut self.net, gw, &buf[..n], reps).await
+            radio_send(&mut self.net, gw, &buf[..n], flags::CONFIRMED, reps).await
         };
         let delivered = matches!(result, SendResult::Delivered);
         if delivered {
@@ -961,6 +1001,14 @@ impl Node {
                 );
             }
         }
+        self.end_uplink().await;
+        delivered
+    }
+
+    /// The radio after an uplink: asleep on a sleeping node, unless the ACK said that a downlink
+    /// waits.
+    async fn end_uplink(&mut self) {
+        let listening = self.kind.class == Class::Listening;
         // A listening node on EU 868 is back in receive between any two sends and the gateway
         // repeats its downlink, so the ACK's flag means nothing to it. Hopping, the gateway sends
         // the announced downlink once, in this slot, and the node waits for it like a sleeping one
@@ -972,7 +1020,6 @@ impl Node {
         } else if !listening {
             let _ = self.net.sleep().await;
         }
-        delivered
     }
 
     /// Serve the downlinks the last uplink's ACK announced: one receive window each, chained while
@@ -1013,6 +1060,10 @@ impl Node {
                 };
                 if rx.src != gw {
                     continue;
+                }
+                if rx.renewal {
+                    self.on_renewal(rx.data());
+                    return false; // the loop runs it now; what else waits is announced again
                 }
                 let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
                 data[..n].copy_from_slice(&rx.data()[..n]);
@@ -1110,6 +1161,137 @@ impl Node {
             }
             _ => warn!(target: "node", "set {} refused: not settable over the radio", prop.name),
         }
+    }
+
+    // ---- key renewal (docs/firmware/radio.md, tower_net::renewal) --------------------------------
+
+    /// A message of a key renewal while none runs: only a request means anything (another one belongs
+    /// to an exchange this node gave up).
+    fn on_renewal(&mut self, message: &[u8]) {
+        UNACKED.store(0, Ordering::Relaxed);
+        self.end_backoff();
+        match Message::parse(message) {
+            Ok(Message::Request { e_gw }) => self.renewal_due = Some(*e_gw),
+            Ok(_) => {}
+            Err(e) => warn!(target: "node", "key renewal: request {}", e),
+        }
+    }
+
+    /// Run the key renewal the gateway asked for, if it did: the node answers, waits for the gateway
+    /// to have the new key saved, saves it in place of the old one, and says so under it.
+    ///
+    /// It sends nothing else meanwhile, and until the new key is saved nothing has changed: an
+    /// exchange that ends early, by a lost frame or a power cut, leaves the pairing as it is, and the
+    /// gateway asks again. An ordinary downlink that came instead of its end is handed back in
+    /// `downlink`: the node has acknowledged it, so it has to act on it.
+    async fn run_renewal(&mut self, downlink: &mut [u8; MAX_RADIO_PAYLOAD]) -> Option<usize> {
+        let e_gw = self.renewal_due.take()?;
+        let old = self.provision?;
+        let key = match self.agree_key(&old, &e_gw, downlink).await {
+            Agreed::Key(key) => key,
+            Agreed::Downlink(n) => return Some(n),
+            Agreed::No => {
+                if self.kind.class == Class::Sleeping {
+                    let _ = self.net.sleep().await;
+                }
+                return None;
+            }
+        };
+        let rec = Provisioned { key, ..old };
+        // What reads back decides, not what the write reported: the key in RAM has to be the one the
+        // next boot finds. A write to a worn cell can report success and leave the old record the
+        // newest; one that reports an error can have landed, and with the old key in use here the
+        // gateway would replace the new one, the only key this node has after its next reset.
+        let _ = self.kv.scope(NS_APP).set(KEY_PROVISION, &rec);
+        if stored_pairing(self.kv).is_none_or(|p| p.key != key) {
+            warn!(target: "node", "key renewal: new key not saved (EEPROM), the old one stays");
+            if self.kind.class == Class::Sleeping {
+                let _ = self.net.sleep().await;
+            }
+            return None;
+        }
+        self.provision = Some(rec);
+        self.net.renew_peer_key(rec.gw_addr, &key);
+        self.kv.erase_old_link_keys();
+        info!(target: "node", "link key renewed");
+        // Said at once, so that the gateway drops the old key. If it is lost, the next uplink says it.
+        let _ = self.send_renewal(rec.gw_addr, &Message::Saved, UPLINK_REPS).await;
+        self.end_uplink().await;
+        None
+    }
+
+    /// The node's half of the exchange: the new key, once the gateway has it saved.
+    async fn agree_key(
+        &mut self,
+        old: &Provisioned,
+        e_gw: &[u8; PUBLIC_LEN],
+        downlink: &mut [u8; MAX_RADIO_PAYLOAD],
+    ) -> Agreed {
+        let Some(own) = trng_ephemeral(true) else {
+            return Agreed::No;
+        };
+        // Two calculations of 0.2 s: the app's tasks get a turn in between.
+        embassy_futures::yield_now().await;
+        let session = key_agreement(
+            Purpose::Renewal(&old.key),
+            &own,
+            e_gw,
+            Role::Node,
+            self.addr,
+            old.gw_addr,
+        );
+        let Some(session) = session else {
+            warn!(target: "node", "key renewal: the gateway's key is not valid");
+            return Agreed::No;
+        };
+        let answer = Message::Answer {
+            e_node: own.public(),
+            tag: session.tag(Role::Node),
+        };
+        let _ = self.net.wake().await;
+        let sent = self.send_renewal(old.gw_addr, &answer, CHUNK_REPS).await;
+        if !matches!(sent, SendResult::Delivered) {
+            warn!(target: "node", "key renewal: answer {}", sent);
+            return Agreed::No;
+        }
+        let deadline = Instant::now() + RENEWAL_DONE_WAIT;
+        while Instant::now() < deadline {
+            let rx = if self.net.access() == NetAccess::Fhss {
+                self.net.fhss_node_listen(true).await
+            } else {
+                let left = deadline.saturating_duration_since(Instant::now());
+                self.net.recv(left).await
+            };
+            let Some(rx) = rx.filter(|rx| rx.src == old.gw_addr) else {
+                continue;
+            };
+            if !rx.renewal {
+                // The gateway sends none before the end, so it gave this exchange up.
+                let n = rx.data().len().min(MAX_RADIO_PAYLOAD);
+                downlink[..n].copy_from_slice(&rx.data()[..n]);
+                return Agreed::Downlink(n);
+            }
+            match Message::parse(rx.data()) {
+                Ok(Message::Done { tag }) if session.verify(Role::Gateway, tag) => {
+                    return Agreed::Key(*session.link_key());
+                }
+                Ok(Message::Request { e_gw }) => {
+                    // It gave this exchange up, and starts another.
+                    self.renewal_due = Some(*e_gw);
+                    return Agreed::No;
+                }
+                _ => {}
+            }
+        }
+        warn!(target: "node", "key renewal: not confirmed by the gateway, the old key stays");
+        Agreed::No
+    }
+
+    async fn send_renewal(&mut self, gw: u32, message: &Message<'_>, reps: u8) -> SendResult {
+        let mut buf = [0u8; renewal::MAX_LEN];
+        let n = message.encode(&mut buf);
+        const FLAGS: u8 = flags::CONFIRMED | flags::KEY_RENEWAL;
+        radio_send(&mut self.net, gw, &buf[..n], FLAGS, reps).await
     }
 
     // ---- pairing ------------------------------------------------------------------------------
@@ -1234,6 +1416,7 @@ impl Node {
         {
             self.net.remove_peer(c.gw_addr);
         }
+        self.kv.erase_old_link_keys();
         UNACKED.store(0, Ordering::Relaxed);
         info!(
             target: "node",
@@ -1433,11 +1616,11 @@ async fn start_hopping(net: &mut Net<NODE_PEERS>, gw_addr: u32) {
     }
 }
 
-/// A confirmed send to the gateway, `reps` tries: on a hop slot whose beacon the node just heard
-/// (US 915), else the duty-mode send.
-async fn radio_send(net: &mut Net<NODE_PEERS>, dest: u32, data: &[u8], reps: u8) -> SendResult {
+/// A confirmed send to the gateway (`flags` say so: `radio::frame::flags`), `reps` tries: on a hop
+/// slot whose beacon the node just heard (US 915), else the duty-mode send.
+async fn radio_send(net: &mut Net<NODE_PEERS>, dest: u32, data: &[u8], flags: u8, reps: u8) -> SendResult {
     if net.access() != NetAccess::Fhss {
-        return net.send(dest, data, true, reps).await;
+        return net.send_frame(dest, data, flags, reps).await;
     }
     let (mut tries, mut scans, mut missed) = (0u8, 0u16, 0u8);
     loop {
@@ -1462,7 +1645,7 @@ async fn radio_send(net: &mut Net<NODE_PEERS>, dest: u32, data: &[u8], reps: u8)
             }
             FhssState::Synced => {}
         }
-        match net.fhss_send(dest, data, true).await {
+        match net.fhss_send_frame(dest, data, flags).await {
             SendResult::Delivered => return SendResult::Delivered,
             SendResult::DutyLimited => {}
             SendResult::NotDelivered => {
@@ -1595,7 +1778,7 @@ impl Reply<'_> {
             });
             let delivered = match encode_node_msg(&msg, &mut wire) {
                 Ok(n) => matches!(
-                    radio_send(self.net, self.gw, &wire[..n], CHUNK_REPS).await,
+                    radio_send(self.net, self.gw, &wire[..n], flags::CONFIRMED, CHUNK_REPS).await,
                     SendResult::Delivered
                 ),
                 Err(_) => false,

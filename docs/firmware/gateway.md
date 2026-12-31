@@ -74,7 +74,8 @@ Two **separately tagged** schemas ride these frames:
 | `NodeList` | gateway | `NodeEntry` × N (chunked) |
 | `NodeAdd {addr,key,name,flags,tx_floor,rx_floor}` | gateway | none (install a cable-paired node, or a moved key with its counter floors) |
 | `NodeRemove {addr}` / `NodeUpdate {addr,name?,flags?,kind?}` | gateway | none |
-| `NodeRevealKey {addr}` | gateway | `NodeKey` (the only path that discloses a stored key; with its counter floors) |
+| `NodeRevealKey {addr}` | gateway | `NodeKey` (the only path that discloses a stored key; with its counter floors); `MGMT_BUSY` while the key is being replaced |
+| `NodeRenewKey {addr}` | gateway | none: the node is on the list (*Key renewals*, below); the end is a `RadioStat::KeyRenewed`, and until then `NodeEntry.renewing` is set |
 | `PairingOpen {window}` / `PairingCancel` | gateway | `Paired {addr}` (delayed) / `MGMT_TIMEOUT` |
 | `QueuePush {node_addr,ttl,data}` | gateway | `QueueId` |
 | `QueueList {node_addr}` / `QueueDrop {node_addr,item?}` | gateway | `QueueEntry` × N / none |
@@ -314,13 +315,14 @@ dongle starts without one (docs/security-model.md, 4.1).
 
 ### Node registry (`tower_gateway::registry`, EEPROM)
 
-Paired `(id, key, flags, kind, name)` records, persisted in `NS_APP` postcard **buckets**, never
+Paired `(id, key, key_day, flags, kind, name)` records, persisted in `NS_APP` postcard **buckets**, never
 RAM-resident (bucket locals are ~270 B of transient stack), mirrored into the net peer table at
 boot. `PER_BUCKET = 6`, `BUCKETS = 3` (18 slots ≥ capacity), **`CAPACITY = 16`** (matches the net
 layer's `MAX_PEERS`), `MAX_NAME = 16`. The `kind` byte is the host's (`props::Kind::id`, `0` =
 unknown): a pairing or a `NodeAdd` stores `0`, the host stores the node's kind with `NodeUpdate`
 when its `NodeInfo` names another one, and reads it back in `NodeEntry`, so a restarted host
-knows every node's kind at once; the gateway never interprets it. Written only on
+knows every node's kind at once; the gateway never interprets it. `key_day` is the day the gateway
+took the key, in its own time (*Key renewals*, below). Written only on
 add/remove/rename/pairing-commit and such a kind change, never per-uplink (that would burn the
 part). Keys: `KEY_FORMAT = 0x80`, buckets from
 `KEY_BUCKET_BASE = 0x81`, clear of every node app's records ([taf.md](taf.md), *EEPROM keys*), so
@@ -338,8 +340,29 @@ their node has not proved yet ([radio.md](radio.md), *Key renewal*), up to one f
 mostly they are empty. `set_next` saves a new key next to the record's, `promote` makes it the
 record's once the node has proved it, and in that order: the record first, then the new key's entry
 goes, so a power cut in between leaves one key named twice, never the wrong one alone. Removing a
-node, or giving it another key, takes its new key along. The gateway does not renew keys yet
-(TASKS.md, T67).
+node, or giving it another key, takes its new key along. Every write is read back, and that decides:
+one that did not land is an error and the renewal is tried again later, one that landed counts,
+whatever it reported.
+
+### Key renewals (`tower_gateway::renewals`, RAM-only)
+
+`NodeRenewKey` puts a node on the list of those whose key is to be replaced
+([radio.md](radio.md), *Key renewal*, has the exchange, the pauses between two attempts and what a
+power cut does). It stays there until it proved the new key. One exchange at a time: from the node's
+ANSWER until it took DONE the gateway sends that node nothing else (a queued downlink waits), and the
+other nodes are served as always. A node that has a queued downlink gets that first. The messages of
+the exchange are the gateway's own; the host sees none of them as an uplink.
+
+The gateway puts a node there by itself, too, once its key is `key-renewal` days old (30 by default).
+It has no clock that goes on without power, so it counts the hours it runs (`RunHours`, local `0x87`,
+one small EEPROM write an hour): a gateway that runs eight hours a day renews every three months. It
+looks at the ages at boot and once an hour. The node keys that came due at the same time go one after
+the other, each when its node is heard. The host learns of these renewals at their end
+(`RadioStat::KeyRenewed`).
+
+At boot, a node with a new key in the registry (the power went in the middle) is taken with both
+keys and put back on the list, and so is one whose key is old. The host's other requests are lost with
+the RAM; `NodeEntry.renewing` says so to a host that asked.
 
 ### Downlink queue (`tower_gateway::queue`, RAM-only)
 
@@ -374,6 +397,7 @@ send to.
 | `band` | enum | `eu868` | eu868 / us915 | radio band (**boot-applied**); `us915` runs FCC §15.247 frequency hopping as the hop master (80 channels; `gateway status` shows the channels used and the per-channel airtime) |
 | `channel` | uint | `0` | 0..2 | radio channel (**boot-applied**; not used on `us915`, which hops); a stored value outside 0..2 (another app's record: the data EEPROM survives a reflash) is ignored with `gateway: channel setting out of range (n), using channel 0` |
 | `keyed-join` | bool | `on` | on/off | answer keyed joins (E4) from registered nodes; off = refuse them (logged). Re-read every 2 s, no reboot needed |
+| `key-renewal` | uint days | `30` | 0..200 | how old a node's key gets before the gateway replaces it by itself (*Key renewals*, above); `0` = only when the host asks. In days of running, read at boot and once an hour |
 | `addr` | addr | `auto` | hex / auto / random | SDK base: the coordinator's radio address |
 | `identity` | str | *(empty)* | ≤ 32 chars | SDK base: friendly name |
 

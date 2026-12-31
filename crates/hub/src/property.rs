@@ -285,6 +285,7 @@ mod tests {
             rssi: None,
             uplinks: 0,
             queued: 0,
+            renewing: false,
         }
     }
 

@@ -87,6 +87,8 @@ export interface Node {
   rssi: number | null;
   uplinks: number;
   queued: number;
+  /** Its key is being replaced. */
+  renewing: boolean;
   pending: PendingEntry[];
   states: Record<string, PropValue>;
   /** The newest `ts` of the node's states and events (Unix seconds). */

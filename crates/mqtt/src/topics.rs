@@ -109,6 +109,10 @@ pub fn set_filter(prefix: &str) -> String {
 pub fn node_uplink(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/uplink", node_hex(addr))
 }
+/// The end of a key renewal (`nodes/{addr}/key-renewed`).
+pub fn node_key_renewed(prefix: &str, addr: u32) -> String {
+    format!("{prefix}nodes/{}/key-renewed", node_hex(addr))
+}
 pub fn node_shell_req(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/shell/req", node_hex(addr))
 }
@@ -221,6 +225,8 @@ pub enum Published {
     Set(u32, String),
     /// `nodes/{addr}/uplink`: the raw envelope (diagnostic).
     Uplink(u32),
+    /// `nodes/{addr}/key-renewed`: [`payload::KeyRenewed`](crate::payload::KeyRenewed).
+    KeyRenewed(u32),
     /// `nodes/{addr}/shell/req`: a client's remote-shell line.
     ShellReq(u32),
     /// `nodes/{addr}/shell/rsp`: a response chunk.
@@ -270,6 +276,7 @@ pub fn classify_published(prefix: &str, topic: &str) -> Published {
     }
     match sub {
         "uplink" => Published::Uplink(addr),
+        "key-renewed" => Published::KeyRenewed(addr),
         "shell/req" => Published::ShellReq(addr),
         "shell/rsp" => Published::ShellRsp(addr),
         "shell/pending" => Published::ShellPending(addr),
@@ -318,6 +325,10 @@ mod tests {
             Published::Set(0xAB12, "power-relay".into())
         );
         assert_eq!(c(&format!("nodes/{a}/uplink")), Published::Uplink(0xAB12));
+        assert_eq!(
+            c(&format!("nodes/{a}/key-renewed")),
+            Published::KeyRenewed(0xAB12)
+        );
         assert_eq!(c(&format!("nodes/{a}/shell/req")), Published::ShellReq(0xAB12));
         assert_eq!(c(&format!("nodes/{a}/shell/rsp")), Published::ShellRsp(0xAB12));
         assert_eq!(

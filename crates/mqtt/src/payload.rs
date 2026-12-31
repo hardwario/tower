@@ -11,7 +11,7 @@ use tower_protocol::props;
 /// Version of this topic/payload tree, carried in the retained `gateway/status`; clients
 /// refuse a mismatch. Bump it with any change an external subscriber would notice (a topic or
 /// key renamed, removed or retyped). Units live in the field docs, not in the key names.
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 
 /// `gateway/status` (retained). The LWT publishes only `{state:"offline", schema}`
 /// (the broker can't know the rest once we're gone), so every other field is
@@ -96,6 +96,14 @@ pub struct Node {
     pub uplinks: u32,
     /// Commands for the node not yet delivered: on the gateway, and sets waiting in the bridge.
     pub queued: u8,
+    /// Its key is being replaced: asked for (`renew_key`) and not finished.
+    pub renewing: bool,
+}
+
+/// `nodes/{addr}/key-renewed`: the node proved that it holds its new key (`renew_key`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct KeyRenewed {
+    pub ts: u64,
 }
 
 /// `nodes/{addr}/state/{prop}` (retained): a property's current value, as its type says (`true`,
@@ -450,7 +458,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"state":"online","schema":6,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
+            r#"{"state":"online","schema":7,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
         );
     }
 
@@ -480,10 +488,11 @@ mod tests {
             rssi: Some(-67),
             uplinks: 12,
             queued: 1,
+            renewing: false,
         };
         assert_eq!(
             serde_json::to_string(&n).unwrap(),
-            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1}"#
+            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}"#
         );
     }
 

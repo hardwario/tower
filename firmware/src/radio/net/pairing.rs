@@ -175,32 +175,44 @@ impl PairingHost {
 }
 
 /// A fresh X25519 ephemeral from the hardware TRNG ([`ENTROPY_LEN`] bytes, hashed into the
-/// secret; one scalar multiplication for the public key). `None` when the TRNG cannot deliver:
-/// pairing refuses rather than derive key material from the software fallback (logged when
-/// `log`). Not inlined: the arithmetic's stack (~0.7 KB) must exist only while it runs,
+/// secret; one scalar multiplication for the public key: ~0.2 s). `None` when the TRNG cannot
+/// deliver: a pairing or a key renewal refuses rather than derive key material from the software
+/// fallback (logged when `log`). Not inlined: the arithmetic's stack (~0.7 KB) must exist only while it runs,
 /// never inside an async poll frame that every poll of the caller would carry.
 #[inline(never)]
-fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
+pub fn trng_ephemeral(log: bool) -> Option<Ephemeral> {
     let mut entropy = [0u8; ENTROPY_LEN];
     let e = crate::board::trng_fill(&mut entropy).then(|| Ephemeral::from_entropy(&entropy));
     entropy.zeroize();
     if e.is_none() && log {
         log::error!(
             target: "net",
-            "pairing: refused, TRNG unavailable (keys never come from the fallback)"
+            "key exchange refused: TRNG unavailable (keys never come from the fallback)"
         );
     }
     e
 }
 
 /// This side's half of the handshake: the X25519 shared secret (the one scalar multiplication on
-/// the critical path), the key schedule and both tags. `None` for a low-order peer key. Not
+/// the critical path, ~0.2 s), the key schedule and both tags. `None` for a low-order peer key. Not
 /// inlined, for the same stack reason as [`trng_ephemeral`].
 #[inline(never)]
+pub fn key_agreement(
+    purpose: Purpose<'_>,
+    own: &Ephemeral,
+    peer: &[u8; PUBLIC_LEN],
+    role: Role,
+    node_addr: u32,
+    gw_addr: u32,
+) -> Option<Session> {
+    own.session(purpose, peer, role, node_addr, gw_addr)
+}
+
+/// [`key_agreement`] of a pairing.
 fn handshake(own: &Ephemeral, peer: &[u8], role: Role, node_addr: u32, gw_addr: u32) -> Option<Session> {
     let mut e = [0u8; PUBLIC_LEN];
     e.copy_from_slice(peer);
-    own.session(Purpose::Pairing, &e, role, node_addr, gw_addr)
+    key_agreement(Purpose::Pairing, own, &e, role, node_addr, gw_addr)
 }
 
 /// Why a keyed join ([`Net::join_keyed`]) returned without a host address.
@@ -717,8 +729,7 @@ impl<const P: usize> Net<P> {
             // Never the default key: the per-node key is the authorization.
             return Err(KeyedRefusal::Unregistered);
         }
-        let key = self.key_for(peek.src);
-        let (hdr, range) = frame::open_frame(&mut self.ccm, &key, rx).map_err(|_| KeyedRefusal::AuthFail)?;
+        let (hdr, range, by) = self.open_from(peek.src, rx).ok_or(KeyedRefusal::AuthFail)?;
         if !keyed_req_valid(&rx[range], hdr.src) {
             return Err(KeyedRefusal::Malformed);
         }
@@ -729,7 +740,8 @@ impl<const P: usize> Net<P> {
                 last_seen: lane.last_seen(),
             });
         }
-        self.lane_accept(hdr.src, hdr.counter);
+        self.accept_frame(hdr.src, hdr.counter, by);
+        let key = self.key_for(hdr.src); // the one the request opened with
 
         // Fixed length (header + 4 B echo + tag): gate on the duty budget before the counter,
         // so a refused response burns no counter (the joiner simply retries).

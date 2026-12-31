@@ -69,8 +69,10 @@ impl<A: AesBlock> Ccm<A> {
         tag
     }
 
-    /// Decrypt `data` in place and verify the tag. Returns `true` on success;
-    /// on `false` (authentication failure) `data` must be discarded.
+    /// Decrypt `data` in place and verify the tag. Returns `true` on success; on `false`
+    /// (authentication failure) `data` is the ciphertext again, as it came: nothing that failed
+    /// leaves here decrypted, and a receiver that holds two keys of a peer can try the other one
+    /// (a key renewal, docs/firmware/radio.md).
     #[must_use]
     pub fn open(
         &mut self,
@@ -88,7 +90,11 @@ impl<A: AesBlock> Ccm<A> {
         for j in 0..TAG_LEN {
             expected[j] = mac[j] ^ s0[j];
         }
-        ct_eq(&expected, tag)
+        let ok = ct_eq(&expected, tag);
+        if !ok {
+            self.ctr_apply(key, nonce, data);
+        }
+        ok
     }
 
     /// Key-check value (KCV) of `key`: the first 4 bytes, read little-endian, of

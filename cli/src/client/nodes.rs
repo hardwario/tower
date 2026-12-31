@@ -57,6 +57,17 @@ pub(crate) enum NodesCmd {
     Remove { node: String },
     /// Rename a node.
     Rename { node: String, name: String },
+    /// Replace a node's link key over the air and wait until it is done; the node stays paired.
+    RenewKey {
+        /// Node id (0xHHHHHHHH) or name.
+        node: String,
+        /// How long to wait for the new key in ms (a sleeping node takes part after its next wake).
+        #[arg(long, value_name = "MS", default_value_t = 120_000)]
+        timeout: u64,
+        /// Ask the gateway for it and exit.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Show what a node reports: its values, when they came, and what can be set.
     Values {
         /// Node id (0xHHHHHHHH) or name.
@@ -143,7 +154,10 @@ pub(crate) fn run(cmd: NodesCmd, opts: MqttOpts) -> Result<u8> {
 
 fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
     let mut opts = opts.clone();
-    if matches!(cmd, NodesCmd::Shell { .. } | NodesCmd::Set { .. }) {
+    if matches!(
+        cmd,
+        NodesCmd::Shell { .. } | NodesCmd::Set { .. } | NodesCmd::RenewKey { .. }
+    ) {
         // Their own `--timeout` is the wait for the NODE, but one name is one flag to clap: the
         // value comes here too. A gateway that is not there must not be waited for as long as a
         // node that sleeps.
@@ -224,6 +238,11 @@ fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
             println!("renamed {} to \"{}\"", topics::node_hex(id), sanitize_line(&name));
             Ok(EXIT_OK)
         }
+        NodesCmd::RenewKey {
+            node,
+            timeout,
+            no_wait,
+        } => renew_key(&mut s, &node, Duration::from_millis(timeout), no_wait),
         NodesCmd::Values { node, property, json } => {
             super::values::show(&mut s, &node, property.as_deref(), json)
         }
@@ -298,6 +317,66 @@ fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
 fn node_list(s: &mut Session) -> Result<Vec<Node>> {
     let data = s.rpc_ok("node_list", serde_json::Value::Null)?;
     Ok(serde_json::from_value(data)?)
+}
+
+/// `nodes renew-key`: ask for it, then wait for its end.
+fn renew_key(s: &mut Session, node: &str, wait: Duration, no_wait: bool) -> Result<u8> {
+    let id = s.resolve_node(node)?;
+    let hex = topics::node_hex(id);
+    let (ended, state) = (
+        topics::node_key_renewed(&s.prefix, id),
+        topics::node(&s.prefix, id),
+    );
+    if !no_wait {
+        // Before the request: a listening node may have its new key before the answer is read.
+        for topic in [&ended, &state] {
+            s.client
+                .subscribe(topic, QoS::AtLeastOnce)
+                .context("subscribing")?;
+        }
+    }
+    s.rpc_ok("renew_key", serde_json::json!({ "addr": hex }))?;
+    if no_wait {
+        println!("{hex} gets a new key when the gateway hears it");
+        return Ok(EXIT_OK);
+    }
+    let deadline = Instant::now() + wait;
+    // The node's message says that nothing goes on: either the end is on its way (a broker may
+    // hand two topics out side by side) or the gateway restarted, which keeps its list in RAM.
+    let mut off_since: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        if off_since.is_some_and(|t| now >= t + Duration::from_secs(2)) {
+            bail!("the gateway restarted and forgot the request; ask again");
+        }
+        if now >= deadline {
+            eprintln!(
+                "[tower] {hex} has no new key yet; the gateway goes on asking it (`tower nodes show {hex} --json` \
+                 says \"renewing\": true until it has one)"
+            );
+            return Ok(EXIT_DEVICE_TIMEOUT);
+        }
+        let left = (deadline - now).min(Duration::from_millis(500));
+        let p = match s.connection.recv_timeout(left) {
+            Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => p,
+            Ok(Ok(_)) | Err(_) => continue,
+            Ok(Err(e)) => bail!("broker connection lost: {e}"),
+        };
+        if p.topic == ended {
+            println!("{hex} has a new key");
+            return Ok(EXIT_OK);
+        }
+        // The retained copy of the subscription is older than the request.
+        if p.topic != state || p.retain {
+            continue;
+        }
+        if p.payload.is_empty() {
+            bail!("{hex} was removed from the gateway");
+        }
+        if let Ok(n) = serde_json::from_slice::<Node>(&p.payload) {
+            off_since = (!n.renewing).then_some(off_since.unwrap_or(now));
+        }
+    }
 }
 
 fn print_table(nodes: &[Node]) {
@@ -533,6 +612,7 @@ mod tests {
             rssi: Some(-67),
             uplinks: 12,
             queued: 1,
+            renewing: false,
         };
         let row = table_row(&n);
         assert!(!row.contains('\x1b') && !row.contains('\x07') && !row.contains('\n'));

@@ -8,7 +8,7 @@ const CONNECTED: LinkState = { state: "connected", target: "127.0.0.1:1883" };
 function status(state: string): GatewayStatus {
   return {
     state,
-    schema: 6,
+    schema: 7,
     gateway: "0x1",
     firmware: "radio_gateway",
     firmware_version: "1.2.0",

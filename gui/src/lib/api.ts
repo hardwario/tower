@@ -31,6 +31,8 @@ export const api = {
   cancelPairing: () => invoke<void>("cancel_pairing"),
   renameNode: (addr: string, name: string) => invoke<void>("rename_node", { addr, name }),
   removeNode: (addr: string) => invoke<void>("remove_node", { addr }),
+  /** Resolves when the gateway has the request; the node's `renewing` turns false at the end. */
+  renewNodeKey: (addr: string) => invoke<void>("renew_node_key", { addr }),
   rebootGateway: () => invoke<void>("reboot_gateway"),
   gatewayLog: (limit = 200) => invoke<string[]>("get_gateway_log", { limit }),
   saveSettings: (settings: Settings) => invoke<Saved>("save_settings", { settings }),

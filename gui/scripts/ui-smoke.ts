@@ -78,6 +78,13 @@ const CASES: Case[] = [
       await input.fill("pantry");
       await input.press("Enter");
       await page.getByRole("button", { name: "pantry" }).waitFor();
+      // A new key: the row says that it is on its way until the node has it.
+      const pantry = page.locator('tr[data-addr="0x0000ab10"]');
+      const renew = pantry.getByRole("button", { name: "Give it a new key" });
+      await renew.click();
+      await pantry.getByRole("img", { name: /Waiting for a new key/ }).waitFor();
+      if (!(await renew.isDisabled())) throw new Error("a second request while the first one waits");
+      await pantry.getByRole("img", { name: /Waiting for a new key/ }).waitFor({ state: "detached" });
       const row = page.locator('tr[data-addr="0x0000ab11"]');
       await row.getByRole("button", { name: "Remove" }).click();
       await page.getByText("Remove living room?").waitFor();

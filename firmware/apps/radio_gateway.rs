@@ -17,6 +17,8 @@
 //!   RAM-only; a reboot drops it and the host re-queues on the `Hello` session bump)
 //!   delivered on a sleeping node's next uplink, advertised via the ACK pending flag, and
 //!   at once to a listening node (on US 915 in the current hop slot);
+//! * **key renewals** (docs/firmware/radio.md, "Key renewal"; `tower-gateway::renewals`): the nodes
+//!   the host names get a new link key over the air, one at a time, as they are heard;
 //! * **radio diagnostics**: ambient channel RSSI at a settable cadence plus per-TX
 //!   outcome reports (`RadioStat` frames) feeding the host's running channel graph.
 //!
@@ -48,15 +50,19 @@ use tower::radio::Spirit1;
 use tower::radio::config::{self, Band};
 use tower::radio::net::{
     Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, RetrySpread, SendResult,
-    gateway_network_key, peer_addr_valid,
+    gateway_network_key, key_agreement, peer_addr_valid, trng_ephemeral,
 };
 use tower::storage::{
-    self, APP_GATEWAY_BUCKETS, APP_GATEWAY_BUCKETS_MAX, APP_GATEWAY_FORMAT, NS_APP, NS_SHELL, Nv, Scoped,
+    self, APP_GATEWAY_BUCKETS, APP_GATEWAY_BUCKETS_MAX, APP_GATEWAY_FORMAT, APP_GATEWAY_HOURS, NS_APP,
+    NS_SHELL, Nv, Scoped,
 };
 use tower::{app, board::Board, console, shell, watchdog};
 use tower_gateway::listen::ListenBackoff;
 use tower_gateway::queue::{PushError, Queue};
 use tower_gateway::registry::{self, BucketIo, IoError, NodeRecord, RegistryError};
+use tower_gateway::renewals::{MAX_KEY_DAYS, Renewals, RunHours, key_due};
+use tower_net::handshake::{Ephemeral, Purpose, Role, TAG_LEN};
+use tower_net::renewal::{MAX_LEN, Message};
 use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, NodeEntry, NodeKey, Paired, QueueId};
 use tower_protocol::msg::{MgmtRequest, RadioStat};
 use tower_protocol::{MsgType, decode_frame, props};
@@ -107,6 +113,7 @@ const SET_STATS_PERIOD: u8 = 0x10;
 const SET_BAND: u8 = 0x11;
 const SET_CHANNEL: u8 = 0x12;
 const SET_KEYED_JOIN: u8 = 0x13;
+const SET_KEY_RENEWAL: u8 = 0x14;
 
 static GW_SETTINGS: &[shell::Setting] = &[
     shell::Setting {
@@ -139,6 +146,17 @@ static GW_SETTINGS: &[shell::Setting] = &[
         name: "keyed-join",
         kind: shell::Kind::Bool,
         default: "on",
+    },
+    // Days after which a node's key is replaced by itself (docs/firmware/radio.md, "Key renewal").
+    // `0`: only when the host asks. Read at boot and once an hour.
+    shell::Setting {
+        key: SET_KEY_RENEWAL,
+        name: "key-renewal",
+        kind: shell::Kind::Uint {
+            min: 0,
+            max: MAX_KEY_DAYS as u32,
+        },
+        default: "30",
     },
 ];
 
@@ -203,6 +221,11 @@ const DOWNLINK_TURNAROUND: Duration = Duration::from_millis(20);
 /// single-owner loop out of `recv` while a mid-response node is uplinking its next
 /// shell chunk.
 const DOWNLINK_REPS: u8 = 2;
+/// How long the gateway goes on sending the DONE of a key renewal: as long as the node waits for it
+/// (`RENEWAL_DONE_WAIT` in the node runtime).
+const DONE_WAIT: Duration = Duration::from_secs(3);
+/// The step of the gateway's own time, the hours it runs ([`RunHours`]): one EEPROM write each.
+const HOUR: Duration = Duration::from_secs(3600);
 /// US 915: how long the gateway stays on the pairing carrier after a commit, so the new node's
 /// commit uplinks (confirmed NodeInfo, retried for up to ~25 s) are ACKed before it hops again.
 const COMMIT_GRACE: Duration = Duration::from_secs(30);
@@ -295,6 +318,196 @@ struct PairingSession {
     req_id: u16,
     /// The window's end and its precomputed X25519 ephemeral (zeroized when the session drops).
     host: PairingHost,
+}
+
+/// The key renewals (docs/firmware/radio.md, "Key renewal"): one exchange at a time.
+struct KeyRenewal {
+    nodes: Renewals,
+    /// This gateway's key pair of the next exchange, or of the one under way: drawn before the node is
+    /// asked (0.2 s), used for one exchange.
+    own: Option<Ephemeral>,
+    /// The end of an exchange, on its way to the node.
+    done: Option<Done>,
+    /// What the age of a key is measured in, and when the present hour began.
+    hours: RunHours,
+    hour_began: Instant,
+}
+
+struct Done {
+    node: u32,
+    tag: [u8; TAG_LEN],
+    until: Instant,
+}
+
+impl KeyRenewal {
+    fn new(app_kv: Scoped) -> Self {
+        let mut stored = [0u8; 4];
+        let read = app_kv.get_bytes(APP_GATEWAY_HOURS, &mut stored);
+        Self {
+            nodes: Renewals::new(),
+            own: None,
+            done: None,
+            hours: RunHours::from_stored(matches!(read, Ok(Some(4))).then_some(stored)),
+            hour_began: Instant::now(),
+        }
+    }
+
+    /// Put the nodes on the list whose key is as old as the `key-renewal` setting says.
+    fn find_old_keys(&mut self, buckets: &EepromBuckets) {
+        const DEFAULT_DAYS: u32 = 30;
+        let days = read_u32_setting(buckets.kv.raw(), SET_KEY_RENEWAL, DEFAULT_DAYS);
+        // Another app's record under this key (see `channel`): as if there were none.
+        let every = u8::try_from(days).ok().filter(|d| *d <= MAX_KEY_DAYS);
+        let every = every.unwrap_or(DEFAULT_DAYS as u8);
+        let mut found = 0u32;
+        for i in 0..registry::BUCKETS {
+            for rec in registry::load(buckets, i).iter() {
+                if key_due(rec.key_day, self.hours.day(), every) && !self.nodes.is_due(rec.addr) {
+                    found += u32::from(self.nodes.request(rec.addr, is_listening(rec.flags)));
+                }
+            }
+        }
+        if found > 0 {
+            info!(target: "gateway", "key renewal due for {} nodes ({} days)", found, every);
+        }
+    }
+
+    /// The node an exchange is under way with: it takes nothing else meanwhile.
+    fn partner(&self) -> Option<u32> {
+        self.done.as_ref().map(|d| d.node).or(self.nodes.awaited())
+    }
+
+    /// The listening node to ask now.
+    fn listener(&self) -> Option<u32> {
+        let ready = self.own.is_some() && self.done.is_none();
+        self.nodes
+            .listening_due(Instant::now().as_millis())
+            .filter(|_| ready)
+    }
+
+    /// Once per turn of the main loop: the hour is counted and old keys are found, an exchange that ran
+    /// out of time ends, the key pair for the next is drawn, and the nodes to ask learn from their next
+    /// ACK that they are to stay and listen.
+    fn prepare(&mut self, net: &mut Net, queue: &Queue, buckets: &EepromBuckets) {
+        if self.hour_began.elapsed() >= HOUR {
+            self.hour_began += HOUR;
+            // One that is not saved is counted again after a reboot: the keys live an hour longer.
+            let _ = buckets.kv.set_bytes(APP_GATEWAY_HOURS, &self.hours.tick());
+            self.find_old_keys(buckets);
+        }
+        let now_ms = Instant::now().as_millis();
+        if let Some(node) = self.nodes.expired(now_ms) {
+            self.own = None;
+            info!(target: "gateway", "node 0x{:08x}: key renewal not answered, asked again later", node);
+        }
+        if self.nodes.is_empty() {
+            return;
+        }
+        if self.own.is_none() && self.partner().is_none() {
+            self.own = trng_ephemeral(true);
+            if self.own.is_none() {
+                self.nodes = Renewals::new(); // logged; it would fail every time
+                return;
+            }
+        }
+        let ready = self.own.is_some() && self.done.is_none();
+        for (node, ask) in self.nodes.iter(now_ms) {
+            net.set_pending(node, queue.count_for(node) > 0 || (ready && ask));
+        }
+    }
+
+    /// Ask `node`, which listens now, for a new key.
+    async fn ask(&mut self, net: &mut Net, node: u32) {
+        let mut buf = [0u8; MAX_LEN];
+        let Some(own) = &self.own else { return };
+        let n = Message::Request { e_gw: own.public() }.encode(&mut buf);
+        let result = net.send_renewal(node, &buf[..n], DOWNLINK_REPS).await;
+        let now_ms = Instant::now().as_millis();
+        match result {
+            SendResult::Delivered => self.nodes.asked(node, now_ms),
+            // No room left in the hop slot: the next one, or the node's next uplink.
+            SendResult::DutyLimited if net.access() == Access::Fhss => {}
+            _ => self.nodes.unreached(node, now_ms),
+        }
+    }
+
+    /// The node's ANSWER: agree on the new key and save it next to the present one. Then the node may
+    /// know ([`send_done`](Self::send_done)).
+    fn answered(&mut self, rx: &Received, net: &mut Net, buckets: &mut EepromBuckets, gw_addr: u32) {
+        let node = rx.src;
+        let (e_node, tag) = match Message::parse(rx.data()) {
+            Ok(Message::Answer { e_node, tag }) => (e_node, tag),
+            Ok(_) => return, // SAVED: the key it came under says it (`renewed`)
+            Err(e) => {
+                warn!(target: "gateway", "node 0x{:08x}: key renewal message {}", node, e);
+                return;
+            }
+        };
+        if self.nodes.awaited() != Some(node) {
+            return; // late: that exchange is over
+        }
+        self.nodes.ended(node, Instant::now().as_millis());
+        let (Some(own), Some(current)) = (&self.own, net.peer_key(node)) else {
+            return;
+        };
+        let purpose = Purpose::Renewal(&current);
+        let session = key_agreement(purpose, own, e_node, Role::Gateway, node, gw_addr);
+        // Dropped in place (`take` would move it out by copy, and wipe the copy).
+        self.own = None;
+        let Some(session) = session.filter(|s| s.verify(Role::Node, tag)) else {
+            warn!(target: "gateway", "node 0x{:08x}: key renewal answer not valid", node);
+            return;
+        };
+        if registry::set_next(buckets, node, &current, session.link_key(), self.hours.day()).is_err() {
+            warn!(target: "gateway", "node 0x{:08x}: new key not saved (EEPROM), the old one stays", node);
+            return;
+        }
+        net.next_key_saved(node, *session.link_key());
+        self.done = Some(Done {
+            node,
+            tag: *session.tag(Role::Gateway),
+            until: Instant::now() + DONE_WAIT,
+        });
+    }
+
+    /// Tell the node that its new key is saved here: until it takes that, or gave up waiting. Then it
+    /// saves the key and says so, and `backoff` keeps a queued downlink from meeting that.
+    async fn send_done(&mut self, net: &mut Net, backoff: &mut ListenBackoff) {
+        let Some(done) = &self.done else { return };
+        let mut buf = [0u8; MAX_LEN];
+        let n = Message::Done { tag: &done.tag }.encode(&mut buf);
+        let result = net.send_renewal(done.node, &buf[..n], DOWNLINK_REPS).await;
+        let now = Instant::now();
+        if matches!(result, SendResult::Delivered) || now >= done.until {
+            backoff.held(done.node, now.as_millis());
+            self.done = None;
+        }
+    }
+
+    /// If a node just proved its new key: the old one goes, from the registry and from what the
+    /// EEPROM still keeps of it. Only then is the renewal over.
+    async fn renewed(&mut self, net: &mut Net, buckets: &mut EepromBuckets) {
+        let Some(node) = net.take_renewed() else { return };
+        let Some(key) = net.peer_key(node) else { return };
+        if registry::promote(buckets, node, &key, self.hours.day()).is_err() {
+            // The registry may hold the old key still, and the next boot would take it. The node stays
+            // in the list: its next renewal makes up for it (`registry::set_next`).
+            self.nodes.ended(node, Instant::now().as_millis());
+            warn!(target: "gateway", "node 0x{:08x}: old key not erased (EEPROM), asked again later", node);
+            return;
+        }
+        buckets.kv.raw().erase_old_link_keys();
+        if self.nodes.awaited() == Some(node) {
+            // It took a REQUEST under the new key: that key was from an exchange this gateway restarted
+            // in, and the node is in the next one already. That goes to its end, which is told: closed
+            // here, the node would wait for its DONE and hear nothing else.
+            return;
+        }
+        self.nodes.forget(node);
+        self.done = self.done.take().filter(|d| d.node != node);
+        info!(target: "gateway", "node 0x{:08x} has a new link key", node);
+        console::radio_stat(RadioStat::KeyRenewed { node }).await;
+    }
 }
 
 /// Chunked management-response sender: accumulates record bytes into ≤192-byte `data`
@@ -522,16 +735,29 @@ async fn run(b: Board) {
     // MAX_PEERS is pinned above, so a refusal here is a real invariant break: a node
     // the registry holds but the radio won't decrypt for. Say so instead of going mute.
     // (Skipped under the format guard: those buckets must not be interpreted.)
+    // A node whose key renewal was not finished may have either of two keys, and goes back on the list
+    // of the nodes to renew.
     let mut node_count = 0u32;
+    let mut renewal = KeyRenewal::new(app_kv);
     if !foreign_format {
         for i in 0..registry::BUCKETS {
             for rec in registry::load(&buckets, i).iter() {
-                if !net.add_peer(rec.addr, &rec.key) {
+                let next = registry::next_key(&buckets, rec.addr).unwrap_or_else(|_| {
+                    warn!(target: "gateway", "node 0x{:08x}: new key not readable (EEPROM)", rec.addr);
+                    None
+                });
+                if !net.restore_peer(rec.addr, &rec.key, next) {
                     warn!(target: "gateway", "node 0x{:08x} not in the peer table, its frames will not decrypt", rec.addr);
+                }
+                if next.is_some() {
+                    renewal.nodes.request(rec.addr, is_listening(rec.flags));
                 }
                 node_count += 1;
             }
         }
+        renewal.find_old_keys(&buckets);
+        // Of a key that was replaced or removed right before the power went.
+        kv.erase_old_link_keys();
     }
     STAT_NODES.store(node_count, Ordering::Relaxed);
 
@@ -599,6 +825,7 @@ async fn run(b: Board) {
                 &mut buckets,
                 &mut queue,
                 &mut stats,
+                &mut renewal,
                 &mut pairing,
                 &mut stats_period_ms,
                 addr,
@@ -612,6 +839,7 @@ async fn run(b: Board) {
         // inside a registry write) and the pairing slice below must not add up in one stretch.
         watchdog::checkin();
 
+        renewal.prepare(&mut net, &queue, &buckets);
         let now_ms = Instant::now().as_millis();
 
         // 2. Radio: either a pairing-window slice or a receive slice; the two share
@@ -656,7 +884,7 @@ async fn run(b: Board) {
                     led.set_background(Some(HEARTBEAT));
                     pairing = None;
                     let node = peer.addr;
-                    commit_pairing(peer, req_id, &mut net, &mut buckets).await;
+                    commit_pairing(peer, req_id, &mut net, &mut buckets, renewal.hours.day()).await;
                     if hopping {
                         let latest = Instant::now() + COMMIT_GRACE;
                         grace = Some(CommitGrace {
@@ -674,7 +902,16 @@ async fn run(b: Board) {
                 if rx.src == g.node {
                     g.until = g.latest.min(Instant::now() + COMMIT_LINGER);
                 }
-                on_uplink(&rx, &mut net, &mut stats, &mut queue, now_ms).await;
+                on_uplink(
+                    &rx,
+                    &mut net,
+                    &mut buckets,
+                    &mut stats,
+                    &mut queue,
+                    &mut renewal,
+                    now_ms,
+                )
+                .await;
                 listen_backoff.clear(rx.src);
             }
         } else if hopping {
@@ -693,18 +930,43 @@ async fn run(b: Board) {
             //    frames spread over the channels as their slots do). The gateway then listens
             //    only until the slot's send time; an uplink heard first has the slot, and the
             //    downlink the next one (`Net::fhss_master_slot`).
-            let listener = listener_due(&queue, &mut listen_backoff);
-            if let Some(slot) = net.fhss_master_slot(listener.is_some()).await {
+            //    A key renewal's messages to a node that listens go the same way.
+            let listener = listener_due(&queue, &mut listen_backoff, &renewal);
+            let to_ask = renewal.listener();
+            let to_send = renewal.done.is_some() || listener.is_some() || to_ask.is_some();
+            if let Some(slot) = net.fhss_master_slot(to_send).await {
                 if let Some(rx) = slot.received {
-                    on_uplink(&rx, &mut net, &mut stats, &mut queue, now_ms).await;
+                    on_uplink(
+                        &rx,
+                        &mut net,
+                        &mut buckets,
+                        &mut stats,
+                        &mut queue,
+                        &mut renewal,
+                        now_ms,
+                    )
+                    .await;
                     listen_backoff.clear(rx.src);
+                } else if renewal.done.is_some() {
+                    renewal.send_done(&mut net, &mut listen_backoff).await;
                 } else if let Some(node) = listener {
                     deliver_listening(&mut net, &mut queue, &mut listen_backoff, node, now_ms).await;
+                } else if let Some(node) = to_ask {
+                    renewal.ask(&mut net, node).await;
                 }
             }
         } else if let Some(rx) = net.recv(RECV_SLICE).await {
             // 3. One authenticated uplink.
-            on_uplink(&rx, &mut net, &mut stats, &mut queue, now_ms).await;
+            on_uplink(
+                &rx,
+                &mut net,
+                &mut buckets,
+                &mut stats,
+                &mut queue,
+                &mut renewal,
+                now_ms,
+            )
+            .await;
             listen_backoff.clear(rx.src);
         }
         // 3b. A listening node (taf, its registry flag says not sleeping) keeps its receiver on:
@@ -713,12 +975,17 @@ async fn run(b: Board) {
         //     per miss, and the next listening node that is due goes first
         //     (`tower_gateway::listen`): an absent node can neither hold up the others' commands
         //     nor keep the radio out of receive.
-        if pairing.is_none()
-            && !hopping
-            && let Some(node) = listener_due(&queue, &mut listen_backoff)
-        {
-            deliver_listening(&mut net, &mut queue, &mut listen_backoff, node, now_ms).await;
+        if pairing.is_none() && !hopping {
+            if renewal.done.is_some() {
+                renewal.send_done(&mut net, &mut listen_backoff).await;
+            } else if let Some(node) = listener_due(&queue, &mut listen_backoff, &renewal) {
+                deliver_listening(&mut net, &mut queue, &mut listen_backoff, node, now_ms).await;
+            } else if let Some(node) = renewal.listener() {
+                renewal.ask(&mut net, node).await;
+            }
         }
+        // A node that took a frame under its new key proved it, like one that sent one.
+        renewal.renewed(&mut net, &mut buckets).await;
 
         // A registered node's keyed join (E4) was answered inside recv(): nothing to
         // install (its key and lane already are), just say so.
@@ -786,17 +1053,41 @@ async fn run(b: Board) {
 /// downlink into the node's post-uplink RX window. Hopping, that window is the rest of the uplink's
 /// slot (the node listens on that slot's channel; one attempt, `fhss_send` refuses it if the slot
 /// has no room left), else the duty-mode window with `DOWNLINK_REPS`.
-async fn on_uplink(rx: &Received, net: &mut Net, stats: &mut Stats, queue: &mut Queue, now_ms: u64) {
+///
+/// A message of a key renewal is this gateway's own: it is handled here and the host does not see it.
+async fn on_uplink(
+    rx: &Received,
+    net: &mut Net,
+    buckets: &mut EepromBuckets,
+    stats: &mut Stats,
+    queue: &mut Queue,
+    renewal: &mut KeyRenewal,
+    now_ms: u64,
+) {
     stats.on_uplink(rx.src, rx.rssi);
+    if rx.renewal {
+        let gw_addr = STAT_ID.load(Ordering::Relaxed);
+        renewal.answered(rx, net, buckets, gw_addr);
+        if renewal.partner() == Some(rx.src) {
+            return; // it waits for DONE, which the main loop sends next, and for nothing else
+        }
+    }
     STAT_UPLINKS.store(
         STAT_UPLINKS.load(Ordering::Relaxed).wrapping_add(1),
         Ordering::Relaxed,
     );
-    console::uplink(rx.src, rx.counter, rx.rssi, rx.lqi, rx.data()).await;
+    if !rx.renewal {
+        console::uplink(rx.src, rx.counter, rx.rssi, rx.lqi, rx.data()).await;
+    }
 
+    let ask = renewal.nodes.heard(rx.src, now_ms) && renewal.done.is_none();
     if queue.peek_for(rx.src, now_ms).is_some() {
         Timer::after(DOWNLINK_TURNAROUND).await;
         let _ = deliver(net, queue, rx.src, now_ms).await;
+    } else if ask {
+        // The ACK of this uplink told the node to stay (`KeyRenewal::prepare`).
+        Timer::after(DOWNLINK_TURNAROUND).await;
+        renewal.ask(net, rx.src).await;
     }
     net.set_pending(rx.src, queue.count_for(rx.src) > 0);
     STAT_QUEUED.store(queue.len() as u32, Ordering::Relaxed);
@@ -840,12 +1131,19 @@ async fn deliver(net: &mut Net, queue: &mut Queue, node: u32, now_ms: u64) -> Op
 /// is over. The class is read from the queue's items, marked when they were queued
 /// (`Queue::set_listening`), not from the registry: that is an EEPROM lookup of a few ms per item,
 /// on every turn of the loop, and a hop master has about 40 ms between two slots.
-fn listener_due(queue: &Queue, backoff: &mut ListenBackoff) -> Option<u32> {
+///
+/// A node in the middle of a key renewal is left alone until that is over.
+fn listener_due(queue: &Queue, backoff: &mut ListenBackoff, renewal: &KeyRenewal) -> Option<u32> {
     // Forget the pauses of nodes with nothing queued, also once the queue is empty: a new
     // command for such a node goes out at once, not after a pause its old one earned.
     backoff.retain(|addr| queue.count_for(addr) > 0);
     let now = Instant::now().as_millis();
-    queue.listening_due(|addr| backoff.due(addr, now))
+    queue.listening_due(|addr| backoff.due(addr, now) && renewal.partner() != Some(addr))
+}
+
+/// Whether a registry record's flags are a listening node's.
+fn is_listening(flags: u8) -> bool {
+    flags & mgmt::NODE_FLAG_SLEEPING == 0
 }
 
 /// Send listening node `node` its oldest queued downlink now, and note the outcome for its next
@@ -881,11 +1179,18 @@ async fn deliver_listening(
 /// layer already refuses such a JOIN_REQ; this is the registry-side backstop). On a refusal the
 /// node's commit uplinks go unanswered and it discards the key (its commit round), so neither
 /// end is left half-paired.
-async fn commit_pairing(peer: PairedPeer, req_id: u16, net: &mut Net, buckets: &mut EepromBuckets) {
+async fn commit_pairing(
+    peer: PairedPeer,
+    req_id: u16,
+    net: &mut Net,
+    buckets: &mut EepromBuckets,
+    today: u8,
+) {
     let node_addr = peer.addr;
     let rec = NodeRecord {
         addr: node_addr,
         key: peer.key,
+        key_day: today,
         // Sleeping until its `NodeInfo` says otherwise (the host clears the flag for a listening
         // node): the safe default, a downlink waits for an uplink instead of going out to a node
         // that may be asleep.
@@ -919,6 +1224,7 @@ async fn handle_mgmt(
     buckets: &mut EepromBuckets,
     queue: &mut Queue,
     stats: &mut Stats,
+    renewal: &mut KeyRenewal,
     pairing: &mut Option<PairingSession>,
     stats_period_ms: &mut u32,
     addr: u32,
@@ -981,6 +1287,7 @@ async fn handle_mgmt(
                         rssi: st.map(|s| s.rssi).unwrap_or(mgmt::RSSI_NONE),
                         uplinks: st.map(|s| s.uplinks as u32).unwrap_or(0),
                         queued: queue.count_for(rec.addr) as u8,
+                        renewing: renewal.nodes.is_due(rec.addr),
                     };
                     let mut scratch = [0u8; 64];
                     if let Ok(bytes) = postcard::to_slice(&entry, &mut scratch) {
@@ -1026,6 +1333,8 @@ async fn handle_mgmt(
                 &NodeRecord {
                     addr,
                     key,
+                    // A key moved from another gateway may be older: nobody here knows.
+                    key_day: renewal.hours.day(),
                     flags,
                     // A re-provisioned board may run another app: the host stores the kind again
                     // from its `NodeInfo`.
@@ -1034,10 +1343,14 @@ async fn handle_mgmt(
                 },
             ) {
                 Ok(()) => {
+                    if net.peer_key(addr) != Some(key) {
+                        renewal.nodes.forget(addr); // of the key before
+                    }
                     if !net.add_peer(addr, &key) {
                         warn!(target: "gateway", "node 0x{:08x} not in the peer table, its frames will not decrypt", addr);
                     }
-                    queue.set_listening(addr, flags & mgmt::NODE_FLAG_SLEEPING == 0);
+                    buckets.kv.raw().erase_old_link_keys();
+                    queue.set_listening(addr, is_listening(flags));
                     // A moved key's replay lane resumes where its old gateway left it, so the
                     // node's recorded frames do not replay into this one (0 = nothing to do).
                     let _ = net.raise_peer_floor(addr, rx_floor);
@@ -1052,6 +1365,8 @@ async fn handle_mgmt(
         MgmtOp::NodeRemove { addr } => match registry::remove(buckets, addr) {
             Ok(()) => {
                 net.remove_peer(addr);
+                renewal.nodes.forget(addr);
+                buckets.kv.raw().erase_old_link_keys();
                 queue.drop_node(addr);
                 stats.remove(addr);
                 STAT_NODES.store(registry::count(buckets) as u32, Ordering::Relaxed);
@@ -1077,7 +1392,8 @@ async fn handle_mgmt(
                     // The node's class may have changed (the host learnt it from the node's
                     // `NodeInfo`): what is queued for it follows.
                     if let Some(flags) = flags {
-                        queue.set_listening(addr, flags & mgmt::NODE_FLAG_SLEEPING == 0);
+                        queue.set_listening(addr, is_listening(flags));
+                        renewal.nodes.set_listening(addr, is_listening(flags));
                     }
                     respond_empty(req_id, mgmt::MGMT_OK).await
                 }
@@ -1085,6 +1401,14 @@ async fn handle_mgmt(
                 Err(RegistryError::BadName) => respond_empty(req_id, mgmt::MGMT_BAD_ARG).await,
                 Err(_) => respond_empty(req_id, mgmt::MGMT_STORAGE).await,
             }
+        }
+        // With a renewal unfinished the node has one of two keys, and which one it will tell with its
+        // next uplink: neither is good to take to another gateway.
+        // Not while the key is being replaced: from the REQUEST until the node proved the new one.
+        MgmtOp::NodeRevealKey { addr }
+            if renewal.partner() == Some(addr) || registry::next_key(buckets, addr) != Ok(None) =>
+        {
+            respond_empty(req_id, mgmt::MGMT_BUSY).await;
         }
         MgmtOp::NodeRevealKey { addr } => match registry::find(buckets, addr) {
             // The one deliberate key-disclosure path (host asked explicitly; keys are
@@ -1102,6 +1426,15 @@ async fn handle_mgmt(
             }
             None => respond_empty(req_id, mgmt::MGMT_NOT_FOUND).await,
         },
+        // On the list; it is done when the node is heard and answers.
+        MgmtOp::NodeRenewKey { addr } => {
+            let result = match registry::find(buckets, addr) {
+                None => mgmt::MGMT_NOT_FOUND,
+                Some(rec) if renewal.nodes.request(addr, is_listening(rec.flags)) => mgmt::MGMT_OK,
+                Some(_) => mgmt::MGMT_FULL,
+            };
+            respond_empty(req_id, result).await;
+        }
         // No key in the request: the link key comes from the X25519 key agreement (docs/firmware/radio.md).
         MgmtOp::PairingOpen { window } => {
             if pairing.is_some() {
@@ -1141,8 +1474,7 @@ async fn handle_mgmt(
         }
         MgmtOp::QueuePush { node_addr, ttl, data } => {
             // The node's class, while its record is at hand (`listener_due`).
-            let Some(listening) =
-                registry::find(buckets, node_addr).map(|rec| rec.flags & mgmt::NODE_FLAG_SLEEPING == 0)
+            let Some(listening) = registry::find(buckets, node_addr).map(|rec| is_listening(rec.flags))
             else {
                 respond_empty(req_id, mgmt::MGMT_NOT_FOUND).await;
                 return;

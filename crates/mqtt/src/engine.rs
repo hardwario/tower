@@ -241,6 +241,8 @@ pub struct NodeView {
     pub rssi: Option<i8>,
     pub uplinks: u32,
     pub queued: u8,
+    /// Its key is being replaced: asked for (`renew_key`) and not finished.
+    pub renewing: bool,
     pub pending: Vec<PendingEntry>,
 }
 
@@ -273,6 +275,9 @@ enum OpKind {
         id: u32,
     },
     RevealKey {
+        id: u32,
+    },
+    RenewKey {
         id: u32,
     },
     PairingOpen,
@@ -1626,6 +1631,20 @@ impl Engine {
                     self.on_queue_outcome(dest, item, outcome, out);
                 }
             }
+            RadioStat::KeyRenewed { node } => {
+                let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) else {
+                    return;
+                };
+                // The end first: a client that waits for it must not see the node's `renewing`
+                // go before it, which is what a request lost with the dongle's RAM looks like.
+                out.push(Output::Publish {
+                    topic: topics::node_key_renewed(&self.prefix, node),
+                    payload: json(&payload::KeyRenewed { ts }),
+                    retain: false,
+                });
+                self.nodes[i].entry.renewing = false;
+                self.node_changed(out, i);
+            }
         }
     }
 
@@ -1810,6 +1829,13 @@ impl Engine {
                 }
                 Err(_) => self.rpc_err(out, &p, "malformed key record"),
             },
+            (OpKind::RenewKey { id }, None) => {
+                if let Some(i) = self.nodes.iter().position(|n| n.entry.addr == *id) {
+                    self.nodes[i].entry.renewing = true;
+                    self.node_changed(out, i);
+                }
+                self.rpc_ok(out, &p, serde_json::Value::Null);
+            }
             (OpKind::PairingOpen, None) => {
                 // Delayed resolution: a node joined (`on_paired` publishes the join).
                 let ours = self.pairing_req == Some(p.req_id);
@@ -2332,6 +2358,17 @@ impl Engine {
                 }
                 None => self.rpc_err_direct(out, &me, "unknown node"),
             },
+            "renew_key" => match node_param() {
+                Some(id) => {
+                    self.issue(
+                        out,
+                        OpKind::RenewKey { id },
+                        MgmtOp::NodeRenewKey { addr: id },
+                        rpc,
+                    );
+                }
+                None => self.rpc_err_direct(out, &me, "unknown node"),
+            },
             "node_add_ota" => {
                 if self.pairing_req.is_some() {
                     return self.rpc_err_direct(out, &me, "a pairing window is already open");
@@ -2820,6 +2857,7 @@ impl Engine {
                 rssi: mgmt::RSSI_NONE,
                 uplinks: 0,
                 queued: 0,
+                renewing: false,
             },
             kind: String::new(),
             session_id: None,
@@ -3027,6 +3065,7 @@ impl Engine {
                 rssi: (n.entry.rssi != mgmt::RSSI_NONE).then_some(n.entry.rssi),
                 uplinks: n.entry.uplinks,
                 queued: n.not_delivered(),
+                renewing: n.entry.renewing,
             })
             .collect()
     }
@@ -3082,6 +3121,7 @@ impl Engine {
                 rssi: (n.entry.rssi != mgmt::RSSI_NONE).then_some(n.entry.rssi),
                 uplinks: n.entry.uplinks,
                 queued: n.not_delivered(),
+                renewing: n.entry.renewing,
                 pending: n
                     .pending
                     .iter()
@@ -3327,6 +3367,7 @@ mod tests {
             rssi: -60,
             uplinks: 5,
             queued: 0,
+            renewing: false,
         })
         .unwrap()
     }
@@ -4750,6 +4791,51 @@ mod tests {
     }
 
     // ---- on_mgmt_done arms ----
+
+    /// A renewal is asked for (the answer says so, no more), shows in the node's message until the
+    /// dongle reports its end, and the end is told before the node's message says that it is over.
+    #[test]
+    fn a_key_renewal_shows_until_the_dongle_reports_its_end() {
+        const NODE: &str = "tower/nodes/0x0000ab12";
+        let renewing = |out: &[Output]| -> Vec<bool> {
+            publishes(out, NODE)
+                .iter()
+                .map(|p| serde_json::from_slice::<payload::Node>(p).unwrap().renewing)
+                .collect()
+        };
+        let ended = |e: &mut Engine, node: u32| {
+            e.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::KeyRenewed {
+                node,
+            })))
+        };
+        let mut e = engine();
+        with_node(&mut e, 0xAB12, "kitchen", 0);
+        let ask = |e: &mut Engine, id: &str, result: u8| {
+            let request = format!(r#"{{"id":"{id}","op":"renew_key","params":{{"addr":"kitchen"}}}}"#);
+            let out = e.handle(Input::MqttIn {
+                topic: "tower/gateway/cmd".into(),
+                payload: request.into_bytes(),
+                retain: false,
+            });
+            let (req_id, op) = out.iter().find_map(sent_op).expect("NodeRenewKey issued");
+            assert!(op.contains("NodeRenewKey { addr: 43794 }"), "{op}");
+            assert!(renewing(&out).is_empty(), "nothing is known before the answer");
+            reply(e, req_id, result, &[])
+        };
+        // Refused: the node's message says nothing new.
+        assert!(renewing(&ask(&mut e, "u-1", mgmt::MGMT_NOT_FOUND)).is_empty());
+        assert_eq!(renewing(&ask(&mut e, "u-2", MGMT_OK)), [true]);
+        // Of a node the registry does not have: nothing to say.
+        assert!(ended(&mut e, 0xFFFF).is_empty());
+        let out = ended(&mut e, 0xAB12);
+        assert_eq!(renewing(&out), [false]);
+        let at = |topic: &str| {
+            out.iter()
+                .position(|o| matches!(o, Output::Publish { topic: t, .. } if t == topic))
+                .unwrap_or_else(|| panic!("{topic} is published"))
+        };
+        assert!(at("tower/nodes/0x0000ab12/key-renewed") < at(NODE));
+    }
 
     #[test]
     fn reveal_key_answers_with_hex_key() {

@@ -251,6 +251,8 @@ pub const APP_GATEWAY_FORMAT: u8 = 0x80;
 pub const APP_GATEWAY_BUCKETS: u8 = 0x81;
 /// The locals reserved for the registry's buckets (`0x81..=0x86`).
 pub const APP_GATEWAY_BUCKETS_MAX: usize = 6;
+/// `NS_APP` local of the hours the gateway has run, which the age of a node key is measured in.
+pub const APP_GATEWAY_HOURS: u8 = 0x87;
 
 /// Whether this store holds a radio key of any firmware: a node's provisioning record or a
 /// gateway's registry bucket ([`NetConfig::keys_stored`](crate::radio::net::NetConfig)). A board
@@ -263,6 +265,14 @@ pub fn radio_keys_stored(kv: Nv) -> bool {
     let app = kv.scope(NS_APP);
     let has = |local| matches!(app.get_bytes(local, &mut [0u8; 1]), Ok(Some(len)) if len >= 16);
     has(APP_NODE_PROVISION) || (0..APP_GATEWAY_BUCKETS_MAX as u8).any(|i| has(APP_GATEWAY_BUCKETS + i))
+}
+
+/// Whether the value under the full key `key` holds link keys: what [`radio_keys_stored`] looks at.
+fn holds_link_keys(key: u16) -> bool {
+    let local = key as u8;
+    key >> 8 == u16::from(NS_APP.0)
+        && (local == APP_NODE_PROVISION
+            || (APP_GATEWAY_BUCKETS..APP_GATEWAY_BUCKETS + APP_GATEWAY_BUCKETS_MAX as u8).contains(&local))
 }
 
 /// Compose a full [`Kv`] key from a namespace + an 8-bit local key. Use it for `const` keys and at
@@ -412,6 +422,17 @@ impl<'d> Kv<'d> {
         .map_err(Error::from)
     }
 
+    /// Have [`maintain`](Self::maintain) erase the link keys that were replaced or deleted, if there
+    /// are any ([`tower_kv::holds_old`]). `true` = there is something to do.
+    fn erase_old_link_keys(&mut self) -> bool {
+        let old = !self.frozen
+            && tower_kv::holds_old(&self.storage, self.capacity, holds_link_keys).unwrap_or(false);
+        if old {
+            self.maint.request_flip();
+        }
+        old
+    }
+
     /// Lifetime compaction-flip count (the active-half generation), a pure read for EEPROM-wear
     /// telemetry; see [`tower_kv::generation`] and [`FLIP_BUDGET`]. `0` on a fresh region.
     pub fn flip_generation(&self) -> u32 {
@@ -549,6 +570,18 @@ impl Nv {
     /// Whether the dead half is fully pre-blanked, a pure read (see [`Kv::dead_half_blank`]).
     pub fn dead_half_blank(&self) -> bool {
         self.with(|kv| kv.dead_half_blank())
+    }
+
+    /// Erase the link keys that were replaced or deleted: the log keeps an old value until it is
+    /// compacted, and a key that can still be read out opens what was recorded under it. The
+    /// [`maintenance`] task does it in the background, in the slices it does everything in.
+    ///
+    /// The radio products call it after every write that ends a key's life (a renewal, a pairing over
+    /// an old one, a removed node) and at boot, for the power may have gone before it was through.
+    pub fn erase_old_link_keys(&self) {
+        if self.with(|kv| kv.erase_old_link_keys()) {
+            MAINT_WAKE.signal(());
+        }
     }
 
     /// Lifetime compaction-flip count for EEPROM-wear telemetry (see [`Kv::flip_generation`]).

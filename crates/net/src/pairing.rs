@@ -283,7 +283,7 @@ mod tests {
         // Re-provisioned under a new key: the lane binds fresh at 0, so the node's first
         // request (counter 1, the TX counter restarts at 1 on a wiped EEPROM) is admitted, and
         // its echo check is independent of the lane.
-        let bind = assign_lane(NODE, KCV_NEW, &records, 0).unwrap();
+        let bind = assign_lane(NODE, &[KCV_NEW], &records, 0).unwrap();
         assert!(bind.fresh && bind.seen == 0 && bind.index == 2);
         let mut lane = ReplayLane::new(bind.seen);
         assert!(keyed_req_admit(true, lane.classify(1)));
@@ -299,7 +299,7 @@ mod tests {
             seen: lane.last_seen(),
             kcv: KCV_NEW,
         });
-        let bind = assign_lane(NODE, KCV_NEW, &records, 0).unwrap();
+        let bind = assign_lane(NODE, &[KCV_NEW], &records, 0).unwrap();
         assert!(!bind.fresh && bind.seen == 1);
         assert!(keyed_req_admit(true, ReplayLane::new(bind.seen).classify(2)));
 
@@ -311,7 +311,7 @@ mod tests {
             seen: 5000,
             kcv: KCV_OLD,
         });
-        let bind = assign_lane(NODE, KCV_OLD, &records, 0).unwrap();
+        let bind = assign_lane(NODE, &[KCV_OLD], &records, 0).unwrap();
         assert!(!bind.fresh && bind.seen == 5000);
         assert!(!keyed_req_admit(true, ReplayLane::new(bind.seen).classify(1)));
     }

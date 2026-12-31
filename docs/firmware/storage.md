@@ -123,7 +123,8 @@ What the task does, in priority order:
    flip's *remaining* steps synchronously (never a failure, just latency).
 2. **Start a flip proactively** once free space in the active half drops below
    `FLIP_THRESHOLD` = 528 B (two worst-case records: headroom for the appends that land
-   between trigger and commit), and only when flipping would restore that headroom.
+   between trigger and commit), and only when flipping would restore that headroom; or when a
+   replaced link key is to be erased (below), whatever the free space.
 3. **Pre-blank the dead half** (read-first, skipping already-zero words; idempotent and
    wear-free on re-runs), so the next flip's blank pass costs nothing.
 
@@ -148,6 +149,14 @@ The boot-time session bump still appends one small record per boot, but in stead
 no longer land on a full half (maintenance keeps free space above the threshold), so the ~5 s
 "hung boot" is gone. Products that want a full compaction at a moment they control (e.g. during
 provisioning) can call `Nv::compact_now()`.
+
+**Erasing a replaced key.** The log keeps an old record until its half is compacted, and a link key
+that can still be read out of the EEPROM opens the radio traffic recorded under it. So whatever ends
+a key's life (a key renewal, a pairing over an old one, a removed node) calls
+`Nv::erase_old_link_keys()`: if the log holds an outdated or deleted record of a link key
+(`tower_kv::holds_old`), the task flips once, and then blanks the half that held it. Until the blanking
+is through the old key can be read, so the firmware asks again at every boot. The flip is one of the
+100,000 below.
 
 Pre-blanking adds **no extra wear**: it programs exactly the nonzero words the next flip's
 blank pass would have programmed (which then skips them), just earlier and in slices. Note the

@@ -170,9 +170,9 @@ contract below.
 - **States**: no gateway: the banners above an empty table; the dongle online and no nodes: "No
   nodes yet" with "Pair a node"; a removed node disappears from the table at the empty retained
   record.
-- **Uses**: `start_pairing`, `cancel_pairing`, `rename_node`, `remove_node`, `pair_by_cable`,
-  `reboot_gateway`, `get_gateway_log`, `send_shell`, `drop_queued`, `list_queue`, `reveal_key`,
-  `set_property`; the events `pairing`, `nodes`, `node-state`, `node-event`, `shell-response`,
+- **Uses**: `start_pairing`, `cancel_pairing`, `rename_node`, `remove_node`, `renew_node_key`,
+  `pair_by_cable`, `reboot_gateway`, `get_gateway_log`, `send_shell`, `drop_queued`, `list_queue`,
+  `reveal_key`, `set_property`; the events `pairing`, `nodes`, `node-state`, `node-event`, `shell-response`,
   `shell-pending`, `cable-pairing-progress`, `gateway-state`.
 - **Playground mapping**: the port select and Connect / Disconnect are gone: the dongle is found
   by its FTDI serial (dongle-only, as the feedback asked; a manual port choice in Settings for
@@ -521,7 +521,7 @@ in `api.ts`).
   store, mqtt_api, openapi, node_red, notification_settings); `pick_file {kind: firmware | pem |
   p12}`; `regenerate_token -> string`.
 - Nodes: `start_pairing {window_s}`; `cancel_pairing`; `rename_node {addr, name}`;
-  `remove_node {addr}`; `set_property {addr, prop, value} -> {queued}`; `send_shell {addr,
+  `remove_node {addr}`; `renew_node_key {addr}`; `set_property {addr, prop, value} -> {queued}`; `send_shell {addr,
   line, ttl_ms} -> {id}`; `drop_queued {addr, ref?}`; `list_queue {addr?}`; `reveal_key
   {addr}`; `pair_by_cable {port, name?} -> {addr}`; `reboot_gateway`; `get_gateway_log
   {limit}`.
