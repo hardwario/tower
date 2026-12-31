@@ -449,49 +449,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
-- **D37. Should a stolen node key open the traffic recorded before (forward secrecy)?** Today it
-  does: a node keeps one link key from its pairing until it is paired again (residual risk 2 of
-  [docs/security-model.md](docs/security-model.md)). An outside review (2026-12-30) suggests
-  EDHOC ([RFC 9528](https://www.rfc-editor.org/rfc/rfc9528)) or a key that changes with time.
-  Whatever is chosen changes the radio protocol, so it belongs before the first users (T14).
-  Options:
-  - (a) Leave it. The key gets out only with the board in hand and no readout protection
-    (`tower protect`), or from the gateway's host; what it opens is the past of one node.
-  - (b) A ratchet: each end replaces the key by a one-way function of itself every so many frames
-    (one AES block, nothing on the air). Cheap, but it needs the old key really erased (the EEPROM
-    log keeps a replaced record until its page is compacted), it does not lock out a thief who has
-    the present key, and a key saved for a replacement gateway goes stale.
-  - (c) Renewal: node and gateway run the X25519 exchange they already have, now under their
-    present key, on request and every month or so, and keep the new key. It gives forward secrecy
-    and locks out whoever had the old key without having listened to the renewal. The code is in
-    the image already (16 KB); it costs about 2.4 s of computing at each end, three frames, and a
-    commit that survives a lost last frame (the pairing's own rule). An
-    [assembly X25519](https://github.com/pornin/x25519-cm0) for this processor, 3.2 million cycles
-    by its [author's figures](https://www.nccgroup.com/research/faster-modular-inversion-and-legendre-symbol-and-an-x25519-speed-record/),
-    would make that 0.4 s (ours takes 18.8 million, 1.2 s each). Mixing the old key into the
-    new one also keeps a node paired by cable safe from a future quantum computer.
-  - (d) EDHOC itself: a reviewed standard instead of our own frames. The Rust library
-    ([lakers](https://docs.rs/crate/lakers/latest), `no_std`) documents one cipher suite, P-256,
-    so a second curve next to our X25519; its size on the Core Module is not known, and the
-    pre-shared key method that suits us is still a
-    [draft](https://datatracker.ietf.org/doc/draft-ietf-lake-edhoc-psk/).
-
-  Recommendation: (c), as a task of its own before T14, with the frames described so that a
-  reviewer can compare them with EDHOC's; (a) until then.
-
-  The maintainer leans to (c) and asked for its drawbacks first (2026-12-31), above all for a node
-  that was switched off for long. What (c) has to keep to:
-  - A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
-    back under the key it has, works at once and renews later.
-  - The gateway keeps the old key next to the new one until the node says that it has saved the new
-    one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
-    comes back with either key and is understood. That is a second key for each of the 16 nodes.
-  - The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
-    is compacted), else nothing is gained.
-  - What stays: a copy of a node's key made before a renewal is useless after it, also for a
-    replacement gateway; who has the present key can renew in the node's name and lock the node out
-    (it goes silent, and is removed and paired again); both ends compute for about 2.4 s, so the
-    renewals of a network are spread out; `radio_control` has little flash and RAM left (T32).
 - **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
   covers it; the GUI's value for beginners is flashing and pairing); (b) phase 3 with the
   Devices page. Recommendation: (a).
@@ -514,6 +471,31 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   non-admin token.
 
 ## Tasks
+
+### T67. The node keys are renewed
+
+Status: open; the flash first (T32, phase D). D37: a stolen key must not open the traffic recorded
+before the last renewal. It changes the radio protocol, so it belongs before the first users (T14).
+
+What it has to keep to:
+- A key never expires. A renewal is offered, never demanded: a node that was off for a year comes
+  back under the key it has, works at once and renews later.
+- The gateway keeps the old key next to the new one until the node says that it has saved the new
+  one, for as long as that takes, in its EEPROM. A node that lost its power anywhere in between
+  comes back with either key and is understood. That is a second key for each of the 16 nodes.
+- The old key is really erased on both ends (the EEPROM log keeps a replaced record until its page
+  is compacted), else nothing is gained.
+- Both ends compute for about 2.4 s, so the renewals of a network are spread out, one at a time.
+
+The plan:
+- [ ] The frames and the states in `crates/net` (host tests, the fuzzer), described in
+      docs/firmware/radio.md so that a reviewer can compare them with EDHOC's
+- [ ] The node (taf) and the gateway; flash and RAM of `radio_control` and `radio_thermostat`
+      (128 B and 232 B above the RAM floor are tighter than the flash)
+- [ ] Renewal on request: the RPC, `tower nodes`, TOWER Playground, MCP; the docs, the security model
+- [ ] On the bench: the power cut at every step on either end, the gateway away in between, a node
+      that comes back after the gateway renewed; an independent review
+- [ ] Then by itself every month, started by the gateway when a node reports
 
 ### T66. Flashing over the USB bridge takes twice as long as it needs to
 
@@ -661,9 +643,39 @@ justfile.
 
 ### T32. Flash headroom of `radio_control`
 
-Status: waiting: phases A to C done 2026-12-08 (flash 3300 B free, about 700 B short of the
-4 KB; RAM 128 B above the floor, past the 100 B); left are the two ideas at the end of phase C
-and, with a Radio Dongle, the HIL groups and an MQTT soak
+Status: in progress (2026-12-31): phases A to C done 2026-12-08; phase D (below), which makes the
+room for T67, is measured and waits for the maintainer's word and a board. With it the two ideas at
+the end of phase C are not needed; with a Radio Dongle the HIL groups and an MQTT soak are left
+
+**2026-12-31, phase D, measured in a scratch copy: inline less.** LLVM copies a function into its
+callers up to a threshold: 50 at "s", 5 at "z". `-C llvm-args=-inline-threshold=13` in
+`firmware/.cargo/config.toml` instead, for both profiles, and `#[inline(always)]` on the six small
+helpers the strip's effects call for every pixel (`quarter_sine`, `half_sine`, `Rng::next_u32`,
+`Rng::below`, `Palette::color`, `Gamma::light`), which are in place today. Flash free, before and after:
+
+| App | r2 | r1 |
+|---|---|---|
+| `radio_control` | 3296 -> 12232 | (a stub) |
+| `radio_thermostat` ("z") | 4256 -> 7024 | 17984 -> 20652 |
+| `radio_motion` | 24492 -> 32316 | 11872 -> 19624 |
+| `radio_button` | 29864 -> 37072 | 17268 -> 24604 |
+| `radio_climate` ("z") | 27212 -> 29772 | 13388 -> 15816 |
+| `radio_gateway` | 51448 -> 55908 | 38700 -> 43240 |
+
+RAM: at most 16 B more. The strip (what ruled "z" out, D14), as instructions per frame on an emulated
+Cortex-M0 (QEMU, `-icount`): 14 of the 17 effects within 4 % of today's, `wipe` 5 %, `rainbow` 7 %,
+`running` 20 % more (about 0.2 ms of a 12 ms frame), the output of the frame 1 % less; without the
+marks the output takes 21 % more, and at "z" the same count gives `twinkle` 2.2 times, `plasma` 2.8
+times, which is what the bench had shown. The refill interrupt's working path is the same; X25519 is
+the same. Other thresholds: 5 to 10 and 15 to 25 leave less or as much. Also measured: identical code
+folding in the linker (`--icf=all`), 0.4 KB more in `radio_control` and 1 KB in the thermostat, kept
+back; `opt-level = "z"` for the dependencies alone, 4 KB worse; no jump tables, 0.7 KB worse;
+the `log` crate's compile-time level, nothing. Known and left: 1.8 KB of the chip library's texts for
+clocks that are off, 1.4 KB of soft-float (D20).
+
+- [ ] The setting and the marks; `just check`
+- [ ] On an r2 board: `strip status` of all 18 effects against the baseline of phase C with 0
+      underruns, `crypto_x25519_kat`'s time, the stack's peak, pairing, a burst of sets, remote shell
 
 **2026-12-31:** 5180 B free and 144 B above the RAM floor after T58 (Rust 1.101, the packages),
 T59 (the pairing without the commitment round and the code) and T61's retry spread, past the 4 KB
@@ -1327,6 +1339,19 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 ## Decided
 
+- **D37. Should a stolen node key open the traffic recorded before (forward secrecy)?** No: the
+  key is renewed (T67). A node kept one link key from its pairing until it was paired again
+  (residual risk 2 of [docs/security-model.md](docs/security-model.md)). Node and gateway run the
+  X25519 exchange they already have, under their present key, on request and every month or so, and
+  keep the new key, the old one mixed in. The maintainer, 2026-12-31, after an outside review of the
+  protocol and once the drawbacks were weighed: more code in the most sensitive place, a copy of a
+  key made before a renewal is useless after it (also for a replacement gateway), and who has the
+  present key can still renew in the node's name and lock the node out. The options passed over:
+  leave it; a ratchet, each end replacing the key by a one-way function of itself (it does not lock
+  out a thief who has the present key); EDHOC ([RFC 9528](https://www.rfc-editor.org/rfc/rfc9528)),
+  whose Rust library ([lakers](https://docs.rs/crate/lakers/latest)) documents one cipher suite,
+  P-256, so a second curve next to ours, and whose pre-shared key method is still a
+  [draft](https://datatracker.ietf.org/doc/draft-ietf-lake-edhoc-psk/). First the flash (T32).
 - **D36. The 6-digit code of the pairing.** Dropped. Comparing a code needs a display on both
   ends; a node has a button and a LED, so nobody compared it, and a check nobody makes protects
   nobody. Pairing over the air stays an unauthenticated key agreement: a listener learns nothing

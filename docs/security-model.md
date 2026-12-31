@@ -357,7 +357,8 @@ run node shell lines, publish on the broker.
    clicks.
 2. **No forward secrecy for data.** Link keys are static per node; whoever obtains a key (e.g. a
    board without RDP) can decrypt recorded past traffic of that node and impersonate it until it
-   is re-keyed. Ways to close it are weighed in D37 ([TASKS.md](../TASKS.md)).
+   is re-keyed. A renewal of the key will close it (D37, T67 in [TASKS.md](../TASKS.md); not
+   built yet).
 3. **Keys at rest are readable without RDP.** Development boards are open by default.
 4. **No firmware authenticity.** Anyone with bootloader access can flash arbitrary firmware; RDP
    level 1 protects readout, not code integrity. There is no secure boot or signed update.
