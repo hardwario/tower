@@ -27,7 +27,7 @@ the screen.
 
 - [x] [docs/getting-started.md](docs/getting-started.md): install, flash, pair, look, use the values
       elsewhere, and what to do when something does not work; linked from the README and the index
-- [ ] Followed step by step on real boards
+- [x] Followed step by step on real boards (2026-12-31), and on the simulated network
 
 ### T64. A node's values from the command line
 
@@ -46,7 +46,7 @@ client and the topic names at hand.
       process ended before the connection moved), and a long `--timeout` of `shell` was also how
       long a gateway that is not there was waited for
 - [x] The tests (`cli/tests/network.rs`), the docs (docs/cli/cli.md, docs/cli/mqtt-api.md)
-- [ ] On the bench, all night: the soak of T61 is driven with `set`, `shell` and `watch`
+- [x] On the bench, all night: the soak of T61 was driven with `set`, `shell` and `watch`
 
 ### T63. An attacker on the bench
 
@@ -94,9 +94,11 @@ one r1, no Radio Dongle, no PPK2.
       uplinks); a pairing whose key cannot be saved fails instead of lasting until the next reboot
 - [x] US 915 on the same boards: the groups `listening`, `sleeping` and `gateway`; the last one
       clicked before a node can have found the hop schedule and waits for it now
-- [ ] A soak until the morning: the gateway, `radio_climate`, sets and remote shell lines all the
-      time, in its second half with the attacker of T63 in range
-- [ ] The record: docs/firmware/results/2026-12-31.md
+- [x] A soak until the morning (3.8 h): the gateway, `radio_climate`, sets and remote shell lines all
+      the time, in its second half with the attacker of T63 in range. No event lost, no reset, none
+      of the attacker's 2478 frames accepted; its made-up acknowledgements jam the real ones, and
+      what waited arrived after they ended
+- [x] The record: docs/firmware/results/2026-12-31.md
 
 ### T60. The terminal interface: clearer and better looking
 
@@ -666,6 +668,22 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   non-admin token.
 
 ## Tasks
+
+### T66. Flashing over the USB bridge takes twice as long as it needs to
+
+Status: open. Measured on 2026-12-31 on macOS with the Core Module r2's FTDI bridge: `tower flash`
+needs 91.1 s for the 145 KB of `radio_gateway` (written and read back), and **43.6 s** with the
+bridge's latency timer at 1 ms. The STM32's bootloader acknowledges three times for every 256 bytes,
+and the bridge holds each short answer back for that timer, 16 ms by default.
+
+- [ ] Set the timer to 1 ms while flashing and put it back afterwards: `IOSSDATALAT` on macOS,
+      `ASYNC_LOW_LATENCY` on Linux; on Windows it is a setting of the FTDI driver. Two traps found
+      on macOS: the header says microseconds, but this driver takes milliseconds and keeps one byte
+      (1000 became about 232 ms, and flashing seemed to hang), and the value stays in the bridge
+      after the program ends, until it is set again (or, presumably, unplugged). So: measure the
+      effect, and restore 16 whatever happens
+- [ ] Only then, if it is worth it: a higher baud rate (the bootloader finds it by itself), tried on
+      both boards and through a USB hub
 
 ### T47. Phase 7: finish (GT8)
 
