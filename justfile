@@ -147,6 +147,7 @@ fuzz-all seconds="60":
     {{just}} fuzz kv_store {{seconds}}
     {{just}} fuzz shell_kernels {{seconds}}
     {{just}} fuzz radio_kernels {{seconds}}
+    {{just}} fuzz net_kernels {{seconds}}
 
 
 # === Mutation testing =============================================================================

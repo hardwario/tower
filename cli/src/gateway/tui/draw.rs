@@ -91,16 +91,12 @@ pub(super) fn ui(f: &mut Frame, app: &mut App) {
     } else if let Some(notice) = &app.notice {
         notice.draw(f, body);
     }
+    app.seen.drawn(app.modal.as_ref());
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     let t = theme();
-    let chip = |text: String| {
-        Span::styled(
-            format!(" {text} "),
-            Style::new().bg(t.warn).fg(t.bg).add_modifier(Modifier::BOLD),
-        )
-    };
+    let chip = |text: String| Span::styled(format!(" {text} "), t.chip(t.warn));
     let mut left = Vec::new();
     if app.simulated {
         left.extend([chip("SIMULATED".into()), Span::raw("  ")]);
@@ -157,11 +153,15 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         Pane::Values => {
-            let settable = app.rows().0.get(app.value_row).is_some_and(|r| r.settable());
-            if settable {
+            let (rows, _) = app.rows();
+            if app.value_row(&rows).is_some_and(|i| rows[i].settable()) {
                 keys.push(enter("Change"));
             }
-            keys.extend([letter("R", "Rename"), letter("X", "Remove")]);
+            if node {
+                keys.extend([letter("R", "Rename"), letter("X", "Remove")]);
+            } else {
+                keys.push(Key::new("Esc", "Nodes", KeyCode::Esc));
+            }
         }
         Pane::Shell => {
             keys.extend([
@@ -251,8 +251,9 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
             if waiting > 0 {
                 name.push(Span::styled(format!(" ↓{waiting}"), Style::new().fg(t.warn)));
             }
+            let health = app.health(n);
             let mut cells = vec![
-                Cell::from(Span::styled("●", Style::new().fg(app.health(n).color()))),
+                Cell::from(Span::styled(health.mark(), Style::new().fg(health.color()))),
                 Cell::from(Line::from(name)),
             ];
             if kind {
@@ -302,8 +303,11 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
     let Some(node) = app.selected_node() else {
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let lines = vec![ui::prose("The values of the selected node show here.")];
-        return ui::empty(f, inner, lines);
+        return ui::empty(
+            f,
+            inner,
+            no_node(app, "The values of the selected node show here."),
+        );
     };
     let addr = node.addr();
     let kind = if node.view.kind.is_empty() {
@@ -320,7 +324,10 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
 
     // How it is doing, on one row; what waits for it on another, when something does.
     let (rows, settings) = app.rows();
-    app.value_row = app.value_row.min(rows.len().saturating_sub(1));
+    let chosen = app.value_row(&rows);
+    if focused && app.value.is_none() {
+        app.value = rows.first().map(|r| r.name.clone());
+    }
     let Some(node) = app.selected_node() else { return };
     let health = app.health(node);
     let state = match (health, node.heard.map(|h| h.elapsed().as_secs())) {
@@ -331,7 +338,7 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
         (Health::Lost, Some(s)) => format!("Silent for {}", ui::ago(s)),
     };
     let mut head = vec![Line::from(vec![
-        Span::styled("● ", Style::new().fg(health.color())),
+        Span::styled(format!("{} ", health.mark()), Style::new().fg(health.color())),
         Span::styled(state, t.text()),
     ])];
     let waiting = node.view.pending.len().max(usize::from(node.view.queued));
@@ -389,7 +396,7 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
                 None,
             ));
         }
-        let selected = focused && i == app.value_row;
+        let selected = focused && Some(i) == chosen;
         lines.push((
             value_line(app, addr, row, inner.width, label_width, selected),
             Some(i),
@@ -398,7 +405,7 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
     let height = usize::from(list.height);
     let at = lines
         .iter()
-        .position(|(_, i)| *i == Some(app.value_row))
+        .position(|(_, i)| i.is_some() && *i == chosen)
         .unwrap_or(0);
     // Without the focus the pane shows the top: the values, not the settings.
     let first = if focused {
@@ -423,7 +430,7 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
         let place = Rect::new(list.x, list.y + y as u16, list.width, 1);
         f.render_widget(line, place);
         if let Some(i) = index {
-            app.places.values.push((place, i));
+            app.places.values.push((place, rows[i].name.clone()));
         }
     }
 }
@@ -482,6 +489,20 @@ fn value_line(
     }
 }
 
+/// What a pane about the selected node says while there is none.
+fn no_node(app: &App, what: &str) -> Vec<Line<'static>> {
+    match app.lost {
+        Some(addr) => vec![
+            ui::prose(&format!(
+                "{} is no longer on the network.",
+                topics::node_hex(addr)
+            )),
+            ui::prose("Press [Esc] to choose another node."),
+        ],
+        None => vec![ui::prose(what)],
+    }
+}
+
 fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
     let t = theme();
     let focused = app.focus == Pane::Shell;
@@ -489,8 +510,14 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     let Some(node) = app.selected_node() else {
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let lines = vec![ui::prose("A command line on the selected node, over the radio.")];
-        return ui::empty(f, inner, lines);
+        // What is typed already stays in sight: it can still go to another node.
+        let [past, prompt] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+        let what = "A command line on the selected node, over the radio.";
+        ui::empty(f, past, no_node(app, what));
+        if focused || !app.prompt.line.is_empty() {
+            f.render_widget(app.prompt.draw(focused, "", prompt.width), prompt);
+        }
+        return;
     };
     let addr = node.addr();
     block = block.title(ui::aside(node.title()));
@@ -535,7 +562,7 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         queue,
     );
     let example = if focused {
-        "system info print, help ..."
+        "help lists the commands"
     } else {
         "a command for this node"
     };
@@ -720,7 +747,7 @@ fn draw_radio(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     }
     if app.chart.held {
         let t = theme();
-        let badge = Span::styled(" held ", Style::new().fg(t.bg).bg(t.warn));
+        let badge = Span::styled(" held ", t.chip(t.warn));
         block = block.title_bottom(Line::from(badge).right_aligned());
     }
     let inner = block.inner(area);

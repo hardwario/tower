@@ -256,8 +256,17 @@ impl TxCounter {
     /// counters past the last *durable* watermark, and a reboot that then resumes at the stale
     /// watermark would reuse those CCM nonces. Instead fail closed: the guard on every send
     /// path refuses to transmit while locked. Nothing unlocks a `TxCounter`.
+    ///
+    /// The limit falls back to the last watermark known to be durable, which is where the counter
+    /// stands on both paths here: at the boot's resume point, when the boot's own watermark did not
+    /// land, or at the end of the block, when the next one did not. Kept at the limit the boot had
+    /// asked for, [`raise_to`](Self::raise_to) took a floor inside that block for covered: the key
+    /// was installed, and the next boot sent below its floor.
     pub fn lock(&mut self) {
-        self.locked = true;
+        if !self.locked {
+            self.reserve_limit = self.reserve_limit.min(self.counter);
+            self.locked = true;
+        }
     }
 }
 
@@ -679,19 +688,38 @@ mod tests {
     }
 
     /// While locked, the floor counts as covered only when the durable watermark (where the next
-    /// boot resumes) is at or above it.
+    /// boot resumes) is at or above it: the end of the block, when the next block's watermark did
+    /// not land.
     #[test]
     fn raise_to_while_locked_reports_the_durable_watermark() {
-        let (mut txc, _) = TxCounter::resume(Some(3000), true);
-        txc.lock();
+        let (mut txc, _) = TxCounter::resume(Some(3000), true); // 3000 + RESERVE lands
+        while let Some((_, None)) = txc.alloc() {}
+        txc.lock(); // the next one does not
         let no_write = |_| panic!("locked: nothing is written");
         assert!(txc.raise_to(3000 + RESERVE, no_write));
         assert!(!txc.raise_to(3001 + RESERVE, no_write));
+        assert_eq!(txc.floor(), 3000 + RESERVE);
         let (mut lost, _) = TxCounter::resume(None, true);
+        lost.lock();
         assert!(
             lost.raise_to(u32::MAX - 1, no_write),
             "lost: locked for good anyway"
         );
+        assert_eq!(lost.floor(), u32::MAX, "lost: every counter may have been sent");
+    }
+
+    /// A boot whose own watermark does not land has the old one only, where the next boot resumes
+    /// (found by the fuzz target `net_kernels`, 2026-12-30: a floor inside the block that was never
+    /// stored counted as covered).
+    #[test]
+    fn raise_to_after_a_failed_boot_write_covers_only_the_old_watermark() {
+        let (mut txc, persist) = TxCounter::resume(Some(3000), true);
+        assert_eq!(persist, Some(3000 + RESERVE));
+        txc.lock();
+        let no_write = |_| panic!("locked: nothing is written");
+        assert!(txc.raise_to(3000, no_write));
+        assert!(!txc.raise_to(3001, no_write));
+        assert_eq!(txc.floor(), 3000, "everything sent is below the old watermark");
     }
 
     /// A raise to the ceiling persists the ceiling and locks: nothing is ever sent under that

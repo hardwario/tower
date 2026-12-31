@@ -1,8 +1,8 @@
 # Fuzzing: coverage-guided fuzzing of the shared crates (`fuzz/`)
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) + libFuzzer targets for the hardware-free
-crates every TOWER end builds on: the wire protocol, the EEPROM key-value store, the shell kernels
-and the radio timing / compliance / CCM logic. Each target feeds arbitrary input to the code and
+crates every TOWER end builds on: the wire protocol, the EEPROM key-value store, the shell kernels,
+the radio timing / compliance / CCM logic and the security decisions of the network layer. Each target feeds arbitrary input to the code and
 asserts the properties the crate documents; a panic (a failed assertion, an overflow, an
 out-of-bounds index), a hang or runaway memory is a finding.
 
@@ -56,6 +56,7 @@ cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml   # the pinned rustfmt + the 
 | `kv_store` | `tower-kv` over an in-memory 6 KiB EEPROM (and a 512 B one, for many flips per input) | Starting from a blank part, a raw image (which `init` must format empty) or a corrupted store, then `set` / `delete` / `compact` (plain and `_with`), `maintain` slices, `wipe`, reads, reboots, byte corruption and **power cuts** at the STM32L0 data EEPROM's granularity (the Nth write is split into the HAL's word and byte programs, the programs before the cut land, the whole aligned word of the torn one is left as it was, erased or garbled, and every later write fails until the reboot). An independent reader of the documented on-EEPROM format checks every transition: a completed op has exactly its documented effect on every key, a refused one none, a cut one leaves the state before or after it (a wipe is all or nothing: no torn mix, no resurrected or phantom key), `init` and reboots preserve the content (and format anything uninitialized empty, in at most four word writes), the codec's own reads agree with the image, it never addresses past `capacity` and writes only whole words at word-aligned offsets, deleting an absent key writes nothing, a `maintain` slice keeps its word budget. From a blank part, `Full` / `TooManyKeys` must be justified by the live set and the generation only grows. |
 | `shell_kernels` | `tower-shell`: `parse_addr`, `xorshift32_nonzero`, `Window`, `common_prefix`, `CompletionBudget` | `parse_addr` on arbitrary UTF-8 and lossily decoded bytes matches an independent implementation of its grammar, accepted literals re-parse from their canonical forms; the PRNG never yields 0. The shell's re-run pagination loop over a stable stream reassembles it exactly, every pass captures exactly its documented byte range within `cap`; over a stream that drifts between passes it never splits a char and terminates. `common_prefix` is the longest char-boundary common prefix. The completer's budget really fits: the actual postcard encoding of the admitted `ShellCompletions` stays within `used()`, and at `MAX_PAYLOAD` it fits one console frame. |
 | `radio_kernels` | `tower-radio`: `DutyGovernor`, `frame_toa_ms`, `hop_channel`, `ccm::Ccm` | The duty governor under any refill / consume sequence matches a wide-integer model of its arithmetic and never spends more than its cap plus the duty share of the time credited (EU duty / FCC §15.247 dwell). `frame_toa_ms` is the exact ceiling for any length (saturating, never wrapping low) and monotonic. `hop_channel` is a perfect permutation for any seed, identical in every cycle (§15.247 spacing), for N = 80 and edge sizes. CCM agrees byte for byte with RustCrypto's `ccm` (ciphertext and tag), opens exactly what the reference opens (every single-bit tamper is refused), and the key-check value is `AES_K(0)`. |
+| `net_kernels` | `tower-net`: `TxCounter`, `ReplayLane`, `assign_lane`, `handshake` | A sender under any order of transfers, reboots, failed watermark writes, power cuts before or after one, a lost record and a key taken over with a counter floor never hands out a counter twice (it is the CCM nonce), and a floor it accepted holds across every reboot. A receiver under fresh frames, replays of recorded ones, reboots and torn records accepts nothing twice in one boot, and less than one persist period of accepts is open again after a reboot, however many came before. `assign_lane` matches a reference written from its documentation. The pairing handshake: both ends agree on the key and accept each other's tag, any other public key or address the gateway heard ends in another key and a refused tag, and no received tag but the right one verifies. It found two faults on its first day (2026-12-30): a receiver that restarted before every 32nd accept never stored its lane, and a floor counted as stored after the boot's own watermark write had failed. |
 
 `src/lib.rs` holds the protocol oracles shared by the two protocol targets.
 
@@ -69,7 +70,7 @@ small, each reaching something the others do not.
   followed by `[type index][seq lo][seq hi][noise len][payload len][payload]` chunks.
 - `protocol_radio`: the raw bytes of a radio envelope (`RADIO_TAG`, 2 bytes LE, then the postcard
   body) or of a management record stream.
-- `kv_store`, `shell_kernels`, `radio_kernels`: structured inputs decoded by `arbitrary`, so they
+- `kv_store`, `shell_kernels`, `radio_kernels`, `net_kernels`: structured inputs decoded by `arbitrary`, so they
   are not written by hand. Run the target, pick a file from `corpus/<target>/` that reaches the
   behaviour you want (`cargo +nightly fuzz fmt <target> <file>` prints it as a Rust value), and
   copy it into `seeds/<target>/`.

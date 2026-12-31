@@ -37,7 +37,7 @@ expression: frame
 │                                                                ││                                                    │
 │                                                                ││                                                    │
 │                                                                ││                                                    │
-│                                                                ││ ❯  a command                                       │
+│                                                                ││ ❯  a command (help lists them)                     │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
  Enter  Run  Tab  Complete  ↑  History  Ctrl-R  Search  Esc  Logs  PgUp  Scroll  F3  Zoom           F1  Help  F10  Quit
 --- styles ---
@@ -74,7 +74,7 @@ fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkiiiiiiiiiiiii
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
 fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
-fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkinnogggggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiik
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifkinnogggggggggggggggggggggggggggiiiiiiiiiiiiiiiiiiiiik
 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
 mmmmmmmppppemmmmmpppppppppemmmppppppppemmmmmmmmpppppppemmmmmpppppemmmmmmpppppppemmmmpppppeeeeeeeeeemmmmpppppemmmmmpppppe
 --- legend ---

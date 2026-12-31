@@ -8,8 +8,8 @@ expression: frame
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
 │    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
 │ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
-│  ● greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
-│  ●╭ Pair a node ─────────────────────────────────────────────────────────╮et │
+│  ○ greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
+│  ·╭ Pair a node ─────────────────────────────────────────────────────────╮et │
 │  ●│                                                                      │   │
 ╰───│    1  Over the air                                                   │───╯
 ╭ 2 │       You hold the node's button for 5 s. Nothing to plug in.        │12 ╮

@@ -8,8 +8,8 @@ expression: frame
 ╭ 1 Nodes╭ Keys ──────────────────────────────────────────────────────╮4 nodes ╮
 │    NAME│                                                            │HEARD   │
 │ ▌● kitc│  Everywhere                                                │now     │
-│  ● gree│  Tab, Shift-Tab  next, previous pane                       │2 h     │
-│  ● 0x00│  1 to 6          go to that pane                           │not yet │
+│  ○ gree│  Tab, Shift-Tab  next, previous pane                       │2 h     │
+│  · 0x00│  1 to 6          go to that pane                           │not yet │
 │  ● ligh│  Esc             back to the nodes                         │now     │
 ╰────────│  Z, F3           zoom the pane, and back                   │────────╯
 ╭ 2 Value│  P, F2           pair a node                               │000ab12 ╮
@@ -25,7 +25,7 @@ expression: frame
 │  Heartb│  W               the commands waiting for it               │    now │
 │  Report│  K, F4           show its radio key                        │    now │
 │  LED   │                                                            │    now │
-│  Band  │   Esc  Close                                               │    now │
+│  Band  │   ↑ ↓  More  Esc  Close                                    │    now │
 ╰────────╰────────────────────────────────────────────────────────────╯ 1 more ╯
 
 --- styles ---
@@ -50,9 +50,9 @@ ggggggggghddbbbbbbbbbbbbbbbbfffffffffdddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbfffffffffffffffffffffffffffdddddddddddddddhggggggggg
 ggggggggghddbbbbbbbbbbbbbbbbffffffffffffffffffddddddddddddddddddddddddhggggggggg
 ggggggggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
-ggggggggghddkkkkkffffffdddddddddddddddddddddddddddddddddddddddddddddddhggggggggg
+ggggggggghddkkkkkllllldmmmmmffffffddddddddddddddddddddddddddddddddddddhggggggggg
 ggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhggggggggg
-llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -64,5 +64,7 @@ g: line on bg
 h: info on surface
 i: bg on info BOLD
 j: info on surface BOLD
-k: text on raised BOLD
-l: on surface
+k: bg on warn BOLD
+l: warn on surface BOLD
+m: text on raised BOLD
+n: on surface

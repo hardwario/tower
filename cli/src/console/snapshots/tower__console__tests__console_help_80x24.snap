@@ -25,7 +25,7 @@ expression: frame
 │ system │  Ctrl-R          search them                               │led=on  │
 │   hold-│  PgUp, PgDn      scroll the output                         │        │
 │ radio s│                                                            │        │
-│ ❯ syste│   Esc  Close                                               │        │
+│ ❯ syste│   ↑ ↓  More  Esc  Close                                    │        │
 ╰────────╰────────────────────────────────────────────────────────────╯────────╯
 
 --- styles ---
@@ -50,9 +50,9 @@ fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccccdddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccdddddddddddddddddddddddddddddddgfffffffff
 fffffffffgddbbbbbbbbbbbbbbbbcccccccccccccccccdddddddddddddddddddddddddgfffffffff
 fffffffffgddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
-fffffffffgddjjjjjccccccdddddddddddddddddddddddddddddddddddddddddddddddgfffffffff
+fffffffffgddjjjjjkkkkkdlllllccccccddddddddddddddddddddddddddddddddddddgfffffffff
 fffffffffggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggfffffffff
-kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
 --- legend ---
 a: on-accent on accent BOLD
 b: text on surface BOLD
@@ -63,5 +63,7 @@ f: line on bg
 g: info on surface
 h: bg on info BOLD
 i: info on surface BOLD
-j: text on raised BOLD
-k: on surface
+j: bg on warn BOLD
+k: warn on surface BOLD
+l: text on raised BOLD
+m: on surface

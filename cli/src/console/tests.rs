@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, 
 use tower_protocol::msg::Candidate;
 
 use super::draw::ui;
-use super::keys::{on_key, on_mouse};
+use super::keys::{on_key, on_mouse, on_paste};
 use super::*;
 
 /// An app without a board, and with a clock that stands.
@@ -20,6 +20,17 @@ fn test_app() -> App {
 /// A freshly sent in-flight command `cmd_id` (its line is `/c<cmd_id>`).
 fn pending(cmd_id: u16) -> PendingCmd {
     PendingCmd::new(cmd_id, format!("/c{cmd_id}"), Instant::now())
+}
+
+/// A completion asked for at `at`, for an empty line.
+fn asked(req_id: u16, at: Instant) -> PendingReq {
+    PendingReq {
+        req_id,
+        line: String::new(),
+        cursor: 0,
+        sent: at,
+        idle_since: at,
+    }
 }
 
 /// The deframed inner bytes of a well-formed boot `Hello`.
@@ -106,7 +117,9 @@ fn render(app: &mut App) -> String {
     render_sized(app, 120, 36)
 }
 
+/// A key pressed by somebody who has read what is on the screen.
 fn press(app: &mut App, code: KeyCode) {
+    app.seen.read_at_once(app.modal.as_ref());
     on_key(app, code, KeyModifiers::NONE);
 }
 
@@ -305,7 +318,7 @@ fn hello_closes_commands_from_the_previous_session() {
 fn lost_link_closes_everything_in_flight() {
     let mut app = test_app();
     app.pending.push_back(pending(1));
-    app.pending_req = Some((4, String::new(), 0));
+    app.pending_req = Some(asked(4, Instant::now()));
     drop_link(&mut app);
     assert!(app.pending.is_empty() && app.pending_req.is_none());
     assert_eq!(scrollback(&app), vec!["! no response to `/c1` (link lost)"]);
@@ -820,6 +833,169 @@ fn restarting_asks_first() {
     press(&mut app, KeyCode::F(4));
     press(&mut app, KeyCode::Enter);
     assert!(app.boot_wait.is_some() && app.connected());
+}
+
+/// A word typed ahead, or without looking, opens the dialog; its Enter does not answer it.
+#[test]
+fn a_word_does_not_restart_the_board() {
+    let mut app = test_app();
+    app.sp = Some(Box::new(IdlePort));
+    app.set_focus(Pane::Logs);
+    for look in [false, true] {
+        for c in "reboot".chars() {
+            on_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            if look {
+                app.seen.read_at_once(app.modal.as_ref()); // slowly, on a screen that is drawn
+            }
+        }
+        on_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        on_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.modal, Some(Modal::Restart));
+        assert!(app.boot_wait.is_none(), "{look}");
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+/// F5 and F7 work from the shell without taking the focus from the line: what follows is still
+/// the line's.
+#[test]
+fn a_function_key_does_not_end_the_typing() {
+    let mut app = test_app();
+    app.set_focus(Pane::Events);
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "sys");
+    press(&mut app, KeyCode::F(5));
+    assert!(app.events.held() && app.notice.as_ref().unwrap().text == "The events hold still");
+    press(&mut app, KeyCode::F(7));
+    type_in(&mut app, "tem reboot");
+    assert_eq!(
+        (app.focus, app.prompt.line.as_str()),
+        (Pane::Shell, "system reboot")
+    );
+    assert!(app.modal.is_none() && app.mouse);
+    assert_eq!(app.feed, Pane::Logs, "a small screen shows what it is about");
+    assert_eq!(app.notice.as_ref().unwrap().text, "The logs show without debug");
+}
+
+/// A click on another pane ends the search: what is typed next goes where the cursor is.
+#[test]
+fn a_click_ends_the_search() {
+    let mut app = test_app();
+    app.set_focus(Pane::Logs);
+    press(&mut app, KeyCode::Char('f'));
+    type_in(&mut app, "net");
+    render(&mut app);
+    let (shell, _) = *app.places.panes.iter().find(|(_, p)| *p == Pane::Shell).unwrap();
+    click(&mut app, shell.x + 3, shell.y + 3);
+    type_in(&mut app, "led");
+    assert_eq!(
+        (app.prompt.line.as_str(), app.filter.text.as_str()),
+        ("led", "net")
+    );
+}
+
+/// A paste is a line, never keys: its line ends run nothing, its letters press nothing.
+#[test]
+fn a_paste_goes_into_a_line() {
+    let mut app = test_app();
+    app.set_focus(Pane::Logs);
+    on_paste(&mut app, "  led\tblink\r\rreboot\r");
+    assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, "led blink"));
+    assert!(app.modal.is_none() && app.pending.is_empty());
+    assert!(app.notice.as_ref().unwrap().text.contains("first line"));
+    app.set_focus(Pane::Logs);
+    press(&mut app, KeyCode::Char('/'));
+    on_paste(&mut app, "rejoin");
+    assert_eq!(app.filter.text, "rejoin");
+    app.modal = Some(Modal::Restart);
+    on_paste(&mut app, "y");
+    assert_eq!(app.modal, Some(Modal::Restart));
+}
+
+/// A Tab the board does not answer is told, and the loop goes back to its slow pace; a board that
+/// is still at work has its time again with every line it sends.
+#[test]
+fn a_completion_without_an_answer_ends() {
+    let mut app = test_app();
+    let long_ago = Instant::now() - PENDING_IDLE;
+    app.pending_req = Some(asked(1, long_ago));
+    app.pending.push_back(pending(1));
+    handle_frame(&mut app, &resp_frame(1, 0, false, "still "));
+    expire_pending(&mut app, Instant::now());
+    assert!(app.pending_req.is_some());
+    app.pending_req = Some(asked(1, long_ago));
+    expire_pending(&mut app, Instant::now());
+    assert!(app.pending_req.is_none());
+    assert_eq!(app.notice.as_ref().unwrap().text, "The board does not answer");
+    // A restarted board has forgotten the question.
+    app.pending_req = Some(asked(2, long_ago));
+    handle_frame(&mut app, &hello_inner());
+    assert!(app.pending_req.is_none());
+}
+
+/// The help is higher than a classic terminal: it scrolls, by the keys and the wheel.
+#[test]
+fn the_whole_help_can_be_read() {
+    let mut app = test_app();
+    press(&mut app, KeyCode::F(1));
+    let top = render_sized(&mut app, 80, 24);
+    assert!(top.contains("Everywhere") && top.contains("More"), "{top}");
+    assert!(!top.contains("back to the shell"));
+    let mut seen = top;
+    for _ in 0..4 {
+        press(&mut app, KeyCode::PageDown);
+        seen.push_str(&render_sized(&mut app, 80, 24));
+    }
+    for (group, keys) in super::draw::KEYS {
+        assert!(seen.contains(group), "{group}");
+        assert!(keys.iter().all(|(_, what)| seen.contains(what)), "{group}");
+    }
+    let up = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    (0..9).for_each(|_| on_mouse(&mut app, up));
+    assert!(render_sized(&mut app, 80, 24).contains("Everywhere"));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.modal.is_none());
+}
+
+/// No size of the terminal and no text breaks the drawing: a wide character in a pane one column
+/// wide did.
+#[test]
+fn every_size_is_drawn() {
+    let texts = [
+        "温度温度温",
+        "e\u{301}e\u{301}\u{301}",
+        "\u{1b}]52;c;aGk=\u{7}",
+        "a\tb, 温",
+        "",
+    ];
+    for (w, h) in (1..14).flat_map(|w| (1..12).map(move |h| (w, h))) {
+        for pane in Pane::ALL {
+            for modal in [None, Some(Modal::Help), Some(Modal::Restart)] {
+                let mut app = test_app();
+                app.set_focus(pane);
+                app.zoom = w % 2 == 0;
+                app.finding = h % 2 == 0;
+                app.modal = modal;
+                app.completions = Some(offered());
+                app.say(Tone::Bad, texts[0]);
+                for text in texts {
+                    app.push_shell(ShellLine::Text(text.into()));
+                    app.push_log(LogLine::Print(text.into()));
+                    let event = EventLine {
+                        name: text.into(),
+                        fields: Vec::new(),
+                    };
+                    app.events.push((text.into(), event), true);
+                }
+                render_sized(&mut app, w, h);
+            }
+        }
+    }
 }
 
 /// Holding stops the view, not the capture: the newest line comes into sight when it is let go.

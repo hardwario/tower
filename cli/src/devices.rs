@@ -50,10 +50,13 @@ pub(crate) fn ask(explicit: Option<String>, board: Option<Board>) -> Result<Opti
 /// `tower_host::port::enumerate`) so the list shows the names `--device` should be given. The
 /// path comes first (`awk '{print $1}'` keeps working); a USB port adds what it is (a TOWER
 /// board, by its USB serial number) and that serial number. It deliberately lists *all* ports,
-/// not just the USB ones auto-detect picks from. STM32 ROM DFU bootloaders follow as
-/// `dfu:<location>` (what `-d` takes to pick one), with their serial number.
+/// not just the USB ones auto-detect picks from, the boards first ([`rank`]). STM32 ROM DFU
+/// bootloaders come after the boards as `dfu:<location>` (what `-d` takes to pick one), with their
+/// serial number.
 pub(crate) fn devices() -> Result<()> {
-    let ports = enumerate("listing serial ports")?;
+    let mut ports = enumerate("listing serial ports")?;
+    ports.sort_by_key(rank);
+    let boards = ports.iter().take_while(|p| rank(p) == 0).count();
     let dfu: Vec<(String, Option<String>)> = crate::target::list_or_warn()
         .iter()
         .map(|d| (format!("dfu:{}", d.location()), d.serial().map(String::from)))
@@ -64,13 +67,30 @@ pub(crate) fn devices() -> Result<()> {
         .chain(dfu.iter().map(|(n, _)| n.len()))
         .max()
         .unwrap_or(0);
-    for p in &ports {
+    let (boards, others) = ports.split_at(boards);
+    for p in boards {
         println!("{}", device_line(p, width));
     }
     for (name, serial) in &dfu {
         println!("{}", dfu_line(name, serial.as_deref(), width));
     }
+    for p in others {
+        println!("{}", device_line(p, width));
+    }
+    if boards.is_empty() && dfu.is_empty() {
+        eprintln!("[tower] no TOWER board connected");
+    }
     Ok(())
+}
+
+/// Where a port stands in the listing: the boards, the other USB ports, the rest (a computer's own
+/// ports, a headset).
+fn rank(p: &Port) -> u8 {
+    match (p.board_name(), p.usb) {
+        (Some(_), _) => 0,
+        (None, true) => 1,
+        (None, false) => 2,
+    }
 }
 
 fn dfu_line(name: &str, serial: Option<&str>, width: usize) -> String {
@@ -85,11 +105,7 @@ fn device_line(p: &Port, width: usize) -> String {
     if !p.usb {
         return p.name.clone();
     }
-    let what = if p.native_usb() {
-        "Core Module r1"
-    } else {
-        p.board().map_or("USB serial", Board::name)
-    };
+    let what = p.board_name().unwrap_or("USB serial");
     let line = format!("{:width$}  {what:<14}", p.name);
     match &p.usb_serial {
         Some(sn) => format!("{line}  {sn}"),
@@ -99,7 +115,7 @@ fn device_line(p: &Port, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{device_line, dfu_line};
+    use super::{device_line, dfu_line, rank};
     use tower_host::port::{NATIVE_USB_CONSOLE, Port};
 
     fn port(name: &str, usb_serial: Option<&str>) -> Port {
@@ -109,6 +125,26 @@ mod tests {
             usb_serial: usb_serial.map(String::from),
             usb_id: Some((0x0403, 0x6015)),
         }
+    }
+
+    #[test]
+    fn the_boards_are_listed_first() {
+        let headset = Port {
+            usb: false,
+            usb_id: None,
+            ..port("/dev/cu.Headset", None)
+        };
+        let mut ports = [
+            headset,
+            port("/dev/cu.usbserial-9", Some("FT123")),
+            port("/dev/cu.usbserial-2", Some("hio-core-module-2416969388")),
+        ];
+        ports.sort_by_key(rank);
+        let names: Vec<_> = ports.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["/dev/cu.usbserial-2", "/dev/cu.usbserial-9", "/dev/cu.Headset"]
+        );
     }
 
     #[test]

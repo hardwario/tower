@@ -725,7 +725,10 @@ impl FakeDongle {
                 reports(&[(id, value)])
             }
             NodeCmd::Shell { cmd_id, line, .. } => {
-                let text = format!("{line}: ok (simulated)");
+                let text = match line {
+                    "help" | "?" => "a simulated node says ok to any command".into(),
+                    _ => format!("{line}: ok (simulated)"),
+                };
                 let text: String = text.chars().take(radio::RADIO_SHELL_CHUNK).collect();
                 vec![envelope(&NodeMsg::Shell(NodeShellChunk {
                     cmd_id,

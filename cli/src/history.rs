@@ -323,7 +323,7 @@ impl Search {
                 Style::new().fg(t.violet).add_modifier(Modifier::BOLD),
             ),
             Span::styled(self.query.clone(), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(" ", Style::new().bg(t.text)),
+            Span::styled(" ", t.cursor()),
             Span::styled(" › ", t.muted()),
         ];
         let Some(hit) = self.hit(history) else {

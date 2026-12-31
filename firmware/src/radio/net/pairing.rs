@@ -35,7 +35,7 @@
 //! whether the host committed: [`Net::join`] hands the key back **provisionally**, and a node
 //! commits it (persists it) only once a confirmed uplink under it is acknowledged, retrying a
 //! few times and discarding the key when the host never answers (the commit round,
-//! `tower_net::pairing::commit_step`; the push-button app runs it). Otherwise a lost confirm
+//! `tower_net::pairing::commit_step`; taf runs it, `taf/node.rs`). Otherwise a lost confirm
 //! would leave a node that believes it is paired while the gateway drops all of its traffic.
 //!
 //! The host's window has a fixed end ([`PairingHost::prepare`] takes it before the first

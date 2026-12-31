@@ -121,7 +121,7 @@ impl<T> Feed<T> {
             (n, false) => format!(" ↓ {n} newer "),
             (n, true) => format!(" held, ↓ {n} newer "),
         };
-        Some(Line::from(Span::styled(text, t.text().fg(t.bg).bg(t.warn))).right_aligned())
+        Some(Line::from(Span::styled(text, t.filled(Style::new().fg(t.bg).bg(t.warn)))).right_aligned())
     }
 
     /// Draw the items `shown` lets through as [`Line`]s wrapped in `area`, the view's newest on
@@ -219,7 +219,8 @@ fn wrap(line: Line<'static>, width: u16, indent: u16) -> Vec<Line<'static>> {
             end = end.max(start + 1); // a character wider than the pane still makes progress
             next = end;
             let least = start + (end - start) / 2;
-            let at = (least..=end)
+            // That one character may have been the last.
+            let at = (least..=end.min(cells.len() - 1))
                 .rev()
                 .find(|&i| cells[i].0 == ' ' || (i > start && cells[i - 1].0 == ','));
             if let Some(at) = at {

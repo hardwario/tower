@@ -45,6 +45,16 @@ struct Provisioned {
     channel: u8,
 }
 
+/// The pairing in the store.
+fn stored_pairing(kv: Nv) -> Option<Provisioned> {
+    kv.scope(NS_APP).get::<Provisioned>(KEY_PROVISION).ok().flatten()
+}
+
+/// The gateway of the pairing in the store, for a `node status` that comes before [`start`].
+pub(super) fn stored_gateway(kv: Nv) -> Option<u32> {
+    stored_pairing(kv).map(|p| p.gw_addr)
+}
+
 static LED_CH: led::LedChannel = led::LedChannel::new();
 static BTN_CH: button::ButtonChannel = button::ButtonChannel::new();
 /// Double-blink background: not paired with any gateway yet.
@@ -223,8 +233,9 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
         button::init_exti(base.spawner, pin, button::Polarity::ActiveHigh, config, &BTN_CH)
     });
 
-    let mut provision: Option<Provisioned> =
-        kv.scope(NS_APP).get::<Provisioned>(KEY_PROVISION).ok().flatten();
+    let mut provision = stored_pairing(kv);
+    // Before the radio starts, which takes a moment: a `node status` right after the boot asks.
+    super::GATEWAY.store(provision.map_or(0, |p| p.gw_addr), Ordering::Relaxed);
     let (band, channel) = match provision {
         Some(p) => (
             if p.band == mgmt::BAND_US915 {
@@ -1130,11 +1141,14 @@ impl Node {
             },
             channel: self.channel,
         };
-        if !self.net.add_peer(rec.gw_addr, &rec.key) {
+        // On trial until an uplink under it is acknowledged: nothing of it in the EEPROM, so a
+        // failed commit, or a reset in the middle, leaves the pairing before it whole, with its
+        // replay lane.
+        let Some(trial) = self.net.try_peer_key(rec.gw_addr, &rec.key) else {
             warn!(target: "node", "pairing: gateway 0x{:08x} is not a valid peer, discarded", rec.gw_addr);
             self.led.set_background(idle_led);
             return None;
-        }
+        };
         Timer::after_millis(COMMIT_SETTLE_MS as u64).await;
         let mut attempt = 0u8;
         loop {
@@ -1143,14 +1157,7 @@ impl Node {
                 CommitStep::Commit => break,
                 CommitStep::Retry { after_ms } => Timer::after_millis(after_ms as u64).await,
                 CommitStep::Discard => {
-                    match current {
-                        Some(c) if c.gw_addr == rec.gw_addr => {
-                            let _ = self.net.add_peer(c.gw_addr, &c.key);
-                        }
-                        _ => {
-                            self.net.remove_peer(rec.gw_addr);
-                        }
-                    }
+                    self.net.end_key_trial(trial);
                     warn!(
                         target: "node",
                         "pairing: gateway 0x{:08x} did not confirm (no ACK), key discarded{}",

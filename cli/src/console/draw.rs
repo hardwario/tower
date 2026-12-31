@@ -18,7 +18,7 @@ use crate::ui::{self, Dialog, Key, Tone, theme};
 const WIDE: (u16, u16) = (100, 18);
 
 /// Every key, for the help.
-const KEYS: &[(&str, &[(&str, &str)])] = &[
+pub(super) const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Everywhere",
         &[
@@ -121,6 +121,7 @@ pub(super) fn ui(f: &mut Frame, app: &mut App) {
             }
         }
     }
+    app.seen.drawn(app.modal.as_ref());
 }
 
 /// What is wrong with what the cable brings, or `None` when everything is clean.
@@ -252,7 +253,7 @@ fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_modal(f: &mut Frame, modal: Modal, body: Rect, footer: Rect, app: &mut App) {
     match modal {
-        Modal::Help => ui::help(f, body, KEYS, &mut app.places.buttons),
+        Modal::Help => ui::help(f, body, KEYS, &mut app.help_scroll, &mut app.places.buttons),
         Modal::Restart => {
             let dialog = Dialog {
                 title: "Restart the board".into(),
@@ -314,12 +315,9 @@ fn feed_block(
     if app.finding && app.focus == pane {
         let strip = t.strong().bg(t.raised);
         block = block.title_bottom(Line::from(vec![
-            Span::styled(
-                " Find ",
-                Style::new().fg(t.bg).bg(t.warn).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(" Find ", t.chip(t.warn)),
             Span::styled(format!(" {}", app.filter.text), strip),
-            Span::styled(" ", Style::new().bg(t.text)),
+            Span::styled(" ", t.cursor()),
             Span::styled(" ", strip),
         ]));
     }
@@ -452,7 +450,7 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     }
     app.shell.draw(f, past, |_| true, |l| (l.draw(), 2));
     let example = if focused {
-        "a command"
+        "a command (help lists them)"
     } else {
         "a command for the board"
     };
@@ -498,7 +496,7 @@ fn draw_completions(f: &mut Frame, app: &mut App, past: Rect) {
             CandidateKind::Value => t.good,
         };
         let style = if list.picked == Some(i) {
-            Style::new().fg(t.bg).bg(color).add_modifier(Modifier::BOLD)
+            t.chip(color)
         } else {
             Style::new().fg(color)
         };

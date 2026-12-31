@@ -11,6 +11,11 @@
 //! them apart by the pause since the last start (4 s: `Quick`, 5 s: `Wide`), so one run compares
 //! both under the same conditions. Each node prints its totals every 10 rounds.
 //!
+//! Of two frames that collide the gateway still hears the one that is some 10 dB stronger, and the
+//! other node's retry is then alone on the air. The hard case is two nodes heard equally well, so the
+//! gateway prints how well it hears each, and the setting `power` (0 to 7, 6 dB a step) of the
+//! stronger node levels them: `system settings set power=5` works from the next round on.
+//!
 //! Two nodes of one kind that see the same event (motion, a mains switch, a gateway that came
 //! back) do this in a real network (docs/firmware/radio.md, "Retries").
 
@@ -21,11 +26,16 @@
 use embassy_time::Timer;
 use embassy_time::{Duration, Instant};
 use log::{error, info};
+#[cfg(feature = "role-node")]
+use tower::hmi::menu::Values;
 use tower::radio::Spirit1;
 use tower::radio::config::Band;
 use tower::radio::net::{Net, NetConfig};
 #[cfg(feature = "role-node")]
 use tower::radio::net::{RetrySpread, SendResult};
+#[cfg(feature = "role-node")]
+use tower::shell::SettingsValues;
+use tower::shell::{Kind, Setting};
 use tower::{app, board::Board};
 
 const GW_ADDR: u32 = 0x2222_2222;
@@ -39,7 +49,18 @@ const KEY: [u8; 16] = [0xC0; 16];
 const QUICK_PAUSE: Duration = Duration::from_secs(4);
 const WIDE_PAUSE: Duration = Duration::from_secs(5);
 
+/// The transmit power of a node: the top of the PA ramp (`Net::set_tx_power`), 7 is full power.
+const POWER: u8 = 0x10;
+static SETTINGS: &[Setting] = &[Setting {
+    key: POWER,
+    name: "power",
+    kind: Kind::Uint { min: 0, max: 7 },
+    default: "7",
+}];
+
 async fn run(b: Board) {
+    #[cfg(feature = "role-node")]
+    let settings = SettingsValues::new(b.kv, SETTINGS);
     let radio = Spirit1::new(
         b.radio_spi,
         b.radio_sck,
@@ -77,6 +98,8 @@ async fn run(b: Board) {
         net.add_peer(NODE_B, &KEY);
         info!(target: "collide", "gateway: a start every 4 and 5 s in turn");
         let (mut round, mut got) = (0u32, [0u32; 2]);
+        // Heard since the last report: how many frames, and the sum of their dBm.
+        let mut heard = [(0i32, 0i32); 2];
         let mut next = Instant::now();
         loop {
             let _ = net.send(START_ADDR, b"start", false, 1).await;
@@ -91,11 +114,20 @@ async fn run(b: Board) {
                 && left > Duration::from_millis(0)
             {
                 if let Some(rx) = net.recv(left).await {
-                    got[usize::from(rx.src == NODE_B)] += 1;
+                    let node = usize::from(rx.src == NODE_B);
+                    got[node] += 1;
+                    heard[node].0 += 1;
+                    heard[node].1 += i32::from(rx.rssi);
                 }
             }
             if round.is_multiple_of(10) {
-                info!(target: "collide", "gateway: {} starts, {} frames from A, {} from B", round, got[0], got[1]);
+                let dbm = heard.map(|(frames, sum)| sum / frames.max(1));
+                info!(
+                    target: "collide",
+                    "gateway: {round} starts, {} frames from A, {} from B, at {} and {} dBm",
+                    got[0], got[1], dbm[0], dbm[1]
+                );
+                heard = [(0, 0); 2];
             }
         }
     }
@@ -130,6 +162,9 @@ async fn run(b: Board) {
             } else {
                 RetrySpread::Quick
             });
+            if let Err(e) = net.set_tx_power(settings.get(u16::from(POWER)) as u8).await {
+                error!(target: "collide", "tx power: {e}");
+            }
             let result = net.send(GW_ADDR, b"a usual report, 18", true, 3).await;
             sent[usize::from(wide)] += 1;
             delivered[usize::from(wide)] += u32::from(matches!(result, SendResult::Delivered));
@@ -144,4 +179,4 @@ async fn run(b: Board) {
     }
 }
 
-app!(run);
+app!(run, commands: &[], settings: SETTINGS);

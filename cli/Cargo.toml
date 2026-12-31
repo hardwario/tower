@@ -23,7 +23,7 @@ embedded-broker = ["tower-mqtt/embedded-broker"]
 simulate = ["dep:tower-hub", "embedded-broker"]
 
 [dependencies]
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 serialport.workspace = true
 rustyline = "19"
 # `unstable-rendered-line-info`: `Paragraph::line_count`, how many rows a wrapped paragraph takes.

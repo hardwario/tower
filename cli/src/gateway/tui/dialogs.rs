@@ -37,7 +37,7 @@ pub(super) const WAYS: [(&str, &str); 3] = [
 ];
 
 /// Every key, for the help.
-const KEYS: &[(&str, &[(&str, &str)])] = &[
+pub(super) const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Everywhere",
         &[
@@ -103,7 +103,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, body: Rect, footer: Rect) {
     f.render_widget(Block::new().style(Style::new().bg(t.surface)), footer);
     let Some(modal) = &app.modal else { return };
     if matches!(modal, Modal::Help) {
-        return ui::help(f, body, KEYS, &mut app.places.buttons);
+        return ui::help(f, body, KEYS, &mut app.help_scroll, &mut app.places.buttons);
     }
     let (dialog, list) = content(app, modal);
     let text = ui::dialog(f, body, dialog, &mut app.places.buttons);
@@ -263,13 +263,21 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
             }
             for (i, p) in ports.iter().enumerate() {
                 list.push((lines.len(), i));
-                lines.push(ui::choice(p.clone(), i == *selected, WIDTH - 6));
+                let board = p.board_name().unwrap_or("not a TOWER board");
+                let text = format!(
+                    "{:<17} {board:<18} {}",
+                    ui::short_port(&p.name),
+                    p.unit().unwrap_or("")
+                );
+                lines.push(ui::choice(text, Some(i) == *selected, WIDTH - 6));
             }
-            let keys = if ports.is_empty() {
-                vec![esc("Cancel")]
-            } else {
-                vec![enter("Pair it"), select(), esc("Cancel")]
-            };
+            let mut keys = vec![esc("Cancel")];
+            if !ports.is_empty() {
+                keys.insert(0, select());
+            }
+            if selected.is_some() {
+                keys.insert(0, enter("Pair it"));
+            }
             dialog("Which board?".into(), Tone::Info, lines, keys)
         }
         Modal::PairRun { port, steps, failed } => {
@@ -306,7 +314,7 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
                 ),
             }
         }
-        Modal::Waiting { node, selected } => {
+        Modal::Waiting { node, chosen } => {
             let pending = app.node(*node).map(|n| n.view.pending.as_slice()).unwrap_or(&[]);
             let mut lines = Vec::new();
             if pending.is_empty() {
@@ -314,17 +322,15 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
             }
             for (i, p) in pending.iter().enumerate() {
                 list.push((lines.len(), i));
-                lines.push(ui::choice(p.line.clone(), i == *selected, WIDTH - 6));
+                lines.push(ui::choice(p.line.clone(), Some(p.r#ref) == *chosen, WIDTH - 6));
             }
-            let keys = if pending.is_empty() {
-                vec![esc("Close")]
-            } else {
-                vec![
-                    Key::new("X", "Take it back", KeyCode::Char('x')),
-                    select(),
-                    esc("Close"),
-                ]
-            };
+            let mut keys = vec![esc("Close")];
+            if !pending.is_empty() {
+                keys.insert(0, select());
+            }
+            if pending.iter().any(|p| Some(p.r#ref) == *chosen) {
+                keys.insert(0, Key::new("X", "Take it back", KeyCode::Char('x')));
+            }
             dialog(
                 format!("Waiting for {}", app.name_of(*node)),
                 Tone::Info,

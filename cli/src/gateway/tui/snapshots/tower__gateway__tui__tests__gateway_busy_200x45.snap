@@ -8,8 +8,8 @@ expression: frame
 ╭ 1 Nodes ──────────────────────────────────────────────────────────────────────────────── 4 nodes ╮╭ 2 Values ────────────────────────────────────────────────────────── kitchen, climate, 0x0000ab12 ╮
 │    NAME                                         TYPE       READING  ADDRESS    SIGNAL    HEARD   ││ ● Reporting, heard now                                                                  ▂▄▆█ -67 │
 │ ▌● kitchen ↓2                                   climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report                                                            │
-│  ● greenhouse-mon:0                             greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     ││  Temperature, climate          21.48 °C                                                      now │
-│  ● 0x00010203                                   unknown             0x00010203 ▂▄▆█      not yet ││  Humidity                      44.5 %                                                        now │
+│  ○ greenhouse-mon:0                             greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     ││  Temperature, climate          21.48 °C                                                      now │
+│  · 0x00010203                                   unknown             0x00010203 ▂▄▆█      not yet ││  Humidity                      44.5 %                                                        now │
 │  ● lights                                       control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     ││  Illuminance                   312.0 lx                                                      now │
 │                                                                                                  ││  CO2                           812 ppm                                                       now │
 │                                                                                                  ││  Temperature, system           23.9 °C                                                       now │

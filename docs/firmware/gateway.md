@@ -242,19 +242,19 @@ Module, where `lcd press core <ms>` presses it.
   (logged).
 - **Commit round**: the new key is provisional (RAM only) until the gateway acknowledges an
   uplink under it: the node sends its `NodeInfo` confirmed (500 ms after the handshake, then up
-  to 6 attempts 2 s apart, ~15 s in all) and only on an ACK persists `(gw_addr, key, band,
+  to 6 attempts 2 s apart, ~20 s in all) and only on an ACK persists `(gw_addr, key, band,
   channel)` in `NS_APP` and logs `node: paired with gateway 0x… (uid …)`. No ACK (a
   lost JOIN_CONFIRM, a full or failing gateway registry): it logs `node: pairing: gateway 0x… did
   not confirm (no ACK), key discarded` and stays unpaired, so another hold retries
   (the gateway's window stays open after a lost confirm). Before this round a lost confirm left a
   node that believed it was paired while the gateway dropped all its uplinks, recoverable only
-  over USB. The one asymmetry left is the reverse and needs every acknowledgement of the round to
-  be lost: the gateway registered the node (it is in `tower nodes list`, never seen) while the
+  over USB. The one asymmetry left is the reverse, when every acknowledgement of the round is lost,
+  or the node loses its power (or fails to write its EEPROM) before it saved the key: the gateway registered the node (it is in `tower nodes list`, never seen) while the
   node gave the key up; the gateway refuses that address's JOIN_REQ, so remove it there first.
 - **Re-pair** (recovery): the same 5 s hold on a paired node whose gateway did not answer its last
   uplink runs the same OTA pairing; while the gateway answers, the power-up gesture does it
-  (docs/firmware/taf.md). The current pairing stays in force, in RAM and in EEPROM, unless the new one
-  commits, so a hold that finds no window changes nothing. It is the way back for a node whose gateway forgot it (a removed node, a
+  (docs/firmware/taf.md). The current pairing stays in force, in RAM and in EEPROM and with its replay
+  lane (`Net::try_peer_key`), unless the new one commits, so a hold that finds no window changes nothing. It is the way back for a node whose gateway forgot it (a removed node, a
   wiped or replaced gateway) and the way to move a node to another gateway. OTA pairing never
   re-keys an address a gateway still has registered (see the gateway side), so: **remove the node
   on its gateway (`tower nodes remove <node>`), open a window (`tower nodes add --ota`), then hold
@@ -273,7 +273,7 @@ Module, where `lcd press core <ms>` presses it.
   replacement pinned to the old node's address) would repeat that key's nonces.
 - The node runs its net layer **registered peers only**: it accepts radio frames from its
   gateway and nothing else, sends to nobody else, and while pairing accepts host frames only if
-  they are addressed to itself (and, after the first JOIN_RESP, only from that host). Its
+  they are addressed to itself. Its
   `NetConfig::key` is all-zero, not the link key; the commit round's `NodeInfo` goes to the
   gateway the handshake named, registered in RAM as a peer under the provisional key. A gateway
   the peer table refuses (a reserved address, or the node's own: its `addr` set to the

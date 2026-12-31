@@ -15,18 +15,114 @@ mod feed;
 mod prompt;
 mod theme;
 
+use std::io::IsTerminal as _;
+use std::mem::{Discriminant, discriminant};
 use std::time::{Duration, Instant};
 
-use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use anyhow::{Context as _, Result, ensure};
+use ratatui::crossterm::event::{self, KeyCode, KeyModifiers};
+use ratatui::crossterm::execute;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Frame};
 
 pub(crate) use feed::Feed;
 pub(crate) use prompt::{Prompt, ShellLine, Typed};
 pub(crate) use theme::theme;
+
+/// Take the terminal: the screen, the keys, the mouse, a paste as one piece ([`leave`] gives it
+/// back). A crash gives it back too, before it prints: a shell left with the mouse reporting on
+/// gets a line of codes with every move.
+pub(crate) fn enter() -> Result<DefaultTerminal> {
+    // Checked first, so that no escape code ends up in a file.
+    ensure!(std::io::stdout().is_terminal(), "this screen needs a terminal");
+    // Runs after ratatui's own hook, which `try_init` sets over this one.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        release();
+        hook(info);
+    }));
+    let terminal = ratatui::try_init()
+        .inspect_err(|_| ratatui::restore()) // whatever of it was done already
+        .context("cannot take the terminal")?;
+    let _ = execute!(
+        std::io::stdout(),
+        event::EnableMouseCapture,
+        event::EnableBracketedPaste
+    );
+    Ok(terminal)
+}
+
+pub(crate) fn leave() {
+    release();
+    ratatui::restore();
+}
+
+fn release() {
+    let _ = execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
+}
+
+/// What a paste brings into a line being typed: its first line, and whether there was more. (A
+/// terminal sends the line ends of a paste as Enter does, a bare `\r`.)
+pub(crate) fn pasted(text: &str) -> (String, bool) {
+    let mut lines = text
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or("").replace('\t', " ");
+    (
+        first.chars().filter(|c| !c.is_control()).collect(),
+        lines.next().is_some(),
+    )
+}
+
+/// Since when the open dialog has been on the screen. A word meant for the shell can open a dialog
+/// and confirm it (`export` and Enter removed a node: X asks, Enter agrees), at once when it was
+/// typed ahead or pasted, and also by somebody who types without looking. So an answer counts once
+/// the dialog could be read, and a letter it has no use for starts that anew.
+pub(crate) struct Seen<M>(Option<(Discriminant<M>, Instant)>);
+
+/// Longer than between two keys of a word, too short to notice the wait.
+const READ_AFTER: Duration = Duration::from_millis(400);
+
+impl<M> Seen<M> {
+    pub(crate) fn new() -> Self {
+        Seen(None)
+    }
+
+    /// A frame with `open` was drawn (or it was closed).
+    pub(crate) fn drawn(&mut self, open: Option<&M>) {
+        let now = open.map(discriminant);
+        if self.0.map(|(d, _)| d) != now {
+            self.0 = now.map(|d| (d, Instant::now()));
+        }
+    }
+
+    /// A letter came that the dialog has no use for: somebody is typing something else.
+    pub(crate) fn stray(&mut self) {
+        if let Some((_, since)) = &mut self.0 {
+            *since = Instant::now();
+        }
+    }
+
+    /// Whether `open` has been there long enough to be answered.
+    pub(crate) fn read(&self, open: &M) -> bool {
+        self.0
+            .is_some_and(|(d, since)| d == discriminant(open) && since.elapsed() >= READ_AFTER)
+    }
+
+    /// The tests' reader is fast.
+    #[cfg(test)]
+    pub(crate) fn read_at_once(&mut self, open: Option<&M>) {
+        self.0 = open.map(|m| (discriminant(m), Instant::now() - READ_AFTER));
+    }
+}
 
 /// A key as the event loop gets it: what a click on a button presses.
 pub(crate) type Press = (KeyCode, KeyModifiers);
@@ -84,8 +180,10 @@ impl Key {
     fn spans(&self) -> [Span<'static>; 3] {
         let t = theme();
         let (cap, label) = if self.on {
-            let lit = Style::new().bg(t.warn).fg(t.bg).add_modifier(Modifier::BOLD);
-            (lit, Style::new().fg(t.warn).add_modifier(Modifier::BOLD))
+            (
+                t.chip(t.warn),
+                Style::new().fg(t.warn).add_modifier(Modifier::BOLD),
+            )
         } else {
             (t.strong().bg(t.raised), t.soft())
         };
@@ -149,13 +247,7 @@ pub(crate) fn header(
     let right = Line::from(right);
     let right_width = (right.width() as u16).min(area.width);
     let mut spans = vec![
-        Span::styled(
-            " TOWER ",
-            Style::new()
-                .bg(t.accent)
-                .fg(t.on_accent)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" TOWER ", t.chip(t.accent).fg(t.on_accent)),
         Span::styled(format!(" {screen}  "), t.strong()),
     ];
     spans.extend(left);
@@ -190,8 +282,7 @@ pub(crate) fn lamp(up: bool, text: impl Into<String>) -> [Span<'static>; 2] {
 fn title(number: u8, name: &str, focused: bool) -> Vec<Span<'static>> {
     let t = theme();
     if focused {
-        let chip = Style::new().bg(t.info).fg(t.bg).add_modifier(Modifier::BOLD);
-        vec![Span::styled(format!(" {number} {name} "), chip)]
+        vec![Span::styled(format!(" {number} {name} "), t.chip(t.info))]
     } else {
         vec![
             Span::styled(format!(" {number} "), t.muted()),
@@ -374,6 +465,10 @@ pub(crate) struct Dialog {
     pub keys: Vec<Key>,
 }
 
+/// The rows of a dialog around its text: the frame, a blank row at the top, one above the keys,
+/// and the keys.
+const DIALOG_FRAME: u16 = 5;
+
 /// Draw `d` over `body`, everything behind it dimmed. Returns where its first line is drawn, for
 /// a dialog with something to click in it.
 pub(crate) fn dialog(f: &mut Frame, body: Rect, d: Dialog, buttons: &mut Buttons) -> Rect {
@@ -381,9 +476,8 @@ pub(crate) fn dialog(f: &mut Frame, body: Rect, d: Dialog, buttons: &mut Buttons
     dim(f, body);
     let width = d.width.min(body.width);
     let paragraph = Paragraph::new(d.lines).wrap(Wrap { trim: false });
-    // The frame and its padding, a blank row at the top, one above the keys, and the keys.
     let rows = paragraph.line_count(width.saturating_sub(6)) as u16;
-    let area = centered(body, width, rows + 5);
+    let area = centered(body, width, rows + DIALOG_FRAME);
     f.render_widget(Clear, area);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -391,10 +485,7 @@ pub(crate) fn dialog(f: &mut Frame, body: Rect, d: Dialog, buttons: &mut Buttons
         .style(t.text().bg(t.surface))
         .title(Line::from(Span::styled(
             format!(" {} ", d.title),
-            Style::new()
-                .bg(d.tone.color())
-                .fg(t.bg)
-                .add_modifier(Modifier::BOLD),
+            t.chip(d.tone.color()),
         )))
         .padding(Padding::symmetric(2, 1));
     let inner = block.inner(area);
@@ -415,14 +506,7 @@ pub(crate) fn dialog(f: &mut Frame, body: Rect, d: Dialog, buttons: &mut Buttons
 
 /// Take the colour out of what is behind a dialog.
 fn dim(f: &mut Frame, area: Rect) {
-    let t = theme();
-    f.buffer_mut().set_style(
-        area,
-        Style::new()
-            .fg(t.line)
-            .bg(t.bg)
-            .remove_modifier(Modifier::BOLD | Modifier::REVERSED),
-    );
+    f.buffer_mut().set_style(area, theme().behind());
 }
 
 pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -443,7 +527,7 @@ pub(crate) fn field(text: &str, width: usize) -> Line<'static> {
     let pad = width.saturating_sub(text.chars().count() + 2);
     Line::from(vec![
         Span::styled(format!(" {text}"), strip),
-        Span::styled(" ", Style::new().bg(t.text)),
+        Span::styled(" ", t.cursor()),
         Span::styled(" ".repeat(pad), strip),
     ])
 }
@@ -462,8 +546,15 @@ pub(crate) fn choice(text: impl Into<String>, selected: bool, width: u16) -> Lin
     }
 }
 
-/// Every key, by group: the help. Two columns where the terminal is wide enough.
-pub(crate) fn help(f: &mut Frame, body: Rect, groups: &[(&str, &[(&str, &str)])], buttons: &mut Buttons) {
+/// Every key, by group: the help. Two columns where the terminal is wide enough; where it is not
+/// high enough, `scroll` rows down (which is kept to what there is).
+pub(crate) fn help(
+    f: &mut Frame,
+    body: Rect,
+    groups: &[(&str, &[(&str, &str)])],
+    scroll: &mut u16,
+    buttons: &mut Buttons,
+) {
     let t = theme();
     let column = |groups: &[(&str, &[(&str, &str)])]| -> Vec<Line<'static>> {
         let mut lines = Vec::new();
@@ -497,6 +588,10 @@ pub(crate) fn help(f: &mut Frame, body: Rect, groups: &[(&str, &[(&str, &str)])]
     };
     let half = if two { 48 } else { 0 };
     let height = left.len().max(right.len()) as u16;
+    let mut keys = vec![Key::new("Esc", "Close", KeyCode::Esc)];
+    if height + DIALOG_FRAME > body.height {
+        keys.insert(0, Key::new("↑ ↓", "More", KeyCode::PageDown).lit(true));
+    }
     let area = dialog(
         f,
         body,
@@ -506,23 +601,38 @@ pub(crate) fn help(f: &mut Frame, body: Rect, groups: &[(&str, &[(&str, &str)])]
             width: if two { 104 } else { 62 },
             // The dialog makes the room, the two columns are drawn into it.
             lines: vec![Line::raw(" "); usize::from(height)],
-            keys: vec![Key::new("Esc", "Close", KeyCode::Esc)],
+            keys,
         },
         buttons,
     );
+    *scroll = (*scroll).min(height.saturating_sub(area.height));
     let left_area = Rect {
         width: if two { half } else { area.width },
         ..area
     };
-    f.render_widget(Paragraph::new(left), left_area);
+    f.render_widget(Paragraph::new(left).scroll((*scroll, 0)), left_area);
     if two {
         let right_area = Rect {
             x: area.x + half + 2,
             width: area.width.saturating_sub(half + 2),
             ..area
         };
-        f.render_widget(Paragraph::new(right), right_area);
+        f.render_widget(Paragraph::new(right).scroll((*scroll, 0)), right_area);
     }
+}
+
+/// A key in the open help: it scrolls, or closes it (`false`).
+pub(crate) fn help_key(scroll: &mut u16, code: KeyCode) -> bool {
+    *scroll = match code {
+        KeyCode::Up => scroll.saturating_sub(1),
+        KeyCode::Down => scroll.saturating_add(1),
+        KeyCode::PageUp => scroll.saturating_sub(8),
+        KeyCode::PageDown => scroll.saturating_add(8),
+        KeyCode::Home => 0,
+        KeyCode::End => u16::MAX,
+        _ => return false,
+    };
+    true
 }
 
 /// A notice: what just happened, for a few seconds above the key bar.
@@ -704,7 +814,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             let mut buttons = Buttons::new();
             terminal
-                .draw(|f| help(f, f.area(), &groups, &mut buttons))
+                .draw(|f| help(f, f.area(), &groups, &mut 0, &mut buttons))
                 .unwrap();
             let screen: String = terminal
                 .backend()

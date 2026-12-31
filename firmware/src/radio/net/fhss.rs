@@ -821,7 +821,7 @@ impl<const P: usize> Net<P> {
     /// random 0..=3 slots pass (ticking, so the clock stays aligned). Nodes synced to one schedule
     /// all send right after the slot's beacon, so two with something to say in the same slot
     /// collide, and would collide again on every retry, as after a gateway restart when every node
-    /// locks onto the same rendezvous pass. (Duty mode backs off a random 0-100 ms instead.)
+    /// locks onto the same rendezvous pass. (In duty mode: [`set_retry_spread`](Self::set_retry_spread).)
     pub async fn fhss_retry_backoff(&mut self) {
         for _ in 0..(self.rand_u32() % 4) {
             let _ = self.fhss_node_tick().await;

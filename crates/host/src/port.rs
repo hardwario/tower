@@ -4,7 +4,7 @@
 //! serial port, open it at the console baud, and drive the modem lines to a known state so
 //! merely opening the port can't leave the MCU held in reset. The reset pulse mirrors tower-flasher.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -74,11 +74,26 @@ impl Port {
                 .any(|k| self.name.contains(k))
     }
 
+    /// The board as its USB serial number tells it: `Core Module`, `Core Module r1`, `Radio
+    /// Dongle`; `None` for anything else.
+    pub fn board_name(&self) -> Option<&'static str> {
+        if self.native_usb() {
+            return Some("Core Module r1");
+        }
+        self.board().map(Board::name)
+    }
+
+    /// What tells this board from another of its kind: the end of its USB serial number (the
+    /// `2416969388` of `hio-core-module-2416969388`).
+    pub fn unit(&self) -> Option<&str> {
+        self.board()?;
+        self.usb_serial.as_deref()?.rsplit('-').next()
+    }
+
     /// `/dev/cu.usbserial-2110 (Core Module)`, for a choice the user has to make.
     pub fn label(&self) -> String {
-        match self.board() {
-            Some(_) if self.native_usb() => format!("{} (Core Module r1)", self.name),
-            Some(b) => format!("{} ({})", self.name, b.name()),
+        match self.board_name() {
+            Some(board) => format!("{} ({board})", self.name),
             None => self.name.clone(),
         }
     }
@@ -116,7 +131,8 @@ pub fn usb_ports() -> Result<Vec<String>> {
     Ok(usb_port_list()?.into_iter().map(|p| p.name).collect())
 }
 
-fn usb_port_list() -> Result<Vec<Port>> {
+/// [`usb_ports`] with what the OS says of each.
+pub fn usb_port_list() -> Result<Vec<Port>> {
     Ok(enumerate("enumerating serial ports")?
         .into_iter()
         .filter(Port::usb_like)
@@ -258,6 +274,47 @@ pub fn pulse_reset_into_app(sp: &mut dyn serialport::SerialPort) -> Result<()> {
     Ok(())
 }
 
+/// How long a Core Module r1 may take to leave the bus after its reset, and to come back.
+const NATIVE_USB_GONE: Duration = Duration::from_secs(2);
+const NATIVE_USB_BACK: Duration = Duration::from_secs(8);
+const REATTACH_POLL: Duration = Duration::from_millis(50);
+
+/// Reset the board behind `sp` into its application and hand back a console on it. A bridge (FTDI)
+/// stays on the bus, and so does `sp`. A Core Module r1 is its own USB device: the reset takes the
+/// port away, `sp` is dead, and the board comes back as a new device a moment later. `open` opens
+/// it again; its firmware keeps the first lines of the boot (the `Hello` among them) for that.
+fn reset_and_reattach(
+    port: &str,
+    mut sp: Box<dyn serialport::SerialPort>,
+    open: impl Fn() -> Result<Box<dyn serialport::SerialPort>>,
+) -> Result<Box<dyn serialport::SerialPort>> {
+    // Asked before the reset: after it, the port is not there to be asked about.
+    let native = is_native_usb_console(port).unwrap_or(false);
+    pulse_reset_into_app(&mut *sp)?;
+    tracing::info!("reset into application");
+    if !native {
+        return Ok(sp);
+    }
+    drop(sp);
+    let there = || usb_ports().is_ok_and(|ports| ports.iter().any(|p| p == port));
+    let begin = Instant::now();
+    while there() && begin.elapsed() < NATIVE_USB_GONE {
+        std::thread::sleep(REATTACH_POLL);
+    }
+    loop {
+        match open() {
+            Ok(mut sp) => {
+                set_run_baseline(&mut *sp)?;
+                return Ok(sp);
+            }
+            Err(e) if begin.elapsed() >= NATIVE_USB_BACK => {
+                return Err(e.context(format!("{port} did not come back after the reset")));
+            }
+            Err(_) => std::thread::sleep(REATTACH_POLL),
+        }
+    }
+}
+
 /// Open a console port with the lines in a known state. With `reset`, reboot the
 /// application first so the caller observes it coming up from the start.
 ///
@@ -267,14 +324,20 @@ pub fn pulse_reset_into_app(sp: &mut dyn serialport::SerialPort) -> Result<()> {
 /// `pulse_reset_into_app` already drops pre-reset bytes while the chip is held in reset,
 /// and we want the boot `Hello` + early logs that arrive after release.
 pub fn open_console(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
-    let mut sp = open(port)?;
+    attach(port, reset, || open(port))
+}
+
+fn attach(
+    port: &str,
+    reset: bool,
+    open: impl Fn() -> Result<Box<dyn serialport::SerialPort>>,
+) -> Result<Box<dyn serialport::SerialPort>> {
+    let mut sp = open()?;
     set_run_baseline(&mut *sp)?;
     if reset {
-        pulse_reset_into_app(&mut *sp)?;
-        tracing::info!("reset into application");
-    } else {
-        let _ = sp.clear(serialport::ClearBuffer::Input);
+        return reset_and_reattach(port, sp, open);
     }
+    let _ = sp.clear(serialport::ClearBuffer::Input);
     Ok(sp)
 }
 
@@ -284,18 +347,12 @@ pub fn open_console(port: &str, reset: bool) -> Result<Box<dyn serialport::Seria
 /// console's *first* open is fatal: a bad `--device` exits 1 instead of spinning in the
 /// reconnect loop (the contract the streaming commands already honour).
 pub fn open_console_responsive(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
-    let mut sp = serialport::new(port, 115_200)
-        .timeout(Duration::from_millis(10))
-        .open()
-        .with_context(|| format!("opening {port}"))?;
-    set_run_baseline(&mut *sp)?;
-    if reset {
-        pulse_reset_into_app(&mut *sp)?;
-        tracing::info!("reset into application");
-    } else {
-        let _ = sp.clear(serialport::ClearBuffer::Input);
-    }
-    Ok(sp)
+    attach(port, reset, || {
+        serialport::new(port, 115_200)
+            .timeout(Duration::from_millis(10))
+            .open()
+            .with_context(|| format!("opening {port}"))
+    })
 }
 
 #[cfg(test)]
@@ -358,6 +415,12 @@ mod tests {
         assert!(r1.native_usb());
         assert_eq!(r1.board(), Some(Board::CoreModule));
         assert_eq!(r1.label(), "/dev/ttyACM0 (Core Module r1)");
+        assert_eq!(r1.unit(), Some("0123456789ABCDEF01234567"));
+        assert_eq!(
+            port("/dev/ttyUSB2", Some("A50285BI-1")).unit(),
+            None,
+            "not a board"
+        );
         // An r2 board (FTDI) and some other ST virtual COM port are not.
         assert!(!port("/dev/ttyUSB0", Some("hio-core-module-1")).native_usb());
         let st_vcp = Port {

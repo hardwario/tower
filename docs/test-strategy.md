@@ -21,7 +21,7 @@ power-switching USB hub, the PPK2, a board for the rogue firmware).
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
 | The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
-| Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
+| Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio, network security and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
 | Mutation testing of the shared kernels (`tower-net`, `tower-kv`, `tower-protocol`, `tower-gateway`, `tower-radio`, `tower-shell`, `tower-taf`, `tower-modules`): no mutant survives unexplained (layer 6) | `just mutants`, `.cargo/mutants.toml` | CI, weekly |
 | Firmware gates: MCU build, RAM budget, clippy over the role variants, rustdoc | `just fw ci` | CI, every push |
 | Supply chain: `cargo audit` on every lockfile, pinned actions | `.github/workflows` | CI |

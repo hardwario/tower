@@ -146,12 +146,15 @@ registered address by design (an authenticated host action: the re-provision pat
    can do on a node without a display (dropped, TASKS.md D36). Ephemeral secrets come from the
    hardware TRNG only (pairing is refused if the TRNG is unavailable) and are zeroized after use.
    A node keeps one ephemeral across its unanswered JOIN_REQs (only the public key is on air) and
-   draws a new one after any answer, so no key pair serves two handshakes. The registry entry is
+   draws a new one after any answer, so no key pair of the gateway answers
+   twice, and the node's changes with the first answer it gets. The registry entry is
    committed only after a valid node confirm, and only for a
    handshake that ends inside the operator's window (a JOIN_REQ too close to its end is not
    answered). The node commits only on the gateway's acknowledgement of a confirmed uplink under
    the new key, which only a holder of the key can seal; without one it discards the key, so a
-   lost confirm leaves neither end half-paired. Cost on the Core Module: one X25519 scalar
+   lost confirm leaves neither end half-paired. Until then the new key is on trial: nothing of it is
+   in the EEPROM, and a pairing that fails, or that a reset cuts off, leaves the node's present
+   key with its replay lane as it was (`Net::try_peer_key`). Cost on the Core Module: one X25519 scalar
    multiplication per side during the exchange (measured 1175 ms at the firmware's clock; RFC 7748
    vectors verified on hardware by `crypto_x25519_kat`).
 3. **Keyed join** (E4): a node that already holds its per-node key (cable or factory
@@ -333,8 +336,13 @@ run node shell lines, publish on the broker.
    recording does not help later. Somebody transmitting in range while a window is open can answer
    the node in the gateway's place, join the network as a node of its own, or run a handshake with
    each side and sit between them; no end notices. The window is what limits it: an operator opens
-   it, for a minute by default, and it closes on the first join; a node that joined without being
-   asked for shows in the registry and in the logs. Where that is not enough, use cable
+   it, for a minute by default, and it closes on the first join. A node that joined without being
+   asked for shows in the registry and in the logs, unless it took the address of the node that was
+   waiting (it is in the clear in its request): then the only sign is that the real node's pairing
+   fails. While a window is open, every request costs the gateway up to ~4.2 s of its time (the
+   shared secret, the wait for the confirm, a new ephemeral), so somebody sending them can keep the
+   window busy; a forged answer costs the node ~2.4 s, in which it misses the real one. Outside a
+   window neither listens. Where that is not enough, use cable
    provisioning (`tower nodes add --port`) or the keyed join: a random symmetric key from the PC,
    nothing to agree on air, and nothing in it for a quantum computer either (X25519 recordings
    are exposed to one). The pairing hold (5 s on the Core button, docs/firmware/taf.md) opens no
@@ -422,9 +430,9 @@ run node shell lines, publish on the broker.
 1. The nonce uniqueness argument (section 4.1): one allocator, consumed before any await,
    reserve-ahead watermark, fail-closed boot conditions, counter floors on a moved key. Is there
    a path that reuses `(key, src, counter, bulk_index)`?
-2. Pairing v3 (section 4.2): is the adaptation of BLE Secure Connections numeric comparison (SHA-256
-   / HMAC-SHA256 / HKDF in place of AES-CMAC f4/f5/g2, our frame sequence) sound? Is the transcript
-   binding complete? Does the refusal logic leave a window for registry takeover?
+2. Pairing v4 (section 4.2): is the key agreement in three frames (X25519, one SHA-256 hash of the
+   transcript, HKDF for the key and both confirm tags) sound for what it claims, no protection
+   from an active attacker in the window? Is the transcript binding complete? Does the refusal logic leave a window for registry takeover?
 3. Keyed join: replay and reflection resistance across reboots of either side.
 4. The key-check value in lane records (AES_K(0^128) truncated): any interaction with CCM that
    makes it a leak?

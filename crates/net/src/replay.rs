@@ -7,7 +7,10 @@
 //! is a replay (drop silently, replay state untouched). There is no in-RAM acceptance window
 //! below last-seen; the "replay window ≤ P across a reboot" (docs/firmware/storage.md) is purely the
 //! persistence lag: after a reset a lane restored from EEPROM can be up to [`P`] accepts
-//! behind, so up to `P` already-seen counters are re-accepted once each.
+//! behind, so up to `P` already-seen counters are re-accepted once each. The **first** accept of
+//! every boot is persisted, which keeps that bound over any number of reboots: a receiver that
+//! restarted before every `P`-th accept would otherwise never persist, and the window would hold
+//! everything it had ever accepted.
 //!
 //! **Ordering contract (docs/firmware/radio.md):** on receive, CCM-verify FIRST (this authenticates the
 //! header, including the counter), *then* [`classify`](ReplayLane::classify) and (only for a
@@ -68,7 +71,8 @@ pub enum ReplayVerdict {
 pub struct ReplayLane {
     /// Replay last-seen: the highest counter accepted from this sender.
     last_seen: u32,
-    /// Accepted-transfer count on this lane (wrapping; only its residue mod [`P`] matters).
+    /// Accepted-transfer count on this lane, one behind (`u8::MAX` = none yet), so that the first
+    /// accept persists; wrapping, only its residue mod [`P`] matters.
     accepts: u8,
     /// Re-ACKs already sent for `last_seen` (reset on every fresh accept), capped at
     /// [`MAX_REACKS`].
@@ -81,7 +85,7 @@ impl ReplayLane {
     pub fn new(last_seen: u32) -> Self {
         Self {
             last_seen,
-            accepts: 0,
+            accepts: u8::MAX,
             reacks: 0,
         }
     }
@@ -113,15 +117,16 @@ impl ReplayLane {
     }
 
     /// Record acceptance of `counter` (a [`Fresh`](ReplayVerdict::Fresh) frame): advance the
-    /// lane's last-seen. Returns whether the caller must lazy-persist the lane now: true once
-    /// every [`P`] accepts (replay window ≤ P across a reboot, docs/firmware/radio.md).
+    /// lane's last-seen. Returns whether the caller must lazy-persist the lane now: true on the
+    /// first accept of a boot and every [`P`] accepts after it (replay window ≤ P across any number
+    /// of reboots, docs/firmware/radio.md).
     #[must_use = "a true return means the lane must be persisted now"]
     pub fn accept(&mut self, counter: u32) -> bool {
         self.accept_every(counter, P as u8)
     }
 
-    /// [`accept`](Self::accept) with a caller-chosen persist period: true once every `period`
-    /// accepts. `period` is rounded to a power of two in `1..=P` (the cadence counter is a
+    /// [`accept`](Self::accept) with a caller-chosen persist period: true on the first accept and
+    /// every `period` accepts after it. `period` is rounded to a power of two in `1..=P` (the cadence counter is a
     /// wrapping `u8`, exact only for a divisor of 256); `1` persists on **every** accept, which
     /// leaves no replay window across a reboot at the cost of one record per accepted frame:
     /// right for a receiver that hears few frames (a sleeping node's downlinks), wrong for a
@@ -356,7 +361,7 @@ mod tests {
     /// once each, and each re-accept slides the lane so a *second* copy is rejected.
     #[test]
     fn reboot_replay_window_is_persistence_lag() {
-        // Live lane accepted 1..=40; the persist fired at the 32nd accept (counter 32).
+        // Live lane accepted 1..=40; the persist fired at the 1st and the 33rd accept.
         let mut live = ReplayLane::new(0);
         let mut persisted = None;
         for c in 1..=40u32 {
@@ -364,22 +369,45 @@ mod tests {
                 persisted = Some(live.last_seen());
             }
         }
-        assert_eq!(persisted, Some(32));
-        // "Reboot": restore from the persisted value. Counters 33..=40 (≤ P of them) are
+        assert_eq!(persisted, Some(33));
+        // "Reboot": restore from the persisted value. Counters 34..=40 (≤ P of them) are
         // accepted AGAIN; that is exactly the documented ≤ P window…
         let mut rebooted = ReplayLane::new(persisted.unwrap());
-        for c in 33..=40u32 {
+        for c in 34..=40u32 {
             assert_eq!(rebooted.classify(c), ReplayVerdict::Fresh, "counter {c}");
             let _ = rebooted.accept(c);
             // …once each: the second copy of the same counter is no longer fresh.
             assert_eq!(rebooted.classify(c), ReplayVerdict::Retransmit);
         }
         // And anything at or below the persisted mark stays dead.
-        assert_eq!(rebooted.classify(32), ReplayVerdict::Replay);
+        assert_eq!(rebooted.classify(33), ReplayVerdict::Replay);
     }
 
-    /// The lazy-persist cadence: `accept` returns true exactly on every P-th accept (the 32nd,
-    /// 64th, …), independent of the counter values accepted.
+    /// The window does not grow with the reboots: a receiver that restarts before every P-th
+    /// accept (found by the fuzz target `net_kernels`, 2026-12-30: the cadence started over with
+    /// each boot, nothing was persisted, and every frame since the first could be replayed).
+    #[test]
+    fn reboots_do_not_add_up_to_a_larger_window() {
+        let (mut persisted, mut counter) = (0, 0);
+        for boot in 0..20 {
+            let mut lane = ReplayLane::new(persisted);
+            for _ in 0..P - 1 {
+                counter += 1;
+                assert_eq!(lane.classify(counter), ReplayVerdict::Fresh);
+                if lane.accept(counter) {
+                    persisted = counter;
+                }
+            }
+            assert!(
+                counter - persisted < P,
+                "boot {boot}: {} accepts are open",
+                counter - persisted
+            );
+        }
+    }
+
+    /// The lazy-persist cadence: `accept` returns true on the first accept and on every P-th after
+    /// it (the 33rd, 65th, …), independent of the counter values accepted.
     #[test]
     fn persist_cadence_every_p_accepts() {
         let mut lane = ReplayLane::new(0);
@@ -387,7 +415,7 @@ mod tests {
         for n in 1..=(3 * P) {
             counter += 7; // arbitrary stride; cadence follows accepts, not counters
             let persist = lane.accept(counter);
-            assert_eq!(persist, n % P == 0, "accept #{n}");
+            assert_eq!(persist, (n - 1) % P == 0, "accept #{n}");
         }
     }
 
@@ -476,7 +504,7 @@ mod tests {
         assert_eq!(persist_period(200), P as u8);
         let mut lane = ReplayLane::new(0);
         for n in 1..=600u32 {
-            assert_eq!(lane.accept_every(n, 3), n % 4 == 0, "accept #{n}");
+            assert_eq!(lane.accept_every(n, 3), n % 4 == 1, "accept #{n}");
         }
     }
 
@@ -499,7 +527,7 @@ mod tests {
     fn persist_cadence_survives_u8_wrap() {
         let mut lane = ReplayLane::new(0);
         for n in 1..=(20 * P) {
-            assert_eq!(lane.accept(n), n % P == 0, "accept #{n}");
+            assert_eq!(lane.accept(n), (n - 1) % P == 0, "accept #{n}");
         }
     }
 

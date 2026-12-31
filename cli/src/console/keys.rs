@@ -11,22 +11,31 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         app.quit = true;
         return;
     }
-    if let Some(modal) = app.modal.take() {
-        match (modal, code) {
-            (Modal::Restart, KeyCode::Enter | KeyCode::Char('y' | 'Y')) => restart(app),
-            (Modal::Help, _) | (_, KeyCode::Esc | KeyCode::Char('n' | 'N')) => {}
-            _ => app.modal = Some(modal),
-        }
-        return;
+    if let Some(modal) = app.modal {
+        return on_modal_key(app, modal, code);
     }
     if app.finding && on_find_key(app, code, mods) {
         return;
     }
     match code {
-        KeyCode::F(1) => app.modal = Some(Modal::Help),
+        KeyCode::F(1) => help(app),
         KeyCode::F(3) => app.zoom = !app.zoom,
         KeyCode::F(4) => app.modal = Some(Modal::Restart),
-        KeyCode::F(5) => hold(app, app.feed),
+        KeyCode::F(5) => {
+            hold(app, app.feed);
+            // A small screen, or a zoomed shell, may not show the pane it is about.
+            if app.focus == Pane::Shell {
+                let still = if live(app, app.feed) {
+                    "follow again"
+                } else {
+                    "hold still"
+                };
+                app.say(
+                    Tone::Info,
+                    format!("The {} {still}", app.feed.name().to_lowercase()),
+                );
+            }
+        }
         KeyCode::F(7) => next_level(app),
         // Shift-F8: every pane at once.
         KeyCode::F(8) if mods.contains(KeyModifiers::SHIFT) => {
@@ -39,6 +48,51 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
 }
 
+/// A key while a dialog is open. An answer counts once the dialog could be read ([`ui::Seen`]).
+fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
+    let stays = match (modal, code) {
+        (Modal::Help, _) => ui::help_key(&mut app.help_scroll, code),
+        (Modal::Restart, KeyCode::Enter | KeyCode::Char('y' | 'Y')) if app.seen.read(&modal) => {
+            restart(app);
+            false
+        }
+        (Modal::Restart, KeyCode::Esc | KeyCode::Char('n' | 'N')) => false,
+        (Modal::Restart, _) => {
+            app.seen.stray();
+            true
+        }
+    };
+    if !stays {
+        app.modal = None;
+        app.seen.drawn(None);
+    }
+}
+
+fn help(app: &mut App) {
+    app.help_scroll = 0;
+    app.modal = Some(Modal::Help);
+}
+
+/// Text pasted from the clipboard: into the text to look for while that is typed, else into the
+/// shell's line, where Enter runs it. A line end in it runs nothing.
+pub(super) fn on_paste(app: &mut App, text: &str) {
+    if app.modal.is_some() {
+        return;
+    }
+    let (text, more) = ui::pasted(text);
+    if app.finding {
+        app.filter.text.push_str(&text);
+        refilter(app);
+    } else {
+        app.set_focus(Pane::Shell);
+        app.completions = None;
+        app.prompt.paste(&text);
+    }
+    if more {
+        app.say(Tone::Info, "Only the first line was pasted");
+    }
+}
+
 /// A key in the Logs or the Events.
 fn on_feed_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
@@ -48,7 +102,7 @@ fn on_feed_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Tab => app.set_focus(app.focus.next()),
         KeyCode::BackTab => app.set_focus(app.focus.previous()),
         KeyCode::Char(n @ '1'..='3') => app.set_focus(Pane::ALL[n as usize - '1' as usize]),
-        KeyCode::Char('?') => app.modal = Some(Modal::Help),
+        KeyCode::Char('?') => help(app),
         KeyCode::Char('q' | 'Q') => app.quit = true,
         KeyCode::Char('z' | 'Z') => app.zoom = !app.zoom,
         KeyCode::Char('r' | 'R') => app.modal = Some(Modal::Restart),
@@ -104,7 +158,16 @@ fn refilter(app: &mut App) {
 fn next_level(app: &mut App) {
     app.filter.next_level();
     refilter(app);
-    app.set_focus(Pane::Logs);
+    if app.focus != Pane::Shell {
+        return app.set_focus(Pane::Logs);
+    }
+    // The focus stays with the line being typed: in the logs its next letters would be commands.
+    app.feed = Pane::Logs;
+    let shown = match level_name(&app.filter) {
+        "" => "everything",
+        name => name,
+    };
+    app.say(Tone::Info, format!("The logs show {shown}"));
 }
 
 pub(super) fn level_name(filter: &Filter) -> &'static str {
@@ -218,11 +281,16 @@ pub(super) fn on_mouse(app: &mut App, m: MouseEvent) {
         .find(|(r, _)| ui::contains(*r, x, y))
         .map(|&(_, p)| p);
     match m.kind {
-        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if app.modal.is_none() => {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = m.kind == MouseEventKind::ScrollUp;
-            if let Some(pane) = pane {
-                for _ in 0..3 {
-                    scroll(app, pane, if up { KeyCode::Up } else { KeyCode::Down });
+            let code = if up { KeyCode::Up } else { KeyCode::Down };
+            for _ in 0..3 {
+                match (app.modal, pane) {
+                    (Some(Modal::Help), _) => {
+                        ui::help_key(&mut app.help_scroll, code);
+                    }
+                    (None, Some(pane)) => scroll(app, pane, code),
+                    _ => {}
                 }
             }
         }

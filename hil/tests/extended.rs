@@ -467,4 +467,17 @@ fn ext_net_persist_counter_resumes() {
         "boot 2 resumed at {cnt2}, BELOW boot 1's watermark {wm1}: counter reuse (replay hazard): {t2:?}"
     );
     assert!(wm2 > cnt2, "boot 2 watermark not re-reserved: {t2:?}");
+
+    // Boot 1 took a peer's key on trial twice: once ended, once cut off by this reset. Neither may
+    // cost the peer its replay lane (500), or frames recorded under its key would be fresh again.
+    let lane = console
+        .wait_for(Duration::from_secs(5), |f| {
+            frame_text(f).is_some_and(|t| t.starts_with("peer lane: "))
+        })
+        .expect("console read")
+        .expect("no peer lane line (boot 2)");
+    assert_eq!(
+        frame_text(&lane),
+        Some("peer lane: 500 at boot, 0 on a trial key, 500 after it")
+    );
 }

@@ -53,6 +53,13 @@ impl Prompt {
         self.cursor = start + text.len();
     }
 
+    /// Put `text` in at the cursor (or into the search that runs), as if it were typed.
+    pub(crate) fn paste(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+    }
+
     pub(crate) fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> Typed {
         // AltGr is text, not a command. Windows reports it as Ctrl+Alt, so on CZ/DE/PL/...
         // layouts `@ { } [ ] \ | ~ €` all arrive with both modifiers set. AltGr yields a
@@ -171,7 +178,7 @@ impl Prompt {
             .fg(if focused { t.info } else { t.muted })
             .add_modifier(Modifier::BOLD);
         let mut spans = vec![Span::styled("❯ ", sign)];
-        let block = Style::new().fg(t.bg).bg(t.text);
+        let block = t.cursor();
         if self.line.is_empty() {
             if focused {
                 spans.push(Span::styled(" ", block));

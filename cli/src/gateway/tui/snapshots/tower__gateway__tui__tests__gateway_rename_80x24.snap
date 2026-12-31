@@ -8,8 +8,8 @@ expression: frame
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
 │    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
 │ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
-│  ● greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
-│  ● 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
+│  ○ greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
+│  · 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
 │  ●╭ Paired ──────────────────────────────────────────────────────────────╮   │
 ╰───│                                                                      │───╯
 ╭ 2 │  ✓ 0x0000ab12 is on the network.                                     │12 ╮
@@ -64,7 +64,7 @@ g: line on bg
 h: bg on good BOLD
 i: good on surface BOLD
 j: text on raised BOLD
-k: text on text
+k: bg on text
 l: muted on surface
 m: bg on warn BOLD
 n: warn on surface BOLD

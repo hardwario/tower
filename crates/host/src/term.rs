@@ -58,9 +58,51 @@ pub fn sanitize_line(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// An error and its causes on one line, as `{e:#}` prints them, without a cause the line already
+/// ends with: some libraries' errors name their cause in their own text and give it as the source
+/// too ("I/O error: no such file: no such file").
+pub fn error_line(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    for cause in e.chain() {
+        let text = cause.to_string();
+        if out.is_empty() {
+            out = text;
+        } else if !out.ends_with(&text) {
+            let _ = write!(out, ": {text}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_names_each_cause_once() {
+        use anyhow::Context as _;
+        /// Its text ends with its source's, as a `#[error("I/O error: {0}")]` with `#[from]` has it.
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "I/O error: {}", self.0)
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let wrapped = anyhow::Error::from(Wrapped(std::io::Error::other("no such file")));
+        assert_eq!(format!("{wrapped:#}"), "I/O error: no such file: no such file");
+        assert_eq!(error_line(&wrapped), "I/O error: no such file");
+        let chain = Err::<(), _>(std::io::Error::other("busy"))
+            .context("opening the port")
+            .unwrap_err();
+        assert_eq!(error_line(&chain), "opening the port: busy");
+        assert_eq!(error_line(&anyhow::anyhow!("one")), "one");
+    }
 
     #[test]
     fn plain_text_borrows() {

@@ -28,7 +28,7 @@ one r1, no Radio Dongle, no PPK2.
 - [x] The harness runs without a dongle: a pinned second Core Module takes the `[dongle]` slot
       (`core_module = true`), and `TOWER_HIL_FIXTURE` names another bench's file
 - [x] The baseline: `main` at 3fcb725: all 22 tests passed (42 min)
-- [ ] The same groups on the night's firmware
+- [x] The same groups on the night's firmware: all 22 passed (42 min)
 - [ ] Two nodes that send at once: how often a retry collides again (docs/firmware/radio.md,
       the backoff), and whether a larger spread helps: `tower_radio::retry_backoff_ms` with a
       model in its tests (three tries bring 38 % of such frames through today, over 95 % with a
@@ -49,7 +49,17 @@ without the documentation.
       hardware
 - [x] Help on every screen, dialogs that say what they do
 - [x] The snapshots, the docs (docs/cli/tui.md, with pictures drawn by the tests)
-- [x] Several boards connected: `tower` asks which one instead of giving up
+- [x] Several boards connected: `tower` asks which one instead of giving up; the cable pairing's
+      list names the boards
+- [x] `tower --help`: the commands in groups, a line each, with examples; every help page wrapped to
+      the terminal's width
+- [x] An independent review of both screens: twelve findings, all fixed, each with a test. The worst:
+      a word typed ahead or pasted could remove a node (`x` asks, Enter agrees), and a command typed
+      for a node that left the network went to its neighbour. A dialog takes an answer only once it
+      could be read, a paste is a line of the shell and never keys, a selection stays on its entry
+- [x] `help` (and `?`) on every board: its commands, each whole, and what one of them takes, over
+      the cable and over the radio. Completing a fixed value (`strip effect fire`) no longer adds
+      a `=`, which made the command fail
 
 ### T59. The pairing without the code
 
@@ -62,7 +72,12 @@ both keys confirmed (pairing v4).
 - [x] The wire and the hosts: `Paired` / `Joined`, the MQTT API, the hub, MCP, `tower`, TOWER
       Playground
 - [x] The docs: radio.md, the threat model (docs/security-model.md), the MQTT API
-- [ ] The harness; the handshake and the pairing of a sleeping node on the bench
+- [x] An independent review of the change (2026-12-30): the exchange, the binding and the nonces
+      clean; fixed what it found: a re-pairing that failed reopened the replay window of the key it
+      fell back to (in `main` before, too; `Net::try_peer_key`, checked by `net_persist` and its
+      HIL test), the gateway's US 915 commit grace was too short for the wider retries (30 s now),
+      an ephemeral left in RAM by `PairingCancel`, and sentences of the docs that were not exact
+- [x] The harness; the handshake and the pairing of a sleeping node on the bench (T61)
 
 ### T58. Every package at its latest version, the round of 2026-12-30
 
@@ -534,7 +549,10 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
     present key, on request and every month or so, and keep the new key. It gives forward secrecy
     and locks out whoever had the old key without having listened to the renewal. The code is in
     the image already (16 KB); it costs about 2.4 s of computing at each end, three frames, and a
-    commit that survives a lost last frame (the pairing's own rule). Mixing the old key into the
+    commit that survives a lost last frame (the pairing's own rule). An
+    [assembly X25519](https://github.com/pornin/x25519-cm0) for this processor, 3.2 million cycles
+    by its [author's figures](https://www.nccgroup.com/research/faster-modular-inversion-and-legendre-symbol-and-an-x25519-speed-record/),
+    would make that 0.4 s (ours takes 18.8 million, 1.2 s each). Mixing the old key into the
     new one also keeps a node paired by cable safe from a future quantum computer.
   - (d) EDHOC itself: a reviewed standard instead of our own frames. The Rust library
     ([lakers](https://docs.rs/crate/lakers/latest), `no_std`) documents one cipher suite, P-256,
@@ -639,22 +657,6 @@ Status: open (after T43)
 **Done when.** After a night of running, the dashboard shows every node's card with a chart and
 the History page exports a CSV of it. Deferred: property cards, pages, hidden props, °F.
 
-### T39. `node status` right after a reset says "not paired"
-
-Status: open (found 2026-12-10)
-
-**Why.** On a paired `radio_button` node (`0x5a64fba2` on the bench), `tower exec --reset "node
-status"` answers `addr 0x00000000, not paired`, while the same command without `--reset`
-answers `addr 0x5a64fba2, kind button (sleeping), gateway 0xde7726e7`, and the node keeps
-sending uplinks the gateway accepts. Both the installed `tower` and the T38 build give the same
-answer, so it is the firmware: the shell answers before the node has loaded its provisioning
-from EEPROM, which `exec --reset` (it sends right after the boot `Hello`) hits every time. A
-script or a HIL test that checks the pairing after a reset reads the wrong state.
-
-- [ ] Find where `node status` reads the provisioning and when the taf runtime loads it at boot
-- [ ] Load it before the console accepts commands, or answer "starting" until it is loaded
-- [ ] A HIL check: `exec --reset "node status"` on a paired node names its address
-
 ### T38. `gui/` in the workspace, CI and the one release line
 
 Status: in progress (2026-12-10); the build side is done (2026-12-11), what is left waits for the
@@ -716,6 +718,10 @@ justfile.
 Status: waiting: phases A to C done 2026-12-08 (flash 3300 B free, about 700 B short of the
 4 KB; RAM 128 B above the floor, past the 100 B); left are the two ideas at the end of phase C
 and, with a Radio Dongle, the HIL groups and an MQTT soak
+
+**2026-12-30:** 5180 B free and 144 B above the RAM floor after T58 (Rust 1.101, the packages),
+T59 (the pairing without the commitment round and the code) and T61's retry spread: past the 4 KB
+the task asked for. postcard 1.2.0 would take about 1.75 KB of it and leave it short again.
 
 **2026-12-07:** 1032 B left on `main` after T35, 1116 B with T26's 2026-12-07 round (heapless
 0.9.4 gave 80 B back). postcard 1.2.0 would cost about 1.75 KB; held at 1.1.3 (phase B below,
@@ -1507,6 +1513,15 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 (Highest number first; one line each.)
 
+- **T62. The network's security kernels under a fuzzer** (`fuzz/fuzz_targets/net_kernels.rs`, the
+  sixth target): the TX counter, the replay lanes and the pairing handshake under any order of
+  traffic, reboots, power cuts and failed writes. It found two faults, both fixed with a test in
+  `crates/net`: a receiver stored a sender's last counter only at every 32nd accept *of a boot*, so
+  one that restarted more often never stored it and every frame since could be replayed (now the
+  first accept of a boot is stored too); and after a failed watermark write at boot, a key's
+  counter floor just above the old watermark counted as stored, so the boot after it could repeat
+  that key's nonces (`TxCounter::lock`). 2026-12-30.
+
 - **T57. Pairing with one 5 s hold of the button** (D35): the maintainer could not pair the motion
   node over the air from TOWER Playground with the power-up gesture of T20, which had been tested
   with simulated presses only. A node that is not paired, or whose gateway does not answer, now
@@ -1570,6 +1585,14 @@ lists the measured power per app, and a soak of a day or more on batteries passe
   MQTT message ring moved to T42 (the maintainer). `just check` green (1118 tests). Not yet run
   on a real dongle: T41's bench. Done 2026-12-14 (67f5550, a94858e, def5748, 2cec43d, and the
   docs commit after them).
+
+- **T39. `node status` right after a reset said "not paired"**: the shell answered before the app
+  had started the node, which is what fills the address and the gateway in. The command now
+  reads both from the store until then and says `starting` for the kind (`addr 0xeebe30c3,
+  starting, gateway 0x4ebb5a77`). On the way: `exec --reset` failed with "Broken pipe" on a Core
+  Module r1, whose console is the chip's own USB and goes away in a reset; `tower` now waits for
+  the port to come back and opens it again (`tower_host::port`). Three runs of three on the r1,
+  1.3 to 2.4 s each; the sleeping group of the bench checks it on an r2. 2026-12-30.
 
 - **T37. The host bridge as libraries** (`crates/host`, `crates/mqtt`, `crates/rules`): the CLI
   was a binary only, so the console's host side (`port`, `session`, `mgmt`, `term`, and a new

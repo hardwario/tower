@@ -18,15 +18,30 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         return;
     }
     if let Some(modal) = app.modal.take() {
-        return on_modal_key(app, modal, code);
+        if answers(&modal, code) && !app.seen.read(&modal) {
+            app.seen.stray();
+            app.modal = Some(modal);
+        } else {
+            on_modal_key(app, modal, code);
+            // A letter that did nothing: a word is being typed, and its Enter is no answer.
+            if app.modal.as_ref().is_some_and(|m| answers(m, code))
+                && !matches!(app.modal, Some(Modal::Waiting { .. }))
+            {
+                app.seen.stray();
+            }
+        }
+        if app.modal.is_none() {
+            app.seen.drawn(None);
+        }
+        return;
     }
     // While a line is typed the letters are its own; the function keys and Tab work anyway.
     let typing = app.focus == Pane::Shell;
     match code {
         KeyCode::Tab => return app.set_focus(app.focus.next()),
         KeyCode::BackTab => return app.set_focus(app.focus.previous()),
-        KeyCode::F(1) => return app.modal = Some(Modal::Help),
-        KeyCode::F(2) => return app.modal = Some(Modal::PairMenu { selected: 0 }),
+        KeyCode::F(1) => return help(app),
+        KeyCode::F(2) => return pair(app),
         KeyCode::F(3) => return app.zoom = !app.zoom,
         KeyCode::F(4) => return ask_key(app),
         KeyCode::F(5) => return hold(app),
@@ -42,20 +57,23 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         return;
     }
     match code {
-        KeyCode::Char('?') => app.modal = Some(Modal::Help),
+        KeyCode::Char('?') => help(app),
         KeyCode::Char('q' | 'Q') => app.modal = Some(Modal::Quit),
         KeyCode::Char(n @ '1'..='6') => app.set_focus(Pane::ALL[n as usize - '1' as usize]),
         KeyCode::Char('z' | 'Z') => app.zoom = !app.zoom,
         KeyCode::Char('m' | 'M') => toggle_mouse(app),
-        KeyCode::Char('p' | 'P') => app.modal = Some(Modal::PairMenu { selected: 0 }),
+        KeyCode::Char('p' | 'P') => pair(app),
         KeyCode::Char('f' | 'F') => filter(app),
         KeyCode::Char('c' | 'C') => clear(app),
         // The selected node's, from any of these panes.
         KeyCode::Char('r' | 'R') => ask_name(app),
         KeyCode::Char('k' | 'K') => ask_key(app),
         KeyCode::Char('w' | 'W') => {
-            if let Some(node) = app.selected_node().map(Node::addr) {
-                app.modal = Some(Modal::Waiting { node, selected: 0 });
+            if let Some(n) = app.selected_node() {
+                app.modal = Some(Modal::Waiting {
+                    node: n.addr(),
+                    chosen: n.view.pending.first().map(|p| p.r#ref),
+                });
             }
         }
         // Backspace is what macOS keyboards call "delete".
@@ -88,21 +106,65 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
 }
 
+fn help(app: &mut App) {
+    app.help_scroll = 0;
+    app.modal = Some(Modal::Help);
+}
+
+/// Pair a node: the ways to, or the pairing over a cable that runs (one at a time).
+fn pair(app: &mut App) {
+    app.modal = Some(match &app.cable {
+        Some(c) => Modal::PairRun {
+            port: c.port.clone(),
+            steps: c.steps.clone(),
+            failed: None,
+        },
+        None => Modal::PairMenu { selected: 0 },
+    });
+}
+
+/// Text pasted from the clipboard: into the open dialog's field, else into the shell's line, where
+/// Enter runs it. A line end in it runs nothing.
+pub(super) fn on_paste(app: &mut App, text: &str) {
+    let (text, more) = ui::pasted(text);
+    match &app.modal {
+        Some(Modal::Rename { .. } | Modal::Enter { .. }) => {
+            for c in text.chars() {
+                on_key(app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+            return;
+        }
+        Some(_) => return,
+        None if app.selected_node().is_none() && app.focus != Pane::Shell => {
+            return app.say(Tone::Info, "Choose a node first: a paste goes to its shell");
+        }
+        None => {
+            app.set_focus(Pane::Shell);
+            app.prompt.paste(&text);
+        }
+    }
+    if more {
+        app.say(Tone::Info, "Only the first line was pasted");
+    }
+}
+
 /// Move in a pane: the selection of a list, the view of a feed.
 fn scroll(app: &mut App, pane: Pane, code: KeyCode) {
     match pane {
         Pane::Nodes => {
-            let count = app.nodes.len();
-            let at = app
-                .nodes
-                .iter()
-                .position(|n| Some(n.addr()) == app.selected)
-                .unwrap_or(0);
-            if let Some(n) = app.nodes.get(step(at, count, code)) {
-                app.select(n.addr());
+            let at = app.nodes.iter().position(|n| Some(n.addr()) == app.selected);
+            let to = step(at, app.nodes.len(), code).map(|i| app.nodes[i].addr());
+            if let Some(addr) = to {
+                app.select(addr);
             }
         }
-        Pane::Values => app.value_row = step(app.value_row, app.rows().0.len(), code),
+        Pane::Values => {
+            let (rows, _) = app.rows();
+            let to = step(app.value_row(&rows), rows.len(), code);
+            if let Some(i) = to {
+                app.value = Some(rows[i].name.clone());
+            }
+        }
         Pane::Shell => {
             if let Some(d) = app.selected.and_then(|n| app.dialogs.get_mut(&n)) {
                 d.key(code);
@@ -114,26 +176,42 @@ fn scroll(app: &mut App, pane: Pane, code: KeyCode) {
     }
 }
 
-/// The entry of a list of `count` that `code` moves to from `at`.
-fn step(at: usize, count: usize, code: KeyCode) -> usize {
-    let last = count.saturating_sub(1);
-    match code {
-        KeyCode::Up => at.saturating_sub(1),
-        KeyCode::Down => (at + 1).min(last),
-        KeyCode::PageUp => at.saturating_sub(8),
-        KeyCode::PageDown => (at + 8).min(last),
-        KeyCode::Home => 0,
-        KeyCode::End => last,
-        _ => at,
-    }
+/// The entry of a list of `count` that `code` moves to from `at`; from nowhere, the end it moves
+/// away from.
+fn step(at: Option<usize>, count: usize, code: KeyCode) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let to = match (code, at) {
+        (KeyCode::Home, _) | (KeyCode::Down | KeyCode::PageDown, None) => 0,
+        (KeyCode::End, _) | (KeyCode::Up | KeyCode::PageUp, None) => last,
+        (KeyCode::Up, Some(at)) => at.saturating_sub(1),
+        (KeyCode::Down, Some(at)) => at + 1,
+        (KeyCode::PageUp, Some(at)) => at.saturating_sub(8),
+        (KeyCode::PageDown, Some(at)) => at + 8,
+        _ => at?,
+    };
+    Some(to.min(last))
 }
 
+/// Hold the focused feed; from a pane that is none, the messages or the log, whichever is shown.
 fn hold(app: &mut App) {
-    match app.focus {
-        Pane::Messages => app.messages.toggle_hold(),
-        Pane::Log => app.log.toggle_hold(),
-        Pane::Radio => app.chart.held = !app.chart.held,
-        _ => {}
+    let feed = match app.focus {
+        Pane::Radio => return app.chart.held = !app.chart.held,
+        Pane::Messages | Pane::Log => app.focus,
+        _ => app.activity,
+    };
+    let feeds = if feed == Pane::Log {
+        app.log.toggle_hold();
+        ("log", "s", app.log.live())
+    } else {
+        app.messages.toggle_hold();
+        ("messages", "", app.messages.live())
+    };
+    if app.focus != feed {
+        let text = match feeds {
+            (name, s, false) => format!("The {name} hold{s} still"),
+            (name, s, true) => format!("The {name} follow{s} again"),
+        };
+        app.say(Tone::Info, text);
     }
 }
 
@@ -155,7 +233,16 @@ fn clear(app: &mut App) {
 fn filter(app: &mut App) {
     app.only_selected = !app.only_selected && app.selected.is_some();
     app.messages.go_live(); // the view's items changed
-    app.set_focus(Pane::Messages);
+    if app.focus != Pane::Shell {
+        return app.set_focus(Pane::Messages);
+    }
+    // The focus stays with the line being typed: elsewhere its next letters would be commands.
+    app.activity = Pane::Messages;
+    let whose = match app.selected.filter(|_| app.only_selected) {
+        Some(addr) => format!("of {} only", app.name_of(addr)),
+        None => "of every node".into(),
+    };
+    app.say(Tone::Info, format!("Messages {whose}"));
 }
 
 /// Mouse capture on: clicks and the wheel work here. Off: the terminal selects text.
@@ -192,7 +279,8 @@ fn change_value(app: &mut App) {
     let Some(node) = app.selected_node().map(Node::addr) else {
         return;
     };
-    let Some(row) = app.rows().0.into_iter().nth(app.value_row) else {
+    let (rows, _) = app.rows();
+    let Some(row) = app.value_row(&rows).map(|i| &rows[i]) else {
         return;
     };
     let Some(prop) = row.prop else {
@@ -222,10 +310,14 @@ fn change_value(app: &mut App) {
         }
         Access::Control | Access::Param => {}
     }
-    let now = app.reading(node, prop.name).map(|r| r.json.clone());
+    // What was set last counts, reported or not: a second Enter turns the switch back.
+    let now = match app.wanted.get(&(node, prop.name)) {
+        Some((value, _)) => Some(value.clone()),
+        None => app.reading(node, prop.name).map(|r| values::plain(&r.json)),
+    };
     match prop.ty {
-        Type::Bool => match now.and_then(|v| v.as_bool()) {
-            Some(on) => set_value(app, node, prop, if on { "off" } else { "on" }),
+        Type::Bool => match now {
+            Some(now) => set_value(app, node, prop, if now == "on" { "off" } else { "on" }),
             None => {
                 app.modal = Some(Modal::Choose {
                     node,
@@ -235,16 +327,14 @@ fn change_value(app: &mut App) {
             }
         },
         Type::Enum(names) => {
-            let selected = now
-                .and_then(|v| names.iter().position(|n| Some(*n) == v.as_str()))
-                .unwrap_or(0);
+            let selected = now.and_then(|v| names.iter().position(|n| **n == v)).unwrap_or(0);
             app.modal = Some(Modal::Choose { node, prop, selected });
         }
         Type::Number { .. } => {
             app.modal = Some(Modal::Enter {
                 node,
                 prop,
-                buf: now.map(|v| values::plain(&v)).unwrap_or_default(),
+                buf: now.unwrap_or_default(),
                 error: None,
             });
         }
@@ -290,7 +380,12 @@ fn submit_line(app: &mut App) {
         return;
     }
     let Some(target) = app.selected_node().map(Node::addr) else {
-        return app.say(Tone::Warn, "No node to run it on; pair one first");
+        let what = if app.nodes.is_empty() {
+            "No node to run it on; pair one first"
+        } else {
+            "No node is selected; Esc, then choose one"
+        };
+        return app.say(Tone::Warn, what);
     };
     app.prompt.sent(&line);
     app.next_req += 1;
@@ -308,13 +403,30 @@ fn submit_line(app: &mut App) {
         .send(Input::Frontend(FrontendCmd::Shell { node: target, req }));
 }
 
+/// Whether `code` would answer `modal`, which counts only once it could be read ([`ui::Seen`]). A
+/// dialog with a field takes letters as text, and what any key closes asks nothing.
+fn answers(modal: &Modal, code: KeyCode) -> bool {
+    match modal {
+        Modal::Help | Modal::Key { .. } => false,
+        Modal::Rename { .. } | Modal::Enter { .. } => code == KeyCode::Enter,
+        _ => matches!(
+            code,
+            KeyCode::Enter | KeyCode::Char(_) | KeyCode::Delete | KeyCode::Backspace | KeyCode::F(_)
+        ),
+    }
+}
+
 /// A key in an open dialog, which the caller has taken out of `app.modal`: what is not put back
 /// is closed. Esc closes every one of them.
 fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
     let yes = matches!(code, KeyCode::Enter | KeyCode::Char('y' | 'Y'));
     let no = matches!(code, KeyCode::Esc | KeyCode::Char('n' | 'N'));
     match modal {
-        Modal::Help => {}
+        Modal::Help => {
+            if ui::help_key(&mut app.help_scroll, code) {
+                app.modal = Some(modal);
+            }
+        }
         Modal::Quit => match code {
             KeyCode::Char('q' | 'Q') | KeyCode::F(10) => app.quit = true,
             _ if yes => app.quit = true,
@@ -386,9 +498,8 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             KeyCode::Char(n @ '1'..='3') => start_pairing(app, n as usize - '1' as usize),
             KeyCode::Esc => {}
             _ => {
-                app.modal = Some(Modal::PairMenu {
-                    selected: step(selected, dialogs::WAYS.len(), code),
-                });
+                let selected = step(Some(selected), dialogs::WAYS.len(), code).unwrap_or(0);
+                app.modal = Some(Modal::PairMenu { selected });
             }
         },
         // Esc cancels NOW: the engine closes the device's window and publishes the idle state.
@@ -403,7 +514,11 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
         Modal::PairOta { .. } | Modal::PairCatch { .. } => app.modal = Some(modal),
         Modal::PairPorts { ports, selected } => match code {
             KeyCode::Esc => {}
-            KeyCode::Enter if selected < ports.len() => start_cable(app, ports[selected].clone()),
+            KeyCode::Enter if selected.is_some() => {
+                if let Some(port) = selected.and_then(|i| ports.get(i)) {
+                    start_cable(app, port.name.clone());
+                }
+            }
             _ => {
                 let selected = step(selected, ports.len(), code);
                 app.modal = Some(Modal::PairPorts { ports, selected });
@@ -415,16 +530,24 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             (KeyCode::Enter, true) => start_cable(app, port),
             _ => app.modal = Some(Modal::PairRun { port, steps, failed }),
         },
-        Modal::Waiting { node, selected } => {
-            let count = app.node(node).map_or(0, |n| n.view.pending.len());
+        Modal::Waiting { node, chosen } => {
+            let pending: Vec<(u16, String)> = app
+                .node(node)
+                .map(|n| n.view.pending.iter().map(|p| (p.r#ref, p.line.clone())).collect())
+                .unwrap_or_default();
+            let at = pending.iter().position(|p| Some(p.0) == chosen);
+            let mut to = step(at, pending.len(), code);
             match code {
                 KeyCode::Esc => return,
                 KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('x' | 'X') => {
-                    let entry = app
-                        .node(node)
-                        .and_then(|n| n.view.pending.get(selected))
-                        .map(|p| (p.r#ref, p.line.clone()));
-                    if let Some((r, line)) = entry {
+                    if let Some(at) = at {
+                        let (r, line) = &pending[at];
+                        // On to the next one, or the last one left.
+                        to = if at + 1 < pending.len() {
+                            Some(at + 1)
+                        } else {
+                            at.checked_sub(1)
+                        };
                         let asked = Asked {
                             what: format!("Taking back `{line}`"),
                             done: Some(format!("Took back `{line}`")),
@@ -440,7 +563,7 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
             }
             app.modal = Some(Modal::Waiting {
                 node,
-                selected: step(selected, count, code),
+                chosen: to.map(|i| pending[i].0),
             });
         }
         Modal::Choose { node, prop, selected } => {
@@ -452,7 +575,7 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode) {
                 KeyCode::Esc => {}
                 KeyCode::Enter => set_value(app, node, prop, names[selected]),
                 _ => {
-                    let selected = step(selected, names.len(), code);
+                    let selected = step(Some(selected), names.len(), code).unwrap_or(0);
                     app.modal = Some(Modal::Choose { node, prop, selected });
                 }
             }
@@ -508,9 +631,10 @@ fn start_pairing(app: &mut App, way: usize) {
             });
         }
         _ => {
+            let ports = poll_ports(&app.port);
             app.modal = Some(Modal::PairPorts {
-                ports: poll_ports(&app.port),
-                selected: 0,
+                selected: (!ports.is_empty()).then_some(0),
+                ports,
             });
         }
     }
@@ -560,11 +684,11 @@ pub(super) fn on_mouse(app: &mut App, m: MouseEvent) {
             let Some(pane) = pane else { return };
             app.set_focus(pane);
             let node = app.places.nodes.iter().find(|(r, _)| hit(r)).map(|&(_, a)| a);
-            let value = app.places.values.iter().find(|(r, _)| hit(r)).map(|&(_, i)| i);
+            let value = app.places.values.iter().find(|(r, _)| hit(r));
             if let Some(addr) = node {
                 app.select(addr);
-            } else if let Some(i) = value {
-                app.value_row = i;
+            } else if let Some((_, name)) = value {
+                app.value = Some(name.clone());
             }
         }
         _ => {}
@@ -578,11 +702,15 @@ fn choose(app: &mut App, i: usize) {
             *selected = i;
             on_key(app, KeyCode::Enter, KeyModifiers::NONE);
         }
-        Some(
-            Modal::PairPorts { selected, .. }
-            | Modal::Waiting { selected, .. }
-            | Modal::Choose { selected, .. },
-        ) => *selected = i,
+        Some(Modal::PairPorts { selected, .. }) => *selected = Some(i),
+        Some(Modal::Choose { selected, .. }) => *selected = i,
+        &mut Some(Modal::Waiting { node, .. }) => {
+            let chosen = app
+                .node(node)
+                .and_then(|n| n.view.pending.get(i))
+                .map(|p| p.r#ref);
+            app.modal = Some(Modal::Waiting { node, chosen });
+        }
         _ => {}
     }
 }

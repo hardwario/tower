@@ -157,7 +157,7 @@ let mut net = Net::new(radio, b.kv, NetConfig {
 }).await?;
 
 // Confirmed send: TX the DATA frame, open a 200 ms ACK window, retransmit the
-// byte-identical frame up to `reps` times on loss (random 0-100 ms backoff).
+// byte-identical frame up to `reps` times on loss (random backoff, see "Retries").
 match net.send(GW_ID, b"hello", /*confirmed=*/ true, /*reps=*/ 3).await {
     SendResult::Delivered    => {}                   // ACKed (or unconfirmed & sent)
     SendResult::NotDelivered => {}                   // no ACK after all reps
@@ -185,7 +185,8 @@ watermark is persisted *ahead* in blocks of `RESERVE=1024`, so after a reboot th
 device resumes **at or above** the last value it could have sent, never reusing
 one (at most one block is skipped per reboot). A receiver accepts only a strictly
 higher counter than it has seen from that sender and lazy-persists the last-seen
-every `P=32` accepts (replay window ≤ P across a receiver reboot), or on every accept after
+on the first accept of a boot and every `P=32` accepts after it (replay window ≤ P across any
+number of receiver reboots), or on every accept after
 `net.set_lane_persist_period(1)`: what a sleeping node does (the push-button), since it hears a
 handful of downlinks per boot and a lazy lane would never be written at all (a recorded
 `system reboot` downlink then replayed after every reboot). The gateway keeps `P`: its lanes see
@@ -220,6 +221,20 @@ corrupt record can orphan every network record at once and leave only the keys: 
 app's word that store looked virgin. A receiver re-ACKs a retransmit of a peer's last confirmed
 counter at most `MAX_REPS − 1 = 9` times (the most a legitimate sender can ask for), so replaying
 a captured frame (no key needed) can't drain the duty budget or TX counters through ACKs.
+
+**Retries.** Two nodes that send at the same moment (both see one event, the mains comes back, a
+gateway restarts) collide, both miss their ACK, and both try again. The next try gets through only
+if the two now start at least one exchange apart: the frame, the ~20 ms turnaround and the ACK,
+~60 ms for a usual 40-byte report, because a frame that falls into the gateway's answer is lost and
+spoils that ACK too. So the wait before a retry is random over a spread counted in exchanges, 8 for
+the first retry and 16 for the later ones (`tower_radio::retry_backoff_ms`, `RetrySpread::Wide`):
+about a quarter of a second on average, then half a second, and only after a loss. It has no lower
+bound of its own, as it starts when the 200 ms ACK window has closed. A gateway's downlink keeps
+the short spread, 0 to 100 ms (`Net::set_retry_spread(RetrySpread::Quick)`): it has to arrive while
+a sleeping node still listens after its uplink, and the gateway hears nobody while it waits. The
+random sequence starts from the node's address and its counter, so two nodes switched on together
+do not repeat the draw that made them collide the last time. `net_collide` measures both spreads on
+three boards.
 
 **A key's counter history moves with the key.** The TX counter belongs to the device, the key does
 not: a key a gateway exports (`NodeRevealKey`) and a gateway at the same address imports after its
@@ -260,7 +275,9 @@ under the **same key**; a re-add under a new key (a re-paired or factory-reset n
 counter restarted) starts fresh at 0 instead of having every frame dropped as a replay. A new
 peer takes a never-written lane local before it evicts a removed peer's record, so remove A →
 add B → re-add A keeps A's replay window. A lane record of any other length is invalid and
-reads as absent. Replays dropped from a registered peer are logged (`net` target, rate-limited
+reads as absent. A key on trial (`try_peer_key`, a node's commit round) writes no lane record: if
+the pairing fails, or a reset cuts it off, the peer goes on under its old key with the lane it had,
+and nothing recorded under that key becomes fresh again. Replays dropped from a registered peer are logged (`net` target, rate-limited
 to one line per 10 s).
 
 Registering and inspecting peers:
@@ -340,8 +357,8 @@ on it with a logged reason). Every payload fits the 74-byte MTU.
   (`GATEWAY_COMMIT_STALL_MS`, a registry write absorbing a synchronous EEPROM compaction; pinned by
   a host test). No acknowledgement: the key is discarded and the node is unpaired again, free to
   retry. The product gateway closes its window on the commit and serves the node's uplinks from
-  its next loop turn (docs/firmware/gateway.md). The residual asymmetry (the host committed but every
-  acknowledgement was lost) leaves a registered node that can re-pair only after it is removed
+  its next loop turn (docs/firmware/gateway.md). The residual asymmetry (the host committed, but every
+  acknowledgement was lost or the node lost its power before it saved the key) leaves a registered node that can re-pair only after it is removed
   on the host, like any node its host still knows.
 - **What it does not prove: who the other end is.** A passive eavesdropper learns nothing, neither
   during the pairing nor from a recording later. An **active** attacker in range during the window
@@ -356,9 +373,10 @@ on it with a logged reason). Every payload fits the 74-byte MTU.
 - **Ephemerals: TRNG only, one per handshake, zeroized.** Each side derives its X25519 secret from
   64 bytes of the STM32 hardware TRNG (`board::trng_fill`), hashed with SHA-256. If the TRNG can't
   deliver, pairing is **refused** (`net: pairing: refused, TRNG unavailable (keys never come from
-  the fallback)`), never keyed from the non-cryptographic fallback. The node draws a fresh one for
-  every handshake, the host for every JOIN_REQ it answers (whether or not that handshake
-  completes). Secrets, the shared secret and the HKDF output are zeroized after use.
+  the fallback)`), never keyed from the non-cryptographic fallback. The host draws a fresh
+  one for every JOIN_REQ it answers (whether or not that handshake completes); the node keeps its
+  own while nothing answers, and draws a new one after the first answer it gets. Secrets, the
+  shared secret and the HKDF output are zeroized after use.
 - **Timing.** One X25519 scalar multiplication takes **1175 ms** on the Core Module (16 MHz M0+,
   no 32x32→64 multiply; measured by `crypto_x25519_kat`), the handshake's critical path (shared
   secret + key schedule) 1185 ms. Each side computes its own public key ahead (the host when the
@@ -412,9 +430,11 @@ if let Some(mut host) = PairingHost::prepare(PAIRING_WINDOW) {
 }
 // joiner: brings its own address; the result is provisional until an uplink under it is ACKed
 if let Some(peer) = net.join(addr, PAIRING_WINDOW).await {
-    let _ = net.add_peer(peer.addr, &peer.key); // RAM only
-    // confirmed sends to peer.addr until commit_step(attempt, delivered) says Commit (persist
-    // (peer.addr, peer.key)) or Discard (remove_peer(peer.addr))
+    if let Some(trial) = net.try_peer_key(peer.addr, &peer.key) { // nothing in the EEPROM yet
+        // confirmed sends to peer.addr until commit_step(attempt, delivered) says Commit (persist
+        // (peer.addr, peer.key), drop the trial) or Discard (net.end_key_trial(trial): the key and
+        // the replay lane the peer had before)
+    }
 }
 ```
 
@@ -668,6 +688,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `net_pairing` | gateway / node | OTA pairing: X25519 key agreement derives a per-node key on both ends |
 | `net_keyed_join` | gateway / node | keyed join (E4) under a per-node key both ends hold |
 | `net_star` | gateway / node[,node-2] | star: per-node keys + per-node replay lanes |
+| `net_collide` | gateway / node[,node-2], three boards | two nodes send in the same millisecond: how many frames get through with each retry spread |
 | `net_p2p` | role-peer-a / role-peer-b | P2P bidirectional confirmed exchange |
 | `net_channel` | node / gateway | secured link on a non-default channel (VCO recal) |
 | `radio_band` | node / gateway | runtime 868↔915 switching via `set_band` (live retune) |
@@ -718,7 +739,8 @@ separate ~20 ms deaf window.
 | Time-on-air (max frame / ACK) | ≈ 44.6 ms (96 B) / ≈ 16.25 ms (28 B: 14 header + 6 payload + 8 tag; 17 ms in the duty budget, `frame_toa_ms` rounds up) |
 | TX power (default / max) | +11.6 dBm |
 | CSMA RSSI threshold / max backoff | −90 dBm / ~100 ms |
-| ACK window / inter-rep backoff / RX→TX turnaround | 200 ms / random 0-100 ms / ~20 ms |
+| ACK window / RX→TX turnaround | 200 ms / ~20 ms |
+| Backoff before a retry (node / gateway) | random over 8, then 16 exchanges (~0.5 s, ~1 s for 40 B) / random 0-100 ms |
 | Confirmed repetitions (range / default) | 1-10 (`MAX_REPS`) / 3 |
 | Re-ACKs per received counter | ≤ 9 (`MAX_REPS − 1`; reset by the next fresh frame) |
 | RX sync-hold (deadline extension, once per `rx`) | ≈ 55 ms (`SYNC_HOLD`) |

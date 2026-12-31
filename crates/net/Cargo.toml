@@ -21,6 +21,8 @@ description = "no_std, hardware-free decision core of the HARDWARIO TOWER radio 
 [dependencies]
 x25519-dalek = { version = "3.0.0", default-features = false }
 hkdf = { version = "0.13", default-features = false }
+# Without their `zeroize` feature: 756 B of flash in radio_control (4.4 KB free with it), for states
+# on the stack whose key stays in RAM and EEPROM anyway (handshake.rs says so).
 hmac = { version = "0.13", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 zeroize = { version = "1.9", default-features = false }

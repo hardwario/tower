@@ -244,7 +244,7 @@ held at least 20 ms is "RESET", and on its release the board reboots, into the R
 (off, on) ("BOOT0 high") follows within 30 ms, else into the application. So `tower reset`,
 `tower logs --reset`, `tower console --reset` and the bootloader entry of `tower flash` work on
 this board too; every reset re-enumerates the USB device (the port disappears and comes back,
-and the streaming commands follow it).
+and `tower` opens it again: the streaming commands, and `tower exec --reset`).
 
 Getting into the ROM bootloader from the application **erases the start of the application**
 (`sysboot`): the STM32L07x/L08x bootloader, started from software, runs its dual-bank boot check
@@ -454,6 +454,7 @@ tower complete "system settings set "   # ask the target what completes here
 
 | Command | Does |
 |---|---|
+| `help`, `?` | list the commands, each whole; `help <path>` those under it (`help system settings`), and for one command also what it takes: `help system settings set` names every setting and what it allows |
 | `system reboot` | flush the reply, then `SCB::sys_reset()` |
 | `system resource print` | firmware name + version, session id, `wire: console 0xXXXX radio 0xXXXX` (the schema tags this image was built with: every console frame carries the first, every radio envelope the second), uptime, `mcu:` (part, clock, LSE RTC, flash / RAM / EEPROM), `uid: XXXXXXXX-XXXXXXXX-XXXXXXXX` (the MCU's 96-bit factory unique ID, `tower::board::unique_id`), `rng:` source (`TRNG` / `SW fallback`) |
 | `system stack print` | measured stack high-water (boot-painted): used/free/total vs the budget, plus the previous boot's peak after a software/IWDG reset |
@@ -465,7 +466,7 @@ tower complete "system settings set "   # ask the target what completes here
 | `system settings get <name>` | show value + constraints + default |
 | `export` | dump all settings as `system settings set` lines (reproducible config) |
 
-Unknown commands return result code 1. Words are separated by spaces (or tabs): the path into
+Unknown commands return result code 1 and point to `help`. Words are separated by spaces (or tabs): the path into
 the tree, the command and its arguments, `system settings set name=value`; there is no leading
 `/`, and a value may contain one (`identity=lab/room-1`).
 
@@ -612,7 +613,7 @@ The device auto-detects when exactly one USB serial device is present; otherwise
 
 | Command | What |
 |---|---|
-| `devices` | list all serial ports (one bare port name per line) |
+| `devices` | list the connected boards and the other serial ports ([cli.md](../cli/cli.md)) |
 | `logs [--color <when>] [--send <text>]` | stream logs + `print!` + the `Dropped` marker; `--send` pokes the device's RX once on connect |
 | `events [--color <when>]` | stream structured events |
 | `shell` | interactive REPL; TAB completes (via `rustyline`); `exit`/`quit` to leave |
@@ -731,7 +732,7 @@ is a framing difference the tags can't see; `tower` reports that pattern once.
 
 `tower::shell`:
 - `serve(spawner, kv)` / `serve_ext(spawner, kv, app_commands, app_settings)`
-- types: `Entry` (`::cmd` / `::menu`), `Command`, `Args` (`None` / `Names` / `Settings`),
+- types: `Entry` (`::cmd` / `::menu`), `Command`, `Args` (`None` / `Values` / `Settings`),
   `Setting`, `Kind`, `SettingsTable`, `Ctx`, `Outcome` (`::ok` / `::code`), `Handler`
 - `Entry::cmd_console_only` / `Ctx::is_remote`: keep a command (or part of one) off the radio
   remote shell

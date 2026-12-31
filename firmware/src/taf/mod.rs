@@ -493,21 +493,32 @@ pub async fn factory_reset() -> ! {
 // ---- the common shell commands ------------------------------------------------------------
 
 /// `node status`: the node's address, kind and class, its gateway, its wall-clock time.
+///
+/// The console answers from the first moment of a boot, before the app has started the node: the
+/// address and the pairing then come from the store, and `starting` stands for the kind (`tower
+/// exec --reset "node status"` read "not paired" on a paired node otherwise).
 fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
     let kind = critical_section::with(|cs| SHARED.borrow_ref(cs).kind);
-    let _ = write!(ctx, "addr 0x{:08x}", ADDR.load(Ordering::Relaxed));
+    let kv = ctx.kv.raw();
+    let (addr, gateway) = match kind {
+        Some(_) => (addr(), gateway()),
+        None => (shell::radio_addr(kv), node::stored_gateway(kv)),
+    };
+    let _ = write!(ctx, "addr 0x{addr:08x}");
     if let Some(k) = kind {
         let class = match k.class {
             props::Class::Sleeping => "sleeping",
             props::Class::Listening => "listening",
         };
         let _ = write!(ctx, ", kind {} ({class})", k.name);
+    } else {
+        let _ = write!(ctx, ", starting");
     }
-    match GATEWAY.load(Ordering::Relaxed) {
-        0 => {
+    match gateway {
+        None => {
             let _ = write!(ctx, ", not paired");
         }
-        gw => {
+        Some(gw) => {
             let _ = write!(ctx, ", gateway 0x{gw:08x}");
         }
     }

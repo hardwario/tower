@@ -30,16 +30,17 @@ mod tests;
 mod values;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyEventKind};
 use ratatui::layout::Rect;
 
 use crate::EXIT_OK;
 use crate::history::History;
-use crate::ui::{self, Buttons, Feed, Notice, Prompt, ShellLine, Tone};
+use crate::ui::{self, Buttons, Feed, Notice, Prompt, Seen, ShellLine, Tone};
+use tower_host::port::Port;
 use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView};
 use tower_mqtt::pair::{self, CableMsg, GwParams};
 use tower_mqtt::payload::Pairing;
@@ -127,14 +128,15 @@ enum Modal {
     /// Waiting for a NEW serial device to appear (baseline = the ports at entry); the first
     /// newcomer is paired. 60 s or Esc.
     PairCatch {
-        baseline: Vec<String>,
+        baseline: Vec<Port>,
         deadline: Instant,
     },
-    /// Pick a port from the live list. The list only GROWS (new ports append at the end;
-    /// positions never shuffle under the cursor); a removed port is the one exception.
+    /// Pick a port from the live list: new ports append at the end. The selection stays on its
+    /// port; when that is unplugged nothing is selected, so Enter never pairs the board that moved
+    /// into its row.
     PairPorts {
-        ports: Vec<String>,
-        selected: usize,
+        ports: Vec<Port>,
+        selected: Option<usize>,
     },
     /// The cable-pairing worker is running against `port`; its steps stream in. A failure stays
     /// until dismissed.
@@ -143,10 +145,11 @@ enum Modal {
         steps: Vec<String>,
         failed: Option<String>,
     },
-    /// The commands waiting for a node.
+    /// The commands waiting for a node. The chosen one is kept by its `ref`: the ones before it
+    /// leave the list as they are sent.
     Waiting {
         node: u32,
-        selected: usize,
+        chosen: Option<u16>,
     },
     /// Set a property to one of its names.
     Choose {
@@ -198,6 +201,9 @@ struct Reading {
 struct CableSession {
     rx: Receiver<CableMsg>,
     rpc_tx: Sender<tower_mqtt::payload::RpcResponse>,
+    port: String,
+    /// What it said so far, for its dialog when that is opened again.
+    steps: Vec<String>,
 }
 
 /// What was asked of the bridge, for the notice its answer becomes.
@@ -214,7 +220,7 @@ struct Places {
     /// The panes, and before them the tabs of the ones sharing an area.
     panes: Vec<(Rect, Pane)>,
     nodes: Vec<(Rect, u32)>,
-    values: Vec<(Rect, usize)>,
+    values: Vec<(Rect, String)>,
     /// The entries of an open dialog's list.
     choices: Vec<(Rect, usize)>,
     buttons: Buttons,
@@ -244,11 +250,15 @@ struct App {
     nodes: Vec<Node>,
     /// The selected node's address.
     selected: Option<u32>,
+    /// The node that was selected, and left the network while its shell or its values had the
+    /// focus. Nothing is selected then: what was meant for it must not reach its neighbour.
+    lost: Option<u32>,
     readings: HashMap<u32, BTreeMap<String, Reading>>,
     /// Values set here and not reported back yet, as text.
     wanted: HashMap<(u32, &'static str), (String, Instant)>,
-    /// The selected row of the Values pane.
-    value_row: usize,
+    /// The property selected in the Values pane, by its name (rows come and go as the node
+    /// reports); `None` until the pane had the focus.
+    value: Option<String>,
     dialogs: HashMap<u32, Feed<ShellLine>>,
     /// Per-node partial shell line: the tail of a chunk that ended mid-line, keyed by the
     /// response id it belongs to.
@@ -262,6 +272,9 @@ struct App {
     chart: chart::RadioChart,
     pairing: Option<Pairing>,
     modal: Option<Modal>,
+    seen: Seen<Modal>,
+    /// How far down the help is, where it is higher than the screen.
+    help_scroll: u16,
     notice: Option<Notice>,
     next_req: u64,
     asked: HashMap<String, Asked>,
@@ -307,9 +320,10 @@ impl App {
             mqtt_up: false,
             nodes: Vec::new(),
             selected: None,
+            lost: None,
             readings: HashMap::new(),
             wanted: HashMap::new(),
-            value_row: 0,
+            value: None,
             dialogs: HashMap::new(),
             shell_partial: HashMap::new(),
             prompt: Prompt::new(history),
@@ -319,6 +333,8 @@ impl App {
             chart: chart::RadioChart::default(),
             pairing: None,
             modal: None,
+            seen: Seen::new(),
+            help_scroll: 0,
             notice: None,
             next_req: 0,
             asked: HashMap::new(),
@@ -360,13 +376,25 @@ impl App {
         }
         if pane != Pane::Nodes {
             self.lower = pane;
+        } else if self.selected_node().is_none() {
+            self.select_near(self.selected.or(self.lost));
+        }
+    }
+
+    /// Select the node that took the place of `addr` in the list (which is in the order of the
+    /// addresses), or the last one; the first one for `None`.
+    fn select_near(&mut self, addr: Option<u32>) {
+        let next = self.nodes.iter().find(|n| Some(n.addr()) >= addr);
+        if let Some(addr) = next.or(self.nodes.last()).map(Node::addr) {
+            self.select(addr);
         }
     }
 
     fn select(&mut self, addr: u32) {
+        self.lost = None;
         if self.selected != Some(addr) {
             self.selected = Some(addr);
-            self.value_row = 0;
+            self.value = None;
             if self.only_selected {
                 self.messages.go_live(); // the view's items changed
             }
@@ -473,12 +501,8 @@ impl App {
             })
             .collect();
         nodes.sort_by_key(Node::addr);
-        // The selection stays on its node; when that is gone, on the one that took its place.
-        let at = self
-            .nodes
-            .iter()
-            .position(|n| Some(n.addr()) == self.selected)
-            .unwrap_or(0);
+        // What the selected node is called, if it was there until now.
+        let was = self.selected_node().map(Node::title);
         self.nodes = nodes;
         self.readings
             .retain(|addr, _| self.nodes.iter().any(|n| n.addr() == *addr));
@@ -491,14 +515,29 @@ impl App {
             .collect();
         self.wanted
             .retain(|(addr, _), (_, since)| limits.get(addr).is_some_and(|l| since.elapsed().as_secs() < *l));
-        if self.selected_node().is_none() {
-            self.selected = None;
-            let next = self
-                .nodes
-                .get(at.min(self.nodes.len().saturating_sub(1)))
-                .map(Node::addr);
-            if let Some(addr) = next {
-                self.select(addr);
+        self.settle_selection(was);
+    }
+
+    /// The nodes changed. The selection stays on its node; when that is gone, the one that took
+    /// its place is selected, but not under a command being typed or a value about to be changed.
+    /// `was`: the name of the selected node, if it was in the list before.
+    fn settle_selection(&mut self, was: Option<String>) {
+        if let Some(back) = self.lost.filter(|addr| self.node(*addr).is_some()) {
+            return self.select(back);
+        }
+        match (self.selected, was) {
+            (Some(_), _) if self.selected_node().is_some() => {}
+            // Just paired: the list with it is on its way.
+            (Some(_), None) => {}
+            (Some(addr), Some(name)) if matches!(self.focus, Pane::Shell | Pane::Values) => {
+                self.selected = None;
+                self.lost = Some(addr);
+                self.say(Tone::Warn, format!("{name} is no longer on the network"));
+            }
+            (None, _) if self.lost.is_some() => {}
+            (selected, _) => {
+                self.selected = None;
+                self.select_near(selected);
             }
         }
     }
@@ -680,12 +719,9 @@ impl App {
 
 pub(crate) fn run(bridge: Bridge) -> Result<u8> {
     let mut app = App::new(bridge, History::load());
-    let mut terminal = ratatui::init();
-    // Clicks and the wheel need mouse events; released with the terminal below.
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::EnableMouseCapture);
+    let mut terminal = ui::enter().context("`--service` runs the gateway without its screen")?;
     let res = run_loop(&mut terminal, &mut app);
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::DisableMouseCapture);
-    ratatui::restore();
+    ui::leave();
     res.map(|()| EXIT_OK)
 }
 
@@ -698,8 +734,13 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
     let mut drawn: Option<Instant> = None;
     while !app.quit {
         let mut changed = drawn.is_none_or(|at| at.elapsed() >= REDRAW);
-        while let Ok(ev) = app.events.try_recv() {
-            app.on_event(ev);
+        loop {
+            match app.events.try_recv() {
+                Ok(ev) => app.on_event(ev),
+                Err(TryRecvError::Empty) => break,
+                // Its thread is gone: the last values would stand here as if all were well.
+                Err(TryRecvError::Disconnected) => bail!("the bridge stopped unexpectedly"),
+            }
             changed = true;
         }
         // Hide a revealed key after 30 s: screens get walked away from.
@@ -726,6 +767,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
                     keys::on_key(app, key.code, key.modifiers);
                 }
                 TermEvent::Mouse(m) => keys::on_mouse(app, m),
+                TermEvent::Paste(text) => keys::on_paste(app, &text),
                 _ => {}
             }
             drawn = None;
@@ -738,11 +780,11 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
 }
 
 /// USB serial ports minus the gateway's own (a node can't be on OUR port).
-fn poll_ports(own: &str) -> Vec<String> {
-    tower_host::port::usb_ports()
+fn poll_ports(own: &str) -> Vec<Port> {
+    tower_host::port::usb_port_list()
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| p != own)
+        .filter(|p| p.name != own)
         .collect()
 }
 
@@ -751,7 +793,12 @@ fn start_cable(app: &mut App, port: String) {
     let (ptx, prx) = std::sync::mpsc::channel();
     let (rtx, rrx) = std::sync::mpsc::channel();
     pair::spawn(port.clone(), app.gw, app.input.clone(), rrx, ptx);
-    app.cable = Some(CableSession { rx: prx, rpc_tx: rtx });
+    app.cable = Some(CableSession {
+        rx: prx,
+        rpc_tx: rtx,
+        port: port.clone(),
+        steps: Vec::new(),
+    });
     app.modal = Some(Modal::PairRun {
         port,
         steps: Vec::new(),
@@ -787,27 +834,40 @@ fn tick_pairing(app: &mut App) {
             app.say(Tone::Warn, "No new board was plugged in within a minute");
         } else if poll_due && let Some(p) = poll_ports(&app.port).into_iter().find(|p| !baseline.contains(p))
         {
-            start_cable(app, p);
+            start_cable(app, p.name);
         }
     }
     if poll_due {
         if let Some(Modal::PairPorts { ports, selected }) = &mut app.modal {
-            let current = poll_ports(&app.port);
-            ports.retain(|p| current.contains(p));
-            for p in current {
-                if !ports.contains(&p) {
-                    ports.push(p);
-                }
-            }
-            *selected = (*selected).min(ports.len().saturating_sub(1));
+            update_ports(ports, selected, poll_ports(&app.port));
         }
         app.last_port_poll = Instant::now();
     }
 }
 
+/// The list of ports as it is now (see [`Modal::PairPorts`]).
+fn update_ports(ports: &mut Vec<Port>, selected: &mut Option<usize>, current: Vec<Port>) {
+    let first = ports.is_empty();
+    let chosen = selected.and_then(|i| ports.get(i)).map(|p| p.name.clone());
+    ports.retain(|p| current.contains(p));
+    for p in current {
+        if !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    *selected = if first && !ports.is_empty() {
+        Some(0)
+    } else {
+        chosen.and_then(|name| ports.iter().position(|p| p.name == name))
+    };
+}
+
 fn on_cable(app: &mut App, m: CableMsg) {
     match m {
         CableMsg::Progress(s) => {
+            if let Some(c) = &mut app.cable {
+                c.steps.push(s.clone());
+            }
             if let Some(Modal::PairRun { steps, .. }) = &mut app.modal {
                 steps.push(s);
             }

@@ -204,8 +204,8 @@ const DOWNLINK_TURNAROUND: Duration = Duration::from_millis(20);
 /// shell chunk.
 const DOWNLINK_REPS: u8 = 2;
 /// US 915: how long the gateway stays on the pairing carrier after a commit, so the new node's
-/// commit uplinks (confirmed NodeInfo, retried for up to ~15 s) are ACKed before it hops again.
-const COMMIT_GRACE: Duration = Duration::from_secs(15);
+/// commit uplinks (confirmed NodeInfo, retried for up to ~25 s) are ACKed before it hops again.
+const COMMIT_GRACE: Duration = Duration::from_secs(30);
 /// Default downlink TTL when the host passes `ttl == 0`.
 const DEFAULT_TTL_S: u16 = 3600;
 /// How often the main loop re-reads the `keyed-join` setting, so `system settings set
@@ -1109,8 +1109,10 @@ async fn handle_mgmt(
             // The response is DELAYED: it resolves when the window does.
         }
         MgmtOp::PairingCancel => {
-            if let Some(sess) = pairing.take() {
-                respond_empty(sess.req_id, mgmt::MGMT_TIMEOUT).await; // the open resolves…
+            if let Some(open_req) = pairing.as_ref().map(|sess| sess.req_id) {
+                // Dropped in place: `take` would move the ephemeral out by copy, and wipe the copy.
+                *pairing = None;
+                respond_empty(open_req, mgmt::MGMT_TIMEOUT).await; // the open resolves…
                 led.set_background(Some(HEARTBEAT));
             }
             respond_empty(req_id, mgmt::MGMT_OK).await; // …and the cancel acks

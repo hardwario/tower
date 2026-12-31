@@ -25,6 +25,16 @@ pub(super) enum Health {
 }
 
 impl Health {
+    /// Its sign, so it can be told without the colour.
+    pub(super) fn mark(self) -> &'static str {
+        match self {
+            Health::Good => "●",
+            Health::Late => "◐",
+            Health::Lost => "○",
+            Health::Unknown => "·",
+        }
+    }
+
     pub(super) fn color(self) -> Color {
         let t = theme();
         match self {
@@ -111,6 +121,15 @@ impl App {
         rows.sort_by_key(Row::is_setting); // stable: the order within each stays
         let settings = rows.iter().position(Row::is_setting).unwrap_or(rows.len());
         (rows, settings)
+    }
+
+    /// Which of `rows` is selected: the first one until another is; none when the selected one is
+    /// not there any more (the node runs another app now).
+    pub(super) fn value_row(&self, rows: &[Row]) -> Option<usize> {
+        match &self.value {
+            Some(name) => rows.iter().position(|r| r.name == *name),
+            None => (!rows.is_empty()).then_some(0),
+        }
     }
 }
 

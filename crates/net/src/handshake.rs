@@ -40,7 +40,9 @@
 //! the PC, no key agreement on air at all (docs/security-model.md).
 //!
 //! Secrets (`Ephemeral`, `Session`, the shared secret and the HKDF output) are zeroized when
-//! dropped or right after use. Only copies the compiler makes on its own stack can escape that.
+//! dropped or right after use. Not wiped are the hash and MAC states of the key schedule and the
+//! copies the compiler makes, all on the stack, until later calls overwrite them; the link key
+//! itself stays in RAM and in the EEPROM as long as the pairing does.
 
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
@@ -94,8 +96,8 @@ impl Role {
     }
 }
 
-/// One side's ephemeral X25519 key pair, used for **one** handshake (the firmware draws a fresh
-/// one per handshake). The secret is zeroized on drop.
+/// One side's ephemeral X25519 key pair. The gateway's answers **one** request; the node repeats
+/// its own until something answers, and then draws a new one. The secret is zeroized on drop.
 pub struct Ephemeral {
     secret: [u8; 32],
     public: [u8; PUBLIC_LEN],

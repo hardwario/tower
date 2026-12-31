@@ -3,7 +3,7 @@
 //!
 //! `Net` owns the radio + CCM and serializes one transfer at a time (docs/firmware/radio.md). A
 //! *node* `send(confirmed)` transmits a DATA frame then opens a 200 ms ACK
-//! window, retransmitting the byte-identical frame on timeout (random 0-100 ms
+//! window, retransmitting the byte-identical frame on timeout (random
 //! backoff, 1-10 reps). A *receiver* `recv()` authenticates the frame, applies
 //! the counter/replay rule, and auto-ACKs a confirmed frame, caching the ACK so
 //! a retransmit re-sends the identical bytes without re-delivering.
@@ -156,6 +156,14 @@ pub const MAX_PEERS: usize = 16;
 /// `i < MAX_PEERS = 16`, so lanes occupy locals `0x10..=0x1F`). Record layout: see
 /// [`lane_record`].
 const KEY_LASTSEEN_BASE: u8 = 0x10;
+
+/// A peer's key on trial ([`Net::try_peer_key`]): the key and the replay lane it had before, `None`
+/// if it was not registered.
+#[must_use = "end the trial if the peer does not take the key"]
+pub struct KeyTrial {
+    peer_addr: u32,
+    before: Option<([u8; 16], ReplayLane)>,
+}
 
 /// A registered peer: its address, per-peer AES key, and replay state (docs/firmware/radio.md).
 #[derive(Clone, Copy)]
@@ -535,6 +543,44 @@ impl<const P: usize> Net<P> {
     /// address would collide CCM nonces). Check the return in production code. Up to
     /// [`MAX_PEERS`] peers (star ≤16 / P2P ≤8 by policy, docs/firmware/radio.md).
     pub fn add_peer(&mut self, peer_addr: u32, key: &[u8; 16]) -> bool {
+        self.bind_peer(peer_addr, key, true)
+    }
+
+    /// Use `key` for a peer without a trace of it in the EEPROM, until the peer has proved it
+    /// holds it (a node's commit round after a pairing). Keep the key by dropping the
+    /// [`KeyTrial`]: its lane is stored with the first frame accepted under it. Go back with
+    /// [`end_key_trial`](Self::end_key_trial). `None` where [`add_peer`](Self::add_peer) refuses.
+    ///
+    /// With `add_peer` in its place, a pairing that failed reopened the replay window of the key
+    /// it fell back to: both changes of the key put the lane at 0, in the EEPROM too, and every
+    /// recorded downlink under the old key was fresh again; so did a reset in the middle.
+    pub fn try_peer_key(&mut self, peer_addr: u32, key: &[u8; 16]) -> Option<KeyTrial> {
+        let before = self.peer_slot(peer_addr).map(|i| {
+            let p = self.peers[i].as_ref().unwrap();
+            (p.key, p.lane)
+        });
+        self.bind_peer(peer_addr, key, false)
+            .then_some(KeyTrial { peer_addr, before })
+    }
+
+    /// The peer did not take the key: back to the key and the replay lane it had before, or out of
+    /// the table if it was not in it.
+    pub fn end_key_trial(&mut self, trial: KeyTrial) {
+        match (self.peer_slot(trial.peer_addr), trial.before) {
+            (Some(i), Some((key, lane))) => {
+                let p = self.peers[i].as_mut().unwrap();
+                (p.key, p.lane) = (key, lane);
+            }
+            (slot, _) => {
+                if let Some(i) = slot {
+                    self.peers[i] = None;
+                }
+            }
+        }
+    }
+
+    /// [`add_peer`](Self::add_peer); `store` off leaves the lane records in the EEPROM alone.
+    fn bind_peer(&mut self, peer_addr: u32, key: &[u8; 16], store: bool) -> bool {
         if !peer_addr_valid(peer_addr, self.addr) {
             return false;
         }
@@ -555,7 +601,7 @@ impl<const P: usize> Net<P> {
                     p.lane = ReplayLane::new(0);
                 }
             }
-            if changed {
+            if changed && store {
                 let local = self.peers[i].as_ref().unwrap().lane_local;
                 let _ = self
                     .kv
@@ -589,7 +635,7 @@ impl<const P: usize> Net<P> {
             return false;
         };
         let local = KEY_LASTSEEN_BASE + bind.index as u8;
-        if bind.fresh {
+        if bind.fresh && store {
             // Claim the local for (addr, key): one small append, only on a bind change.
             let _ = nkv.set_bytes(local, &lane_record(peer_addr, bind.seen, kcv));
         }
@@ -710,8 +756,8 @@ impl<const P: usize> Net<P> {
     }
 
     /// Record acceptance of `counter` from `src`: advance that lane's last-seen
-    /// and lazy-persist every `P` accepts (replay window ≤ P across a reboot, docs/firmware/radio.md),
-    /// or every [`set_lane_persist_period`](Self::set_lane_persist_period) accepts.
+    /// and lazy-persist the first accept of a boot and every `P` after it (replay window ≤ P across
+    /// a reboot, docs/firmware/radio.md), or every [`set_lane_persist_period`](Self::set_lane_persist_period) accepts.
     /// The cadence decision is the lane kernel's ([`ReplayLane::accept_every`]); the EEPROM
     /// write is ours.
     fn lane_accept(&mut self, src: u32, counter: u32) {

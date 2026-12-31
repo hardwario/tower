@@ -68,8 +68,8 @@ pub enum CommitStep {
 /// So the commit point is the first **acknowledged** uplink under the new key: an ACK sealed
 /// under that key proves the gateway installed it. Until then the key lives in RAM only; after
 /// [`COMMIT_ATTEMPTS`] unacknowledged attempts, spaced so the round outlasts
-/// [`GATEWAY_COMMIT_STALL_MS`], it is discarded. The residual asymmetry (the gateway committed but
-/// every acknowledgement was lost) leaves a registered node that pairs again only after the
+/// [`GATEWAY_COMMIT_STALL_MS`], it is discarded. The residual asymmetry (the gateway committed, but
+/// every acknowledgement was lost or the node lost its power before it saved the key) leaves a registered node that pairs again only after the
 /// operator removes it from the gateway: OTA pairing never re-keys a registered address.
 #[must_use]
 pub fn commit_step(attempt: u8, delivered: bool) -> CommitStep {

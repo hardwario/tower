@@ -2369,7 +2369,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 
 </details>
 
-## Rust crates (569)
+## Rust crates (570)
 
 - adler2 2.0.1: 0BSD OR MIT OR Apache-2.0, used under MIT, https://github.com/oyvindln/adler2
 - adler32furious 0.1.2: MIT OR Apache-2.0, used under MIT, https://github.com/srijs/adler32furious
@@ -2822,6 +2822,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 - tempfile 3.27.0: MIT OR Apache-2.0, used under MIT, https://github.com/Stebalien/tempfile
 - tendril 0.5.1: MIT OR Apache-2.0, used under MIT, https://github.com/servo/html5ever
 - termina 0.3.3: MIT OR MPL-2.0, used under MIT, https://github.com/helix-editor/termina
+- terminal_size 0.4.4: MIT OR Apache-2.0, used under MIT, https://github.com/eminence/terminal-size
 - terminfo 0.9.0: WTFPL, https://github.com/meh/rust-terminfo
 - termios 0.3.3: MIT, https://github.com/dcuddeback/termios-rs
 - termwiz 0.23.3: MIT, https://github.com/wezterm/wezterm
@@ -9576,6 +9577,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+</details>
+
+<details>
+<summary>MIT: terminal_size 0.4.4</summary>
+
+```text
+Copyright (c) 2015 The terminal-size Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 </details>

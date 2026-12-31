@@ -27,6 +27,7 @@ mod client;
 mod console;
 mod devices;
 mod gateway;
+mod help;
 mod highlight;
 mod history;
 mod notices;
@@ -169,11 +170,11 @@ fn version_text() -> &'static str {
 #[command(
     name = "tower",
     version = version_text(),
-    about = "HARDWARIO TOWER host tool: console, flashing, and the radio to MQTT gateway \
-             (no subcommand opens the console TUI)"
+    about = "HARDWARIO TOWER: the console of a board, its firmware, and the radio network",
+    styles = help::STYLES
 )]
 struct Cli {
-    /// Serial device (found by itself when one board is connected; asked for when several are).
+    /// The board's serial port; tower finds it, or asks.
     // The field stays `port` since it holds a serial-port path; the user-facing flag is `--device`.
     #[arg(short = 'd', long = "device", value_name = "DEVICE", global = true)]
     port: Option<String>,
@@ -184,9 +185,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List connected serial devices.
+    /// List the connected boards and serial ports.
     Devices,
-    /// Stream device logs (and `print!` output) to stdout.
+    /// Print the board's log as it comes.
     Logs {
         /// When to colorize output.
         #[arg(long, value_enum, default_value_t = ColorMode::Auto)]
@@ -207,7 +208,7 @@ enum Cmd {
         #[arg(long)]
         no_reconnect: bool,
     },
-    /// Stream device events (structured key=value) to stdout.
+    /// Print the board's events (name, key=value) as they come.
     Events {
         /// When to colorize output.
         #[arg(long, value_enum, default_value_t = ColorMode::Auto)]
@@ -222,7 +223,7 @@ enum Cmd {
         #[arg(long)]
         no_reconnect: bool,
     },
-    /// Open an interactive shell (TAB completes commands).
+    /// Talk to the board line by line; Tab completes.
     Shell {
         /// Reboot the application before the shell opens, waiting for it to come up.
         #[arg(long)]
@@ -234,7 +235,7 @@ enum Cmd {
         #[arg(long, value_name = "MS", default_value_t = DEFAULT_TIMEOUT_MS)]
         timeout: u64,
     },
-    /// Run one shell command and print its response, then exit (for scripts / CI).
+    /// Run one command on the board and print its reply, for scripts.
     Exec {
         /// The command line, e.g. "system resource print".
         line: String,
@@ -248,18 +249,18 @@ enum Cmd {
         #[arg(long, value_name = "MS", default_value_t = DEFAULT_TIMEOUT_MS)]
         timeout: u64,
     },
-    /// Open the full-screen TUI console (logs + events + shell).
+    /// Its log, events and shell on one screen; also plain `tower`.
     Console {
         /// Reboot the application on connect (NRST pulse) so you see it come up from the start.
         #[arg(long)]
         reset: bool,
     },
-    /// Ask the target to complete a partial command line (target-authoritative).
+    /// Complete a partial command, as Tab does in the shell.
     Complete {
         /// The partial line (cursor is taken at its end).
         line: String,
     },
-    /// Transport debugging: dump frames (or, with --hex, every raw byte).
+    /// Print the frames of the serial link, or with --hex its bytes.
     Monitor {
         /// Dump raw received bytes as hex instead of decoded frames.
         #[arg(long)]
@@ -268,7 +269,11 @@ enum Cmd {
         #[arg(long)]
         reset: bool,
     },
-    /// Flash a raw firmware `.bin` over the STM32 bootloader (UART, or USB DFU on a Core Module r1).
+    /// Load firmware (a `.bin` file) into the board.
+    #[command(
+        after_help = "It goes through the STM32's own bootloader: over the board's serial port, or over USB DFU on \
+                      a Core Module r1."
+    )]
     Flash {
         /// Path to the raw firmware `.bin`.
         file: PathBuf,
@@ -289,21 +294,27 @@ enum Cmd {
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Erase the entire device flash over the STM32 bootloader (UART, or USB DFU on a Core Module r1).
+    /// Erase the whole flash of the board.
     Erase {
         /// Print bootloader connect diagnostics.
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Read the chip id, bootloader version, supported commands and readout-protection state
-    /// (read-only; the app is restored afterwards).
+    /// Say which chip it is and whether it is protected.
+    #[command(
+        after_help = "It only reads: the chip id, the bootloader's version and commands, the readout protection. \
+                      Then the application starts again."
+    )]
     Chip {
         /// Print bootloader connect diagnostics.
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Production lock: enable readout protection (RDP level 1), so the firmware and the data
-    /// EEPROM (radio keys, pairing) can no longer be read out. Undoing it erases the board.
+    /// Lock the board for production: its keys can't be read out.
+    #[command(
+        after_help = "Turns on the STM32's readout protection (RDP level 1): the firmware and the data EEPROM (radio \
+                      keys, pairing) can no longer be read out. Undoing it erases the board."
+    )]
     Protect {
         /// Don't ask for confirmation (required when stdin is not a terminal).
         #[arg(long)]
@@ -312,8 +323,11 @@ enum Cmd {
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Remove readout protection. ERASES the board: flash AND data EEPROM (radio keys,
-    /// pairing, settings, TX counters); the node must then be re-flashed and re-paired.
+    /// Remove that lock. ERASES the board, its pairing too.
+    #[command(
+        after_help = "ERASES the flash and the data EEPROM (radio keys, pairing, settings, counters): the board \
+                      then needs its firmware again and has to be paired again."
+    )]
     Unprotect {
         /// Don't ask for confirmation (required when stdin is not a terminal).
         #[arg(long)]
@@ -322,22 +336,22 @@ enum Cmd {
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Reset the device into the application (default) or the system bootloader.
+    /// Restart the board, or with --bootloader into its bootloader.
     Reset {
         /// Reset into the system bootloader instead of the application.
         #[arg(long)]
         bootloader: bool,
     },
-    /// Bridge the radio network to MQTT (TUI by default; --service for headless).
+    /// Run the network: its screen, and the bridge to MQTT.
     Gateway(gateway::GatewayOpts),
-    /// Manage the gateway's nodes over MQTT (list/add/remove/rename/shell/…).
+    /// List, pair, rename and command the nodes of a running gateway.
     Nodes {
         #[command(subcommand)]
         cmd: client::nodes::NodesCmd,
         #[command(flatten)]
         mqtt: client::MqttOpts,
     },
-    /// Network/gateway health over MQTT.
+    /// The state of a running gateway and its radio.
     Net {
         #[command(subcommand)]
         cmd: client::net::NetCmd,
@@ -357,10 +371,10 @@ fn main() -> ExitCode {
     }
     notices::install();
 
-    match run(Cli::parse()) {
+    match run(help::parse()) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("[tower] error: {e:#}");
+            eprintln!("[tower] error: {}", tower_host::term::error_line(&e));
             if cfg!(target_os = "linux") && usb_permission_denied(&e) {
                 eprintln!(
                     "[tower] hint: allow your user to open the STM32 DFU bootloader with a udev rule, e.g. \
@@ -578,7 +592,7 @@ fn stream(
                 link = Some(sp);
             }
             Err(e) => {
-                let msg = format!("{e:#}");
+                let msg = tower_host::term::error_line(&e);
                 if msg != last_err {
                     eprintln!("[tower] {msg}");
                     last_err = msg;

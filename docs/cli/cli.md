@@ -119,8 +119,9 @@ command then exits `1` when the link drops.
 The device is selected with `-d`/`--device`. Without it `tower` takes the one board connected
 (`tower gateway` the one Radio Dongle among several boards); with several it lists them and asks
 which one. A script (no terminal to ask on) gets an error naming them instead.
-List what's connected with `tower devices`: the path first, then for a USB port what it is (a
-TOWER board is recognised by its USB serial number) and that serial number:
+List what's connected with `tower devices`, the boards before the computer's other ports: the path
+first, then for a USB port what it is (a TOWER board is recognised by its USB serial number) and
+that serial number:
 
 ```
 /dev/cu.usbserial-2110  Core Module     hio-core-module-2416969388
@@ -425,8 +426,8 @@ then runs over USB CDC, and the board is flashed through the ROM bootloader's US
   application (the STM32L083's bootloader, started from the application, returns to it while the
   flash holds one), so only the commands that rewrite the flash do it: `flash`, `erase` and
   `reset --bootloader` (which says so); `tower chip` asks for the buttons instead. `tower reset`
-  and `--reset` work on that console too; the board re-enumerates on every reset, which the
-  streaming commands follow.
+  and `--reset` work on that console too; the board re-enumerates on every reset, and
+  `tower` waits for its port and opens it again (`exec --reset` and `shell --reset` too).
 - **Any other board** (blank, other firmware): hold BOOT, press and release RESET, release BOOT.
   The DFU bootloader is then picked without `-d` when it is the only one attached
   (`-d dfu:<location>` otherwise, as `tower devices` lists it).

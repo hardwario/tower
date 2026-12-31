@@ -17,6 +17,9 @@
 //! runs the node at `heartbeat` 60 s and `report-period` 5 s and holds the set to their sum plus
 //! a margin; the node's settings are put back afterwards (the bench board keeps its EEPROM).
 //!
+//! And at the end, what the node says of itself right after a reset (T39): `node status`, sent as
+//! soon as its `Hello` is in, names its address and its gateway, though the radio has not started.
+//!
 //! The node is left paired and registered as "bench", as the cable groups leave it.
 //!
 //! `#[ignore]`d: needs the bench + two boards in RF range; run with `just bench`.
@@ -301,4 +304,20 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     );
     assert_eq!(stored, "off", "the node stored the setting");
     assert_eq!(gw.seq_gaps(), 0, "no frames lost on the gateway console");
+
+    // --- 3. The node's status right after a reset ---
+    node.reset_into_app().expect("reset node");
+    let hello = node
+        .wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }))
+        .expect("node console read");
+    assert!(hello.is_some(), "the node booted");
+    let (result, status) = node
+        .shell_roundtrip(50, "node status", Duration::from_secs(4))
+        .expect("node status reply");
+    println!("node status after the reset: {}", status.trim());
+    assert_eq!(result, 0, "node status: {status}");
+    assert!(
+        status.contains(&format!("{node_addr:#010x}")) && status.contains(&format!("{gw_addr:#010x}")),
+        "a paired node names itself and its gateway right after a reset: {status}"
+    );
 }

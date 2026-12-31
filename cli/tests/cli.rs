@@ -17,7 +17,7 @@ fn help_lists_all_subcommands() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("HARDWARIO TOWER host tool"))
+        .stdout(predicate::str::contains("HARDWARIO TOWER"))
         .stdout(predicate::str::contains("logs"))
         .stdout(predicate::str::contains("events"))
         .stdout(predicate::str::contains("shell"))

@@ -4,9 +4,9 @@
 //! The TUIs paint their own background. A palette chosen for one background is unreadable on the
 //! other, and a terminal does not say which it has, so the background is ours and every pair of
 //! text and background is known (the contrast is a test below). A terminal without 24-bit colour
-//! gets the nearest of the 256 indexed ones; `NO_COLOR` is honoured by crossterm, which is why
-//! nothing is told by colour alone (the focused pane's title is a filled chip, the selected row
-//! has a mark).
+//! gets the nearest of the 256 indexed ones. With `NO_COLOR` set there is no colour at all
+//! ([`PLAIN`]), which is why nothing is told by colour alone: the focused pane's title is a filled
+//! chip (reversed there), the selected row has a mark, a node's state its own sign.
 
 use std::sync::LazyLock;
 
@@ -81,6 +81,26 @@ pub(crate) const LIGHT: Theme = Theme {
     violet: rgb(0x6c35b4),
 };
 
+/// `NO_COLOR`: the terminal's own two colours. Everything the palettes tell apart by a filled
+/// background is reversed instead ([`Theme::chip`]).
+pub(crate) const PLAIN: Theme = Theme {
+    bg: Color::Reset,
+    surface: Color::Reset,
+    raised: Color::Reset,
+    line: Color::Reset,
+    text: Color::Reset,
+    soft: Color::Reset,
+    muted: Color::Reset,
+    accent: Color::Reset,
+    on_accent: Color::Reset,
+    info: Color::Reset,
+    good: Color::Reset,
+    warn: Color::Reset,
+    bad: Color::Reset,
+    cyan: Color::Reset,
+    violet: Color::Reset,
+};
+
 /// The names of a palette's colours, for the snapshot tests' legends.
 #[cfg(test)]
 impl Theme {
@@ -132,6 +152,11 @@ impl Theme {
     /// decides; without it the background some terminals announce in `COLORFGBG` does; without
     /// that, dark. `COLORTERM` says whether the terminal takes 24-bit colours.
     fn pick(var: impl Fn(&str) -> Option<String>) -> Theme {
+        // Any value but the empty one, as crossterm reads it (https://no-color.org). It leaves the
+        // colours out itself, but resets the bold and the reversed text with each one it leaves out.
+        if var("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+            return PLAIN;
+        }
         let light = match var("TOWER_THEME").as_deref() {
             Some("light") => true,
             Some("dark") => false,
@@ -159,6 +184,44 @@ impl Theme {
     }
     pub(crate) fn strong(&self) -> Style {
         Style::new().fg(self.text).add_modifier(Modifier::BOLD)
+    }
+
+    /// Without colours ([`PLAIN`]).
+    fn plain(&self) -> bool {
+        self.text == Color::Reset
+    }
+
+    /// Text on a background filled with `color`, to stand out: the focused title, a switch that is
+    /// on, a warning in the header.
+    pub(crate) fn chip(&self, color: Color) -> Style {
+        self.filled(Style::new().bg(color).fg(self.bg).add_modifier(Modifier::BOLD))
+    }
+
+    /// The character under the cursor of a line being typed.
+    pub(crate) fn cursor(&self) -> Style {
+        self.filled(Style::new().fg(self.bg).bg(self.text))
+    }
+
+    /// `style`, whose background is what tells: reversed where there are no colours.
+    pub(crate) fn filled(&self, style: Style) -> Style {
+        if self.plain() {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style
+        }
+    }
+
+    /// What everything behind an open dialog becomes.
+    pub(crate) fn behind(&self) -> Style {
+        let style = Style::new()
+            .fg(self.line)
+            .bg(self.bg)
+            .remove_modifier(Modifier::BOLD | Modifier::REVERSED);
+        if self.plain() {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
     }
 }
 
@@ -306,5 +369,7 @@ mod tests {
         );
         assert_eq!(pick(&[]), DARK.map(indexed), "256 colours unless told otherwise");
         assert_eq!(pick(&[("WT_SESSION", "x")]), DARK);
+        assert_eq!(pick(&[direct, ("NO_COLOR", "1")]), PLAIN);
+        assert_eq!(pick(&[direct, ("NO_COLOR", "")]), DARK, "empty is not set");
     }
 }

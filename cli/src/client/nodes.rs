@@ -13,7 +13,7 @@ use rumqttc::{Event as MqttEvent, Incoming, QoS};
 
 use crate::render::device_text;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
-use tower_host::term::sanitize_line;
+use tower_host::term::{error_line, sanitize_line};
 use tower_mqtt::engine::PAIRING_SLACK_S;
 use tower_mqtt::payload::{Node, PendingEntry, ShellReq, ShellRsp};
 use tower_mqtt::topics;
@@ -40,8 +40,7 @@ pub(crate) enum NodesCmd {
     },
     /// Pair a new node: over the air (--ota) or over its USB cable (--port).
     Add {
-        /// Open the gateway's OTA pairing window (put the node in join mode: hold
-        /// its button).
+        /// Open the gateway's pairing window, then hold the node's button for 5 s.
         #[arg(long, conflicts_with = "port")]
         ota: bool,
         /// Cable pairing: the serial port of the NODE to provision.
@@ -99,7 +98,7 @@ pub(crate) fn run(cmd: NodesCmd, opts: MqttOpts) -> Result<u8> {
         Ok(code) => Ok(code),
         Err(e) => {
             // Gateway error strings ride the broker: escape before they hit the terminal.
-            eprintln!("[tower] error: {}", sanitize_line(&format!("{e:#}")));
+            eprintln!("[tower] error: {}", sanitize_line(&error_line(&e)));
             Ok(exit_of(&e))
         }
     }

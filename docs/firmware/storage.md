@@ -214,6 +214,8 @@ Both live in the host-tested `tower-net` decision crate (`crates/net`: `txctr::R
 - **`P`** (last-seen lazy-persist period, default 32): the main gateway wear knob. Larger `P` =
   fewer last-seen writes, but a **larger replay window across a reboot**: after a reset a
   receiver can accept up to `P` already-seen counters before the persisted last-seen catches up.
+  The first frame a lane accepts in a boot is persisted too, whatever `P` is, so reboots do not add
+  up to a larger window (one record per node heard and boot).
   Smaller `P` tightens that window at the cost of more writes. It is a security/wear trade-off,
   not a free dial, and it is per `Net` (`set_lane_persist_period`): the push-button persists
   on every accept (it hears a few downlinks per boot, so a lazy lane was never written and a

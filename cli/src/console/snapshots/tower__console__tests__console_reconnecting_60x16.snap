@@ -17,7 +17,7 @@ expression: frame
 │           Press  Tab  for the list of commands.          │
 │                                                          │
 │                                                          │
-│ ❯  a command                                             │
+│ ❯  a command (help lists them)                           │
 ╰──────────────────────────────────────────────────────────╯
  Enter  Run  Tab  Complete              F1  Help  F10  Quit
 --- styles ---
@@ -34,7 +34,7 @@ jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
 jhhhhhhhhhhhiiiiiillllliiiiiiiiiiiiiiiiiiiiiiiiiihhhhhhhhhhj
 jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
 jhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
-jhmmnfffffffffhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhj
+jhmmnfffffffffffffffffffffffffffhhhhhhhhhhhhhhhhhhhhhhhhhhhj
 jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
 llllllloooopllllloooooooooppppppppppppplllloooooplllllooooop
 --- legend ---

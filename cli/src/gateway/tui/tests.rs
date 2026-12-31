@@ -11,7 +11,7 @@ use tower_mqtt::payload::{PendingEntry, RpcResponse, ShellRsp};
 use tower_protocol::props;
 
 use super::draw::json_spans;
-use super::keys::{on_key, on_mouse};
+use super::keys::{on_key, on_mouse, on_paste};
 use super::*;
 
 const KITCHEN: u32 = 0x0000_AB12;
@@ -58,7 +58,9 @@ fn render(app: &mut App) -> String {
     render_sized(app, 120, 36)
 }
 
+/// A key pressed by somebody who has read what is on the screen.
 fn press(app: &mut App, code: KeyCode) {
+    app.seen.read_at_once(app.modal.as_ref());
     on_key(app, code, KeyModifiers::NONE);
 }
 
@@ -268,7 +270,17 @@ fn pictures() {
     crate::snapshot::picture("gateway-pairing", size, |f| draw::ui(f, &mut app));
 }
 
+fn port(name: &str, usb_serial: Option<&str>, usb_id: (u16, u16)) -> tower_host::port::Port {
+    tower_host::port::Port {
+        name: name.into(),
+        usb: true,
+        usb_serial: usb_serial.map(String::from),
+        usb_id: Some(usb_id),
+    }
+}
+
 fn click(app: &mut App, column: u16, row: u16) {
+    app.seen.read_at_once(app.modal.as_ref());
     let kind = MouseEventKind::Down(MouseButton::Left);
     let modifiers = KeyModifiers::NONE;
     on_mouse(
@@ -477,19 +489,21 @@ fn a_switch_is_turned_and_waits_for_the_node() {
     app.input = itx;
     app.select(LIGHTS);
     press(&mut app, KeyCode::Char('2'));
-    let rows = app.rows().0;
-    app.value_row = rows.iter().position(|r| r.name == "power-relay").unwrap();
-    press(&mut app, KeyCode::Enter);
-    match irx.try_recv() {
-        Ok(Input::Frontend(FrontendCmd::Set { node, prop, value })) => {
-            assert_eq!(
-                (node, prop.as_str(), value.as_slice()),
-                (LIGHTS, "power-relay", &b"off"[..])
-            );
+    app.value = Some("power-relay".into());
+    // Pressed again before the node reports, it goes back.
+    for want in ["off", "on", "off"] {
+        press(&mut app, KeyCode::Enter);
+        match irx.try_recv() {
+            Ok(Input::Frontend(FrontendCmd::Set { node, prop, value })) => {
+                assert_eq!(
+                    (node, prop.as_str(), value.as_slice()),
+                    (LIGHTS, "power-relay", want.as_bytes())
+                );
+            }
+            other => panic!("expected a set, got {other:?}"),
         }
-        other => panic!("expected a set, got {other:?}"),
+        assert!(render(&mut app).contains(&format!("→ {want}")));
     }
-    assert!(render(&mut app).contains("→ off"));
     state(&mut app, LIGHTS, "power-relay", "false");
     assert!(app.wanted.is_empty());
     assert!(!render(&mut app).contains("→ off"));
@@ -510,8 +524,7 @@ fn a_number_is_checked_before_it_is_sent() {
     let (itx, irx) = channel();
     app.input = itx;
     press(&mut app, KeyCode::Char('2'));
-    let row = |app: &App, name: &str| app.rows().0.iter().position(|r| r.name == name).unwrap();
-    app.value_row = row(&app, "report-period");
+    app.value = Some("report-period".into());
     press(&mut app, KeyCode::Enter);
     type_in(&mut app, "x");
     press(&mut app, KeyCode::Enter);
@@ -525,7 +538,7 @@ fn a_number_is_checked_before_it_is_sent() {
     assert!(matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"30"));
     // A measurement, and what only the cable may set, say why not.
     for (name, why) in [("humidity", "it cannot be set"), ("band", "USB cable")] {
-        app.value_row = row(&app, name);
+        app.value = Some(name.into());
         press(&mut app, KeyCode::Enter);
         assert!(app.modal.is_none() && irx.try_recv().is_err());
         assert!(app.notice.as_ref().unwrap().text.contains(why), "{name}");
@@ -671,7 +684,199 @@ fn a_node_paired_over_the_air_is_named_next() {
     assert!(app.notice.as_ref().unwrap().text.starts_with("No node joined"));
 }
 
+// ---- what is meant for one thing does not reach another ----
+
+fn without_kitchen() -> Event {
+    Event::Registry(vec![
+        node(GREENHOUSE, "greenhouse", "climate"),
+        node(LIGHTS, "lights", "control"),
+    ])
+}
+
+/// A word typed ahead or without looking (`x` asks to remove the node) ends in an Enter that does
+/// not answer the dialog; F7 in the middle of a line does not turn the rest of it into commands.
+#[test]
+fn a_word_does_not_remove_the_node() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    for look in [false, true] {
+        for c in "export".chars() {
+            on_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            if look && c != 't' {
+                app.seen.read_at_once(app.modal.as_ref()); // slowly, on a screen that is drawn
+            }
+        }
+        on_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(app.modal, Some(Modal::Remove(KITCHEN))), "{look}");
+        assert!(sent_rpc(&irx).is_none(), "{look}");
+        press(&mut app, KeyCode::Esc);
+    }
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "ex");
+    press(&mut app, KeyCode::F(7));
+    type_in(&mut app, "port");
+    assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, "export"));
+    assert!(app.only_selected && app.modal.is_none());
+    assert_eq!(app.notice.as_ref().unwrap().text, "Messages of kitchen only");
+}
+
+/// The node a command is being typed for leaves the network: the command goes nowhere until
+/// another node is chosen, and to the same one when it comes back.
+#[test]
+fn a_command_does_not_go_to_the_neighbour() {
+    let mut app = busy();
+    let (itx, irx) = channel();
+    app.input = itx;
+    app.set_focus(Pane::Shell);
+    type_in(&mut app, "system reboot");
+    app.on_event(without_kitchen());
+    assert_eq!(app.selected, None);
+    let text = render(&mut app);
+    assert!(text.contains("kitchen is no longer on the network"), "{text}");
+    assert!(text.contains("❯ system reboot"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    assert!(irx.try_recv().is_err());
+    assert_eq!(app.prompt.line, "system reboot");
+    app.on_event(without_kitchen());
+    assert_eq!(app.selected, None, "not at the next list either");
+    app.on_event(Event::Registry(vec![
+        kitchen(),
+        node(LIGHTS, "lights", "control"),
+    ]));
+    assert_eq!(app.selected, Some(KITCHEN));
+    // In the list of nodes the one that took its place is selected, as in any list.
+    app.on_event(without_kitchen());
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.focus, app.selected), (Pane::Nodes, Some(GREENHOUSE)));
+    app.on_event(Event::Registry(vec![node(LIGHTS, "lights", "control")]));
+    assert_eq!(app.selected, Some(LIGHTS));
+    app.on_event(Event::Registry(Vec::new()));
+    assert_eq!(app.selected, None);
+}
+
+/// A node paired just now is selected although the list with it is still on its way.
+#[test]
+fn a_new_node_stays_selected_until_it_is_listed() {
+    let mut app = busy();
+    app.on_event(without_kitchen());
+    app.on_paired(KITCHEN, false);
+    app.on_event(without_kitchen());
+    assert_eq!(app.selected, Some(KITCHEN));
+    app.on_event(Event::Registry(vec![kitchen()]));
+    assert_eq!(app.selected_node().unwrap().addr(), KITCHEN);
+}
+
+/// The selected value, waiting command and port stay the same ones while their lists change, and
+/// nothing is selected once they are gone.
+#[test]
+fn a_selection_stays_on_its_entry() {
+    let (mut app, _etx, irx) = test_app();
+    app.on_event(Event::Registry(vec![kitchen()]));
+    state(&mut app, KITCHEN, "report-period", "60");
+    press(&mut app, KeyCode::Char('2'));
+    render(&mut app);
+    let first = app.value.clone();
+    assert!(first.is_some());
+    state(&mut app, KITCHEN, "temperature/climate", "21.5");
+    render(&mut app);
+    assert_eq!(app.value, first);
+    app.value = Some("temperature/climate".into());
+    app.on_event(message(
+        MqttDir::Out,
+        "nodes/0x0000ab12/state/temperature/climate",
+        "",
+        true,
+    ));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.modal.is_none() && irx.try_recv().is_err());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.value_row(&app.rows().0), Some(0));
+
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Down); // `led blink`
+    let mut view = kitchen();
+    view.pending.remove(0);
+    app.on_event(Event::Registry(vec![view.clone()]));
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(sent_rpc(&irx).unwrap().1["ref"], 10);
+    view.pending[0].r#ref = 11;
+    app.on_event(Event::Registry(vec![view]));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(sent_rpc(&irx).is_none());
+
+    let on = |name: &str| port(name, Some("hio-core-module-1"), (0x0403, 0x6015));
+    let (mut ports, mut selected) = (vec![on("a"), on("b"), on("c")], Some(1));
+    update_ports(&mut ports, &mut selected, vec![on("b"), on("c")]);
+    assert_eq!(selected, Some(0), "still b");
+    update_ports(&mut ports, &mut selected, vec![on("c"), on("d")]);
+    assert_eq!((ports.len(), selected), (2, None), "b is unplugged");
+    update_ports(&mut ports, &mut selected, Vec::new());
+    update_ports(&mut ports, &mut selected, vec![on("e")]);
+    assert_eq!(selected, Some(0), "the first one to show up");
+}
+
+/// One pairing over a cable at a time: while a hidden one runs, P shows it again.
+#[test]
+fn a_running_cable_pairing_is_shown_again() {
+    let mut app = busy();
+    let (ptx, prx) = channel();
+    let (rtx, _rrx) = channel();
+    app.cable = Some(CableSession {
+        rx: prx,
+        rpc_tx: rtx,
+        port: "/dev/cu.usbserial-2130".into(),
+        steps: Vec::new(),
+    });
+    ptx.send(CableMsg::Progress("looking at the board".into()))
+        .unwrap();
+    tick_pairing(&mut app);
+    press(&mut app, KeyCode::Char('p'));
+    assert!(render(&mut app).contains("looking at the board"));
+    press(&mut app, KeyCode::Esc);
+    ptx.send(CableMsg::Failed("no answer".into())).unwrap();
+    tick_pairing(&mut app);
+    press(&mut app, KeyCode::Char('p'));
+    assert!(matches!(app.modal, Some(Modal::PairMenu { .. })));
+}
+
+/// A paste is a line, never keys: its line ends run nothing, its letters press nothing.
+#[test]
+fn a_paste_goes_into_a_line() {
+    let mut app = busy();
+    on_paste(&mut app, "export\rsystem reboot\r");
+    assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, "export"));
+    assert!(app.modal.is_none());
+    app.set_focus(Pane::Nodes);
+    press(&mut app, KeyCode::Char('x'));
+    on_paste(&mut app, "y\r");
+    assert!(matches!(app.modal, Some(Modal::Remove(KITCHEN))));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('r'));
+    (0..7).for_each(|_| press(&mut app, KeyCode::Backspace));
+    on_paste(&mut app, "the pantry behind the kitchen");
+    assert!(matches!(&app.modal, Some(Modal::Rename { buf, .. }) if buf == "the pantry behin"));
+    let (mut app, _etx, _irx) = test_app();
+    on_paste(&mut app, "led on");
+    assert!(app.prompt.line.is_empty() && app.notice.is_some());
+}
+
 // ---- the feeds ----
+
+/// F5 holds a feed from the panes that are none too, and says which.
+#[test]
+fn a_feed_is_held_from_any_pane() {
+    let mut app = busy();
+    press(&mut app, KeyCode::F(5));
+    assert!(app.messages.held());
+    assert_eq!(app.notice.as_ref().unwrap().text, "The messages hold still");
+    press(&mut app, KeyCode::F(5));
+    assert_eq!(app.notice.as_ref().unwrap().text, "The messages follow again");
+    app.set_focus(Pane::Log);
+    app.set_focus(Pane::Shell);
+    press(&mut app, KeyCode::F(5));
+    assert!(app.log.held() && !app.messages.held());
+}
 
 #[test]
 fn a_message_is_its_direction_topic_and_payload() {
@@ -752,6 +957,86 @@ fn the_mouse() {
     assert!(app.modal.is_none());
 }
 
+/// The help is higher than a classic terminal: it scrolls, by the keys and the wheel.
+#[test]
+fn the_whole_help_can_be_read() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('?'));
+    let mut seen = render_sized(&mut app, 80, 24);
+    let down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    for _ in 0..40 {
+        on_mouse(&mut app, down);
+        seen.push_str(&render_sized(&mut app, 80, 24));
+    }
+    for (group, keys) in dialogs::KEYS {
+        assert!(seen.contains(group), "{group}");
+        assert!(keys.iter().all(|(_, what)| seen.contains(what)), "{group}");
+    }
+}
+
+/// How a node is doing can be told without the colours, too.
+#[test]
+fn a_node_that_is_silent_has_another_sign() {
+    let mut app = busy();
+    let now = Instant::now();
+    for (i, silent) in [Some(5), Some(3000), Some(9000), None].into_iter().enumerate() {
+        app.nodes[i].heard = silent.and_then(|s| now.checked_sub(Duration::from_secs(s)));
+    }
+    let text = render(&mut app);
+    for (name, mark) in [("kitchen", '●'), ("lights", '·')] {
+        let mut rows = text.lines().filter(|l| l.starts_with('│'));
+        let row = rows.find(|l| l.contains(name)).unwrap();
+        assert!(row.contains(mark), "{row}");
+    }
+    assert!(text.contains('◐') && text.contains('○'), "{text}");
+}
+
+/// No size of the terminal and no text breaks the drawing: a wide character in a pane one column
+/// wide did.
+#[test]
+fn every_size_is_drawn() {
+    let modals: [fn() -> Option<Modal>; 5] = [
+        || None,
+        || Some(Modal::Help),
+        || Some(Modal::PairMenu { selected: 2 }),
+        || {
+            Some(Modal::Rename {
+                node: KITCHEN,
+                buf: "温度温度".into(),
+                fresh: true,
+            })
+        },
+        || {
+            Some(Modal::Waiting {
+                node: KITCHEN,
+                chosen: Some(10),
+            })
+        },
+    ];
+    for (w, h) in (1..14).flat_map(|w| (1..12).map(move |h| (w, h))) {
+        for pane in Pane::ALL {
+            let mut app = busy();
+            app.set_focus(pane);
+            app.zoom = w % 2 == 0;
+            for text in ["温度温度温", "a, b, 温", "\u{1b}[2J\t"] {
+                app.dialog_push(KITCHEN, ShellLine::Text(text.into()));
+                app.push_log(text);
+                app.on_event(message(MqttDir::Out, text, text, true));
+                app.say(Tone::Bad, text);
+            }
+            for modal in modals {
+                app.modal = modal();
+                render_sized(&mut app, w, h);
+            }
+        }
+    }
+}
+
 #[test]
 fn json_payloads_are_coloured_and_never_changed() {
     let raw = r#"{"k":"v","n":-1.5e3,"b":true,"z":null,"e":"\"x"}"#;
@@ -805,7 +1090,7 @@ fn snapshot_busy() {
 fn snapshot_values_and_shell() {
     let mut app = busy();
     press(&mut app, KeyCode::Char('2'));
-    app.value_row = app.rows().0.iter().position(|r| r.name == "led").unwrap();
+    app.value = Some("led".into());
     check("values", &mut app, &SIZES[..2]);
     app.set_focus(Pane::Shell);
     type_in(&mut app, "system settings set heartbeat=600");
@@ -854,7 +1139,7 @@ fn snapshot_dialogs() {
             "waiting",
             Modal::Waiting {
                 node: KITCHEN,
-                selected: 1,
+                chosen: Some(10),
             },
         ),
         (
@@ -863,6 +1148,25 @@ fn snapshot_dialogs() {
                 node: KITCHEN,
                 buf: "pantry".into(),
                 fresh: true,
+            },
+        ),
+        (
+            "pair_ports",
+            Modal::PairPorts {
+                ports: vec![
+                    port(
+                        "/dev/cu.usbserial-140",
+                        Some("hio-core-module-2416969388"),
+                        (0x0403, 0x6015),
+                    ),
+                    port(
+                        "/dev/cu.usbmodem1201",
+                        Some("hio-core-module-r1-0123456789ABCDEF01234567"),
+                        tower_host::port::NATIVE_USB_CONSOLE,
+                    ),
+                    port("/dev/cu.usbserial-7", None, (0x10c4, 0xea60)),
+                ],
+                selected: Some(1),
             },
         ),
         (

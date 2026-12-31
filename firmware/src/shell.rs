@@ -180,8 +180,8 @@ pub type Handler = fn(&mut Ctx<'_>, &[&str]) -> Outcome;
 pub enum Args {
     /// No completable arguments.
     None,
-    /// A fixed list of argument names (host appends `=`).
-    Names(&'static [&'static str]),
+    /// One of a fixed list of values (`strip effect fire`).
+    Values(&'static [&'static str]),
     /// The names of settings (for `set`/`get`); `assign` → host appends `=`.
     Settings { assign: bool },
 }
@@ -356,7 +356,12 @@ static BASE_ROOT: &[Entry] = &[
         ],
     ),
     Entry::cmd("export", Args::None, cmd_export),
+    Entry::cmd(HELP, Args::None, cmd_help),
 ];
+
+/// The command that lists the others. A `?` in its place does the same, and completion goes on
+/// behind it as if it were not there (`help system <TAB>`).
+const HELP: &str = "help";
 
 // ---- tree walk (shared by dispatch + completion) ----------------------------
 
@@ -652,9 +657,14 @@ async fn stream_with<S: ShellSink>(
         sink.done(R_BAD_ARG).await;
         return (R_BAD_ARG, false);
     }
-    let toks = tokenize(line);
+    let mut toks = tokenize(line);
+    if let Some(first) = toks.first_mut()
+        && *first == "?"
+    {
+        *first = HELP;
+    }
     let Resolved::Cmd(cmd, arg_start) = resolve(&toks, app_commands) else {
-        sink.push("no such command").await;
+        sink.push("no such command (help lists them)").await;
         sink.done(R_NOT_FOUND).await;
         return (R_NOT_FOUND, false);
     };
@@ -696,6 +706,79 @@ fn cmd_reboot(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
     Outcome {
         result: R_OK,
         reboot: true,
+    }
+}
+
+fn cmd_help(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+    let app = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get()).map_or(&[][..], |(_, app, _)| app);
+    let mut path = Vec::new();
+    // Both are walked, whichever has something.
+    let found = help_level(ctx, BASE_ROOT, args, &mut path) | help_level(ctx, app, args, &mut path);
+    if !found {
+        let _ = write!(ctx, "no such command");
+        return Outcome::code(R_NOT_FOUND);
+    }
+    Outcome::ok()
+}
+
+/// List the commands of `level`, which is at `path`, and below it: each whole, on a line of its
+/// own. Only what `want`, the words after `help`, leads to; a command named in full lists the
+/// settings it takes, too. Returns whether there was any.
+fn help_level(
+    ctx: &mut Ctx<'_>,
+    level: &'static [Entry],
+    want: &[&str],
+    path: &mut Vec<&'static str, MAX_TOKENS>,
+) -> bool {
+    let mut any = false;
+    for e in level {
+        if want.get(path.len()).is_some_and(|w| *w != e.name()) || path.push(e.name()).is_err() {
+            continue;
+        }
+        match e {
+            Entry::Menu(_, children) => any |= help_level(ctx, children, want, path),
+            // More words than the command has.
+            Entry::Cmd(_) if path.len() < want.len() => {}
+            // It would only be refused.
+            Entry::Cmd(c) if c.console_only && ctx.is_remote() => {}
+            Entry::Cmd(c) => {
+                any = true;
+                for (i, word) in path.iter().enumerate() {
+                    let _ = write!(ctx, "{}{word}", if i == 0 { "" } else { " " });
+                }
+                let _ = ctx.write_str(match c.args {
+                    Args::None => "\r\n",
+                    Args::Values(_) => " ...\r\n",
+                    Args::Settings { assign: true } => " <name>=<value>\r\n",
+                    Args::Settings { assign: false } => " <name>\r\n",
+                });
+                if path.len() == want.len() {
+                    help_args(ctx, c.args);
+                }
+            }
+        }
+        path.pop();
+    }
+    any
+}
+
+/// What a command takes after its name: the settings with what each allows, or the fixed values.
+fn help_args(ctx: &mut Ctx<'_>, args: Args) {
+    match args {
+        Args::None => {}
+        Args::Values(values) => {
+            for value in values {
+                let _ = write!(ctx, "  {value}\r\n");
+            }
+        }
+        Args::Settings { .. } => {
+            let table = ctx.settings;
+            for s in table.iter() {
+                let _ = write!(ctx, "  {}: ", s.name);
+                write_constraint(ctx, s.kind);
+                let _ = ctx.write_str("\r\n");
+            }
+        }
     }
 }
 
@@ -1272,6 +1355,11 @@ fn complete(
     let partial_start = upto.rfind([' ', '\t']).map(|i| i + 1).unwrap_or(0);
     let partial = upto.get(partial_start..).unwrap_or("");
     let prefix_toks = tokenize(upto.get(..partial_start).unwrap_or(""));
+    // `help` takes a path as its arguments.
+    let path = match prefix_toks.split_first() {
+        Some((&(HELP | "?"), rest)) => rest,
+        _ => &prefix_toks,
+    };
 
     let mut candidates: Vec<Candidate<'static>, 16> = Vec::new();
     // The reply must fit ONE frame (the host matches it by req_id): stop admitting candidates
@@ -1286,7 +1374,7 @@ fn complete(
     // `set name=<value>` completion it moves to just after the `=`.
     let mut token_start = partial_start;
 
-    match resolve(&prefix_toks, app) {
+    match resolve(path, app) {
         // In a menu → complete child menu/command names (base ⧺ app, deduped by name).
         Resolved::Menu(a, b) => {
             for e in a.iter().chain(b) {
@@ -1306,14 +1394,14 @@ fn complete(
         // Past a command → complete its argument names, or setting names / values.
         Resolved::Cmd(cmd, _) => match cmd.args {
             Args::None => {}
-            Args::Names(names) => {
-                for a in names {
-                    if a.starts_with(partial)
+            Args::Values(values) => {
+                for v in values {
+                    if v.starts_with(partial)
                         && !push(
                             &mut candidates,
                             Candidate {
-                                text: a,
-                                kind: CandidateKind::Arg,
+                                text: v,
+                                kind: CandidateKind::Value,
                             },
                         )
                     {

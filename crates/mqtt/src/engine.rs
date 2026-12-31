@@ -888,7 +888,7 @@ impl Engine {
     /// uplinks are parked and replayed once it lands.
     ///
     /// **Replays across a gateway reboot.** The dongle persists each node's replay lane only
-    /// every 32 accepted frames (EEPROM wear), so after a reboot it accepts up to 31 of a
+    /// at the first and then every 32 accepted frames of a boot (EEPROM wear), so after a reboot it accepts up to 31 of a
     /// node's already-seen counters once more: recorded uplinks an attacker replays would be
     /// published as new events. The host keeps the node's highest published counter and drops
     /// anything at or below it. A node's counter only grows (it jumps to its next reserved block

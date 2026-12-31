@@ -32,7 +32,7 @@ use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
 use crate::history::History;
 use crate::render::device_text;
-use crate::ui::{Buttons, Feed, Notice, Prompt, ShellLine, Tone};
+use crate::ui::{self, Buttons, Feed, Notice, Prompt, Seen, ShellLine, Tone};
 
 /// Scrollback per pane, in lines.
 const CAP: usize = 5000;
@@ -214,6 +214,9 @@ struct App {
     /// Mouse capture: click and scroll here; off, the terminal's own text selection works.
     mouse: bool,
     modal: Option<Modal>,
+    seen: Seen<Modal>,
+    /// How far down the help is, where it is higher than the screen.
+    help_scroll: u16,
     notice: Option<Notice>,
     cmd_id: u16,
     req_id: u16,
@@ -229,9 +232,7 @@ struct App {
     /// front in-flight response; the next chunk continues it in place. Cleared by an echo
     /// (a new command visually closes the line) and by completion/truncation.
     resp_partial: bool,
-    /// The completion asked for: its id, and the line and cursor it was asked for (an answer that
-    /// comes after more was typed is about another line).
-    pending_req: Option<(u16, String, usize)>,
+    pending_req: Option<PendingReq>,
     /// Whether we've already warned about a schema mismatch (warn once per mismatch; a Hello
     /// with our tag re-arms it).
     warned_mismatch: bool,
@@ -302,6 +303,17 @@ impl PendingCmd {
     }
 }
 
+/// The completion asked for. An answer that comes after more was typed is about another line, so
+/// the line and the cursor it was asked for are kept.
+struct PendingReq {
+    req_id: u16,
+    line: String,
+    cursor: usize,
+    sent: Instant,
+    /// As [`PendingCmd::idle_since`]: a board that runs a command answers after it.
+    idle_since: Instant,
+}
+
 impl App {
     fn new(port_name: String, history: History) -> Self {
         App {
@@ -321,6 +333,8 @@ impl App {
             zoom: false,
             mouse: true,
             modal: None,
+            seen: Seen::new(),
+            help_scroll: 0,
             notice: None,
             cmd_id: 1,
             req_id: 1,
@@ -350,6 +364,7 @@ impl App {
     }
 
     fn set_focus(&mut self, pane: Pane) {
+        self.finding = false;
         self.focus = pane;
         if pane != Pane::Shell {
             self.feed = pane;
@@ -404,6 +419,14 @@ fn expire_pending(app: &mut App, now: Instant) {
     {
         abandon_front(app, " (timed out)");
     }
+    if app
+        .pending_req
+        .as_ref()
+        .is_some_and(|r| now.saturating_duration_since(r.idle_since) >= PENDING_IDLE)
+    {
+        app.pending_req = None;
+        app.say(Tone::Warn, "The board does not answer");
+    }
 }
 
 /// The port failed: drop the handle (the next tick reconnects) and close every in-flight
@@ -446,12 +469,9 @@ pub fn run(port: String, reset: bool) -> Result<()> {
     if reset {
         app.boot_wait = Some(Instant::now());
     }
-    let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
-    // Clicks and the wheel need mouse events; released with the terminal below.
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::EnableMouseCapture);
+    let mut terminal = ui::enter()?;
     let res = run_loop(&mut terminal, app);
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), event::DisableMouseCapture);
-    ratatui::restore();
+    ui::leave();
     res
 }
 
@@ -494,6 +514,7 @@ fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
                         keys::on_key(&mut app, key.code, key.modifiers);
                     }
                     Event::Mouse(m) => keys::on_mouse(&mut app, m),
+                    Event::Paste(text) => keys::on_paste(&mut app, &text),
                     _ => {}
                 }
                 if app.quit || !event::poll(Duration::ZERO)? {
@@ -532,7 +553,7 @@ fn ensure_connected(app: &mut App) {
             app.resp_partial = false;
             app.pending_req = None;
         }
-        Err(e) => app.last_open_error = Some(format!("{e:#}")),
+        Err(e) => app.last_open_error = Some(tower_host::term::error_line(&e)),
     }
 }
 
@@ -622,6 +643,8 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
         {
             abandon_front(app, " (device restarted)");
         }
+        app.pending_req
+            .take_if(|r| now.saturating_duration_since(r.sent) > HELLO_RACE);
     }
     if let Some(prev) = app.last_seq {
         // Wrapping u16 distance minus one: nonzero means at least one frame went missing.
@@ -690,11 +713,13 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
         },
         MsgType::ShellCompletions => {
             match postcard::from_bytes::<ShellCompletions>(payload) {
-                Ok(c) if app.pending_req.as_ref().is_some_and(|(id, ..)| *id == c.req_id) => {
+                Ok(c) if app.pending_req.as_ref().is_some_and(|r| r.req_id == c.req_id) => {
                     // Typed on meanwhile: the answer is about a line that is no longer there.
-                    if app.pending_req.take().is_some_and(|(_, line, cursor)| {
-                        line == app.prompt.line && cursor == app.prompt.cursor
-                    }) {
+                    if app
+                        .pending_req
+                        .take()
+                        .is_some_and(|r| r.line == app.prompt.line && r.cursor == app.prompt.cursor)
+                    {
                         apply_completion(app, &c);
                     }
                 }
@@ -742,6 +767,9 @@ fn on_shell_response(app: &mut App, r: &ShellResponse) {
     let now = Instant::now();
     for p in &mut app.pending {
         p.idle_since = now;
+    }
+    if let Some(r) = &mut app.pending_req {
+        r.idle_since = now;
     }
     let Some(front) = app.pending.front_mut() else {
         return;
@@ -836,7 +864,14 @@ fn send_complete(app: &mut App) {
         cursor: cursor as u16,
     };
     if send_frame(app, MsgType::ShellComplete, &request) {
-        app.pending_req = Some((req_id, line, cursor));
+        let now = Instant::now();
+        app.pending_req = Some(PendingReq {
+            req_id,
+            line,
+            cursor,
+            sent: now,
+            idle_since: now,
+        });
     } else {
         app.say(Tone::Warn, "The board is not connected");
     }
