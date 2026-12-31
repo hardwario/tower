@@ -74,6 +74,9 @@ jobs:
       - name: the MQTT bridge against a real Mosquitto
         run: |
           sudo apt-get install -y mosquitto mosquitto-clients
+          # Ubuntu 26.04's AppArmor profile lets Mosquitto read /etc/mosquitto only, not the test's
+          # own configuration in /tmp. An image without the profile has nothing to unload.
+          if [ -f /etc/apparmor.d/mosquitto ]; then sudo apparmor_parser -R /etc/apparmor.d/mosquitto; fi
           python3 tools/mosquitto.py
       # The firmware builds SHA-256 with sha2's compact software backend (firmware/.cargo/
       # config.toml); run the pairing kernel's tests on exactly that backend (`just

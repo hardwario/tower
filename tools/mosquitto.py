@@ -10,7 +10,9 @@ of TLS, and a broker that restarts with nothing kept.
     just mosquitto --keep     leave the certificates and the logs behind, and say where
 
 Needs `mosquitto` with its clients and `openssl` on PATH (`brew install mosquitto`, `apt install
-mosquitto mosquitto-clients openssl`). Exit status 1 when a check fails. Standard library only.
+mosquitto mosquitto-clients openssl`). On Ubuntu 26.04 AppArmor keeps Mosquitto from the files of this
+test ("Unable to open config file"): `sudo apparmor_parser -R /etc/apparmor.d/mosquitto` lifts that
+until the next boot. Exit status 1 when a check fails. Standard library only.
 """
 
 from __future__ import annotations

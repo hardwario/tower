@@ -6,7 +6,8 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use assert_cmd::assert::Assert;
@@ -20,7 +21,9 @@ const NEW: &str = "0x51570103";
 
 struct Gateway {
     process: Child,
-    log: BufReader<ChildStderr>,
+    /// The service's log as it is written, and what of it was read so far.
+    log: Receiver<String>,
+    seen: Vec<String>,
     broker: String,
     _scenario: tempfile::NamedTempFile,
 }
@@ -46,27 +49,39 @@ impl Gateway {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let log = BufReader::new(process.stderr.take().unwrap());
+        // Read all the time: a full pipe (4 KB on Windows) would stop the gateway.
+        let stderr = BufReader::new(process.stderr.take().unwrap());
+        let (line, log) = mpsc::channel();
+        std::thread::spawn(move || {
+            stderr
+                .lines()
+                .map_while(Result::ok)
+                .try_for_each(|text| line.send(text))
+        });
         let mut gateway = Self {
             process,
             log,
+            seen: Vec::new(),
             broker,
             _scenario: scenario,
         };
+        // The dongle and the broker answer in either order.
         gateway.wait_log("registry: 2 node(s) · lamp · hall");
         gateway.wait_log("mqtt up");
         gateway
     }
 
-    /// Read the service's log until a line holds `text`. (A gateway that ended closes the pipe.)
+    /// Wait until a line of the service's log, from its start on, holds `text`.
     fn wait_log(&mut self, text: &str) {
-        let mut seen = String::new();
-        while !seen.lines().last().is_some_and(|line| line.contains(text)) {
-            assert_ne!(
-                self.log.read_line(&mut seen).unwrap(),
-                0,
-                "no \"{text}\" in:\n{seen}"
-            );
+        let end = Instant::now() + Duration::from_secs(30);
+        while !self.seen.iter().any(|line| line.contains(text)) {
+            match self
+                .log
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) => self.seen.push(line),
+                Err(why) => panic!("no \"{text}\" ({why}) in:\n{}", self.seen.join("\n")),
+            }
         }
     }
 
