@@ -69,10 +69,8 @@ tempfile = "3"
 insta.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# Only used to restore the default SIGPIPE disposition at startup (see main()). Rust's
-# runtime sets SIGPIPE to SIG_IGN, which turns a closed downstream pipe (`tower logs | head`)
-# into an EPIPE that our print!/println! calls unwrap into a panic. Restoring SIG_DFL makes
-# the process die quietly on the signal, matching every other Unix CLI.
+# The SIGPIPE handler (src/pipe.rs): a lost reader of the output ends the program, a lost connection
+# does not.
 libc = "0.2"
 
 [lints]

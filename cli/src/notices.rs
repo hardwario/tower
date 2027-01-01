@@ -5,6 +5,7 @@
 //! the tracing of a dependency stays silent.
 
 use std::fmt::{self, Write as _};
+use std::io::Write as _;
 
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -25,7 +26,8 @@ impl<S: Subscriber> Layer<S> for Notices {
         }
         let mut message = Message(String::new());
         event.record(&mut message);
-        eprintln!("[tower] {}", message.0);
+        // Who read stderr may be gone, which is no reason to end what runs (a gateway).
+        let _ = writeln!(std::io::stderr(), "[tower] {}", message.0);
     }
 }
 

@@ -72,7 +72,9 @@ fn command() -> Command {
         "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{{before-help}}{head}Options:{head:#}\n\
          {{options}}{{after-help}}\n"
     );
-    cmd.before_help(groups.trim_end().to_string())
+    // By this name on every system: clap would take the file's, `tower.exe` on Windows.
+    cmd.bin_name("tower")
+        .before_help(groups.trim_end().to_string())
         .after_help(examples)
         .help_template(template)
 }

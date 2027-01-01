@@ -21,6 +21,7 @@ mod history;
 #[cfg(test)]
 mod manuals;
 mod notices;
+mod pipe;
 mod props;
 mod render;
 #[cfg(test)]
@@ -39,17 +40,8 @@ use commands::{chip, complete, exec, flash, monitor, protect, reset, shell, stre
 use render::{OutputMode, View};
 
 fn main() -> ExitCode {
-    // Rust's runtime installs SIG_IGN for SIGPIPE, so writing to a closed downstream pipe
-    // (`tower logs | head`) surfaces as an EPIPE that print!/println! unwrap into a panic
-    // (exit 101, "failed printing to stdout: Broken pipe"). Restore the default disposition
-    // so we die quietly on the signal like every other Unix filter. No-op on non-unix.
     #[cfg(unix)]
-    #[expect(unsafe_code, reason = "std has no way to restore a signal's default action")]
-    // SAFETY: the first thing the process does, before any other thread exists, and the default
-    // action runs no handler of ours.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    pipe::install();
     notices::install();
 
     let code = run(help::parse()).unwrap_or_else(|e| {

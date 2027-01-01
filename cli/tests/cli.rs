@@ -42,6 +42,22 @@ fn help_lists_all_subcommands() {
         .stdout(predicate::str::contains("tower <COMMAND>"));
 }
 
+/// The help, the usage errors and the advice name one command, whatever the file is called
+/// (`tower.exe` on Windows, `tower-x86_64` from a download).
+#[test]
+fn the_command_is_called_tower_whatever_its_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let renamed = dir
+        .path()
+        .join(format!("renamed{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_tower"), &renamed).unwrap();
+    Command::new(renamed)
+        .args(["nodes", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Usage: tower nodes"));
+}
+
 #[test]
 fn version_prints_a_version() {
     tower()

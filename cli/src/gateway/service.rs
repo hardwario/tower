@@ -4,6 +4,7 @@
 //! then (`gateway/status` says `offline`, an open pairing window is closed), or until the engine thread
 //! dies, which is an error.
 
+use std::io::Write as _;
 use std::sync::mpsc::{self, Receiver};
 
 use anyhow::{Context, Result};
@@ -17,9 +18,11 @@ use crate::ui::count;
 
 /// The single choke point for every service line. Device logs, node names, shell ids and
 /// errors are attacker-influenced text: escape terminal controls AND newlines, so nothing
-/// can drive the operator's terminal or forge an extra journal line.
+/// can drive the operator's terminal or forge an extra journal line. Who read the log may be gone:
+/// the network goes on without it.
 fn line(msg: &str) {
-    eprintln!(
+    let _ = writeln!(
+        std::io::stderr(),
         "[tower] {} {}",
         chrono::Local::now().format("%H:%M:%S"),
         sanitize_line(msg)

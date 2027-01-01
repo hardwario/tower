@@ -886,7 +886,7 @@ One line each, highest number first; the commits have the rest. What was decided
 [docs/firmware/results/](docs/firmware/results/).
 
 - **T82.** The whole project reviewed: architecture, names, protocols, workflows; rmqtt as the embedded broker
-  (D47). 2027-01-01
+  (D47). 2027-01-01 (de66a15)
 - **T81.** The Radio Dongle on the new firmware, all HIL groups with it. 2027-01-01 (with T82)
 - **T80.** The licences of what the firmware download contains. 2027-01-01 (7905856)
 - **T79.** No `CLAUDE.md` any more: `AGENTS.md` alone. 2027-01-01 (76a1418)

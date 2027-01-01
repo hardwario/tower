@@ -27,8 +27,8 @@ struct Gateway {
 }
 
 impl Gateway {
-    /// Up, with both nodes in its registry. The port it is given was free a moment ago: if another
-    /// program took it meanwhile, again with another one.
+    /// Up, with both nodes in its registry, and the lamp heard. The port it is given was free a moment
+    /// ago: if another program took it meanwhile, again with another one.
     fn start() -> Self {
         (0..5)
             .find_map(|_| Self::start_on_a_free_port())
@@ -51,6 +51,7 @@ impl Gateway {
         let mut process = tower()
             .args(["gateway", "--service", "--broker", &broker, "--simulate"])
             .arg(scenario.path())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -78,6 +79,8 @@ impl Gateway {
             return None;
         }
         gateway.wait_log("mqtt up");
+        // The registry knows a node before the first frame of it says what it is.
+        gateway.eventually(&["list", "--json"], |nodes| nodes[0]["kind"] == "actuator");
         Some(gateway)
     }
 
@@ -163,21 +166,45 @@ fn json(done: &Assert) -> serde_json::Value {
     serde_json::from_slice(&done.get_output().stdout).expect("JSON on stdout")
 }
 
+/// Send the service a signal, by its name.
+#[cfg(unix)]
+fn signal(gateway: &Gateway, name: &str) {
+    let pid = gateway.process.id().to_string();
+    let sent = Command::new("kill").args([name, &pid]).status();
+    assert!(sent.unwrap().success());
+}
+
 /// A service that is told to end does so in order: it takes its leave, and it is no failure.
 #[cfg(unix)]
 #[test]
 fn the_service_ends_when_it_is_told_to() {
     let mut gateway = Gateway::start();
-    let pid = gateway.process.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    signal(&gateway, "-TERM");
     gateway.wait_log("gateway service stopped");
     assert_eq!(gateway.process.wait().unwrap().code(), Some(0));
+}
+
+/// The signal that ends a program nobody reads any more also comes for a client that vanished while the
+/// broker wrote to it: that one ends nothing.
+#[cfg(unix)]
+#[test]
+fn a_lost_connection_ends_nothing_and_a_lost_reader_ends_the_command() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let gateway = Gateway::start();
+    signal(&gateway, "-PIPE");
+    gateway.nodes(&["list"]).success();
+
+    let mut list = tower()
+        .args(["nodes", "list", "--mqtt", &gateway.broker])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(list.stdout.take());
+    let ended = list.wait_with_output().unwrap();
+    assert_eq!(ended.status.signal(), Some(libc::SIGPIPE), "{ended:?}");
+    assert!(ended.stderr.is_empty(), "it says nothing: {ended:?}");
 }
 
 #[test]
