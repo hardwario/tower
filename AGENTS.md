@@ -10,9 +10,9 @@ tag-pinning discipline.
 **Rules here, knowledge in `docs/`.** This file governs the layout, the naming, and the changes
 that span several components. A component with rules of its own (`firmware/`, `cli/`, `hil/`,
 `crates/protocol/`, `crates/flasher/`, `crates/mqtt/`, `crates/hub/`) has an `AGENTS.md` next to
-its code (with a `CLAUDE.md` stub importing it, which Claude Code loads when it works in that
-directory); when you work inside one, read and obey it too. Those files hold only the rules for
-working there and never repeat this one. Everything else, the guides, designs, APIs and bench
+its code; when you work inside one, read and obey it too. Those files hold only the rules for
+working there and never repeat this one. Don't add a `CLAUDE.md` or `CLAUDE.local.md`: Claude Code
+(2.1.277 and later) reads `AGENTS.md` by itself, but not beside one of those. Everything else, the guides, designs, APIs and bench
 records, lives in [`docs/`](docs/README.md), by component, mirroring the code (`docs/firmware/`,
 `docs/cli/`, `docs/hil/`, `docs/protocol.md`, ...). A component's `README.md` is a few lines:
 what the directory is, how to build or run it, and links into `docs/`. New documentation goes

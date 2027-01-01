@@ -484,7 +484,7 @@ banners and the rest of the shell.
 - [ ] The banners (every row but the API one) and the first-run card
 - [ ] Settings General / Gateway / About
 - [ ] Simulated mode (`--simulate`, "Try the demo")
-- [ ] `gui/AGENTS.md` + `CLAUDE.md`, `gui/README.md`
+- [ ] `gui/AGENTS.md`, `gui/README.md`
 
 **Done when.** A user with a dongle pairs a node, names it and sees it in the table; the same
 flow runs in simulated mode in CI; every nav entry exists ("Coming in a later version" on the
@@ -1587,6 +1587,9 @@ goes (T78); but the mechanisms are to be ready on that day.
 ## Done
 
 (Highest number first; one line each.)
+
+- **T79. No `CLAUDE.md` any more.** The eight stubs that only imported `AGENTS.md` are gone: Claude Code reads
+  `AGENTS.md` by itself from 2.1.277 on, tried at the top and in a subdirectory. 2027-01-01.
 
 - **T78. What is still carried along for the sake of the past** (the maintainer's question, D39 to D45):
   practically nothing, as the rule "no compatibility" was kept from the start. Every message and field is used by

@@ -65,7 +65,7 @@ tower/
 ├── hil/                  tower-hil: the bench harness
 ├── fuzz/                 cargo-fuzz targets for the decoders and kernels (own workspace)
 ├── docs/                 all documentation, by component (index: docs/README.md)
-├── AGENTS.md             the operating manual for coding agents (CLAUDE.md imports it)
+├── AGENTS.md             the operating manual for coding agents
 ├── SECURITY.md           vulnerability reporting
 ├── TASKS.md              open work and decisions (every session keeps it current)
 ├── .claude/skills/       /bootstrap, /build
