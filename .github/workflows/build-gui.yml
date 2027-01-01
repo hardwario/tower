@@ -12,7 +12,8 @@
 # unsigned dmg to try), `linux` (the AppImage and the .deb package, each with its checksum, final:
 # ubuntu-22.04 sets their glibc floor; the .deb installs the desktop file and the icons, so the
 # desktop shows the app's icon, #43), `unsigned-windows` (the portable folder, whose exe release.yml's
-# sign job signs, and the installer of the same files to try) and `firmware-images` (the very images in the app, which release.yml zips).
+# sign job signs, and the installer of the same files to try) and `firmware-images` (the very images
+# in the app, which release.yml zips).
 # The files carry the tag in a release (`v1.3.0`), the version and the commit otherwise
 # (`1.2.0-c4eb3a7`), so a file found in Downloads says which build it is.
 #
@@ -56,15 +57,25 @@ env:
 
 jobs:
   # The product firmware, as raw images: once for the apps of the three systems and for the release's
-  # own archive of it, so all of them hold the same bytes.
+  # own archive of it, so all of them hold the same bytes. And the version in the files' names: the
+  # tool needs Python 3.11, which the runner of the Linux app (Ubuntu 22.04) does not have.
   firmware:
     name: firmware
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The version in the files' names
+        id: version
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          v="$(python3 tools/version.py)"
+          echo "version=$v" | tee -a "$GITHUB_OUTPUT"
       - name: Install Rust (what rust-toolchain.toml names)
         run: rustup toolchain install
       - name: Install flip-link (the firmware linker)
@@ -168,10 +179,9 @@ jobs:
       - name: Collect
         env:
           NAME: ${{ matrix.name }}
-          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          v: ${{ needs.firmware.outputs.version }}
         run: |
           set -euo pipefail
-          v="$(python3 tools/version.py)"
           mkdir -p out
           case "$NAME" in
             macos)   app="target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app"
