@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Write THIRD-PARTY-NOTICES.md at the repository root.
+"""Write the two lists of what the release ships by others, each component with its license text.
 
-The file lists, each with its license text, every component by others that the release ships:
-the Rust crates built into TOWER Playground (tower-gui) or the `tower` CLI (tower-cli) for the
-release targets, the npm packages in the app's front-end bundle, and the other components (the
-AppImage's system libraries). The app shows it from its About page and the CLI archives carry it.
+- THIRD-PARTY-NOTICES.md, the programs for the computer: the Rust crates built into TOWER
+  Playground (tower-gui) or the `tower` CLI (tower-cli) for the release targets, the npm packages
+  in the app's front-end bundle, and the other components (the AppImage's system libraries). The
+  app shows it from its About page and the CLI archives carry it.
+- firmware/THIRD-PARTY-NOTICES.md, the firmware images: the crates of the firmware workspace, and
+  Rust's core library, which is linked into every image. The firmware archive carries it.
+
+Both also list what the repository's own crates took from others: every `LICENSE-*` file beside a
+crate that is built in (see BUNDLED).
 
     just notices              regenerate after a dependency change
-    just notices --check      fail when the file is out of date (`just check`, CI)
+    just notices --check      fail when a file is out of date (`just check`, CI)
 
 Where a component offers a choice of licenses, the notices name the one used (MIT first, see
-PREFERENCE). License texts are copied verbatim from the packages, so the file is exempt from
-the repository's dash rule.
+PREFERENCE). License texts are copied verbatim from the packages, so the files are exempt
+from the repository's dash rule.
 
 The npm half needs the front end's packages (`just gui install`): it builds the bundle with
 source maps into a temporary folder and reads which packages the bundled code came from.
@@ -29,30 +34,49 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Union
 
 REPO = Path(__file__).resolve().parent.parent
 GUI = REPO / "gui"
-OUT = REPO / "THIRD-PARTY-NOTICES.md"
 
-#: Every target the release builds: the CLI's six (the app ships on three of them).
-PLATFORMS = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "armv7-unknown-linux-gnueabihf",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-]
+
+@dataclass(frozen=True)
+class Build:
+    """What is built: a Cargo workspace, its shipped packages and the targets they are built for."""
+
+    workspace: Path
+    programs: tuple[str, ...]
+    platforms: tuple[str, ...]
+
+
+#: The app and the CLI, for every target the release builds: the CLI's six (the app ships on
+#: three of them).
+HOST = Build(
+    workspace=REPO,
+    programs=("tower-gui", "tower-cli"),
+    platforms=(
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "armv7-unknown-linux-gnueabihf",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ),
+)
+
+#: The firmware, as the release builds it: the default features, so the Core Module r2 and the
+#: Radio Dongle. All the apps are programs of the one package.
+FIRMWARE = Build(
+    workspace=REPO / "firmware",
+    programs=("tower-sdk",),
+    platforms=("thumbv6m-none-eabi",),
+)
 
 #: Build dependencies whose output is linked into the programs: openssl-sys builds the vendored
 #: OpenSSL of the Linux CLI with it.
 LINKED = ["openssl-src"]
-
-#: The programs the notices cover (workspace members, by package name).
-PROGRAMS = ["tower-gui", "tower-cli"]
 
 #: The license used when a package offers several, best first.
 PREFERENCE = [
@@ -84,6 +108,16 @@ EXTRA: dict[str, Extra] = {
     "openssl-src": Extra(
         files=("openssl/LICENSE.txt",),
         note="Contains OpenSSL, built into the Linux CLI (its MQTT links' TLS), used under the Apache License 2.0.",
+    ),
+}
+
+#: The holders of crates published without a license file and without authors, by repository: as
+#: the MIT license file there names them.
+HOLDERS: dict[str, str] = {
+    "https://github.com/embassy-rs/embassy": "Embassy project contributors",
+    "https://github.com/embassy-rs/stm32-data": "Embassy project contributors",
+    "https://github.com/rust-embedded/cortex-m": (
+        "2016 Jorge Aparicio\nCopyright (c) 2016-2026 The Embedded Devices Working Group Developers"
     ),
 }
 
@@ -393,17 +427,19 @@ def standard(packages: list[Package]) -> dict[str, str]:
 # Rust crates
 
 
-def crates() -> list[Package]:
+def crates(build: Build) -> tuple[list[Package], list[Path]]:
+    """The crates by others that are built in, and the folders of our own that are."""
     args = ["cargo", "metadata", "--format-version", "1", "--locked"]
-    for platform in PLATFORMS:
+    for platform in build.platforms:
         args += ["--filter-platform", platform]
-    meta = json.loads(subprocess.run(args, cwd=REPO, check=True, capture_output=True, text=True).stdout)
+    run = subprocess.run(args, cwd=build.workspace, check=True, stdout=subprocess.PIPE, text=True)
+    meta = json.loads(run.stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     # The programs, not the whole workspace (which would list the HIL harness's dependencies).
-    roots = [p for p in meta["packages"] if p["name"] in PROGRAMS and p["source"] is None]
-    if len(roots) != len(PROGRAMS):
-        raise SystemExit(f"not every one of {PROGRAMS} is in the workspace")
+    roots = [p for p in meta["packages"] if p["name"] in build.programs and p["source"] is None]
+    if len(roots) != len(build.programs):
+        raise SystemExit(f"not every one of {build.programs} is in the workspace")
     # Normal dependencies only: build and dev dependencies do not end up in the programs, except
     # the build dependencies in LINKED, which compile C code that is linked into them.
     seen: dict[str, None] = {}
@@ -421,11 +457,13 @@ def crates() -> list[Package]:
             if any(k["kind"] is None or (linked and k["kind"] == "build") for k in dep["dep_kinds"]):
                 stack.append(dep["pkg"])
     out: list[Package] = []
+    own_folders: list[Path] = []
     for ident in seen:
         p = packages[ident]
-        if p["source"] is None:
-            continue
         folder = Path(p["manifest_path"]).parent
+        if p["source"] is None:
+            own_folders.append(folder)
+            continue
         license = p.get("license")
         licenses = choose(parse(license)) if license else []
         extra = EXTRA.get(p["name"])
@@ -436,6 +474,7 @@ def crates() -> list[Package]:
             (u for u in (p.get("repository"), p.get("homepage")) if u is not None),
             f"https://crates.io/crates/{p['name']}",
         )
+        authors = ", ".join(p["authors"]) or HOLDERS.get(url, "")
         out.append(
             Package(
                 name=p["name"],
@@ -444,10 +483,10 @@ def crates() -> list[Package]:
                 expression=license if license is not None else "see the license text",
                 licenses=licenses,
                 note=extra.note if extra else None,
-                texts=own + texts(p["name"], folder, licenses, ", ".join(p["authors"]), extra),
+                texts=own + texts(p["name"], folder, licenses, authors, extra),
             )
         )
-    return out
+    return out, own_folders
 
 
 # ---------------------------------------------------------------------------------------------
@@ -510,7 +549,7 @@ def npm() -> list[Package]:
 
 
 # ---------------------------------------------------------------------------------------------
-# Other components: fonts and icons, the AppImage's libraries
+# Other components: what our own crates took from others, the AppImage's libraries, Rust's core
 
 
 @dataclass(frozen=True)
@@ -522,7 +561,41 @@ class Asset:
     texts: list[str] = field(default_factory=list)
 
 
-def assets() -> list[Asset]:
+#: The work of others in the repository's own crates, by the license file beside the crate.
+BUNDLED: dict[str, Asset] = {
+    "LICENSE-fastled": Asset(
+        name="FastLED",
+        what="the fire effect of the LED strip, after its example Fire2012 by Mark Kriegsman",
+        url="https://github.com/FastLED/FastLED",
+        expression="MIT",
+    ),
+    "LICENSE-spleen": Asset(
+        name="Spleen",
+        what="the fonts of the LCD",
+        url="https://github.com/fcambus/spleen",
+        expression="BSD-2-Clause",
+    ),
+    "LICENSE-x25519-cm0": Asset(
+        name="x25519-cm0",
+        what="the X25519 of the pairing and the key renewal",
+        url="https://github.com/pornin/x25519-cm0",
+        expression="MIT",
+    ),
+}
+
+
+def bundled(folders: list[Path]) -> list[Asset]:
+    """What the crates in `folders` took from others: an entry for each `LICENSE-*` file there, so
+    a new one cannot be left out of the lists."""
+    out: list[Asset] = []
+    for f in (f for folder in folders for f in folder.glob("LICENSE-*")):
+        if f.name not in BUNDLED:
+            raise SystemExit(f"{f.relative_to(REPO)}: say in BUNDLED (tools/notices.py) what it is for")
+        out.append(replace(BUNDLED[f.name], texts=[read(f)]))
+    return sorted(out, key=lambda a: a.name)
+
+
+def host_assets() -> list[Asset]:
     return [
         Asset(
             name="Libraries in the Linux AppImage",
@@ -535,6 +608,26 @@ def assets() -> list[Asset]:
                 "under its own license, most under the GNU Lesser General Public License 2.1 or later. Their\n"
                 "license texts and source code are in the Ubuntu packages of the same names, at\n"
                 "https://packages.ubuntu.com/jammy/ and https://launchpad.net/ubuntu/jammy."
+            ],
+        ),
+    ]
+
+
+def firmware_assets() -> list[Asset]:
+    return [
+        Asset(
+            name="Rust",
+            what="the core library and the compiler's built-in functions",
+            url="https://github.com/rust-lang/rust",
+            expression="MIT",
+            # The second line is for the built-in functions that came from LLVM
+            # (library/compiler-builtins/LICENSE.txt). Those taken after 2019 are under the Apache
+            # License 2.0 with the LLVM exception, which asks for no notice in a compiled program.
+            # Its `math` module (libm) has more holders; no image contains it.
+            texts=[
+                "Copyright (c) The Rust Project Contributors\n"
+                "Copyright (c) 2009-2016 by the contributors listed in CREDITS.TXT\n"
+                "(https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT)\n\n" + MIT_TEXT
             ],
         ),
     ]
@@ -604,60 +697,85 @@ def standard_texts(referenced: dict[str, str]) -> str:
     return "\n\n## Standard license texts\n\n" + "\n\n".join(blocks)
 
 
-def document() -> tuple[str, int, int]:
-    """The notices, and the number of crates and of npm packages in them."""
-    rust = crates()
-    js = npm()
-    referenced = standard([*rust, *js])
-    others = assets()
-    other_list = "\n".join(f"- {a.name}, {a.what}: {a.expression}, {a.url}" for a in others)
-    other_texts = "\n\n".join(
+GENERATED = "This file is generated by `just notices` (tools/notices.py); do not edit it by hand."
+
+
+def other_components(others: list[Asset]) -> str:
+    listed = "\n".join(f"- {a.name}, {a.what}: {a.expression}, {a.url}" for a in others)
+    blocks = "\n\n".join(
         f"<details>\n<summary>{a.name}: {a.expression}</summary>\n\n"
         + "\n\n".join(fenced(t) for t in a.texts)
         + "\n\n</details>"
         for a in others
     )
-    doc = f"""# Third-party notices
+    return f"## Other components\n\n{listed}\n\n{blocks}"
+
+
+def packages_section(title: str, packages: list[Package]) -> str:
+    return f"## {title} ({len(packages)})\n\n{table(packages)}\n\n{grouped(packages)}"
+
+
+@dataclass(frozen=True)
+class Document:
+    path: Path
+    text: str
+    contents: str
+
+
+def host_document() -> Document:
+    rust, own = crates(HOST)
+    js = npm()
+    referenced = standard([*rust, *js])
+    text = f"""# Third-party notices
 
 TOWER Playground (the desktop app) and the `tower` CLI contain the following software by others, each used under the license named beside it. Where a component offers a choice of licenses, the one used is named. The license texts follow each list.
 
-This file is generated by `just notices` (tools/notices.py); do not edit it by hand.
+{GENERATED}
 
-## Other components
+{other_components([*bundled(own), *host_assets()])}
 
-{other_list}
+{packages_section("JavaScript packages", js)}
 
-{other_texts}
-
-## JavaScript packages ({len(js)})
-
-{table(js)}
-
-{grouped(js)}
-
-## Rust crates ({len(rust)})
-
-{table(rust)}
-
-{grouped(rust)}{standard_texts(referenced)}
+{packages_section("Rust crates", rust)}{standard_texts(referenced)}
 """
-    return doc, len(rust), len(js)
+    return Document(REPO / "THIRD-PARTY-NOTICES.md", text, f"{len(rust)} crates, {len(js)} npm packages")
+
+
+def firmware_document() -> Document:
+    rust, own = crates(FIRMWARE)
+    referenced = standard(rust)
+    text = f"""# Third-party notices: the firmware
+
+The TOWER firmware images contain the following software by others, each used under the license named beside it. Where a component offers a choice of licenses, the one used is named. The license texts follow each list. The list is one for all the images; not every image contains every component.
+
+{GENERATED}
+
+{other_components([*bundled(own), *firmware_assets()])}
+
+{packages_section("Rust crates", rust)}{standard_texts(referenced)}
+"""
+    return Document(REPO / "firmware" / "THIRD-PARTY-NOTICES.md", text, f"{len(rust)} crates")
 
 
 def main() -> None:
-    doc, crate_count, npm_count = document()
+    documents = [host_document(), firmware_document()]
     if "--check" in sys.argv[1:]:
-        current = ""
-        if OUT.exists():
-            with open(OUT, encoding="utf-8", newline="") as f:
-                current = f.read()
-        if current != doc:
-            raise SystemExit("THIRD-PARTY-NOTICES.md is out of date; run `just notices`.")
-        print("THIRD-PARTY-NOTICES.md is up to date.")
+        stale: list[str] = []
+        for d in documents:
+            current = ""
+            if d.path.exists():
+                with open(d.path, encoding="utf-8", newline="") as f:
+                    current = f.read()
+            if current != d.text:
+                stale.append(str(d.path.relative_to(REPO)))
+        if stale:
+            raise SystemExit(f"out of date: {', '.join(stale)}; run `just notices`.")
+        print("The third-party notices are up to date.")
     else:
-        with open(OUT, "w", encoding="utf-8", newline="") as f:
-            f.write(doc)
-        print(f"Wrote {OUT}: {crate_count} crates, {npm_count} npm packages, {round(len(doc) / 1024)} KB.")
+        for d in documents:
+            with open(d.path, "w", encoding="utf-8", newline="") as f:
+                f.write(d.text)
+            print(f"Wrote {d.path}: {d.contents}, {round(len(d.text) / 1024)} KB.")
 
 
 if __name__ == "__main__":

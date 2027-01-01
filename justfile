@@ -91,7 +91,8 @@ x25519 *args:
     python3 crates/net/tools/x25519_cm0.py test {{args}}
 
 # THIRD-PARTY-NOTICES.md lists every crate and npm package the app and the CLI ship, with the
-# license texts (tools/notices.py). Its npm half builds the front end's bundle to see what is in
+# license texts, firmware/THIRD-PARTY-NOTICES.md what the firmware images contain
+# (tools/notices.py). The npm half builds the front end's bundle to see what is in
 # it, so it needs the front end's packages (`just gui install`); `check` runs it after
 # `gui check`, which installs them.
 # Regenerate the third-party notices after a dependency change (`--check`: fail while stale).

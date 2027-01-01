@@ -382,7 +382,7 @@ jobs:
           for a in "${apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/$a" "../$staging/$a.bin"; done
           for a in "${z_apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release-z/$a" "../$staging/$a.bin"; done
           for e in "${examples[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/examples/$e" "../$staging/$e.bin"; done
-          cp ../LICENSE "../$staging/"
+          cp ../LICENSE THIRD-PARTY-NOTICES.md "../$staging/"
           cat > "../$staging/README.md" <<EOF
           # TOWER firmware $v
 
@@ -404,6 +404,9 @@ jobs:
           In https://github.com/hardwario/tower, docs/getting-started.md leads from the boards to
           their values, docs/firmware/taf.md describes the nodes and docs/firmware/gateway.md the
           gateway.
+
+          The images are MIT-licensed (\`LICENSE\`) and contain software by others, listed with its
+          licenses in \`THIRD-PARTY-NOTICES.md\`.
           EOF
           cd ..
           zip -qr "$staging.zip" "$staging"

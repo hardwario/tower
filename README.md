@@ -69,7 +69,8 @@ tower/
 ├── SECURITY.md           vulnerability reporting
 ├── TASKS.md              open work and decisions (every session keeps it current)
 ├── .claude/skills/       /bootstrap, /build
-├── THIRD-PARTY-NOTICES.md  the licenses of what the app and the CLI ship (generated)
+├── THIRD-PARTY-NOTICES.md  the licenses of what the app and the CLI ship (generated; the
+│                         firmware's are in firmware/)
 └── .github/              CI and the release workflow
 ```
 

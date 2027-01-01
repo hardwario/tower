@@ -1588,6 +1588,13 @@ goes (T78); but the mechanisms are to be ready on that day.
 
 (Highest number first; one line each.)
 
+- **T80. The licences of what the firmware download contains.** `tower-firmware-vX.Y.Z.zip` carried our own
+  `LICENSE` only. `just notices` now writes a second list, `firmware/THIRD-PARTY-NOTICES.md` (99 crates, Spleen,
+  x25519-cm0, FastLED, Rust's core library), the release puts it into the archive, and the check fails when it is
+  out of date or when a crate has a `LICENSE-*` file the list does not know. On the way: the strip's fire effect
+  is FastLED's Fire2012 (MIT) and said so nowhere; it does now. The app's About page still has to show its list
+  (the GUI's phases). 2027-01-01.
+
 - **T79. No `CLAUDE.md` any more.** The eight stubs that only imported `AGENTS.md` are gone: Claude Code reads
   `AGENTS.md` by itself from 2.1.277 on, tried at the top and in a subdirectory. 2027-01-01.
 

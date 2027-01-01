@@ -9,8 +9,11 @@ use crate::rng::Rng;
 
 /// A fire burning up the strip from pixel 0: every cell holds a heat that cools, rises (heat
 /// moves away from the input, spreading as it goes) and is fed by random sparks at the base,
-/// then shows as a colour from a heat palette (black, red, orange, yellow, white). The classic
-/// 1-D fire algorithm; on an RGBW strip the white-hot base lights the W LEDs.
+/// then shows as a colour from a heat palette (black, red, orange, yellow, white). On an RGBW
+/// strip the white-hot base lights the W LEDs.
+///
+/// The simulation is Fire2012 by Mark Kriegsman, from the examples of
+/// [FastLED](https://github.com/FastLED/FastLED) (MIT, see `crates/strip/LICENSE-fastled`).
 ///
 /// One byte of state per pixel. Step it at a steady rate (25 to 60 times a second); a vertical
 /// strip with the input at the bottom looks best.

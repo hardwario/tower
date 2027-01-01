@@ -132,7 +132,7 @@ Effects fill the whole frame for a step counter `t`. Derive `t` from the clock
 | `sunrise(progress)` | Night to daylight through deep red and orange, 16-bit for a 30-minute wake-up light |
 | `clock(h, m, s)` | A clock face along the strip: hour red, minute green, second blue, faint hour marks |
 | `sparkle(c, &mut rng)`, `meteor(c, t, size, &mut rng)` | Flashes and a meteor whose trails stay in the frame (call every frame without clearing) |
-| `Fire::step` + `draw` | A heat simulation rising from pixel 0 (one byte of state a pixel) |
+| `Fire::step` + `draw` | A heat simulation rising from pixel 0 (one byte of state a pixel); Fire2012 of FastLED (MIT, `crates/strip/LICENSE-fastled`) |
 | `Balls::step(dt_ms)` + `draw` | Balls bouncing under gravity, real-time |
 
 Composition: `fill`, `set`, `segments`, `gradient`, `fill_palette`, `bar` (a smooth level bar),

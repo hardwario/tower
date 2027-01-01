@@ -253,6 +253,8 @@ The glyph data (`crates/hmi/src/fonts/spleen/*.bin`, `src/fonts/spleen.rs`) is g
 checksum-pinned release by `crates/hmi/tools/spleen.py`; edit its block table and re-run it to
 change what each size carries. **License**: Spleen is BSD-2-Clause (`crates/hmi/LICENSE-spleen`):
 a product that ships firmware with these glyphs must reproduce that notice in its documentation.
+`firmware/THIRD-PARTY-NOTICES.md` holds it with every other one the images need; the release's
+firmware archive carries that file.
 
 ## Input
 
