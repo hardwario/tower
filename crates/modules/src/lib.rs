@@ -1,13 +1,15 @@
 //! Hardware-free cores of the TOWER module drivers.
 //!
-//! The firmware drivers (in the SDK: `tower::sht20`, `tower::sht30`, `tower::opt3001`,
-//! `tower::mpl3115a2`, `tower::co2_module`, `tower::relay_module`) do the bus traffic and the
-//! timing; what they compute lives here, unit-tested on the host against datasheet vectors:
+//! The firmware drivers (in the SDK: `tower::drivers::sht20`, `tower::drivers::sht30`,
+//! `tower::drivers::opt3001`, `tower::drivers::mpl3115a2`, `tower::modules::co2`, `tower::modules::relay`)
+//! do the bus traffic and the timing; what they compute lives here, unit-tested on the host against
+//! datasheet vectors:
 //!
 //! - [`sht20`], [`sht30`]: the humidity sensors of the Climate Module (first and second
 //!   revision): the CRC and the conversions.
 //! - [`opt3001`]: the ambient light sensor: its configuration words and the lux conversion.
 //! - [`mpl3115a2`]: the barometer: the pressure and temperature conversions.
+//! - [`tmp112`]: the thermometer: its conversion.
 //! - [`lp8`]: the CO2 Module's Senseair LP8: the Modbus-like frames of one measurement, the
 //!   reply's values and what its status bits mean for the reading.
 //! - [`relay`]: the Relay Module's latching relay: the expander pin patterns of its H-bridge.
@@ -25,6 +27,7 @@ pub mod opt3001;
 pub mod relay;
 pub mod sht20;
 pub mod sht30;
+pub mod tmp112;
 
 /// Data read from a part that cannot be what the part sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -43,7 +43,7 @@ computer, or another computer's gateway) and the nodes paired with it, boards ru
 Name a node by its address (0x0000ab12) or its exact name. Values carry their units; times are local. \
 Start with get_app_status or list_nodes; get_node gives a node's values and what can be set on it.\n\n\
 Every node has temperature/system (°C, the Core Module's own thermometer, a little above the room \
-when powered by USB), the button and tilt events, and settings such as heartbeat, report-period and \
+when powered by USB), the button and tilt events, and settings such as heartbeat, sample-period and \
 led. The kinds and their own properties:\n{kinds}\n\n\
 A listening node takes a set or a shell line at once; a sleeping node only after its next uplink (at \
 the latest after its heartbeat, 900 s by default). A set is confirmed by the node's next report of \

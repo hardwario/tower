@@ -1,26 +1,19 @@
 //! The gateway's serial thread: owns the dongle's port (sole reader AND writer;
 //! serial handles don't share), decodes target→host frames into owned
-//! [`SerialMsg`]s for the engine, drains the engine's outbound frame queue between
-//! reads (≤10 ms latency at the responsive read timeout), and reconnects with the
-//! console commands' 800 ms throttle. The first open already happened in `mod.rs`
+//! [`SerialMsg`]s for the engine, and drains the engine's outbound frame queue between
+//! reads (≤10 ms latency at [`READ_TIMEOUT`]). The first open already happened in `bridge.rs`
 //! (startup verification), so this thread never invents the "first open is fatal"
-//! policy: it inherits an open, verified handle.
-//!
-//! A reconnect follows the dongle, not its port name: a name follows the USB socket (macOS
-//! names `/dev/cu.usbserial-<location>`), so a dongle plugged back into another socket comes
-//! back under another name, and another device can come back under the old one. The thread
-//! reopens the port that has the dongle's USB serial number, and never another device.
+//! policy: it inherits an open, verified link, which finds the dongle again when its cable was out
+//! (`tower_host::link`).
 
-use std::io::{Read, Write};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::io::Write;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 
-use tower_protocol::msg::{Hello, Log, MgmtResponse, Print, RadioStat, Uplink};
-use tower_protocol::{Error, FrameDecoder, MsgType, decode_frame};
+use tower_protocol::{Error, FrameDecoder, Msg, decode_msg};
 
-use super::engine::{Input, SerialMsg};
-use tower_host::port::{Port, enumerate, open_console_responsive};
-use tower_host::session::Mismatch;
+use crate::engine::{Input, SerialMsg, Uplink};
+use tower_host::link::{Link, Reopen};
+use tower_host::session::{Mismatch, read_some};
 
 /// What the engine hands the serial thread.
 #[derive(Debug)]
@@ -33,8 +26,8 @@ pub enum Outbound {
 
 /// Decode one inner frame into an owned engine message (`None` = not engine-relevant).
 pub fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
-    let (mt, _seq, payload) = match decode_frame(inner) {
-        Ok(t) => t,
+    let msg = match decode_msg(inner) {
+        Ok((_seq, msg)) => msg,
         // Should be impossible after startup verification, but a mid-session reflash to a
         // firmware built from another checkout surfaces exactly here: every one of its frames
         // carries another schema tag and is refused before its payload is read. Reported as
@@ -44,15 +37,13 @@ pub fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
         }
         Err(_) => return None,
     };
-    match mt {
-        MsgType::Hello => postcard::from_bytes::<Hello>(payload)
-            .ok()
-            .map(|h| SerialMsg::Hello {
-                firmware_name: h.firmware_name.to_string(),
-                firmware_version: h.firmware_version.to_string(),
-                session_id: h.session_id,
-            }),
-        MsgType::Log => postcard::from_bytes::<Log>(payload).ok().map(|l| SerialMsg::Log {
+    Some(match msg {
+        Msg::Hello(h) => SerialMsg::Hello {
+            firmware_name: h.firmware_name.to_string(),
+            firmware_version: h.firmware_version.to_string(),
+            session_id: h.session_id,
+        },
+        Msg::Log(l) => SerialMsg::Log {
             line: format!(
                 "[{:5}.{:03}] {} {}: {}",
                 l.uptime_us / 1_000_000,
@@ -61,42 +52,29 @@ pub fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
                 l.module,
                 l.message
             ),
+        },
+        Msg::Print(p) => SerialMsg::Log {
+            line: p.text.trim_end().to_string(),
+        },
+        Msg::Uplink(u) => SerialMsg::Uplink(Uplink {
+            node_addr: u.node_addr,
+            counter: u.counter,
+            rssi: u.rssi,
+            lqi: u.lqi,
+            data: u.data.to_vec(),
         }),
-        MsgType::Print => postcard::from_bytes::<Print>(payload)
-            .ok()
-            .map(|p| SerialMsg::Log {
-                line: p.text.trim_end().to_string(),
-            }),
-        MsgType::Uplink => postcard::from_bytes::<Uplink>(payload)
-            .ok()
-            .map(|u| SerialMsg::Uplink {
-                src: u.src,
-                counter: u.counter,
-                rssi: u.rssi,
-                lqi: u.lqi,
-                data: u.data.to_vec(),
-            }),
-        MsgType::MgmtResponse => {
-            postcard::from_bytes::<MgmtResponse>(payload)
-                .ok()
-                .map(|m| SerialMsg::Mgmt {
-                    req_id: m.req_id,
-                    result: m.result,
-                    chunk: m.chunk,
-                    last: m.last,
-                    data: m.data.to_vec(),
-                })
-        }
-        MsgType::RadioStat => postcard::from_bytes::<RadioStat>(payload)
-            .ok()
-            .map(SerialMsg::Stat),
-        MsgType::Dropped => postcard::from_bytes::<tower_protocol::msg::Dropped>(payload)
-            .ok()
-            .map(|d| SerialMsg::Dropped(d.count)),
+        Msg::MgmtResponse(m) => SerialMsg::Mgmt {
+            req_id: m.req_id,
+            chunk: m.chunk,
+            end: m.end,
+            data: m.data.to_vec(),
+        },
+        Msg::GatewayEvent(event) => SerialMsg::Gateway(event),
+        Msg::Dropped(d) => SerialMsg::Dropped(d.count),
         // Shell/completions traffic belongs to `tower shell`, not the gateway; the
         // host→target types never arrive here.
-        _ => None,
-    }
+        _ => return None,
+    })
 }
 
 /// The mid-session lockstep gate in front of the engine. A device built from another checkout
@@ -131,96 +109,67 @@ fn level_tag(l: tower_protocol::msg::Level) -> &'static str {
     }
 }
 
-/// Where to reopen the dongle (pure): the port that has its USB serial number now, wherever it
-/// was plugged back in; `None` while none has it, even when the old name exists again (another
-/// device swapped into the socket would be driven as this dongle, with the other's registry and
-/// keys). A dongle whose USB bridge reports no serial number is reopened by its name.
-pub(crate) fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<String> {
-    match usb_serial {
-        None => Some(old.to_string()),
-        Some(serial) => ports
-            .iter()
-            .find(|p| p.usb_serial.as_deref() == Some(serial))
-            .map(|p| p.name.clone()),
-    }
-}
+/// How long a read waits for the dongle before the engine's frames get their turn.
+pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// Run the serial loop until the input channel's receiver hangs up. `sp` is the
-/// already-open, already-verified handle from startup on `port`; `usb_serial` is the dongle's
-/// USB serial number there, which a reconnect looks for (`None`: the name is reopened).
-pub fn run(
-    mut sp: Box<dyn serialport::SerialPort>,
-    mut port: String,
-    usb_serial: Option<String>,
-    input: Sender<Input>,
-    frames: Receiver<Outbound>,
-) {
+/// Run the serial loop over the open, verified `link` until either end of the engine hangs up.
+pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 512];
-    let mut up = true;
     let mut foreign = false;
+    let down = |error: String| input.send(Input::SerialDown { error }).is_ok();
     loop {
-        // Outbound first: mgmt requests are latency-sensitive (the TUI is waiting).
+        // Outbound first: mgmt requests are latency-sensitive (the TUI is waiting). While the link is
+        // down there is nothing to read, and the time until the next try passes here.
         loop {
-            match frames.try_recv() {
+            let next = if link.is_up() {
+                frames.try_recv()
+            } else {
+                frames.recv_timeout(link.retry_in()).map_err(|e| match e {
+                    RecvTimeoutError::Timeout => TryRecvError::Empty,
+                    RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+                })
+            };
+            let done = match next {
+                // A frame issued while down is dropped (the engine's op timeout and its
+                // resync-on-reconnect own the recovery story), and so is a reset: the reconnect finds
+                // the dongle as it is.
+                Ok(_) if !link.is_up() => continue,
+                Ok(Outbound::Frame(frame)) => link
+                    .write_all(&frame)
+                    .and_then(|()| link.flush())
+                    .map_err(|e| format!("write failed: {e}")),
                 Ok(Outbound::Reset) => {
-                    // Ignored while down: the reconnect finds the dongle as it is.
-                    if up {
-                        dec.reset();
-                        if tower_host::port::pulse_reset_into_app(&mut *sp).is_err() {
-                            up = false;
-                            let _ = input.send(Input::SerialDown {
-                                error: "reset failed".into(),
-                            });
-                        }
-                    }
-                }
-                Ok(Outbound::Frame(frame)) => {
-                    if up && (sp.write_all(&frame).is_err() || sp.flush().is_err()) {
-                        up = false;
-                        dec.reset();
-                        let _ = input.send(Input::SerialDown {
-                            error: "write failed".into(),
-                        });
-                    }
-                    // A frame issued while down is dropped; the engine's op timeout
-                    // + resync-on-reconnect own the recovery story.
+                    dec.reset();
+                    link.reset().map_err(|e| format!("reset failed: {e}"))
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return, // engine gone: shut down
+            };
+            if let Err(error) = done {
+                // Half a frame may have gone out: whatever failed, start over on a new handle.
+                link.close();
+                dec.reset();
+                if !down(error) {
+                    return;
+                }
             }
         }
 
-        if !up {
-            std::thread::sleep(Duration::from_millis(800));
-            let ports = match usb_serial {
-                Some(_) => enumerate("listing serial ports").unwrap_or_default(),
-                None => Vec::new(),
-            };
-            let Some(at) = reopen_at(&port, usb_serial.as_deref(), &ports) else {
-                continue;
-            };
-            match open_console_responsive(&at, false) {
-                Ok(reopened) => {
-                    sp = reopened;
-                    dec.reset();
-                    up = true;
-                    if at != port {
-                        port = at;
-                        if input.send(Input::SerialMoved { port: port.clone() }).is_err() {
-                            return;
-                        }
-                    }
-                    if input.send(Input::SerialUp).is_err() {
-                        return;
-                    }
+        if !link.is_up() {
+            if let Reopen::Up { moved } = link.reopen() {
+                dec.reset();
+                let port = link.port().to_string();
+                if (moved && input.send(Input::SerialMoved { port }).is_err())
+                    || input.send(Input::SerialUp).is_err()
+                {
+                    return;
                 }
-                Err(_) => continue,
             }
             continue;
         }
 
-        match sp.read(&mut buf) {
+        match read_some(&mut link, &mut buf) {
             Ok(n) => {
                 for &b in &buf[..n] {
                     if let Some(inner) = dec.push(b)
@@ -228,15 +177,13 @@ pub fn run(
                         && let Some(msg) = schema_gate(&mut foreign, msg)
                         && input.send(Input::SerialFrame(msg)).is_err()
                     {
-                        return;
+                        break; // engine gone: its last frames are still to be written, above
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(e) => {
-                up = false;
                 dec.reset();
-                if input.send(Input::SerialDown { error: e.to_string() }).is_err() {
+                if !down(e.to_string()) {
                     return;
                 }
             }
@@ -247,41 +194,13 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower_host::mock::MockPort;
 
-    fn port(name: &str, usb_serial: Option<&str>) -> Port {
-        Port {
-            name: name.into(),
-            usb: true,
-            usb_serial: usb_serial.map(Into::into),
-            usb_id: None,
-        }
-    }
-
-    #[test]
-    fn a_reconnect_follows_the_dongle_not_its_port_name() {
-        let ours = Some("bc-usb-dongle-r1.0-0e4951c19b97");
-        let other = Some("bc-usb-dongle-r1.0-8cf56936bcb1");
-        let old = "/dev/cu.usbserial-14310";
-        // Back in the same socket, or in another one: wherever it is.
-        let same = [port(old, ours)];
-        assert_eq!(reopen_at(old, ours, &same).as_deref(), Some(old));
-        let moved = [
-            port("/dev/cu.usbserial-14130", Some("hio-core-module-1")),
-            port("/dev/cu.usbserial-14320", ours),
-        ];
-        assert_eq!(
-            reopen_at(old, ours, &moved).as_deref(),
-            Some("/dev/cu.usbserial-14320")
-        );
-        // Another dongle under the old name is not ours, and neither is nothing.
-        assert_eq!(reopen_at(old, ours, &[port(old, other)]), None);
-        assert_eq!(reopen_at(old, ours, &[]), None);
-        // A bridge without a serial number: by its name, as before.
-        assert_eq!(reopen_at(old, None, &[]).as_deref(), Some(old));
-    }
-    use tower_protocol::mgmt::MGMT_OK;
-    use tower_protocol::msg::{Dropped, Level, ShellResponse};
-    use tower_protocol::{MAX_WIRE, encode_frame};
+    use tower_protocol::mgmt::{MgmtResult, TxOutcome};
+    use tower_protocol::msg::{
+        self, Dropped, GatewayEvent, Hello, Level, Log, MgmtResponse, Print, ShellResponse, ShellResult,
+    };
+    use tower_protocol::{MAX_WIRE, MsgType, encode_frame};
 
     /// Encode a real wire frame with `encode_frame`, then deframe it back to the inner bytes
     /// `to_serial_msg` consumes (what `FrameDecoder::push` yields in the serial loop).
@@ -299,8 +218,8 @@ mod tests {
     fn uplink_frame_maps_to_uplink() {
         let inner = inner_of(
             MsgType::Uplink,
-            &Uplink {
-                src: 0xAB12,
+            &msg::Uplink {
+                node_addr: 0xAB12,
                 counter: 42,
                 rssi: -67,
                 lqi: 30,
@@ -308,14 +227,14 @@ mod tests {
             },
         );
         match to_serial_msg(&inner).expect("engine-relevant") {
-            SerialMsg::Uplink {
-                src,
+            SerialMsg::Uplink(super::Uplink {
+                node_addr,
                 counter,
                 rssi,
                 lqi,
                 data,
-            } => {
-                assert_eq!((src, counter, rssi, lqi), (0xAB12, 42, -67, 30));
+            }) => {
+                assert_eq!((node_addr, counter, rssi, lqi), (0xAB12, 42, -67, 30));
                 assert_eq!(data, vec![1, 2, 3]);
             }
             other => panic!("expected Uplink, got {other:?}"),
@@ -328,21 +247,19 @@ mod tests {
             MsgType::MgmtResponse,
             &MgmtResponse {
                 req_id: 7,
-                result: MGMT_OK,
                 chunk: 1,
-                last: true,
+                end: Some(MgmtResult::Ok),
                 data: &[9, 9],
             },
         );
         match to_serial_msg(&inner).expect("engine-relevant") {
             SerialMsg::Mgmt {
                 req_id,
-                result,
                 chunk,
-                last,
+                end,
                 data,
             } => {
-                assert_eq!((req_id, result, chunk, last), (7, MGMT_OK, 1, true));
+                assert_eq!((req_id, chunk, end), (7, 1, Some(MgmtResult::Ok)));
                 assert_eq!(data, vec![9, 9]);
             }
             other => panic!("expected Mgmt, got {other:?}"),
@@ -350,37 +267,24 @@ mod tests {
     }
 
     #[test]
-    fn radio_stat_frames_map_to_stat() {
-        let inner = inner_of(
-            MsgType::RadioStat,
-            &RadioStat::Tx {
-                dest: 0xAB12,
+    fn gateway_events_map_as_they_are() {
+        for event in [
+            GatewayEvent::Downlink {
+                node_addr: 0xAB12,
                 item: 5,
-                outcome: 0,
+                outcome: TxOutcome::Delivered,
                 ack_rssi: Some(-40),
             },
-        );
-        match to_serial_msg(&inner).expect("engine-relevant") {
-            SerialMsg::Stat(RadioStat::Tx {
-                dest,
-                item,
-                outcome,
-                ack_rssi,
-            }) => assert_eq!((dest, item, outcome, ack_rssi), (0xAB12, 5, 0, Some(-40))),
-            other => panic!("expected Stat(Tx), got {other:?}"),
-        }
-        let inner = inner_of(
-            MsgType::RadioStat,
-            &RadioStat::Channel {
-                channel: 3,
+            GatewayEvent::ChannelRssi {
+                channel: 2,
                 rssi: -98,
             },
-        );
-        match to_serial_msg(&inner).expect("engine-relevant") {
-            SerialMsg::Stat(RadioStat::Channel { channel, rssi }) => {
-                assert_eq!((channel, rssi), (3, -98))
+        ] {
+            let inner = inner_of(MsgType::GatewayEvent, &event);
+            match to_serial_msg(&inner).expect("engine-relevant") {
+                SerialMsg::Gateway(got) => assert_eq!(got, event),
+                other => panic!("expected Gateway, got {other:?}"),
             }
-            other => panic!("expected Stat(Channel), got {other:?}"),
         }
     }
 
@@ -513,9 +417,8 @@ mod tests {
             MsgType::ShellResponse,
             &ShellResponse {
                 cmd_id: 1,
-                result: 0,
                 chunk: 0,
-                last: true,
+                end: Some(ShellResult::Ok),
                 text: "hi",
             },
         );
@@ -532,5 +435,39 @@ mod tests {
         );
         inner[5] ^= 0xFF; // flip a payload byte → CRC mismatch
         assert!(to_serial_msg(&inner).is_none());
+    }
+
+    /// What the thread tells the engine about a port that hands out `mock`, until the engine hangs up.
+    fn told(mock: MockPort) -> Vec<Input> {
+        let (input, inputs) = std::sync::mpsc::channel();
+        let (frames, outbound) = std::sync::mpsc::channel();
+        let link = Link::mock("/dev/ttyTEST", mock);
+        let thread = std::thread::spawn(move || run(link, input, outbound));
+        let first = inputs.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        drop(frames);
+        thread.join().unwrap();
+        std::iter::once(first).chain(inputs).collect()
+    }
+
+    fn a_frame() -> Vec<u8> {
+        let mut buf = [0u8; MAX_WIRE];
+        let n = encode_frame(MsgType::Dropped, 0, &Dropped { count: 4 }, &mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+
+    /// A signal that cuts a read short (a resized terminal) is not a lost dongle.
+    #[test]
+    fn an_interrupted_read_keeps_the_link() {
+        let told = told(MockPort::new(a_frame()).failing(std::io::ErrorKind::Interrupted));
+        assert!(
+            matches!(told[..], [Input::SerialFrame(SerialMsg::Dropped(4))]),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_is_a_lost_dongle() {
+        let told = told(MockPort::new(a_frame()).failing(std::io::ErrorKind::BrokenPipe));
+        assert!(matches!(told[0], Input::SerialDown { .. }), "{told:?}");
     }
 }

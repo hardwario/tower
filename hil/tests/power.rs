@@ -3,7 +3,7 @@
 //! Flash the `lowpower` example over SWD with probe-rs (NOT `tower flash`: the measurement must not
 //! depend on the FTDI), power-cycle the PPK2 at 1.8 V, sample 1 s, and assert on BOTH statistics
 //! the sidecar returns: the **median** (the quiescent STOP floor; documented 5.1 µA @ 1.8 V in
-//! examples/lowpower.rs) must sit in [1, 50) µA, and the **mean** (the true average draw: floor
+//! bench/lowpower.rs) must sit in [1, 50) µA, and the **mean** (the true average draw: floor
 //! plus the ~500 ms console VBUS-poll wake spikes) must stay under 100 µA.
 //!
 //! Topology (the whole reason this is subtle): the supported power bench is a **PPK2-powered**
@@ -32,7 +32,7 @@ use tower_hil::{Ppk2, bench_or_fail_power, firmware_dir};
 /// Upper bound on the STOP floor (median).
 const FLOOR_MAX_UA: f64 = 50.0;
 /// Plausibility floor, and the VBUS detector: the true DUT floor is 5.1 µA @ 1.8 V
-/// (examples/lowpower.rs), so a median under 1 µA is not this board in STOP. It is a VBUS-powered
+/// (bench/lowpower.rs), so a median under 1 µA is not this board in STOP. It is a VBUS-powered
 /// board (the LDO back-feeds VDD above the PPK2's rail, which then reads ~0.3 µA) or a
 /// desynced/zero sample stream. Fail rather than pass on it.
 const FLOOR_MIN_PLAUSIBLE_UA: f64 = 1.0;
@@ -43,7 +43,7 @@ const FLOOR_MIN_PLAUSIBLE_UA: f64 = 1.0;
 const MEAN_MAX_UA: f64 = 100.0;
 
 /// Build the `lowpower` release ELF in the firmware checkout (so its committed .cargo/config.toml
-/// applies: default target thumbv6m, flip-link). Same sequence as examples/lowpower.rs's
+/// applies: default target thumbv6m, flip-link). Same sequence as bench/lowpower.rs's
 /// header. Deliberately a plain cargo build: no `just`, so no `TOWER_FEATURES` leaks in.
 fn build_lowpower() -> Result<PathBuf, String> {
     let repo = firmware_dir()?;

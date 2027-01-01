@@ -7,8 +7,21 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+const NO_DEVICE: &str = "/dev/tower-cli-test-nonexistent";
+
+/// The binary, deaf to the broker and the login that an operator's shell may hold.
 fn tower() -> Command {
-    Command::cargo_bin("tower").expect("binary `tower` builds")
+    let mut command = Command::cargo_bin("tower").expect("binary `tower` builds");
+    for name in [
+        "TOWER_MQTT",
+        "TOWER_MQTT_CA",
+        "TOWER_MQTT_PREFIX",
+        "TOWER_MQTT_USER",
+        "TOWER_MQTT_PASSWORD",
+    ] {
+        command.env_remove(name);
+    }
+    command
 }
 
 #[test]
@@ -25,7 +38,8 @@ fn help_lists_all_subcommands() {
         .stdout(predicate::str::contains("console"))
         .stdout(predicate::str::contains("chip"))
         // The bare-`tower` UX: the command is optional (no subcommand → TUI).
-        .stdout(predicate::str::contains("[COMMAND]"));
+        .stdout(predicate::str::contains("Usage: tower [OPTIONS]"))
+        .stdout(predicate::str::contains("tower <COMMAND>"));
 }
 
 #[test]
@@ -46,15 +60,38 @@ fn version_prints_a_version() {
 fn delay_without_reset_is_a_usage_error() {
     // `--delay` `requires = "reset"`, so this must be a clap usage error (exit 2), not a run.
     tower()
-        .args(["logs", "--delay", "100"])
+        .args(["logs", "--delay", "100ms"])
         .assert()
         .code(2)
         .stderr(predicate::str::contains("--reset"));
 }
 
 #[test]
+fn a_time_is_told_with_its_unit() {
+    // "500" was milliseconds in one option and seconds in another.
+    tower()
+        .args(["exec", "node status", "--timeout", "500"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("Write 500s, 500ms or 500min"));
+}
+
+#[test]
 fn unknown_subcommand_is_a_usage_error() {
     tower().arg("definitely-not-a-command").assert().code(2);
+}
+
+#[test]
+fn a_port_is_named_after_the_command_that_opens_it() {
+    // Before the command it is the bare `tower`'s; a command that opens none takes none.
+    for args in [
+        &["-d", NO_DEVICE, "logs"][..],
+        &["devices", "-d", NO_DEVICE],
+        &["nodes", "list", "-d", NO_DEVICE],
+        &["nodes", "add", "-d", NO_DEVICE],
+    ] {
+        tower().args(args).assert().code(2);
+    }
 }
 
 #[test]
@@ -70,13 +107,16 @@ fn devices_runs_with_no_hardware() {
     tower().arg("devices").assert().success();
     // Its other name; without it the parser's tip for `ports` is `protect`.
     tower().arg("ports").assert().success();
+    let listed = tower().args(["devices", "--json"]).assert().success();
+    let listed: serde_json::Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
+    assert!(listed.is_array(), "{listed}");
 }
 
 #[test]
 fn nonexistent_device_first_open_is_fatal() {
     // A bad `--device` must exit 1 (tool error), not spin forever in the reconnect loop.
     tower()
-        .args(["logs", "--device", "/dev/tower-cli-test-nonexistent"])
+        .args(["logs", "--device", NO_DEVICE])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("error"));
@@ -88,7 +128,7 @@ fn console_nonexistent_device_first_open_is_fatal() {
     // fail before ratatui takes the terminal (so the error prints normally and it exits 1),
     // rather than opening an empty four-pane UI that reconnects forever.
     tower()
-        .args(["console", "--device", "/dev/tower-cli-test-nonexistent"])
+        .args(["console", "--device", NO_DEVICE])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("error"));
@@ -99,7 +139,7 @@ fn chip_nonexistent_device_is_a_tool_error() {
     // `tower chip` opens the port before any bootloader traffic, so a bad `--device` fails fast
     // with exit 1 (tool error) and never touches hardware.
     tower()
-        .args(["chip", "--device", "/dev/tower-cli-test-nonexistent"])
+        .args(["chip", "--device", NO_DEVICE])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("error"));
@@ -111,8 +151,6 @@ fn chip_nonexistent_device_is_a_tool_error() {
 // `--yes` both commands must refuse before touching any port (the bogus `--device` would
 // otherwise fail with "opening ..."), and with `--yes` they must get past the confirmation to
 // the port open (which then fails on the bogus device, so nothing ever reaches hardware).
-
-const NO_DEVICE: &str = "/dev/tower-cli-test-nonexistent";
 
 #[test]
 fn help_lists_protect_and_unprotect() {
@@ -188,39 +226,37 @@ fn protect_and_unprotect_with_yes_skip_the_prompt() {
     }
 }
 
-// ---- gateway / nodes / net surfaces (no hardware, no broker) ---------------------
+// ---- gateway / nodes surfaces (no hardware, no broker) ---------------------------
 
 #[test]
 fn gateway_help_lists_modes() {
-    Command::cargo_bin("tower")
-        .unwrap()
+    tower()
         .args(["gateway", "--help"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("--service"))
-        .stdout(predicates::str::contains("--mqtt"))
-        .stdout(predicates::str::contains("--prefix"));
+        .stdout(predicate::str::contains("--service"))
+        .stdout(predicate::str::contains("status"))
+        .stdout(predicate::str::contains("reboot"))
+        .stdout(predicate::str::contains("--mqtt"))
+        .stdout(predicate::str::contains("--prefix"));
 }
 
 #[test]
 fn nodes_help_lists_subcommands() {
-    Command::cargo_bin("tower")
-        .unwrap()
+    tower()
         .args(["nodes", "--help"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("list"))
-        .stdout(predicates::str::contains("add"))
-        .stdout(predicates::str::contains("shell"))
-        .stdout(predicates::str::contains("dequeue"));
+        .stdout(predicate::str::contains("list"))
+        .stdout(predicate::str::contains("add"))
+        .stdout(predicate::str::contains("shell"))
+        .stdout(predicate::str::contains("unqueue"));
 }
 
-#[cfg(feature = "embedded-broker")]
 #[test]
 fn gateway_broker_conflicts_with_mqtt() {
     // Usage errors are clap's: exit 2.
-    Command::cargo_bin("tower")
-        .unwrap()
+    tower()
         .args(["gateway", "--broker", "127.0.0.1:1883", "--mqtt", "host:1883"])
         .assert()
         .code(2);
@@ -229,29 +265,31 @@ fn gateway_broker_conflicts_with_mqtt() {
 #[test]
 fn nodes_list_fails_fast_without_broker() {
     // Port 1 is never a broker: a clean tool error (1), not a hang.
-    Command::cargo_bin("tower")
-        .unwrap()
-        .args(["nodes", "list", "--mqtt", "127.0.0.1:1", "--timeout", "500"])
+    tower()
+        .args(["nodes", "list", "--mqtt", "127.0.0.1:1"])
         .assert()
         .code(1)
-        .stderr(predicates::str::contains("error"));
+        .stderr(predicate::str::contains("error"));
 }
 
 #[test]
-fn net_status_fails_fast_without_broker() {
-    Command::cargo_bin("tower")
-        .unwrap()
-        .args(["net", "status", "--mqtt", "127.0.0.1:1", "--timeout", "500"])
+fn gateway_status_fails_fast_without_broker() {
+    tower()
+        .args(["gateway", "status", "--mqtt", "127.0.0.1:1"])
+        // The gateway's own options may come from the environment too: they are not in the way here.
+        .env("TOWER_MQTT_USER", "ops")
+        .env("TOWER_MQTT_PASSWORD", "s3cret-test")
+        .env("TOWER_MQTT_PREFIX", "home/")
         .assert()
-        .code(1);
+        .code(1)
+        .stderr(predicate::str::contains("hint: nothing listens there"));
 }
 
-#[cfg(feature = "embedded-broker")]
 #[test]
 fn gateway_refuses_an_unauthenticated_non_loopback_broker() {
     // The access policy: a loopback broker is anonymous, any other bind needs a login. The
     // check runs before the serial port is opened, so this needs no hardware; the port given
-    // is never touched. Clear the credential env vars so an operator's shell can't leak in.
+    // is never touched.
     tower()
         .args([
             "gateway",
@@ -261,16 +299,13 @@ fn gateway_refuses_an_unauthenticated_non_loopback_broker() {
             "-d",
             "/dev/null-tower-test",
         ])
-        .env_remove("TOWER_MQTT_USER")
-        .env_remove("TOWER_MQTT_PASSWORD")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("without authentication"));
+        .stderr(predicate::str::contains("without a login"));
 }
 
 // ---- MQTT over TLS: configuration errors, all caught before any port or socket is touched ----
 
-#[cfg(feature = "embedded-broker")]
 #[test]
 fn gateway_refuses_a_plaintext_non_loopback_broker_even_with_a_login() {
     // A login alone is not enough off loopback: the password and the node keys would cross the
@@ -294,7 +329,6 @@ fn gateway_refuses_a_plaintext_non_loopback_broker_even_with_a_login() {
         .stderr(predicate::str::contains("s3cret-test").not());
 }
 
-#[cfg(feature = "embedded-broker")]
 #[test]
 fn gateway_checks_the_broker_tls_identity_before_the_port() {
     tower()
@@ -314,7 +348,6 @@ fn gateway_checks_the_broker_tls_identity_before_the_port() {
         .stderr(predicate::str::contains("p12-secret-test").not());
 }
 
-#[cfg(feature = "embedded-broker")]
 #[test]
 fn gateway_tls_flag_conflicts_are_usage_errors() {
     for args in [
@@ -366,7 +399,7 @@ fn client_tls_files_need_a_tls_link() {
 fn client_tls_unreadable_ca_is_named() {
     tower()
         .args([
-            "net",
+            "gateway",
             "status",
             "--mqtt",
             "mqtts://broker.invalid",

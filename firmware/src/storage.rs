@@ -14,9 +14,9 @@
 //!     a `u16` key as a `{tag, len, crc}`-framed record padded to whole words; updates **append**
 //!     (only ever in whole words that hold no committed byte, so a torn write only ever loses the
 //!     in-flight record, never committed data) and compaction reclaims superseded records via an
-//!     atomic half-flip. Add a key to *evolve* stored data rather than growing a
-//!     struct. Values can be stored as **raw bytes** ([`set_bytes`](Kv::set_bytes)) for scalars,
-//!     or **postcard** ([`set`](Kv::set)) for any `#[derive(Serialize, Deserialize)]` type.
+//!     atomic half-flip. Values can be stored as **raw bytes** ([`set_bytes`](Kv::set_bytes)),
+//!     or as any `#[derive(Serialize, Deserialize, Schema)]` type ([`set`](Kv::set)), tagged with the
+//!     type's schema: one that changed meanwhile reads as missing.
 //!     Double-buffering halves usable space (~3 KB of the 6 KB region; the rest is the flip
 //!     buffer), ample for the SDK's counter/peer/settings state.
 //!
@@ -25,8 +25,8 @@
 //! const BOOTS: u8 = 0x01;
 //! const CFG: u8 = 0x02;
 //!
-//! kv.set_bytes(BOOTS, &count.to_le_bytes())?;       // raw scalar, no codec
-//! kv.set(CFG, &Settings { interval_s: 30 })?;       // postcard
+//! kv.set_bytes(BOOTS, &count.to_le_bytes())?;       // raw bytes, no codec
+//! kv.set(CFG, &Settings { interval_s: 30 })?;       // typed
 //! let cfg: Option<Settings> = kv.get(CFG)?;
 //! ```
 //!
@@ -43,9 +43,11 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
+use postcard_schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower_kv::{Eeprom, KvError, MaintState};
+use tower_protocol::schema_tag::{fold16, schema_hash};
 
 /// Re-exported from the codec crate ([`tower_kv`]): the largest value a [`Kv`] record holds
 /// ([`MAX_VALUE`]) and the most distinct keys the store holds ([`MAX_KEYS`]), as many as a flip can track.
@@ -152,7 +154,7 @@ impl<'d> Storage<'d> {
 /// embassy-stm32 (0.6) checks the L0 `FLASH_SR` error flags after each program but clears them
 /// only when the program succeeded, and its unlock does not clear them either: after one failed
 /// program the flag stays set, and every later program reads it and fails too, until a reset.
-/// Bench 2026-11-09: a `radio_control` node lost every EEPROM write after one failure (settings,
+/// Bench 2026-11-09: a `radio_actuator` node lost every EEPROM write after one failure (settings,
 /// the strip state, the replay lane) until it rebooted. The flags are write-1-to-clear, so
 /// writing back what was read clears the ones set. Fixed upstream after 0.6.0
 /// (embassy-rs/embassy#7307: the L0 `eeprom_write` clears them before and after every program);
@@ -180,7 +182,7 @@ fn program(
 ///
 /// **LED strip.** Programming stalls instruction fetch from flash, which would starve the WS2812
 /// driver's refill interrupt mid-frame; each write first cuts any frame in flight
-/// ([`ws2812::yield_to_nvm`](crate::ws2812::yield_to_nvm), a no-op without a strip), so the
+/// ([`ws2812::yield_to_nvm`](crate::drivers::ws2812::yield_to_nvm), a no-op without a strip), so the
 /// strip lags a frame instead of showing garbage and the write never waits for it.
 ///
 /// **Whole words.** `eeprom_write_slice` programs a word-aligned middle as word programs and an
@@ -194,7 +196,7 @@ impl Eeprom for Storage<'_> {
         self.flash.eeprom_read_slice(off, buf)
     }
     fn write(&mut self, off: u32, data: &[u8]) -> Result<(), Self::Error> {
-        crate::ws2812::yield_to_nvm();
+        crate::drivers::ws2812::yield_to_nvm();
         let mut r = program(&mut self.flash, off, data);
         if r.is_err() {
             // Logged with the raw flags, which tell the cause; then once more (a word program is
@@ -214,11 +216,21 @@ impl Eeprom for Storage<'_> {
 /// appends. Keeps the generation counting (the wear gauge is not reset; a wipe costs one flip),
 /// and scrubs both record halves so wiped keys aren't left physically readable.
 ///
-/// For a bare entry that must not build the shared [`Kv`] (`examples/kv_wipe.rs`); everything
+/// For a bare entry that must not build the shared [`Kv`] (`bench/kv_wipe.rs`); everything
 /// else goes through [`Nv::wipe`], which also freezes the store until the reboot.
 pub fn factory_wipe(storage: &mut Storage<'_>) -> Result<(), Error> {
     let capacity = storage.len() as u32;
     tower_kv::wipe(storage, capacity).map_err(Error::from)
+}
+
+/// The bytes before a typed value.
+const TAG: usize = 2;
+
+/// What a typed value leads with: 16 bits of its type's schema hash, as the radio's and the console's
+/// messages have it. postcard is not self-describing and the store outlives a reflash, so a record that
+/// another firmware wrote with other fields would otherwise decode as garbage that looks right.
+const fn type_tag<T: Schema>() -> [u8; TAG] {
+    const { fold16(schema_hash::<T>()).to_le_bytes() }
 }
 
 /// EEPROM key **namespace**. Each subsystem owns one `Ns`; combined with a per-subsystem 8-bit
@@ -234,45 +246,41 @@ pub struct Ns(pub u8);
 
 /// System/console layer state (the per-boot session counter carried in `Hello`).
 pub const NS_SYS: Ns = Ns(0x53);
-/// Radio [`net`](crate::radio::net) layer (TX-counter watermark, last-seen lanes).
+/// Radio [`net`](crate::radio::net) layer (TX-counter watermark, the peers' replay lanes).
 pub const NS_NET: Ns = Ns(0x52);
-/// Console/shell settings (one local per declared [`Setting`](crate::shell)).
-pub const NS_SHELL: Ns = Ns(0x55);
+/// The [`settings`](crate::settings), each under its own key.
+pub const NS_SETTINGS: Ns = Ns(0x55);
+/// A taf node's pairing (its gateway and link key), under [`NODE_PAIRING`].
+pub(crate) const NS_NODE: Ns = Ns(0x4E);
+/// The gateway: its node registry, [`GATEWAY_BUCKETS`] buckets from local 0, and above them what else
+/// it keeps (from `0x10`).
+pub const NS_GATEWAY: Ns = Ns(0x47);
+/// The state of the strip player ([`strip_player`](crate::strip_player)).
+pub(crate) const NS_STRIP: Ns = Ns(0x4C);
 /// Application-owned state: apps pick any locals here, clear of every SDK namespace. The EEPROM
 /// outlives a reflash, so the product apps also keep clear of each other: their locals are
 /// allocated in docs/firmware/taf.md, "EEPROM keys".
 pub const NS_APP: Ns = Ns(0x60);
 
-/// `NS_APP` local of a taf node's provisioning record (its gateway and link key).
-pub(crate) const APP_NODE_PROVISION: u8 = 0x00;
-/// `NS_APP` local of the gateway's registry format marker.
-pub const APP_GATEWAY_FORMAT: u8 = 0x80;
-/// First `NS_APP` local of the gateway's registry buckets, [`APP_GATEWAY_BUCKETS_MAX`] at most.
-pub const APP_GATEWAY_BUCKETS: u8 = 0x81;
-/// The locals reserved for the registry's buckets (`0x81..=0x86`).
-pub const APP_GATEWAY_BUCKETS_MAX: usize = 6;
-/// `NS_APP` local of the hours the gateway has run, which the age of a node key is measured in.
-pub const APP_GATEWAY_HOURS: u8 = 0x87;
+/// `NS_NODE` local of the node's pairing.
+pub(crate) const NODE_PAIRING: u8 = 0x00;
+/// The `NS_GATEWAY` locals below this are the registry's buckets, which hold link keys.
+pub const GATEWAY_BUCKETS: u8 = 8;
 
-/// Whether this store holds a radio key of any firmware: a node's provisioning record or a
-/// gateway's registry bucket ([`NetConfig::keys_stored`](crate::radio::net::NetConfig)). A board
-/// reflashed from a node to a gateway or back keeps both, and one TX counter serves both: with
-/// its watermark lost, a firmware that looked for its own keys only would restart the counter
-/// for the other's too, and repeat their nonces once it is flashed back. A record shorter than a
-/// key holds none (an emptied bucket, another app's small value at that local).
+/// Whether this store holds a radio key of any firmware: a node's pairing or a gateway's registry
+/// bucket ([`NetConfig::keys_stored`](crate::radio::net::NetConfig)). A board reflashed from a node to
+/// a gateway or back keeps both, and one TX counter serves both: with its watermark lost, a firmware
+/// that looked for its own keys only would restart the counter for the other's too, and repeat their
+/// nonces once it is flashed back. A record shorter than a key holds none (an emptied bucket).
 #[must_use]
 pub fn radio_keys_stored(kv: Nv) -> bool {
-    let app = kv.scope(NS_APP);
-    let has = |local| matches!(app.get_bytes(local, &mut [0u8; 1]), Ok(Some(len)) if len >= 16);
-    has(APP_NODE_PROVISION) || (0..APP_GATEWAY_BUCKETS_MAX as u8).any(|i| has(APP_GATEWAY_BUCKETS + i))
+    let has = |ns, local| matches!(kv.scope(ns).get_bytes(local, &mut [0u8; 1]), Ok(Some(len)) if len >= 16);
+    has(NS_NODE, NODE_PAIRING) || (0..GATEWAY_BUCKETS).any(|i| has(NS_GATEWAY, i))
 }
 
-/// Whether the value under the full key `key` holds link keys: what [`radio_keys_stored`] looks at.
-fn holds_link_keys(key: u16) -> bool {
-    let local = key as u8;
-    key >> 8 == u16::from(NS_APP.0)
-        && (local == APP_NODE_PROVISION
-            || (APP_GATEWAY_BUCKETS..APP_GATEWAY_BUCKETS + APP_GATEWAY_BUCKETS_MAX as u8).contains(&local))
+/// Whether the value under the full key `k` holds link keys: what [`radio_keys_stored`] looks at.
+fn holds_link_keys(k: u16) -> bool {
+    k == key(NS_NODE, NODE_PAIRING) || (key(NS_GATEWAY, 0)..key(NS_GATEWAY, GATEWAY_BUCKETS)).contains(&k)
 }
 
 /// Compose a full [`Kv`] key from a namespace + an 8-bit local key. Use it for `const` keys and at
@@ -378,22 +386,25 @@ impl<'d> Kv<'d> {
             .map_err(Error::from)
     }
 
-    /// Store any serde value under `key`, serialized with postcard.
-    pub fn set<T: Serialize>(&mut self, key: u16, value: &T) -> Result<(), Error> {
+    /// Store any serde value under `key`, serialized with postcard, behind the tag of its type
+    /// ([`type_tag`]).
+    pub fn set<T: Serialize + Schema>(&mut self, key: u16, value: &T) -> Result<(), Error> {
         let mut buf = [0u8; MAX_VALUE];
-        let bytes = postcard::to_slice(value, &mut buf).map_err(|_| Error::ValueTooLarge)?;
-        let n = bytes.len();
-        self.set_bytes(key, &buf[..n])
+        let (tag, body) = buf.split_at_mut(TAG);
+        tag.copy_from_slice(&type_tag::<T>());
+        let n = postcard::to_slice(value, body)
+            .map_err(|_| Error::ValueTooLarge)?
+            .len();
+        self.set_bytes(key, &buf[..TAG + n])
     }
 
-    /// Load a postcard value under `key`, or `None` if absent / it doesn't
-    /// deserialize into `T` (e.g. the type's shape changed; add a new key instead).
-    pub fn get<T: DeserializeOwned>(&self, key: u16) -> Result<Option<T>, Error> {
+    /// Load a value that [`set`](Self::set) stored under `key`; `None` if there is none, or it is one of
+    /// another type (or of this one as another firmware had it).
+    pub fn get<T: DeserializeOwned + Schema>(&self, key: u16) -> Result<Option<T>, Error> {
         let mut buf = [0u8; MAX_VALUE];
-        match self.get_bytes(key, &mut buf)? {
-            Some(len) if len <= MAX_VALUE => Ok(postcard::from_bytes::<T>(&buf[..len]).ok()),
-            _ => Ok(None),
-        }
+        let len = self.get_bytes(key, &mut buf)?.unwrap_or(0);
+        let value = buf.get(..len).and_then(|b| b.strip_prefix(&type_tag::<T>()));
+        Ok(value.and_then(|b| postcard::from_bytes(b).ok()))
     }
 
     /// Reclaim space taken by superseded records: keep only the latest record per
@@ -519,14 +530,14 @@ impl Nv {
 
     /// Store any serde value under `key`, postcard-serialized (see [`Kv::set`]). Wakes the
     /// [`maintenance`] task.
-    pub fn set<T: Serialize>(&self, key: u16, value: &T) -> Result<(), Error> {
+    pub fn set<T: Serialize + Schema>(&self, key: u16, value: &T) -> Result<(), Error> {
         let r = self.with(|kv| kv.set(key, value));
         MAINT_WAKE.signal(());
         r
     }
 
     /// Load a postcard value under `key`, or `None` if absent (see [`Kv::get`]).
-    pub fn get<T: DeserializeOwned>(&self, key: u16) -> Result<Option<T>, Error> {
+    pub fn get<T: DeserializeOwned + Schema>(&self, key: u16) -> Result<Option<T>, Error> {
         self.with(|kv| kv.get(key))
     }
 
@@ -636,12 +647,12 @@ impl Scoped {
     }
 
     /// Store a postcard value under `local` in this namespace (see [`Kv::set`]).
-    pub fn set<T: Serialize>(&self, local: u8, value: &T) -> Result<(), Error> {
+    pub fn set<T: Serialize + Schema>(&self, local: u8, value: &T) -> Result<(), Error> {
         self.nv.set(self.full_key(local), value)
     }
 
     /// Load a postcard value under `local` in this namespace (see [`Kv::get`]).
-    pub fn get<T: DeserializeOwned>(&self, local: u8) -> Result<Option<T>, Error> {
+    pub fn get<T: DeserializeOwned + Schema>(&self, local: u8) -> Result<Option<T>, Error> {
         self.nv.get(self.full_key(local))
     }
 }
@@ -695,7 +706,7 @@ pub async fn maintenance(kv: Nv) {
             // A slice stalls the CPU, ISRs included: let an LED strip frame finish first (at
             // most ~6 ms) rather than cut it (`ws2812::yield_to_nvm`). No other task runs
             // between this check and the slice, so no new frame can start in between.
-            while crate::ws2812::streaming() {
+            while crate::drivers::ws2812::streaming() {
                 Timer::after(Duration::from_micros(500)).await;
             }
             kv.maintain(MAINT_BUDGET_WORDS)

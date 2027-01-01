@@ -1,284 +1,380 @@
-//! The gateway's MQTT **clients**: `tower nodes …` and `tower net …` talk to any
-//! running `tower gateway` (local TUI or remote service) through the broker, never
-//! the serial port (except `nodes add --port`, which additionally drives the *node's*
-//! port for cable provisioning). One RPC = publish `gateway/cmd` with a fresh uuid, wait
-//! for the matching id on the session's ONE shared `gateway/rsp/+` subscription (a
-//! per-RPC filter cost the embedded broker a never-freed commit log per call).
-//! Synchronous rumqttc throughout.
+//! An MQTT **client** of a gateway: `tower nodes …` and `tower gateway status` talk to any running
+//! bridge (on a screen or as a service) through the broker, never through its serial port. One request =
+//! publish `gateway/cmd` with a fresh uuid, wait for the matching id on the session's ONE shared
+//! `gateway/rsp/+` subscription. Synchronous rumqttc throughout, which stays in here: a [`Session`] hands
+//! out [`Message`]s.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use rumqttc::{Client, Connection, Event as MqttEvent, Incoming, Outgoing, Publish, QoS};
-
-use crate::payload::{Node, RpcRequest, RpcResponse, State, Table};
-use crate::topics::{self, Published};
-use crate::{mqtt, tls};
+use rumqttc::{Client, Connection, ConnectionError, Event as MqttEvent, Incoming, Outgoing, Publish, QoS};
+use serde::de::DeserializeOwned;
 use tower_host::term::sanitize_line;
 
-/// Where and how a client connects: the broker a `tower gateway` bridges through, its TLS, the
-/// login, the topic prefix (the gateway's) and the RPC timeout. Plain data; the CLI builds it
-/// from its flags.
+use crate::api::{self, ErrorCode, Request, Response};
+use crate::config::{ConfigError, Server};
+use crate::login::Credentials;
+use crate::pair::Registrar;
+use crate::payload::{GatewayState, Node, RpcRequest, SCHEMA, State, Status, Table};
+use crate::topics::{self, Published};
+use crate::{link, tls};
+
+/// Where and how a client connects: the broker a bridge publishes to, the login, the topic prefix (the
+/// gateway's) and the time to wait for an answer. Plain data; the CLI builds it from its flags.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// The broker: `HOST[:PORT]` (plain, port 1883) or `mqtts://HOST[:PORT]` (TLS, port 8883).
-    pub broker: String,
-    /// Connect over TLS (same as mqtts://; default port 8883).
-    pub tls: bool,
-    /// Also trust this CA (PEM) for the broker's certificate, on top of the OS roots.
-    pub ca: Option<PathBuf>,
-    /// Present this client certificate (a PKCS#12 file) to the broker.
-    pub identity: Option<PathBuf>,
-    pub user: Option<String>,
-    pub password: Option<String>,
+    pub server: Server,
+    pub login: Option<Credentials>,
     /// The MQTT topic prefix (must match the gateway's), as given.
     pub prefix: String,
-    /// The gateway's response timeout.
+    /// How long the gateway may take to answer ([`api::request::ANSWER_WITHIN`], unless somebody says
+    /// otherwise); a request that takes longer by its nature is given its time
+    /// ([`Request::timeout`]).
     pub timeout: Duration,
+}
+
+/// Why a client did not get what it asked for.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// No session with the broker.
+    #[error("the broker at {url}: {why}")]
+    Connect { url: String, cause: Cause, why: String },
+    #[error("the connection to the broker broke: {0}")]
+    Lost(String),
+    /// The broker says that the gateway is gone, or it has never heard of one.
+    #[error("no gateway is online on this broker")]
+    Offline,
+    /// The bridge and this program do not speak the same API ([`SCHEMA`]).
+    #[error("the gateway publishes MQTT schema {0} and this program speaks {SCHEMA}: update one of them")]
+    Schema(u32),
+    /// The gateway is online and did not answer. What was asked may have been done all the same.
+    #[error("the gateway did not answer")]
+    NoAnswer,
+    /// The gateway, or the node behind it, says no.
+    #[error(transparent)]
+    Refused(#[from] api::Error),
+}
+
+/// What [`ClientError::Connect`] looks like, for the advice that goes with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// Nobody listens there.
+    NotRunning,
+    /// The TLS handshake failed.
+    Tls,
+    /// Somebody listens there and says nothing (a TLS port can keep a plain client waiting: some TLS
+    /// stacks wait for a whole record instead of refusing the first byte).
+    Silent,
+    /// It closed the connection, or refused the login. Some brokers close it without a reason where a
+    /// login is missing or wrong, and a TLS port does on the first byte that is not TLS.
+    Closed,
+    Other,
+}
+
+impl Cause {
+    fn of(e: &ConnectionError) -> Self {
+        use ConnectionError as E;
+        match e {
+            E::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => Self::NotRunning,
+            E::Tls(_) => Self::Tls,
+            E::NetworkTimeout => Self::Silent,
+            E::ConnectionRefused(_) | E::Io(_) | E::MqttState(_) | E::NotConnAck(_) => Self::Closed,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What came on a topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub topic: String,
+    pub payload: Vec<u8>,
+    /// The broker had stored it: it is from before the subscription.
+    pub retained: bool,
+}
+
+/// What a session hears next ([`Session::listen`]).
+#[derive(Debug)]
+pub enum Heard {
+    Message(Message),
+    /// Nothing until the deadline.
+    Silence,
+    /// The connection broke. The next call tries to connect again.
+    Lost(String),
+    /// It is back, with its subscriptions.
+    Back,
 }
 
 /// A connected client session.
 pub struct Session {
-    pub client: Client,
-    pub connection: Connection,
-    pub prefix: String,
-    /// How long an RPC waits for the gateway's answer (a caller may stretch it for one call).
-    pub timeout: Duration,
-    /// The shared `gateway/rsp/+` subscription is in place (made on the first RPC, kept
-    /// for the session's life, never one filter per call).
-    rsp_subscribed: bool,
+    client: Client,
+    connection: Connection,
+    prefix: String,
+    timeout: Duration,
+    /// What is subscribed to, made again on every new connection (a clean session starts without).
+    subscribed: Vec<String>,
+    /// Messages that came while the session waited for something else.
+    held: VecDeque<Message>,
+    /// The gateway's last word about itself, once it is subscribed to.
+    status: Option<Status>,
 }
 
-/// The gateway didn't answer an RPC in time: exit 124 territory (mirrors the serial
-/// device-timeout code so scripts branch the same way on both transports).
-#[derive(Debug)]
-pub struct RpcTimeout;
-
-impl std::fmt::Display for RpcTimeout {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("no gateway response (is `tower gateway` running against this broker?)")
-    }
-}
-impl std::error::Error for RpcTimeout {}
-
-pub fn connect(config: &ClientConfig) -> Result<Session> {
-    topics::check_prefix(&config.prefix).map_err(anyhow::Error::msg)?;
-    let creds = mqtt::credentials(config.user.as_deref(), config.password.as_deref())?;
-    let flags = tls::ClientTlsFlags {
-        tls: config.tls,
-        ca: config.ca.as_deref(),
-        identity: config.identity.as_deref(),
-    };
-    let target = tls::resolve_target(&config.broker, &flags)?;
-    if let Some(w) = tls::cleartext_login_warning(&target, creds.is_some()) {
-        tracing::warn!("warning: {w}");
-    }
-    let mo = mqtt::options(
-        format!("tower-cli-{}", std::process::id()),
-        &target,
-        creds.as_ref(),
-    );
-    let (client, mut connection) = Client::new(mo, 32);
-    // Wait for the ConnAck so a refused/unreachable broker (or a refused certificate) fails
-    // fast and clean.
-    let url = target.url();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match connection.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(MqttEvent::Incoming(Incoming::ConnAck(_)))) => break,
-            Ok(Ok(_)) => continue,
-            Ok(Err(e)) => bail!("broker {url}: {e}{}", connect_hint(&e, &target, creds.is_some())),
-            // A TLS port can keep a plain client waiting (some TLS stacks wait for a whole
-            // record instead of refusing the first byte): say so.
-            Err(_) if target.tls.is_none() => {
-                bail!(
-                    "broker {url}: connect timeout (no MQTT answer: check that the broker is reachable; {})",
-                    tls::PLAIN_TO_TLS_HINT
-                )
-            }
-            Err(_) => bail!("broker {url}: connect timeout"),
-        }
-    }
-    Ok(Session {
-        client,
-        connection,
-        prefix: topics::normalize_prefix(&config.prefix),
-        timeout: config.timeout,
-        rsp_subscribed: false,
-    })
-}
-
-/// What to check after a failed broker connect. rumqttd drops a refused login without a
-/// CONNACK reason (the client only sees the connection close), so anything past the TCP
-/// connect may be an authentication failure; say so. Over plain MQTT, the same symptom is what
-/// a TLS-only port gives (it closes on the first non-TLS byte), so name that too. A failed TLS
-/// handshake gets the certificate checklist ([`tls::handshake_hint`]).
-fn connect_hint(e: &rumqttc::ConnectionError, target: &tls::Target, have_login: bool) -> String {
-    use rumqttc::ConnectionError as E;
-    let tls_port = match target.tls {
-        None => format!("; {}", tls::PLAIN_TO_TLS_HINT),
-        Some(_) => String::new(),
-    };
-    match e {
-        E::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => {
-            "; is a broker (or `tower gateway`) running there?".into()
-        }
-        E::Tls(_) => tls::handshake_hint(&target.host),
-        E::NetworkTimeout if target.tls.is_none() => format!(
-            " (no MQTT answer: check that the broker is reachable; {})",
-            tls::PLAIN_TO_TLS_HINT
-        ),
-        E::ConnectionRefused(_) | E::Io(_) | E::MqttState(_) | E::NotConnAck(_) if have_login => {
-            format!(" (check the --mqtt-user / TOWER_MQTT_PASSWORD login{tls_port})")
-        }
-        E::ConnectionRefused(_) | E::Io(_) | E::MqttState(_) | E::NotConnAck(_) => {
-            format!(" (if the broker requires a login: --mqtt-user + TOWER_MQTT_PASSWORD{tls_port})")
-        }
-        _ => String::new(),
-    }
-}
+/// How long a gateway that is said to be offline may take to prove otherwise: its first words may be on
+/// their way.
+const OFFLINE_GRACE: Duration = Duration::from_secs(1);
 
 impl Session {
-    /// One RPC round-trip. `Err(RpcTimeout)` is downcastable for the 124 exit path.
-    pub fn rpc(&mut self, op: &str, params: serde_json::Value) -> Result<RpcResponse> {
-        self.rpc_beside(op, params, |_| {})
+    pub fn connect(config: &ClientConfig) -> Result<Self, ClientError> {
+        topics::check_prefix(&config.prefix).map_err(ConfigError::Prefix)?;
+        let login = config.login.as_ref();
+        let target = tls::resolve(&config.server)?;
+        if let Some(w) = tls::cleartext_login_warning(&target, login.is_some()) {
+            tracing::warn!("warning: {w}");
+        }
+        // Two clients of one id throw each other off the broker, and a process id is no name: two
+        // computers, or two containers, have the same ones.
+        let id = format!("tower-{}", uuid::Uuid::new_v4().simple());
+        let (client, connection) = Client::new(link::options(id, &target, login), 32);
+        let mut session = Self {
+            client,
+            connection,
+            prefix: topics::normalize_prefix(&config.prefix),
+            timeout: config.timeout,
+            subscribed: Vec::new(),
+            held: VecDeque::new(),
+            status: None,
+        };
+        // Wait for the ConnAck so a refused/unreachable broker (or a refused certificate) fails
+        // fast and clean.
+        let failed = |cause, why: String| {
+            let hint = match cause {
+                Cause::Silent | Cause::Closed if target.tls.is_none() => {
+                    format!(" ({})", tls::PLAIN_TO_TLS_HINT)
+                }
+                _ => String::new(),
+            };
+            ClientError::Connect {
+                url: target.url(),
+                cause,
+                why: format!("{why}{hint}"),
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match session.poll(deadline) {
+                Ok(Some(MqttEvent::Incoming(Incoming::ConnAck(_)))) => return Ok(session),
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(failed(Cause::Silent, "no MQTT answer".into())),
+                Err(Broken::Error(e)) => {
+                    return Err(failed(Cause::of(&e), link::error_text(&e, &target.host)));
+                }
+                Err(Broken::Ended) => return Err(failed(Cause::Other, "the connection ended".into())),
+            }
+        }
     }
 
-    /// [`rpc`](Self::rpc) for a session with subscriptions of its own: what they bring while the
-    /// answer is awaited goes to `other`.
-    pub fn rpc_beside(
-        &mut self,
-        op: &str,
-        params: serde_json::Value,
-        mut other: impl FnMut(&Publish),
-    ) -> Result<RpcResponse> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let rsp_topic = topics::gateway_rsp(&self.prefix, &id);
-        if !self.rsp_subscribed {
-            // Ordered before the request on this connection, so the broker has the
-            // filter in place before the gateway can answer.
-            self.client
-                .subscribe(topics::gateway_rsp_filter(&self.prefix), QoS::AtLeastOnce)
-                .context("subscribing to the response topic")?;
-            self.rsp_subscribed = true;
+    /// The normalized topic prefix.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    fn poll(&mut self, deadline: Instant) -> Result<Option<MqttEvent>, Broken> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.connection.recv_timeout(left) {
+            Ok(Ok(event)) => Ok(Some(event)),
+            Ok(Err(e)) => Err(Broken::Error(Box::new(e))),
+            Err(rumqttc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(rumqttc::RecvTimeoutError::Disconnected) => Err(Broken::Ended),
         }
+    }
+
+    /// The next message, or what became of the connection, until `deadline`.
+    pub fn listen(&mut self, deadline: Instant) -> Heard {
+        if let Some(message) = self.held.pop_front() {
+            return Heard::Message(message);
+        }
+        self.listen_on(deadline)
+    }
+
+    fn listen_on(&mut self, deadline: Instant) -> Heard {
+        loop {
+            match self.poll(deadline) {
+                Ok(Some(MqttEvent::Incoming(Incoming::Publish(p)))) => {
+                    return Heard::Message(self.take(p));
+                }
+                Ok(Some(MqttEvent::Incoming(Incoming::ConnAck(_)))) => {
+                    for filter in &self.subscribed {
+                        let _ = self.client.try_subscribe(filter, QoS::AtLeastOnce);
+                    }
+                    return Heard::Back;
+                }
+                Ok(Some(_)) if Instant::now() < deadline => {}
+                Ok(_) => return Heard::Silence,
+                Err(e) => return Heard::Lost(e.to_string()),
+            }
+        }
+    }
+
+    fn take(&mut self, p: Publish) -> Message {
+        if p.topic == topics::gateway_status(&self.prefix)
+            && let Ok(status) = serde_json::from_slice(&p.payload)
+        {
+            self.status = Some(status);
+        }
+        Message {
+            topic: p.topic.clone(),
+            payload: p.payload.to_vec(),
+            retained: p.retain,
+        }
+    }
+
+    /// The next message until `deadline`; `None` when none came.
+    pub fn next(&mut self, deadline: Instant) -> Result<Option<Message>, ClientError> {
+        loop {
+            match self.listen(deadline) {
+                Heard::Message(message) => return Ok(Some(message)),
+                Heard::Silence => return Ok(None),
+                Heard::Lost(why) => return Err(ClientError::Lost(why)),
+                Heard::Back => {}
+            }
+        }
+    }
+
+    /// Subscribe to `filter` for the rest of the session.
+    pub fn subscribe(&mut self, filter: impl Into<String>) -> Result<(), ClientError> {
+        let filter = filter.into();
+        if self.subscribed.contains(&filter) {
+            return Ok(());
+        }
+        self.client
+            .subscribe(&filter, QoS::AtLeastOnce)
+            .map_err(|e| ClientError::Lost(e.to_string()))?;
+        self.subscribed.push(filter);
+        Ok(())
+    }
+
+    /// Publish `payload`, and wait until the broker has it. (Publishing alone only hands it to the
+    /// connection, which moves nothing until it is polled: a command that ends right after would have
+    /// sent nothing.) What comes meanwhile is kept for [`next`](Self::next).
+    pub fn publish(&mut self, topic: &str, payload: Vec<u8>) -> Result<(), ClientError> {
+        self.client
+            .publish(topic, QoS::AtLeastOnce, false, payload)
+            .map_err(|e| ClientError::Lost(e.to_string()))?;
+        let deadline = Instant::now() + self.timeout;
+        let mut sent = None;
+        loop {
+            match self.poll(deadline) {
+                Ok(Some(MqttEvent::Outgoing(Outgoing::Publish(id)))) => sent = Some(id),
+                Ok(Some(MqttEvent::Incoming(Incoming::PubAck(ack)))) if sent == Some(ack.pkid) => {
+                    return Ok(());
+                }
+                Ok(Some(MqttEvent::Incoming(Incoming::Publish(p)))) => {
+                    let message = self.take(p);
+                    self.held.push_back(message);
+                }
+                Ok(Some(_)) if Instant::now() < deadline => {}
+                Ok(_) => return Err(ClientError::Lost("the message was not confirmed".into())),
+                Err(e) => return Err(ClientError::Lost(e.to_string())),
+            }
+        }
+    }
+
+    /// Ask the gateway: the result of `request` (`()` for one without), or why there is none.
+    pub fn request<T: DeserializeOwned>(&mut self, request: &Request) -> Result<T, ClientError> {
+        self.request_beside(request, |_| {})
+    }
+
+    /// [`request`](Self::request) for a session with subscriptions of its own: what they bring while
+    /// the answer is awaited goes to `other`.
+    pub fn request_beside<T: DeserializeOwned>(
+        &mut self,
+        request: &Request,
+        mut other: impl FnMut(&Message),
+    ) -> Result<T, ClientError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let answers = topics::gateway_rsp(&self.prefix, &id);
+        // Ordered before the request on this connection, so the broker has the filter in place before
+        // the gateway can answer, and says first whether there is a gateway.
+        self.subscribe(topics::gateway_rsp_filter(&self.prefix))?;
+        self.subscribe(topics::gateway_status(&self.prefix))?;
+        let (op, params) = request.parts();
+        let message = RpcRequest {
+            id: id.clone(),
+            op,
+            params,
+        };
+        let sent = Instant::now();
         self.client
             .publish(
                 topics::gateway_cmd(&self.prefix),
                 QoS::AtLeastOnce,
                 false,
-                serde_json::to_vec(&RpcRequest {
-                    id: id.clone(),
-                    op: op.into(),
-                    params,
-                })?,
+                serde_json::to_vec(&message).unwrap_or_default(),
             )
-            .context("publishing the request")?;
-        let deadline = Instant::now() + self.timeout;
-        let rsp = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(RpcTimeout.into());
-            }
-            match self.connection.recv_timeout(remaining) {
-                // The shared filter also carries other clients' (and stale) responses:
-                // correlate on topic AND id.
-                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) if p.topic == rsp_topic => {
-                    match serde_json::from_slice::<RpcResponse>(&p.payload) {
-                        Ok(r) if r.id == id => break r,
-                        _ => continue,
-                    }
-                }
-                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => other(&p),
-                Ok(Ok(_)) => continue,
-                Ok(Err(e)) => bail!("broker connection lost: {e}"),
-                Err(_) => return Err(RpcTimeout.into()),
-            }
-        };
-        Ok(rsp)
-    }
-
-    /// An RPC that must succeed: `ok:false` becomes an `Err` with the gateway's message.
-    pub fn rpc_ok(&mut self, op: &str, params: serde_json::Value) -> Result<serde_json::Value> {
-        granted(self.rpc(op, params)?)
-    }
-
-    /// Wait until the broker has the message just published (QoS 1) on `client`. Publishing only
-    /// hands it to the connection, which moves nothing until it is polled: a command that ends
-    /// right after `publish` has sent nothing. (One that goes on to wait for an answer polls.)
-    pub fn flush(&mut self) -> Result<()> {
-        let deadline = Instant::now() + self.timeout;
-        let mut sent = None;
+            .map_err(|e| ClientError::Lost(e.to_string()))?;
+        let answer_by = sent + request.timeout(self.timeout);
         loop {
-            match self
-                .connection
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            let offline = match &self.status {
+                Some(status) if status.schema != SCHEMA => return Err(ClientError::Schema(status.schema)),
+                Some(status) => status.state == GatewayState::Offline,
+                None => false,
+            };
+            let deadline = if offline {
+                answer_by.min(sent + OFFLINE_GRACE)
+            } else {
+                answer_by
+            };
+            let Some(message) = self.next(deadline)? else {
+                return Err(if offline || self.status.is_none() {
+                    ClientError::Offline
+                } else {
+                    ClientError::NoAnswer
+                });
+            };
+            // The shared filter also carries other clients' (and stale) answers: correlate on topic
+            // AND id.
+            if message.topic != answers {
+                other(&message);
+            } else if let Ok(answer) = serde_json::from_slice::<Response>(&message.payload)
+                && answer.id == id
             {
-                Ok(Ok(MqttEvent::Outgoing(Outgoing::Publish(id)))) => sent = Some(id),
-                Ok(Ok(MqttEvent::Incoming(Incoming::PubAck(ack)))) if sent == Some(ack.pkid) => return Ok(()),
-                Ok(Ok(_)) if Instant::now() < deadline => {}
-                Ok(Err(e)) => bail!("broker connection lost: {e}"),
-                Ok(Ok(_)) | Err(_) => bail!("the broker did not confirm the message"),
+                return Ok(answer.into_result()?);
             }
         }
     }
 
-    /// Read one retained message from `topic` (None = nothing retained there).
-    pub fn read_retained(&mut self, topic: &str, window: Duration) -> Result<Option<Vec<u8>>> {
-        self.client
-            .subscribe(topic, QoS::AtLeastOnce)
-            .context("subscribing")?;
-        let deadline = Instant::now() + window;
-        let got = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break None;
+    /// The gateway's status as soon as `accept` takes it; `None` when that did not come `within`. (The
+    /// first one is there at once, if there has ever been a gateway on this broker.)
+    pub fn gateway(
+        &mut self,
+        within: Duration,
+        accept: impl Fn(&Status) -> bool,
+    ) -> Result<Option<Status>, ClientError> {
+        self.subscribe(topics::gateway_status(&self.prefix))?;
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.status.as_ref().filter(|s| accept(s)) {
+                return Ok(Some(status.clone()));
             }
-            match self.connection.recv_timeout(remaining) {
-                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) if p.topic == topic => {
-                    break Some(p.payload.to_vec());
-                }
-                Ok(Ok(_)) => continue,
-                Ok(Err(e)) => bail!("broker connection lost: {e}"),
-                Err(_) => break None,
+            // What else comes is not waited for here, and not kept.
+            if self.next(deadline)?.is_none() {
+                return Ok(None);
             }
-        };
-        let _ = self.client.unsubscribe(topic);
-        Ok(got)
+        }
     }
 
-    /// Wait up to `window` for a message on `topic` (retained or live) whose payload `accept`s;
-    /// `None` when none came.
-    pub fn wait_published(
-        &mut self,
-        topic: &str,
-        window: Duration,
-        accept: impl Fn(&[u8]) -> bool,
-    ) -> Result<Option<Vec<u8>>> {
-        self.client
-            .subscribe(topic, QoS::AtLeastOnce)
-            .context("subscribing")?;
+    /// What the broker retains on `topic` (`None`: nothing).
+    pub fn retained(&mut self, topic: &str, window: Duration) -> Result<Option<Vec<u8>>, ClientError> {
+        self.subscribe(topic)?;
         let deadline = Instant::now() + window;
-        let got = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break None;
+        while let Some(message) = self.next(deadline)? {
+            if message.topic == topic {
+                return Ok(Some(message.payload).filter(|p| !p.is_empty()));
             }
-            match self.connection.recv_timeout(remaining) {
-                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p))))
-                    if p.topic == topic && accept(&p.payload) =>
-                {
-                    break Some(p.payload.to_vec());
-                }
-                Ok(Ok(_)) => continue,
-                Ok(Err(e)) => bail!("broker connection lost: {e}"),
-                Err(_) => break None,
-            }
-        };
-        let _ = self.client.unsubscribe(topic);
-        Ok(got)
+        }
+        Ok(None)
     }
 
     /// Subscribe to `filters` and hand every message the broker retains there to `take`; the
@@ -289,133 +385,130 @@ impl Session {
     /// The retained messages come right after the subscription and nothing says which is the last
     /// one: the registry's answer, asked for after it, marks the end, plus a moment of silence for
     /// a broker that hands the two out side by side.
-    ///
-    /// QoS 0, as the embedded broker hands out a hundred retained messages at most for QoS 1 (its
-    /// `RETAINED_AT_ONCE`); on one TCP connection it loses nothing more than a clean session would.
-    pub fn gather(&mut self, filters: &[String], mut take: impl FnMut(&Publish)) -> Result<Vec<Node>> {
+    pub fn gather(
+        &mut self,
+        filters: &[String],
+        mut take: impl FnMut(&Message),
+    ) -> Result<Vec<Node>, ClientError> {
         const SILENCE: Duration = Duration::from_millis(150);
         let prefix = self.prefix.clone();
-        let mut take = |p: &Publish| {
-            if !take_table(&prefix, p) {
-                take(p);
+        let mut take = |m: &Message| {
+            if !take_table(&prefix, m) {
+                take(m);
             }
         };
-        for filter in filters.iter().chain([&topics::table_filter(&prefix)]) {
-            self.client
-                .subscribe(filter, QoS::AtMostOnce)
-                .with_context(|| format!("subscribing to {filter}"))?;
+        for filter in filters.iter().cloned().chain([topics::table_filter(&prefix)]) {
+            self.subscribe(filter)?;
         }
-        let nodes = granted(self.rpc_beside("node_list", serde_json::Value::Null, &mut take)?)?;
+        let nodes = self.request_beside(&Request::NodeList, &mut take)?;
         // A busy network is never silent.
         let end = Instant::now() + 5 * SILENCE;
-        while Instant::now() < end {
-            match self.connection.recv_timeout(SILENCE) {
-                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => take(&p),
-                Ok(Ok(_)) => continue,
-                Ok(Err(e)) => bail!("broker connection lost: {e}"),
-                Err(_) => break,
-            }
+        while let Some(message) = self.next(end.min(Instant::now() + SILENCE))? {
+            take(&message);
         }
-        Ok(serde_json::from_value(nodes)?)
+        Ok(nodes)
     }
 
-    /// A node (canonical hex or friendly name) with what the broker retains of it: the last value
+    /// A node (its address or its name) with what the broker retains of it: the last value
     /// of every property it reported, by name. Every report that comes after this returned is a
     /// new one ([`gather`](Self::gather)).
-    pub fn read_node(&mut self, arg: &str) -> Result<(Node, BTreeMap<String, State>)> {
-        let addr = self.resolve_node(arg)?;
-        let base = topics::node_state(&self.prefix, addr, "");
-        let mut states = BTreeMap::new();
-        let nodes = self.gather(&[format!("{base}#")], |p| {
-            if let Some(prop) = p.topic.strip_prefix(&base)
-                && let Ok(state) = serde_json::from_slice::<State>(&p.payload)
+    pub fn read_node(&mut self, arg: &str) -> Result<(Node, BTreeMap<String, State>), ClientError> {
+        let (addr, Node { addr: hex, .. }) = self.find_node(arg)?;
+        let filters = [
+            topics::node_state(&self.prefix, addr, "#"),
+            topics::node_setting(&self.prefix, addr, "#"),
+        ];
+        let prefix = self.prefix.clone();
+        let mut values = BTreeMap::new();
+        let nodes = self.gather(&filters, |m| {
+            if let Published::State(of, prop) | Published::Setting(of, prop) =
+                topics::classify_published(&prefix, &m.topic)
+                && of == addr
+                && let Ok(value) = serde_json::from_slice::<State>(&m.payload)
             {
-                states.insert(prop.to_string(), state);
+                values.insert(prop, value);
             }
         })?;
-        match nodes.into_iter().find(|n| n.addr == topics::node_hex(addr)) {
-            Some(node) => Ok((node, states)),
-            None => bail!("no node {} on this gateway", topics::node_hex(addr)),
-        }
+        let node = nodes.into_iter().find(|n| n.addr == hex);
+        Ok((node.ok_or_else(|| unknown_node(&hex, &[]))?, values))
     }
 
-    /// Resolve a `<node>` argument (canonical hex or friendly name) to its id, via
-    /// the gateway's authoritative registry.
-    pub fn resolve_node(&mut self, arg: &str) -> Result<u32> {
-        if let Some(id) = topics::parse_node_hex(arg) {
-            return Ok(id);
-        }
-        let data = self.rpc_ok("node_list", serde_json::Value::Null)?;
-        let nodes: Vec<Node> = serde_json::from_value(data)?;
-        for n in &nodes {
-            if n.name == arg
-                && let Some(id) = topics::parse_node_hex(&n.addr)
-            {
-                return Ok(id);
-            }
-        }
-        bail!(
-            "no node named \"{}\" (known: {})",
-            sanitize_line(arg),
-            nodes
-                .iter()
-                .map(|n| sanitize_line(if n.name.is_empty() { &n.addr } else { &n.name }).into_owned())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+    /// The registered node that `arg` names, by its address or its name, and its address.
+    pub fn find_node(&mut self, arg: &str) -> Result<(u32, Node), ClientError> {
+        let nodes: Vec<Node> = self.request(&Request::NodeList)?;
+        let wanted = topics::parse_node_hex(arg);
+        let found = nodes.iter().find_map(|n| {
+            let addr = topics::parse_node_hex(&n.addr)?;
+            let is = wanted.map_or(n.name == arg, |wanted| wanted == addr);
+            is.then(|| (addr, n.clone()))
+        });
+        found.ok_or_else(|| unknown_node(arg, &nodes).into())
     }
 }
 
-/// Learn the property table if `p` is one; whether it was. One that cannot be read leaves its nodes
+/// Nobody is called `arg`; `nodes` are the ones there are.
+fn unknown_node(arg: &str, nodes: &[Node]) -> api::Error {
+    let called: Vec<&str> = nodes
+        .iter()
+        .map(|n| if n.name.is_empty() { &n.addr } else { &n.name })
+        .map(String::as_str)
+        .collect();
+    let known = match called[..] {
+        [] => String::new(),
+        _ => format!(" (it has: {})", called.join(", ")),
+    };
+    api::Error::new(
+        ErrorCode::UnknownNode,
+        format!("no node \"{arg}\" on this gateway{known}"),
+    )
+}
+
+impl Registrar for Session {
+    fn ask(&mut self, request: Request) -> Result<serde_json::Value, api::Error> {
+        self.request(&request).map_err(|e| match e {
+            ClientError::Refused(e) => e,
+            // The request went out: nobody can tell whether it was carried out.
+            ClientError::NoAnswer => ErrorCode::NoAnswer.into(),
+            ClientError::Lost(_) => api::Error::new(ErrorCode::NoAnswer, e.to_string()),
+            ClientError::Offline => api::Error::new(ErrorCode::GatewayOffline, e.to_string()),
+            _ => api::Error::new(ErrorCode::Failed, e.to_string()),
+        })
+    }
+}
+
+/// What ended a poll of the connection.
+enum Broken {
+    Error(Box<ConnectionError>),
+    /// Every handle of it is gone.
+    Ended,
+}
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Error(e) => e.fmt(f),
+            Self::Ended => f.write_str("the connection ended"),
+        }
+    }
+}
+
+/// Learn the property table if `m` is one; whether it was. One that cannot be read leaves its nodes
 /// without, which their reader says.
-pub fn take_table(prefix: &str, p: &Publish) -> bool {
-    let Published::Table(fingerprint) = topics::classify_published(prefix, &p.topic) else {
+pub fn take_table(prefix: &str, m: &Message) -> bool {
+    let Published::Table(fingerprint) = topics::classify_published(prefix, &m.topic) else {
         return false;
     };
-    if p.payload.is_empty() {
+    if m.payload.is_empty() {
         return true; // cleared: no node names it any more
     }
-    let learned = serde_json::from_slice::<Table>(&p.payload)
+    let learned = serde_json::from_slice::<Table>(&m.payload)
         .map_err(|e| e.to_string())
         .and_then(|t| t.learn(fingerprint));
     if let Err(why) = learned {
-        tracing::warn!("cannot read the property table {}: {why}", p.topic);
+        tracing::warn!(
+            "cannot read the property table {}: {why}",
+            sanitize_line(&m.topic)
+        );
     }
     true
-}
-
-/// The data of an answer that says yes; the gateway's own words for one that says no.
-fn granted(rsp: RpcResponse) -> Result<serde_json::Value> {
-    if rsp.ok {
-        Ok(rsp.data)
-    } else {
-        bail!("{}", rsp.error.unwrap_or_else(|| "gateway refused".into()))
-    }
-}
-
-/// Format an id/hex-key pair for terminal display.
-pub fn key_hex(key: &[u8; 16]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Mint a fresh AES-128 node key: host-side CSPRNG, the only legitimate key source
-/// in the ecosystem (the device PRNGs are deterministic).
-pub fn mint_key() -> Result<[u8; 16]> {
-    let mut key = [0u8; 16];
-    getrandom::fill(&mut key).context("no entropy source for the node key")?;
-    Ok(key)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refusal_is_told_in_the_gateways_words() {
-        let answer = |text: &str| granted(serde_json::from_str::<RpcResponse>(text).unwrap());
-        assert_eq!(answer(r#"{"id":"u","ok":true,"data":[1]}"#).unwrap()[0], 1);
-        let refused = answer(r#"{"id":"u","ok":false,"error":"gateway serial link is down"}"#);
-        assert_eq!(refused.unwrap_err().to_string(), "gateway serial link is down");
-        assert!(answer(r#"{"id":"u","ok":false}"#).is_err());
-    }
 }

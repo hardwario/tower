@@ -8,9 +8,9 @@
 //! Architecture (docs/firmware/console.md): the console is **dynamic**: [`manager`] owns USART1
 //! (PA9 TX / PA10 RX) and, gated on USB presence (`VBUS_SENSE`/PA12), builds a **DMA-backed
 //! `Uart`** while plugged and **drops** it on unplug, which turns the USART's clock off, so an
-//! unplugged node sleeps in STOP and idles at µA (`power::clock_needed`). TX runs on DMA1 channel 4, RX on a **circular DMA buffer** on
-//! channel 5 (`RingBufferedUartRx`), a different channel group from the WS2812 strip's channel
-//! 3, so both use DMA at once. While up it splits the UART and runs two halves:
+//! unplugged node sleeps in STOP and idles at µA (`power::clock_needed`). TX runs on DMA1 channel 4, RX on
+//! a **circular DMA buffer** on channel 5 (`RingBufferedUartRx`), a different channel group from the WS2812
+//! strip's channel 3, so both use DMA at once. While up it splits the UART and runs two halves:
 //!
 //! * producers (the `log` backend, `print!`, `event`, ...) serialize their message on the spot
 //!   and push the postcard payload into [`TX`], a byte ring that stores each message at its real
@@ -73,14 +73,15 @@ use embassy_time::{Duration, Instant, Timer};
 use heapless::{String, Vec};
 use log::{LevelFilter, Metadata, Record};
 use serde::Serialize;
+use tower_protocol::mgmt::MgmtResult;
 use tower_protocol::msg::{
-    Dropped, Event, Hello, Level, Log, MgmtResponse, Print, RadioStat, ShellCompletions, ShellResponse,
-    Uplink,
+    Dropped, Event, GatewayEvent, Hello, Level, Log, MgmtRequest, MgmtResponse, Print, ShellCompletions,
+    ShellResponse, ShellResult, Uplink,
 };
 use tower_protocol::ring::{PayloadRing, RECORD_OVERHEAD};
 use tower_protocol::{
-    FrameDecoder, MAX_PAYLOAD, MAX_WIRE, MsgType, decode_frame, encode_frame, encode_frame_bytes,
-    encode_payload,
+    FrameDecoder, MAX_PAYLOAD, MAX_WIRE, Msg, MsgType, decode_frame, decode_msg, encode_frame,
+    encode_frame_bytes, encode_payload,
 };
 
 use crate::storage::{NS_SYS, Nv};
@@ -149,14 +150,14 @@ const MOD_LEN: usize = 24;
 /// Shell-response text bytes per frame. Kept well under the 247-byte payload budget
 /// (`tower_protocol::MAX_PAYLOAD`; a [`ShellResponse`] header is ≤ 10 bytes) so a frame never
 /// fails to encode (asserted below). A response of any length goes out as a run of these
-/// frames (`chunk`-numbered, `last` on the final one) that the host reassembles by `cmd_id`;
+/// frames (`chunk`-numbered, `end` set on the last one) that the host reassembles by `cmd_id`;
 /// the shell pages it ([`crate::shell`]), so nothing here caps its length.
 pub(crate) const SHELL_CHUNK: usize = 192;
-// cmd_id (≤3) + result (1) + chunk (≤3) + last (1) + the text's length varint (2) + the text.
-const _: () = assert!(3 + 1 + 3 + 1 + 2 + SHELL_CHUNK <= MAX_PAYLOAD);
+// cmd_id (≤3) + chunk (≤3) + end (≤2) + the text's length varint (2) + the text.
+const _: () = assert!(3 + 3 + 2 + 2 + SHELL_CHUNK <= MAX_PAYLOAD);
 /// Max firmware-name string in `Hello` (the baked-in app/example name).
 const FW_LEN: usize = 32;
-/// Firmware version string carried in `Hello`: the SDK crate version with a leading `v`
+/// Firmware version string carried in `Hello`: the release line's version with a leading `v`
 /// (e.g. `"v0.1.0"`), baked at compile time. Distinct from [`FW_NAME`] (the app name).
 const FW_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// `NS_SYS` local key for the persisted boot counter (the `Hello` session_id).
@@ -168,7 +169,7 @@ const KEY_BOOT_COUNT: u8 = 0x00;
 /// owned message structs, each slot sized for the largest message (~280 B), in less RAM than
 /// that queue took: every byte here is stack the gateway / push-button products can't spare (the
 /// bench-measured gateway high-water is 7360 B of a ~9 KB stack region, see docs/firmware/gateway.md,
-/// `system stack print`). A synchronous burst that still outgrows it drops-newest and is
+/// `system stack status`). A synchronous burst that still outgrows it drops-newest and is
 /// reported by the writer's [`Dropped`] marker; the async producers ([`event`], [`uplink`], ...)
 /// wait for room instead of dropping while the console is up.
 const TX_RING: usize = 1536;
@@ -178,8 +179,7 @@ const TX_RING: usize = 1536;
 /// `QueuePush`) is ~100 B. A frame larger than this fails the copy wholesale
 /// (`heapless` extend rejects, the empty copy is dropped), the same outcome as the
 /// shell's own over-long-line rejection, for 112 fewer bytes per queue slot.
-/// Public: [`mgmt_next`] hands these buffers to apps.
-pub const RX_COPY: usize = 160;
+const RX_COPY: usize = 160;
 /// Event caps: name length, per-field key/value length, and max fields. Sized so the
 /// **worst case fits one frame**: postcard ≈ name(1+24) + count(1) + EV_FIELDS·(2 +
 /// EV_KEY + EV_VAL) = 25 + 1 + 6·34 = 230 ≤ the 247-byte payload budget (asserted below). The
@@ -192,12 +192,10 @@ const _: () = assert!(1 + EV_NAME + 1 + EV_FIELDS * (2 + EV_KEY + EV_VAL) <= MAX
 /// Max forwarded-uplink payload: the radio MTU (`tower_protocol::radio::MAX_RADIO_PAYLOAD`;
 /// equality is static-asserted in `radio::frame`).
 const UPLINK_MAX: usize = tower_protocol::radio::MAX_RADIO_PAYLOAD;
-/// Management-response record bytes per frame. Mirrors [`SHELL_CHUNK`]'s reasoning: a
-/// [`MgmtResponse`] header is ≤ 10 bytes, so 192 stays well under the 247-byte payload
-/// budget and a frame never fails to encode (asserted below).
-const MGMT_CHUNK: usize = 192;
-// req_id (≤3) + result (1) + chunk (≤3) + last (1) + the data's length varint (2) + the data.
-const _: () = assert!(3 + 1 + 3 + 1 + 2 + MGMT_CHUNK <= MAX_PAYLOAD);
+/// The largest record of a management answer: one fits a frame with its [`MgmtResponse`] around it
+/// (req_id ≤3, chunk ≤3, end ≤2, the data's length varint 2).
+pub const MGMT_RECORD: usize = 128;
+const _: () = assert!(3 + 3 + 2 + 2 + MGMT_RECORD <= MAX_PAYLOAD);
 
 /// One message serialized for [`TX`]: its type and postcard payload. Built synchronously, so the
 /// message it came from (and everything it borrows) is gone before a producer awaits room, and a
@@ -294,7 +292,7 @@ static TX: Mutex<RefCell<TxQueue>> = Mutex::new(RefCell::new(TxQueue {
     marker_queued: false,
 }));
 /// Decoded host→device **shell** frames (ShellCommand / ShellComplete), copied whole for the
-/// shell to drain on its own task ([`crate::shell::serve_ext`] spawns it). The console owns this
+/// shell to drain on its own task (`crate::shell::serve` spawns it). The console owns this
 /// RX buffer and never calls into the shell, so the transport layer doesn't depend on the
 /// (higher) shell layer. [`RX_COPY`]-sized; every legitimate shell frame fits.
 pub(crate) static SHELL_RX: Channel<CriticalSectionRawMutex, Vec<u8, RX_COPY>, 2> = Channel::new();
@@ -539,8 +537,8 @@ static LOGGER: ConsoleLogger = ConsoleLogger;
 /// but the backend (which only enqueues into [`TX`]) is always present; when no UART
 /// exists the queue simply drops (harmless).
 pub fn install_logger(max_level: LevelFilter) {
-    // `_racy` variants: no atomic CAS on M0+. Safe: called once, single-threaded,
-    // before any task or log call runs.
+    // SAFETY: the `_racy` variants (the M0+ has no atomic CAS) want no other call at the same time; this
+    // is called once, before any task or log call runs.
     unsafe {
         let _ = log::set_logger_racy(&LOGGER);
         log::set_max_level_racy(max_level);
@@ -582,7 +580,7 @@ pub async fn manager(
         while !vbus.is_high() {
             let _ = select(vbus.wait_for_high(), Timer::after(VBUS_POLL)).await;
             #[cfg(feature = "bench-unplug")]
-            crate::power::replug_when_due();
+            crate::rt::power::replug_when_due();
             if vbus.is_high() {
                 // The wake VBUS rising caused: what is queued is the backlog (the boot lines, a
                 // crash report) the writer is about to send, not something to drop.
@@ -617,6 +615,8 @@ pub async fn manager(
         };
         let (mut tx, rx) = uart.split();
         // Equip RX with the circular DMA buffer: hardware fills it, so a slow reader can't overrun.
+        // SAFETY: only this task names the buffer, and the receiver that held it last went with the
+        // session before.
         let mut rx = rx.into_ring_buffered(unsafe { &mut *addr_of_mut!(RX_DMA_BUF) });
 
         // Console is up: the writer below drains TX, so producers may now apply
@@ -831,12 +831,24 @@ async fn route_frame(inner: &[u8]) {
     }
 }
 
-/// Await the next host→device management frame (a whole inner frame; re-decode with
-/// `decode_frame` + `postcard::from_bytes::<MgmtRequest>`). Apps that serve the
-/// management channel (the gateway; nodes while on USB for cable pairing) drain this
-/// on their own loop.
-pub async fn mgmt_next() -> Vec<u8, RX_COPY> {
-    MGMT_RX.receive().await
+/// A management request on its way to the app that serves it: a whole frame, [decoded](Self::request)
+/// where it is looked at.
+pub struct MgmtFrame(Vec<u8, RX_COPY>);
+
+impl MgmtFrame {
+    /// `None`: not one this firmware reads.
+    pub fn request(&self) -> Option<MgmtRequest<'_>> {
+        match decode_msg(&self.0) {
+            Ok((_, Msg::MgmtRequest(request))) => Some(request),
+            _ => None,
+        }
+    }
+}
+
+/// Await the next management request. Apps that serve the management channel (the gateway; nodes
+/// while on USB, for cable pairing) drain this on their own loop.
+pub async fn mgmt_next() -> MgmtFrame {
+    MgmtFrame(MGMT_RX.receive().await)
 }
 
 /// Whether a host→device management frame is waiting, without taking it: a long radio
@@ -846,8 +858,8 @@ pub fn mgmt_pending() -> bool {
 }
 
 /// Non-blocking [`mgmt_next`], for a main loop that polls between radio slices.
-pub fn mgmt_try_next() -> Option<Vec<u8, RX_COPY>> {
-    MGMT_RX.try_receive().ok()
+pub fn mgmt_try_next() -> Option<MgmtFrame> {
+    MGMT_RX.try_receive().ok().map(MgmtFrame)
 }
 
 /// One wire frame (COBS + CRC + header around a postcard payload), ready for the link. The
@@ -940,19 +952,18 @@ pub fn event_now(name: &str, fields: &[(&str, &str)]) {
 }
 
 /// One frame of a shell command response, encoded: `text` (at most [`SHELL_CHUNK`] bytes, clipped
-/// past that) as frame number `chunk`, `last` on the final one, whose `result` is the authoritative
-/// one. Used by the shell engine ([`crate::shell`]), which pages a response of any length.
+/// past that) as frame number `chunk`; `end`, the command's result, on the last one. Used by the shell
+/// engine ([`crate::shell`]), which pages a response of any length.
 pub(crate) struct ShellFrame(Option<Encoded>);
 
 impl ShellFrame {
-    pub(crate) fn new(cmd_id: u16, result: u8, chunk: u16, last: bool, text: &str) -> Self {
+    pub(crate) fn new(cmd_id: u16, chunk: u16, end: Option<ShellResult>, text: &str) -> Self {
         Self(Encoded::new(
             MsgType::ShellResponse,
             &ShellResponse {
                 cmd_id,
-                result,
                 chunk,
-                last,
+                end,
                 text: clip_str(text, SHELL_CHUNK),
             },
         ))
@@ -982,11 +993,11 @@ pub fn shell_completions(c: ShellCompletions<'static>) -> impl Future<Output = (
 /// happen for a frame that came out of the net layer). Async: backpressured while
 /// USB is present (a gateway is USB-powered by definition, so this is the normal
 /// path); drop-newest while down, counted in the [`Dropped`] marker.
-pub async fn uplink(src: u32, counter: u32, rssi: i16, lqi: u8, data: &[u8]) {
+pub async fn uplink(node_addr: u32, counter: u32, rssi: i8, lqi: u8, data: &[u8]) {
     let e = Encoded::new(
         MsgType::Uplink,
         &Uplink {
-            src,
+            node_addr,
             counter,
             rssi,
             lqi,
@@ -996,29 +1007,79 @@ pub async fn uplink(src: u32, counter: u32, rssi: i16, lqi: u8, data: &[u8]) {
     enqueue(e.as_ref()).await;
 }
 
-/// Send one management-response chunk (exactly one wire frame). Chunking is the
-/// caller's job: stream records in ≤ [`MGMT_CHUNK`]-byte (192) `data` pieces with a
-/// running `chunk` index and `last` on the final one; `result` is authoritative only
-/// on that last chunk (mirror of the shell-response discipline). A result-only reply
-/// is a single empty `last` chunk. Async: backpressured while USB is present.
-pub async fn mgmt_chunk(req_id: u16, result: u8, chunk: u16, last: bool, data: &[u8]) {
-    let e = Encoded::new(
-        MsgType::MgmtResponse,
-        &MgmtResponse {
-            req_id,
-            result,
-            chunk,
-            last,
-            data: &data[..data.len().min(MGMT_CHUNK)],
-        },
-    );
+/// The answer to management request `req_id`: any number of [`record`](Self::record)s, then
+/// [`end`](Self::end). Async: backpressured while USB is present.
+pub struct MgmtReply {
+    req_id: u16,
+    chunk: u16,
+}
+
+impl MgmtReply {
+    pub fn new(req_id: u16) -> Self {
+        Self { req_id, chunk: 0 }
+    }
+
+    /// Send one record of the answer, a frame of its own; more follow, or [`end`](Self::end).
+    pub async fn record<T: Serialize>(&mut self, record: &T) {
+        let e = encode_record(self.req_id, self.chunk, None, record);
+        self.chunk = self.chunk.wrapping_add(1);
+        enqueue(e.as_ref()).await;
+    }
+
+    /// The end of the answer, with how the request went.
+    pub async fn end(self, result: MgmtResult) {
+        let e = Encoded::new(
+            MsgType::MgmtResponse,
+            &MgmtResponse {
+                req_id: self.req_id,
+                chunk: self.chunk,
+                end: Some(result),
+                data: &[],
+            },
+        );
+        enqueue(e.as_ref()).await;
+    }
+}
+
+/// Answer management request `req_id` with its result alone.
+pub async fn mgmt_result(req_id: u16, result: MgmtResult) {
+    MgmtReply::new(req_id).end(result).await;
+}
+
+/// Answer management request `req_id`: it went well, and here is its one record.
+pub async fn mgmt_record<T: Serialize>(req_id: u16, record: &T) {
+    let e = encode_record(req_id, 0, Some(MgmtResult::Ok), record);
     enqueue(e.as_ref()).await;
 }
 
-/// Send one radio-diagnostics sample ([`RadioStat`]) for the host's running channel
-/// graph. Async: backpressured while USB is present.
-pub async fn radio_stat(stat: RadioStat) {
-    let e = Encoded::new(MsgType::RadioStat, &stat);
+/// One frame of a management answer with a record in it. `None` (counted as a drop) for a record past
+/// [`MGMT_RECORD`]: the host times out, and the counter says why.
+fn encode_record<T: Serialize>(
+    req_id: u16,
+    chunk: u16,
+    end: Option<MgmtResult>,
+    record: &T,
+) -> Option<Encoded> {
+    let mut buf = [0u8; MGMT_RECORD];
+    let Ok(n) = encode_payload(record, &mut buf) else {
+        bump_dropped();
+        return None;
+    };
+    Encoded::new(
+        MsgType::MgmtResponse,
+        &MgmtResponse {
+            req_id,
+            chunk,
+            end,
+            data: &buf[..n],
+        },
+    )
+}
+
+/// Tell the host something that is neither a node's message nor an answer. Async: backpressured while
+/// USB is present.
+pub async fn gateway_event(event: GatewayEvent) {
+    let e = Encoded::new(MsgType::GatewayEvent, &event);
     enqueue(e.as_ref()).await;
 }
 
@@ -1039,7 +1100,7 @@ pub fn firmware_name() -> String<FW_LEN> {
     critical_section::with(|cs| FW_NAME.borrow(cs).borrow().clone())
 }
 
-/// The baked-in firmware version string carried in `Hello` (SDK crate version, `v`-prefixed).
+/// The baked-in firmware version string carried in `Hello` (the release line's, `v`-prefixed).
 pub fn firmware_version() -> &'static str {
     FW_VERSION
 }
@@ -1055,7 +1116,7 @@ pub fn session_id() -> u32 {
 /// counter restarts at 1, and a failed persist just means two boots may share an id; the id is
 /// a reboot *hint* for the host, not a security guarantee (that is the radio TX-counter's job).
 ///
-/// **Boot-loop backoff:** the [`bootguard`](crate::bootguard) tracks consecutive fast resets in
+/// **Boot-loop backoff:** the [`bootguard`](crate::rt::bootguard) tracks consecutive fast resets in
 /// reset-surviving RAM. Once a unit is judged to be looping, this stops writing the counter to
 /// EEPROM (reporting a RAM-derived id instead) so a wedged/brown-out-looping node can't grind the
 /// store one record per reset (see `docs/firmware/storage.md`).
@@ -1066,10 +1127,10 @@ pub fn session_id() -> u32 {
 /// just one ~12-byte append (a few word-programs); the synchronous flip remains only as the
 /// never-ran-maintenance fallback (docs/firmware/storage.md).
 pub fn init_session(kv: Nv, spawner: crate::Spawner) {
-    let resets = crate::bootguard::on_boot(spawner);
+    let resets = crate::rt::bootguard::on_boot(spawner);
     let sys = kv.scope(NS_SYS);
     let stored = sys.get::<u32>(KEY_BOOT_COUNT).ok().flatten().unwrap_or(0);
-    if crate::bootguard::is_looping() {
+    if crate::rt::bootguard::is_looping() {
         // Looping: do NOT touch EEPROM. Report a RAM-derived id so the host still sees it move
         // per reset, without persisting a record each time.
         SESSION_ID.store(stored.wrapping_add(resets), Ordering::Relaxed);
@@ -1110,12 +1171,12 @@ macro_rules! print {
     ($($arg:tt)*) => { $crate::console::_print(format_args!($($arg)*)) };
 }
 
-/// Write formatted text to the console followed by a CRLF (terminal-friendly).
+/// Write formatted text to the console as a line of its own (`\n` at its end).
 #[macro_export]
 macro_rules! println {
-    () => { $crate::console::_print(format_args!("\r\n")) };
+    () => { $crate::console::_print(format_args!("\n")) };
     ($($arg:tt)*) => {
-        $crate::console::_print(format_args!("{}\r\n", format_args!($($arg)*)))
+        $crate::console::_print(format_args!("{}\n", format_args!($($arg)*)))
     };
 }
 
@@ -1191,8 +1252,8 @@ fn clip_start(s: &str, mut at: usize) -> usize {
 /// (if the console is up, i.e. the USB-attached dev case), then **reset**. A field unit recovers
 /// service instead of hanging until a battery pull; the breadcrumb re-surfaces the crash on the
 /// next boot ([`emit_crash_report`]), so nothing is lost by rebooting. A crash loop is bounded
-/// by the [`bootguard`](crate::bootguard): after `BOOT_LOOP_THRESHOLD` fast resets the SDK stops
-/// grinding per-boot EEPROM state, and the run length is visible in `system eeprom print`.
+/// by the [`bootguard`](crate::rt::bootguard): after `BOOT_LOOP_THRESHOLD` fast resets the SDK stops
+/// grinding per-boot EEPROM state, and the run length is visible in `system eeprom status`.
 ///
 /// The record is `<message> @ <short path>:<line>`: message first and **clipped, never dropped**
 /// ([`Clipper`]): a plain `write!` of the whole `PanicInfo` into a bounded `heapless::String`
@@ -1217,7 +1278,7 @@ fn on_panic(info: &PanicInfo) -> ! {
         msg.0.truncate(end);
     }
     let _ = msg.0.push_str(&loc.0);
-    crate::crashlog::record(crate::crashlog::Kind::Panic, msg.0.as_str());
+    crate::rt::crashlog::record(crate::rt::crashlog::Kind::Panic, msg.0.as_str());
     blocking_emit_error("panic", msg.0.as_str());
     cortex_m::peripheral::SCB::sys_reset()
 }
@@ -1273,7 +1334,7 @@ core::arch::global_asm!(
 extern "C" fn tower_hard_fault(pc: u32, lr: u32) -> ! {
     let mut msg = Clipper::<MAX_MSG>(String::new());
     let _ = write!(msg, "HardFault pc={pc:#010x} lr={lr:#010x}");
-    crate::crashlog::record(crate::crashlog::Kind::HardFault, msg.0.as_str());
+    crate::rt::crashlog::record(crate::rt::crashlog::Kind::HardFault, msg.0.as_str());
     blocking_emit_error("fault", msg.0.as_str());
     cortex_m::peripheral::SCB::sys_reset()
 }
@@ -1281,9 +1342,9 @@ extern "C" fn tower_hard_fault(pc: u32, lr: u32) -> ! {
 /// Report the previous boot's crash, if the reset-surviving breadcrumb holds one, as one ERROR
 /// frame on the `crash` module, emitted through the normal console queue once the manager is
 /// up. Called by the [`app!`](crate::app) macro right after the boot banner; also caches the
-/// record for `system crash print`.
+/// record for `system crash status`.
 pub fn emit_crash_report() {
-    if let Some(c) = crate::crashlog::take() {
+    if let Some(c) = crate::rt::crashlog::take() {
         log::error!(
             target: "crash",
             "previous boot crashed ({}): {}",

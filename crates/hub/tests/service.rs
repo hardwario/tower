@@ -13,9 +13,9 @@ use tower_hub::settings::GatewayMode;
 use tower_hub::simulate::Pace;
 use tower_hub::state::{EventSample, GatewayState, LinkState};
 use tower_hub::{
-    Applied, Direction, Error, GatewayOp, MqttMessage, NodeKey, NotSettable, Observer, PairingWindow, Paths,
-    Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer, ShellLine,
-    ShellResult, Silent, StartError,
+    Applied, Direction, Error, ErrorCode, MqttMessage, NodeCredentials, NodeKey, NotSettable, Observer,
+    Paths, Request, Service, ServiceConfig, ServiceHandle, ServiceState, SetOutcome, Settings, ShellAnswer,
+    ShellLine, Silent, StartError, payload,
 };
 use tower_protocol::props;
 
@@ -52,6 +52,25 @@ fn start(
         firmware_dir: None,
         observer,
     })
+}
+
+/// The gateway publishes that it is there, with its dongle.
+fn online(s: &ServiceState) -> bool {
+    s.snapshot()
+        .status
+        .is_some_and(|st| st.state == payload::GatewayState::Online)
+}
+
+fn pairing_open(s: &ServiceState) -> bool {
+    s.snapshot().pairing.is_some_and(|p| p.is_open())
+}
+
+/// The gateway's refusal of a call.
+fn refusal<T: std::fmt::Debug>(outcome: Result<T, Error>) -> ErrorCode {
+    match outcome {
+        Err(Error::Refused(e)) => e.code,
+        other => panic!("not a refusal of the gateway: {other:?}"),
+    }
 }
 
 fn paced(pace: Pace) -> Option<Scenario> {
@@ -97,9 +116,7 @@ fn a_simulated_network_shows_up_and_answers() {
         matches!(s.link(), LinkState::Connected { .. })
     });
     // The retained topics follow the connect.
-    wait_for(&hub, 10, "the gateway online", |s| {
-        s.snapshot().status.is_some_and(|st| st.state == "online")
-    });
+    wait_for(&hub, 10, "the gateway online", online);
     let status = hub.state().snapshot().status.unwrap();
     assert_eq!(status.serial_port, tower_hub::simulate::PORT);
 
@@ -108,44 +125,44 @@ fn a_simulated_network_shows_up_and_answers() {
     wait_for(&hub, 15, "a named node of every kind with its states", |s| {
         let nodes = s.nodes();
         let kinds: BTreeSet<&str> = nodes.iter().map(|n| n.node.kind.as_str()).collect();
-        kinds == all_kinds && nodes.iter().all(|n| !n.node.unnamed && !n.states.is_empty())
+        kinds == all_kinds
+            && nodes
+                .iter()
+                .all(|n| !n.node.name.is_empty() && !n.states.is_empty())
     });
 
     // A button or motion node reports an event now and then.
     wait_for(&hub, 20, "an event", |_| !events.0.lock().unwrap().is_empty());
 
-    // The gateway's requests go through gateway/cmd: an answer with data, and a refusal in the
-    // gateway's own words.
-    let network = hub.ask_gateway(GatewayOp::Describe).unwrap();
+    // The gateway's requests go through gateway/cmd: an answer with a result, and a refusal with the
+    // gateway's code.
+    let network = hub.ask_gateway(Request::Describe).unwrap();
     let GatewayState::Running { addr, .. } = hub.state().gateway() else {
         panic!("the gateway runs");
     };
-    assert_eq!(network["gateway"], json!(addr), "{network}");
-    assert!(
-        network["band"].is_u64() && network["channel"].is_u64(),
+    assert_eq!(
+        network,
+        json!({ "addr": addr, "band": "eu868", "channel": 0 }),
         "{network}"
     );
-    let nobody = GatewayOp::Remove {
+    let nobody = Request::NodeRemove {
         addr: "nobody".into(),
     };
-    assert_eq!(
-        hub.ask_gateway(nobody),
-        Err(Error::Refused("unknown node".into()))
-    );
+    assert_eq!(refusal(hub.ask_gateway(nobody)), ErrorCode::UnknownNode);
 
     // A shell line on a listening node: its output, joined from its chunks. A line for a node the
-    // gateway does not know is refused in the bridge's words.
+    // gateway does not know is refused.
     let listening = hub
         .state()
         .nodes()
         .into_iter()
-        .find(|n| !n.node.sleeping)
+        .find(|n| n.node.class == payload::Class::Listening)
         .unwrap();
     assert_eq!(
         hub.node_shell(listening.addr_num, "node status", Duration::from_secs(10)),
         Ok(ShellLine::Answered(ShellAnswer {
             text: "node status: ok (simulated)".into(),
-            result: ShellResult::Ok,
+            error: None,
             truncated: false,
         }))
     );
@@ -157,14 +174,12 @@ fn a_simulated_network_shows_up_and_answers() {
         last.answer.as_ref().map(|a| a.text.as_str()),
         Some("node status: ok (simulated)")
     );
-    assert_eq!(
-        hub.node_shell(0x0badc0de, "node status", Duration::from_secs(10)),
-        Err(Error::Refused("unknown node".into()))
-    );
+    let nobody = hub.node_shell(0x0badc0de, "node status", Duration::from_secs(10));
+    assert_eq!(refusal(nobody), ErrorCode::UnknownNode);
 
     // Pairing over the air: the window's answer is delayed until a node joins.
     let joined = hub
-        .ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(10)))
+        .ask_gateway(Request::PairingOpen { window: Some(10) })
         .unwrap();
     assert!(joined["joined"].is_string(), "{joined}");
     wait_for(&hub, 10, "the joined node in the registry", |s| {
@@ -183,7 +198,7 @@ fn a_scenario_file_sets_the_network() {
         "pace: fast\n\
          nodes:\n\
          - {kind: climate, name: Kitchen, addr: \"0x51570201\"}\n\
-         - {kind: control, name: Hall, addr: \"0x51570301\"}\n",
+         - {kind: actuator, name: Hall, addr: \"0x51570301\"}\n",
     )
     .unwrap();
     let scenario = Scenario::load(&file).unwrap();
@@ -191,7 +206,7 @@ fn a_scenario_file_sets_the_network() {
     let hub = service.handle();
     let expected = [
         ("0x51570201", "Kitchen", "climate"),
-        ("0x51570301", "Hall", "control"),
+        ("0x51570301", "Hall", "actuator"),
     ];
     wait_for(&hub, 15, "the scenario's two nodes, named and introduced", |s| {
         let nodes = s.nodes();
@@ -210,7 +225,7 @@ fn simulation_commands_change_the_app_state() {
     let file = dir.path().join("two.json");
     let nodes = json!({"pace": "fast", "nodes": [
         {"kind": "thermostat", "name": "Living room", "addr": "0x51570201"},
-        {"kind": "control", "name": "Hall", "addr": "0x51570301"},
+        {"kind": "actuator", "name": "Hall", "addr": "0x51570301"},
     ]});
     std::fs::write(&file, nodes.to_string()).unwrap();
     let service = start(&paths, Some(Scenario::load(&file).unwrap()), Arc::new(Silent)).unwrap();
@@ -222,12 +237,13 @@ fn simulation_commands_change_the_app_state() {
         node.states.get(prop).and_then(|st| st.value.as_f64())
     };
     wait_for(&hub, 15, "both nodes with their states", |s| {
-        state_of(s, "0x51570201", "setpoint").is_some() && state_of(s, "0x51570301", "brightness").is_some()
+        state_of(s, "0x51570201", "setpoint").is_some()
+            && state_of(s, "0x51570301", "strip-brightness").is_some()
     });
 
-    sim(json!({"do": "set", "node": "0x51570301", "prop": "brightness", "value": 40})).unwrap();
+    sim(json!({"do": "set", "node": "0x51570301", "prop": "strip-brightness", "value": 40})).unwrap();
     wait_for(&hub, 5, "the new brightness", |s| {
-        state_of(s, "0x51570301", "brightness") == Some(40.0)
+        state_of(s, "0x51570301", "strip-brightness") == Some(40.0)
     });
 
     sim(json!({"do": "disconnect"})).unwrap();
@@ -245,9 +261,10 @@ fn simulation_commands_change_the_app_state() {
     // is queued for it (the time sync may already be gone).
     sim(json!({"do": "offline", "node": "0x51570201"})).unwrap();
     let full = |s: &ServiceState| {
-        s.gateway_log(200)
+        s.nodes()
             .iter()
-            .any(|l| l.contains("queue on the gateway is full"))
+            .flat_map(|n| &n.queue)
+            .any(|command| command.state == payload::QueueState::Waiting)
     };
     let mut setpoint = 15;
     while !full(hub.state()) {
@@ -314,7 +331,7 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     let hub = service.handle();
     wait_for(&hub, 15, "a named node of every kind", |s| {
         let nodes = s.nodes();
-        nodes.len() == props::KINDS.len() && nodes.iter().all(|n| !n.node.unnamed)
+        nodes.len() == props::KINDS.len() && nodes.iter().all(|n| !n.node.name.is_empty())
     });
     let nodes = hub.state().nodes();
     let (renamed, removed) = (nodes[0].node.addr.clone(), nodes[1].node.addr.clone());
@@ -331,8 +348,8 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     );
     assert_eq!(hub.pair_by_cable("/dev/tower-none", "real").err(), simulated);
 
-    // A rename, sent trimmed.
-    let rename = GatewayOp::Rename {
+    // A rename, which the gateway trims.
+    let rename = Request::NodeRename {
         addr: renamed.clone(),
         name: "  kitchen ".into(),
     };
@@ -344,11 +361,14 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     });
 
     // A node registered with a key, as cable pairing does it: its name trimmed too.
-    let add = GatewayOp::AddNode {
+    let add = Request::NodeAdd(NodeCredentials {
         addr: "0x0badc0de".into(),
-        key: NodeKey::new([7; 16]),
-        name: " cabled ".into(),
-    };
+        key: NodeKey([7; 16]),
+        name: Some(" cabled ".into()),
+        class: None,
+        tx_floor: 0,
+        rx_floor: 0,
+    });
     assert_eq!(hub.ask_gateway(add), Ok(json!({ "replaced": false })));
     wait_for(&hub, 10, "the added node", |s| {
         s.nodes()
@@ -356,7 +376,7 @@ fn the_gateway_ops_act_on_the_simulated_network() {
             .any(|n| n.node.addr == "0x0badc0de" && n.node.name == "cabled")
     });
 
-    let remove = GatewayOp::Remove {
+    let remove = Request::NodeRemove {
         addr: removed.clone(),
     };
     assert_eq!(hub.ask_gateway(remove), Ok(Value::Null));
@@ -367,17 +387,14 @@ fn the_gateway_ops_act_on_the_simulated_network() {
     // A cancel: the window's own request, waiting on a thread with a handle of its own, answers
     // that no node joined.
     let theirs = hub.clone();
-    let pairing =
-        std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
-    wait_for(&hub, 10, "the window open", |s| {
-        s.snapshot().pairing.is_some_and(|p| p.state == "open")
-    });
-    assert_eq!(hub.ask_gateway(GatewayOp::CancelPairing), Ok(Value::Null));
+    let pairing = std::thread::spawn(move || theirs.ask_gateway(Request::PairingOpen { window: Some(60) }));
+    wait_for(&hub, 10, "the window open", pairing_open);
+    assert_eq!(hub.ask_gateway(Request::PairingCancel), Ok(Value::Null));
     assert_eq!(pairing.join().unwrap(), Ok(json!({ "joined": null })));
 
     // A reboot answers at once; the gateway comes back in a new session.
     let session = hub.state().snapshot().status.unwrap().session_id;
-    assert_eq!(hub.ask_gateway(GatewayOp::Reboot), Ok(Value::Null));
+    assert_eq!(hub.ask_gateway(Request::Reboot), Ok(Value::Null));
     wait_for(&hub, 10, "the gateway's new session", |s| {
         s.snapshot().status.is_some_and(|st| st.session_id != session)
     });
@@ -401,9 +418,7 @@ fn the_mqtt_feed_holds_both_directions_once() {
     let feed = Arc::new(Feed::default());
     let service = start(&paths, paced(Pace::FAST), feed.clone()).unwrap();
     let hub = service.handle();
-    wait_for(&hub, 15, "the gateway online", |s| {
-        s.snapshot().status.is_some_and(|st| st.state == "online")
-    });
+    wait_for(&hub, 15, "the gateway online", online);
     let log = |topic: &str| -> Vec<MqttMessage> {
         hub.state()
             .mqtt_log(None)
@@ -422,7 +437,7 @@ fn the_mqtt_feed_holds_both_directions_once() {
     assert_eq!(status.direction, Direction::FromGateway);
 
     // A request: ours once (the broker's echo is not a second entry), the gateway's answer.
-    hub.ask_gateway(GatewayOp::Describe).unwrap();
+    hub.ask_gateway(Request::Describe).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let cmds = log("tower/gateway/cmd");
     assert_eq!(cmds.len(), 1, "{cmds:?}");
@@ -484,7 +499,7 @@ fn a_property_set_is_confirmed_by_the_nodes_report() {
         let nodes = s.nodes();
         nodes
             .iter()
-            .any(|n| n.node.kind == "control" && n.states.contains_key("power-relay"))
+            .any(|n| n.node.kind == "actuator" && n.states.contains_key("power-relay"))
             && nodes.iter().any(|n| n.node.kind == "button")
     });
     let of_kind = |kind: &str| {
@@ -495,7 +510,7 @@ fn a_property_set_is_confirmed_by_the_nodes_report() {
             .unwrap()
             .addr_num
     };
-    let control = of_kind("control");
+    let control = of_kind("actuator");
     let relay = |value: Value| hub.set_property(control, "power-relay", value, Some(Duration::from_secs(10)));
     let reported = || {
         hub.state().snapshot().nodes[&control].states["power-relay"]
@@ -511,11 +526,15 @@ fn a_property_set_is_confirmed_by_the_nodes_report() {
             confirmed: true
         })
     );
-    // A whole number also in hex, as the protocol reads it (a colour reads best that way).
     assert_eq!(
-        hub.set_property(control, "color", json!("0x00ff00"), Some(Duration::from_secs(10))),
+        hub.set_property(
+            control,
+            "strip-color",
+            json!("#00FF00"),
+            Some(Duration::from_secs(10))
+        ),
         Ok(SetOutcome {
-            value: json!(0x00ff00),
+            value: json!("#00ff00"),
             confirmed: true
         })
     );
@@ -562,7 +581,7 @@ fn a_property_set_is_confirmed_by_the_nodes_report() {
     assert_eq!(
         hub.set_property(control, "colour", json!(1), None),
         Err(Error::NoSuchProperty {
-            kind: "control",
+            kind: "actuator",
             property: "colour".into()
         })
     );
@@ -616,7 +635,7 @@ fn image() -> LoadedImage {
 fn assert_stopped(hub: &ServiceHandle) {
     let asked = Instant::now();
     assert!(hub.state().stopped());
-    assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::Stopped));
+    assert_eq!(hub.ask_gateway(Request::Describe), Err(Error::Stopped));
     assert_eq!(
         hub.node_shell(1, "node status", Duration::from_secs(10)),
         Err(Error::Stopped)
@@ -709,16 +728,11 @@ fn a_stop_answers_the_request_that_waits_for_the_gateway() {
     let (_dir, paths) = folder(|_| {});
     let service = start(&paths, paced(NO_JOIN), Arc::new(Silent)).unwrap();
     let hub = service.handle();
-    wait_for(&hub, 15, "the gateway online", |s| {
-        s.snapshot().status.is_some_and(|st| st.state == "online")
-    });
+    wait_for(&hub, 15, "the gateway online", online);
     // A pairing window nothing joins: its request waits for a minute.
     let theirs = hub.clone();
-    let pairing =
-        std::thread::spawn(move || theirs.ask_gateway(GatewayOp::OpenPairing(PairingWindow::from_secs(60))));
-    wait_for(&hub, 10, "the window open", |s| {
-        s.snapshot().pairing.is_some_and(|p| p.state == "open")
-    });
+    let pairing = std::thread::spawn(move || theirs.ask_gateway(Request::PairingOpen { window: Some(60) }));
+    wait_for(&hub, 10, "the window open", pairing_open);
     assert!(service.shutdown(Duration::from_secs(5)));
     assert_eq!(pairing.join().unwrap(), Err(Error::Stopped));
 }
@@ -872,7 +886,7 @@ fn remote_mode_without_a_broker_says_so() {
     assert_eq!(hub.state().gateway(), GatewayState::Off);
     // Nothing is sent while the link is down: the answer is at once.
     let asked = Instant::now();
-    assert_eq!(hub.ask_gateway(GatewayOp::Describe), Err(Error::LinkDown));
+    assert_eq!(hub.ask_gateway(Request::Describe), Err(Error::LinkDown));
     assert!(asked.elapsed() < Duration::from_secs(1));
     assert!(service.shutdown(Duration::from_secs(5)));
 }

@@ -13,12 +13,12 @@ expression: frame
 │ 12:34:56 printed by the app                              │
 ╰──────────────────────────────────────────────────────────╯
 ╭ 3 Shell ─────────────────────────────────────────────────╮
-│ system settings set heartbeat=900 report-period=60       │
-│   report-delta=0.50 led=on hold-time=1000 accel=medium   │
-│   click-timeout=500                                      │
-│ radio settings set band=eu868 channel=0                  │
-│ ❯ system settings set report-period=30                   │
-╰──────────────────────────────────────────────── ↑ 9 more ╯
+│ ❯ system crash status                                    │
+│ last crash: panic                                        │
+│ message: src/main.rs:41:9: the sensor on I2C1 did not    │
+│   answer its address in 5 tries, one second apart        │
+│ ❯ system settings set sample-period=30                   │
+╰─────────────────────────────────────────────── ↑ 11 more ╯
  Enter  Run  Tab  Complete  Esc  Logs   F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddeecccccccccccccccc
@@ -30,12 +30,12 @@ figgggggggggggggggggkkkkkkgggggggglllllliiiiiiiiiiiiiiiiiiif
 figggggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 mnnnnnnnnnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
-miooooooiooooooooipppiqqqqqqqqqgrrriqqqqqqqqqqqqqgrriiiiiiim
-miiiqqqqqqqqqqqqgrrrriqqqgrriqqqqqqqqqgrrrriqqqqqgrrrrrriiim
-miiiqqqqqqqqqqqqqgrrriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiim
-mioooooiooooooooipppiqqqqgrrrrriqqqqqqqgriiiiiiiiiiiiiiiiiim
+miggooooooioooooippppppiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiim
+miqqqqqqqqqqggrrrrriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiim
+miqqqqqqqggrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrriiiim
+miiirrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrriiiiiiiim
 missooooooiooooooooipppiqqqqqqqqqqqqqgrrtiiiiiiiiiiiiiiiiiim
-mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmggggggggggm
+mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgggggggggggm
 uuuuuuuccccduuuuucccccccccduuuuucccccdduuuucccccduuuuucccccd
 --- legend ---
 a: on-accent on accent BOLD

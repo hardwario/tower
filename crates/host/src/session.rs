@@ -11,12 +11,18 @@
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use tower_protocol::msg::{CandidateKind, ShellComplete, ShellCompletions, ShellResponse};
+use tower_protocol::msg::{CandidateKind, ShellComplete, ShellResult};
 use tower_protocol::{
-    CONSOLE_TAG, Error, FrameDecoder, MAX_WIRE, MsgType, decode_foreign_hello, decode_frame, encode_frame,
+    CONSOLE_TAG, Error, FrameDecoder, MAX_WIRE, Msg, MsgType, decode_foreign_hello, decode_frame, decode_msg,
+    encode_frame,
 };
 
 use crate::term::sanitize_line;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
+#[cfg(test)]
+mod tests;
 
 /// A lockstep mismatch: the device was built from another checkout than this `tower` (its frames
 /// carry another console schema tag), so postcard would silently mis-decode them. Every consumer
@@ -152,29 +158,19 @@ pub fn read_some(sp: &mut (impl Read + ?Sized), buf: &mut [u8]) -> std::io::Resu
     }
 }
 
-/// The `[result N]` tag shown after a non-zero shell result, named when the code is one the
-/// TOWER firmware SDK defines (`tower::shell::R_*`; app commands may return their own codes,
-/// which print bare). The number stays first so scripts that grep for it keep working; `exec`'s
-/// exit status is still the raw code.
-pub fn result_tag(code: u8) -> String {
-    let name = match code {
-        1 => "not found",
-        2 => "bad argument",
-        3 => "storage error",
-        5 => "denied (console-only command)",
-        _ => return format!("[result {code}]"),
-    };
-    format!("[result {code}: {name}]")
+/// The tag shown after the text of a shell command that did not succeed: `[not found]`.
+pub fn result_tag(result: ShellResult) -> String {
+    format!("[{result}]")
 }
 
 /// Cap on one reassembled shell response (exec/shell text, and each TUI in-flight command). A
 /// 20 KB-RAM target never legitimately streams anything near this; it only bounds a device that
-/// streams matching chunks forever without a `last` (each chunk re-arms the idle timeout, so
+/// streams matching chunks forever without an end (each chunk re-arms the idle timeout, so
 /// without a cap the host would buffer without limit). Over the cap the response is cut off and
 /// flagged incomplete.
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// How long to wait for the boot `Hello` before falling back to `--delay`.
+/// How long to wait for the boot `Hello` before sending without one.
 ///
 /// Sized to the measured worst case, not the typical one: a warm boot announces in
 /// ~150 ms, but every Nth boot pays the EEPROM KV **compaction CPU stall** in the
@@ -186,8 +182,7 @@ pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// silently degraded `exec --reset` into firing the command at a device that
 /// hadn't even booted yet.
 const HELLO_WAIT: Duration = Duration::from_millis(8000);
-/// Fallback settle when `--reset` is used on a send path but no `Hello` arrives
-/// and no explicit `--delay` was given.
+/// The settle time of a device whose `Hello` did not arrive, unless the caller names one.
 const DEFAULT_SETTLE: Duration = Duration::from_millis(250);
 /// Guard settle after a post-reset `Hello` before the first host→device send.
 ///
@@ -196,8 +191,8 @@ const DEFAULT_SETTLE: Duration = Duration::from_millis(250);
 /// lost to receiver overrun, so a command sent immediately after the Hello vanishes
 /// without a trace (measured window ≤ ~60 ms on console_full; zero on quiet
 /// firmwares like blinky; 2026-07-05 wire probe). 150 ms is 2.5× the measured
-/// worst case and imperceptible next to the reset itself. An explicit `--delay`
-/// extends (never shortens) this guard.
+/// worst case and imperceptible next to the reset itself. A settle time the caller
+/// names extends (never shortens) this guard.
 const POST_HELLO_GUARD: Duration = Duration::from_millis(150);
 
 /// The outcome of waiting for a freshly-reset device to announce itself. Tri-state on purpose:
@@ -295,8 +290,8 @@ pub fn wait_for_hello_with(
 }
 
 /// Get a freshly reset device ready to accept a command: wait for the boot
-/// `Hello` (self-calibrating to real boot time), then honor an explicit `--delay`
-/// as extra settle. If no `Hello` arrives, fall back to `--delay` (or a default)
+/// `Hello` (self-calibrating to real boot time), then give it the time to `settle`, if the
+/// caller wants more than the guard. If no `Hello` arrives, wait that time (or a default)
 /// so we don't send into a link that isn't up yet. Returns the [`Readiness`] so callers can
 /// enforce the lockstep rule (and, on a mismatch, bail immediately without settling).
 /// Tick-less convenience wrapper (production callers all animate; the unit tests don't).
@@ -304,9 +299,9 @@ pub fn wait_for_hello_with(
 pub fn await_ready(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
-    delay: Option<u64>,
+    settle: Option<Duration>,
 ) -> Readiness {
-    await_ready_with(sp, dec, delay, |_| {}, None)
+    await_ready_with(sp, dec, settle, |_| {}, None)
 }
 
 /// `await_ready` with a boot-wait progress callback and an optional raw-byte `transcript` of
@@ -315,7 +310,7 @@ pub fn await_ready(
 pub fn await_ready_with(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
-    delay: Option<u64>,
+    settle: Option<Duration>,
     on_tick: impl FnMut(Duration),
     transcript: Option<&mut Vec<u8>>,
 ) -> Readiness {
@@ -324,9 +319,9 @@ pub fn await_ready_with(
         // Mismatch (frames with another schema tag): don't settle; the caller is about to bail.
         Readiness::Mismatch(_) => {}
         // A Hello arrived: guard against the boot-burst deaf window (see POST_HELLO_GUARD),
-        // extended by an explicit `--delay` if the caller asked for more.
+        // extended if the caller asked for more.
         Readiness::Hello => {
-            std::thread::sleep(POST_HELLO_GUARD.max(Duration::from_millis(delay.unwrap_or(0))));
+            std::thread::sleep(POST_HELLO_GUARD.max(settle.unwrap_or_default()));
         }
         // No Hello even at the worst-case ceiling: the device may be wedged, held in reset,
         // or running firmware with no console. Say so: the send that follows is a best-effort
@@ -337,7 +332,7 @@ pub fn await_ready_with(
                 "no boot Hello within {}s of the reset; device wedged or console-less? sending anyway",
                 HELLO_WAIT.as_secs()
             );
-            std::thread::sleep(delay.map_or(DEFAULT_SETTLE, Duration::from_millis));
+            std::thread::sleep(settle.unwrap_or(DEFAULT_SETTLE));
         }
     }
     readiness
@@ -350,7 +345,7 @@ pub fn await_ready_with(
 /// when one of them was its `Hello`), so a wait that times out can be diagnosed as a mismatch
 /// (125) instead of a mute device (124). Each frame carries its tag, so a foreign frame is never
 /// interpreted; a matching `Hello` (the device reflashed back) clears the evidence. Also watches
-/// for a stream in which every frame fails its CRC ([`FramingWatch`]), reported once on stderr.
+/// for a stream in which every frame fails its CRC ([`FramingWatch`]), reported once (a `tracing` event).
 #[derive(Default)]
 pub struct LockstepGate {
     mismatch: Option<Mismatch>,
@@ -358,20 +353,20 @@ pub struct LockstepGate {
 }
 
 impl LockstepGate {
-    /// Validate one deframed frame and return `(MsgType, payload)` to interpret, or `None` when
-    /// it is corrupt, from another schema, or a `Hello` (consumed here: it only feeds the check).
-    pub fn admit<'a>(&mut self, inner: &'a [u8]) -> Option<(MsgType, &'a [u8])> {
-        let decoded = decode_frame(inner);
+    /// Validate one deframed frame and return the message to interpret, or `None` when it is
+    /// corrupt, from another schema, or a `Hello` (consumed here: it only feeds the check).
+    pub fn admit<'a>(&mut self, inner: &'a [u8]) -> Option<Msg<'a>> {
+        let decoded = decode_msg(inner);
         if self.framing.observe(&decoded) {
             tracing::warn!("{}", FramingWatch::MESSAGE);
         }
         match decoded {
-            Ok((MsgType::Hello, _, _)) => {
+            Ok((_, Msg::Hello(_))) => {
                 // A matching Hello (the device reflashed back) clears earlier evidence.
                 self.mismatch = None;
                 None
             }
-            Ok((mt, _, payload)) => Some((mt, payload)),
+            Ok((_, msg)) => Some(msg),
             // The device IS talking; its frames just carry another schema.
             Err(Error::SchemaMismatch { got }) => {
                 Mismatch::note(&mut self.mismatch, Mismatch::from_frame(got, inner));
@@ -391,8 +386,9 @@ impl LockstepGate {
 
 /// The reassembled outcome of a shell command.
 pub struct Response {
-    /// Device-reported result byte (authoritative only on the `last` chunk).
-    pub result: u8,
+    /// How the command ended; `None` when the response was cut off before its last chunk
+    /// ([`MAX_RESPONSE_BYTES`]).
+    pub result: Option<ShellResult>,
     /// Concatenated chunk text.
     pub text: String,
     /// A `chunk` index gap was seen: a middle chunk was CRC-dropped, so `text` is
@@ -431,19 +427,20 @@ impl ReadOutcome {
     }
 }
 
-/// Read frames until the `ShellResponse` for `cmd_id` completes (`last`), or the idle
+/// Read frames until the `ShellResponse` for `cmd_id` ends, or the idle
 /// `timeout` elapses. Non-matching frames (logs/events, other `cmd_id`s) are ignored.
 ///
 /// `timeout` is an *idle* deadline: it is reset every time a matching chunk arrives, so a
 /// long command that keeps producing output isn't cut off; only a genuinely silent link
 /// times out. The `chunk` index is tracked per response: a gap means a middle chunk was
 /// CRC-dropped (the frame decoder silently discards corrupt frames), which would otherwise
-/// yield silently-truncated output with result 0, so we flag it `incomplete` instead.
+/// yield silently truncated output with a good result, so we flag it `incomplete` instead.
 ///
 /// Times out only if no matching chunk arrives before the idle deadline; a lockstep mismatch
 /// seen while waiting (frames refused for another schema tag; see [`LockstepGate`]) is
-/// reported in the [`ReadOutcome::Timeout`] so the caller can diagnose it. A hard transport error is [`ReadOutcome::Failed`]. A response
-/// that outgrows [`MAX_RESPONSE_BYTES`] is returned early, cut off and flagged `incomplete`.
+/// reported in the [`ReadOutcome::Timeout`] so the caller can diagnose it. A hard transport error
+/// is [`ReadOutcome::Failed`]. A response that outgrows [`MAX_RESPONSE_BYTES`] is returned early,
+/// cut off and flagged `incomplete`.
 pub fn read_response(
     sp: &mut (impl Transport + ?Sized),
     dec: &mut FrameDecoder,
@@ -477,13 +474,7 @@ pub fn read_response_gated(
             let Some(inner) = dec.push(b) else { continue };
             // Corrupt and foreign-schema frames are skipped; the gate keeps the lockstep
             // evidence so a "timeout" can be diagnosed as a mismatch.
-            let Some((mt, payload)) = gate.admit(inner) else {
-                continue;
-            };
-            if mt != MsgType::ShellResponse {
-                continue;
-            }
-            let Ok(r) = postcard::from_bytes::<ShellResponse>(payload) else {
+            let Some(Msg::ShellResponse(r)) = gate.admit(inner) else {
                 continue;
             };
             if r.cmd_id != cmd_id {
@@ -508,15 +499,15 @@ pub fn read_response_gated(
                     MAX_RESPONSE_BYTES / 1024
                 );
                 return ReadOutcome::Response(Response {
-                    result: r.result,
+                    result: r.end,
                     text,
                     incomplete: true,
                 });
             }
             text.push_str(r.text);
-            if r.last {
+            if r.end.is_some() {
                 return ReadOutcome::Response(Response {
-                    result: r.result,
+                    result: r.end,
                     text,
                     incomplete,
                 });
@@ -631,13 +622,7 @@ pub fn request_completions_gated(
         };
         for &b in &rbuf[..nread] {
             let Some(inner) = dec.push(b) else { continue };
-            let Some((mt, payload)) = gate.admit(inner) else {
-                continue;
-            };
-            if mt != MsgType::ShellCompletions {
-                continue;
-            }
-            let Ok(c) = postcard::from_bytes::<ShellCompletions>(payload) else {
+            let Some(Msg::ShellCompletions(c)) = gate.admit(inner) else {
                 continue;
             };
             if c.req_id != req_id {

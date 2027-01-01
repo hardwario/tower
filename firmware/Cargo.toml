@@ -1,9 +1,13 @@
 [package]
 name = "tower-sdk"
-version = "0.1.0"
+# The release line's version, which every image reports in its boot `Hello`. It repeats
+# `[workspace.package]` of the root Cargo.toml, as this is a workspace of its own;
+# `tools/version.py --check` (in `just check`) holds them equal.
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.101.0"
 license = "MIT"
+publish = false
 repository = "https://github.com/hardwario/tower"
 description = "Embassy-based firmware SDK for the HARDWARIO TOWER Core Module (STM32L083CZ): reusable blocks (LED, button, TMP112, LIS2DH12, WS2812 strip, console, EEPROM storage, low power) and a SPIRIT1 sub-GHz radio stack (AES-128-CCM secured network layer), plus runnable examples and the TOWER IoT Kit product apps."
 
@@ -23,13 +27,13 @@ resolver = "3"
 
 [dependencies]
 # Async executor. The Cortex-M *platform* (the `__pender` + thread-mode loop) is
-# provided by the SDK (src/executor.rs, which also says why not by embassy-stm32),
+# provided by the SDK (src/rt/executor.rs, which also says why not by embassy-stm32),
 # so neither this dependency nor embassy-stm32 may enable `platform-cortex-m` /
 # `executor-thread` (doing so would define a second `__pender` and conflict). We only
 # need its `Spawner`, `raw` executor and the `#[main]` macro, all available with no features.
 embassy-executor = { version = "0.10.0" }
 
-# Async timekeeping. The time driver is the SDK's (src/timebase.rs): one tick is one period of the
+# Async timekeeping. The time driver is the SDK's (src/rt/timebase.rs): one tick is one period of the
 # 32.768 kHz LSE crystal, in STOP, too. It implements the driver's trait with embassy's timer queue
 # (the one integrated in the tasks, with no features).
 embassy-time = { version = "0.5.1", features = ["tick-hz-32_768"] }
@@ -39,7 +43,7 @@ embassy-time-queue-utils = "0.3.2"
 # STM32 HAL. The chip feature selects the STM32L083CZ; `memory-x` generates the linker memory
 # layout (192 KB Flash / 20 KB RAM); `time` is for the drivers' timeouts. Neither a `time-driver-*`
 # nor `low-power` nor `executor-*`: the time base and the sleep in STOP are the SDK's own
-# (src/timebase.rs, src/executor.rs, which say why), and a second time driver would not link.
+# (src/rt/timebase.rs, src/rt/executor.rs, which say why), and a second time driver would not link.
 embassy-stm32 = { version = "0.6.0", features = [
     "stm32l083cz",
     "memory-x",
@@ -66,6 +70,7 @@ cortex-m-rt = { version = "0.7.7", features = ["set-vtor"] }
 # USB device stack for the console of the rev 1.3 Core Module (feature `core-module-r1`): a
 # CDC-ACM serial port on the STM32's own USB peripheral. Two interfaces (CDC control + data) and
 # two control handlers (the class's own + the console's bus watcher), the minimum; no HID.
+# Held, as embassy-sync below, at what embassy-stm32 0.6.0 builds on (0.7 and 0.9 are out).
 embassy-usb = { version = "0.6.0", default-features = false, features = [
     "max-interface-count-2",
     "max-handler-count-2",
@@ -95,7 +100,10 @@ log = "0.4"
 # `#[derive(Serialize, Deserialize)]` value into the L0 data EEPROM. Both are
 # no_std, no-alloc (fixed-buffer (de)serialization).
 serde = { version = "1.0", default-features = false, features = ["derive"] }
+# postcard is held at 1.1.3, the root Cargo.toml says why.
 postcard = { version = "1.1", default-features = false }
+# The schema of a stored type, whose hash tags its records (`tower_protocol::schema_tag`).
+postcard-schema = { version = "=0.2.5", default-features = false, features = ["derive", "heapless-v0_9"] }
 
 # The EEPROM key-value codec (record format / scan / in-place update / compaction). Extracted
 # into its own no_std crate so the firmware can keep using it on thumbv6m AND the logic can be
@@ -136,21 +144,21 @@ tower-shell = { path = "../crates/shell" }
 
 # The hardware-free core of the HMI framework (framebuffer + dirty rows, drawing, the Spleen fonts,
 # 1-bit images, declarative menus, button gestures, swipe decoding), host-tested like the other
-# `crates/`; `src/lcd.rs` drives the TOWER LCD Module with it, and `tower::hmi` re-exports it. no_std,
+# `crates/`; `src/modules/lcd.rs` drives the TOWER LCD Module with it, and `tower::hmi` re-exports it. no_std,
 # no dependencies; the linker keeps only the font blocks an app uses.
 tower-hmi = { path = "../crates/hmi" }
 
 # The hardware-free core of the LED strip effects (frame + effects, colours and palettes, the
 # render pipeline: brightness, gamma, RGBW white, dithering, current limit), host-tested like the
-# other `crates/`; `src/strip.rs` drives a WS2812B / SK6812 strip with it over `src/ws2812.rs`, and
+# other `crates/`; `src/strip.rs` drives a WS2812B / SK6812 strip with it over `src/drivers/ws2812.rs`, and
 # `tower::strip` re-exports it. no_std, no dependencies.
 tower-strip = { path = "../crates/strip" }
 # The taf (TOWER Application Framework) kernels: report policy, wall clock, weekly program,
 # thermostat demand. Host-tested; the runtime is `tower::taf`.
 tower-taf = { path = "../crates/taf" }
 # The hardware-free cores of the module drivers (sensor conversions, the LP8's frames, the Relay
-# Module's bridge patterns), host-tested like the other `crates/`; the drivers are `src/sht20.rs`,
-# `src/co2_module.rs`, `src/relay_module.rs` and their kin. no_std, no dependencies.
+# Module's bridge patterns), host-tested like the other `crates/`; the drivers are `src/drivers/sht20.rs`,
+# `src/modules/co2.rs`, `src/modules/relay.rs` and their kin. no_std, no dependencies.
 tower-modules = { path = "../crates/modules" }
 
 # Shared console wire protocol (framing + CRC + message schema): the same crates/protocol source
@@ -161,32 +169,20 @@ tower-protocol = { path = "../crates/protocol" }
 # Matches the version already in the lockfile (pulled transitively by embassy).
 heapless = "0.9"
 
-# Build-time role selection for the two-board radio examples: one source file is
-# built twice with different roles, e.g. `TOWER_FEATURES=role-gateway just flash
-# net_confirmed`. These affect only the examples, never the library.
-#   role-node / role-gateway : node vs gateway (gateway = absence of role-node)
-#   role-peer-a / role-peer-b : P2P peers in net_p2p (peer-a = absence of role-peer-b)
-#   node-1 / node-2          : which node identity in net_star and net_collide (node-1 = absence of node-2)
-# (peer-a / node-1 are the feature-absent defaults, listed so the flash commands
-# read symmetrically; the examples branch on the presence of peer-b / node-2.)
+# Build-time role selection for the two-board radio programs (examples/ and bench/): one source file
+# is built twice, and a role is what differs from the default (the gateway, or peer A). These affect
+# only those programs, never the library: `TOWER_FEATURES=role-node just flash example net_confirmed`
+#   role-node   : the node; without it the gateway (the receiver, the host)
+#   role-peer-b : the second P2P peer of net_p2p
+#   node-2      : the second node of net_star and net_collide (next to role-node)
 [features]
 default = []
 role-node = []
-role-gateway = []
-role-peer-a = []
 role-peer-b = []
-node-1 = []
 node-2 = []
-# LSE (32 kHz crystal) drive strength override; default (no feature) = embassy's MediumHigh.
-# Higher drive = more oscillation robustness for ~0.1-0.5 µA extra STOP current (bench-swept
-# 2026-07-05: no effect on the bimodal-boot delay, which is the KV compaction stall; see
-# docs/firmware/storage.md; knob kept for marginal-crystal experiments). See board::init.
-lse-drive-low = []
-lse-drive-medium-low = []
-lse-drive-high = []
 # Bench builds only: the shell command `system unplug <seconds>` pulls the USB cable in software,
 # so a cabled Core Module r2 sleeps in STOP as it does on batteries, console and all, and comes
-# back by itself (src/power.rs). `TOWER_FEATURES=bench-unplug just flash app radio_climate`
+# back by itself (src/rt/power.rs). `TOWER_FEATURES=bench-unplug just flash app radio_climate`
 bench-unplug = []
 # Board selection. The default build is the Core Module r2 (FT231X USB-UART bridge on USART1,
 # VBUS_SENSE on PA12). `core-module-r1` builds for the first Core Module (BigClown rev 1.x,
@@ -195,6 +191,145 @@ bench-unplug = []
 # else (radio, sensors, button, LED, strip) is wired the same. See docs/firmware/console.md, "Core
 # Module rev 1.3". `TOWER_FEATURES=core-module-r1 just build app radio_button`
 core-module-r1 = ["dep:embassy-usb"]
+
+# The programs in `bench/`: known-answer checks, stress tests and instruments for the HIL bench and
+# for bring-up, beside the educational `examples/` (cargo finds those by itself). Cargo builds both
+# as examples, so `just build example net_rogue` takes either, by its name.
+[[example]]
+name = "console_burst"
+path = "bench/console_burst.rs"
+
+[[example]]
+name = "console_panic"
+path = "bench/console_panic.rs"
+
+[[example]]
+name = "crypto_aes_kat"
+path = "bench/crypto_aes_kat.rs"
+
+[[example]]
+name = "crypto_ccm_kat"
+path = "bench/crypto_ccm_kat.rs"
+
+[[example]]
+name = "crypto_frame_loopback"
+path = "bench/crypto_frame_loopback.rs"
+
+[[example]]
+name = "crypto_x25519_kat"
+path = "bench/crypto_x25519_kat.rs"
+
+[[example]]
+name = "edge_i2c_stuck"
+path = "bench/edge_i2c_stuck.rs"
+
+[[example]]
+name = "edge_rapid"
+path = "bench/edge_rapid.rs"
+
+[[example]]
+name = "edge_recovery"
+path = "bench/edge_recovery.rs"
+
+[[example]]
+name = "fhss_compliance"
+path = "bench/fhss_compliance.rs"
+
+[[example]]
+name = "fhss_sweep"
+path = "bench/fhss_sweep.rs"
+
+[[example]]
+name = "kv_wipe"
+path = "bench/kv_wipe.rs"
+
+[[example]]
+name = "lcd_swipe"
+path = "bench/lcd_swipe.rs"
+
+[[example]]
+name = "led_on"
+path = "bench/led_on.rs"
+
+[[example]]
+name = "lowpower"
+path = "bench/lowpower.rs"
+
+[[example]]
+name = "lse_probe"
+path = "bench/lse_probe.rs"
+
+[[example]]
+name = "net_bulk_stress"
+path = "bench/net_bulk_stress.rs"
+
+[[example]]
+name = "net_collide"
+path = "bench/net_collide.rs"
+
+[[example]]
+name = "net_persist"
+path = "bench/net_persist.rs"
+
+[[example]]
+name = "net_rogue"
+path = "bench/net_rogue.rs"
+
+[[example]]
+name = "net_secure_ping"
+path = "bench/net_secure_ping.rs"
+
+[[example]]
+name = "net_star"
+path = "bench/net_star.rs"
+
+[[example]]
+name = "pir_signal"
+path = "bench/pir_signal.rs"
+
+[[example]]
+name = "radio_band"
+path = "bench/radio_band.rs"
+
+[[example]]
+name = "radio_beacon"
+path = "bench/radio_beacon.rs"
+
+[[example]]
+name = "radio_csma"
+path = "bench/radio_csma.rs"
+
+[[example]]
+name = "radio_cw"
+path = "bench/radio_cw.rs"
+
+[[example]]
+name = "radio_id"
+path = "bench/radio_id.rs"
+
+[[example]]
+name = "radio_interop"
+path = "bench/radio_interop.rs"
+
+[[example]]
+name = "radio_linkdiag"
+path = "bench/radio_linkdiag.rs"
+
+[[example]]
+name = "radio_regdump"
+path = "bench/radio_regdump.rs"
+
+[[example]]
+name = "radio_sleep"
+path = "bench/radio_sleep.rs"
+
+[[example]]
+name = "radio_state"
+path = "bench/radio_state.rs"
+
+[[example]]
+name = "stop_wake"
+path = "bench/stop_wake.rs"
 
 # Ready-made product firmwares for the TOWER IoT Kit, distinct from the educational
 # `examples/` (which demonstrate one block each). These are full applications, so they are
@@ -217,8 +352,8 @@ name = "radio_climate"
 path = "apps/radio_climate.rs"
 
 [[bin]]
-name = "radio_control"
-path = "apps/radio_control.rs"
+name = "radio_actuator"
+path = "apps/radio_actuator.rs"
 
 [[bin]]
 name = "radio_motion"
@@ -236,6 +371,11 @@ path = "apps/lcd_games.rs"
 name = "led_strip"
 path = "apps/led_strip.rs"
 
+# The rule of the host workspace's `[workspace.lints]` that holds here, too: every `unsafe` block says
+# why it is sound.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 # Optimize for size; an L0 has only 192 KB of flash. Debug info is kept (it does
 # not end up in the flashed binary, only in the ELF) so a debugger stays useful.
 [profile.release]
@@ -246,7 +386,7 @@ codegen-units = 1
 
 # `radio_thermostat` and `radio_climate` are built at "z" (this profile, picked per app by the
 # justfile's `z_apps`): about 7 KB less (15 KB before the inline threshold in .cargo/config.toml),
-# which is what lets the thermostat carry its LCD screen next to the radio (TASKS.md, D14); the
+# which is what lets the thermostat carry its LCD screen next to the radio (docs/decisions.md, D14); the
 # climate node needed it for its module drivers on the r1 board (D15).
 # Not every app: under fat LTO the whole image takes the "z" pipeline (a
 # per-package override can't keep a crate at "s"), which slows the LED strip's effects up to 2.2

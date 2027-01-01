@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 
-use crate::Cli;
+use crate::args::Cli;
 
 /// Every page that tells how to use `tower`.
 fn pages() -> Vec<PathBuf> {
@@ -69,7 +69,7 @@ fn commands(page: &str) -> Vec<(usize, bool, String)> {
 }
 
 /// A command line as the manuals write it, in words: quotes hold a word together, `<node>` and `MS`
-/// stand for something, and a comment, a pipe or another command ends it. What is in brackets comes
+/// stand for something (a time is written out, `30s`: a bare number is none), and a comment, a pipe or another command ends it. What is in brackets comes
 /// apart from the rest, each of its alternatives (`[--json | --csv]`) on its own.
 fn words(line: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let (mut whole, mut options) = (Vec::new(), Vec::new());
@@ -137,7 +137,7 @@ fn refused(words: &[String], in_code: bool) -> Option<String> {
         {
             None
         }
-        // Nor an option with it (`tower nodes add --port`).
+        // Nor an option with it (`tower nodes add --window`).
         ErrorKind::InvalidValue if !in_code && error.to_string().contains("none was supplied") => None,
         _ => Some(error.to_string().lines().next().unwrap_or_default().to_string()),
     }
@@ -148,7 +148,9 @@ fn every_command_in_the_manuals_exists() {
     Cli::command().debug_assert();
     let mut wrong = Vec::new();
     let mut checked = 0;
-    for path in pages() {
+    // A bench record says what was run on its day, and keeps saying it.
+    let record = |p: &PathBuf| p.components().any(|c| c.as_os_str() == "results");
+    for path in pages().into_iter().filter(|p| !record(p)) {
         let page = std::fs::read_to_string(&path).unwrap();
         for (line, in_code, command) in commands(&page) {
             let (whole, options) = words(&command);

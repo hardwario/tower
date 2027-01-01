@@ -1,7 +1,6 @@
 # The one Rust toolchain for the whole monorepo (host crates and firmware alike; rustup finds
-# this file from any subdirectory). CI installs exactly this channel through the RUST_TOOLCHAIN
-# env in .github/workflows/*.yml, and the `audit` job fails while the two differ: bump both
-# together (whatever proposes a toolchain bump must move the workflow lines too).
+# this file from any subdirectory, and so does CI: `rustup toolchain install` installs what it
+# names). A bump is this line alone.
 #   llvm-tools          : `cargo objcopy` / `cargo size` (cargo-binutils) in firmware/justfile
 #   thumbv6m-none-eabi  : the STM32L083CZ (Cortex-M0+) firmware target
 [toolchain]

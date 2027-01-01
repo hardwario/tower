@@ -142,7 +142,7 @@ Part of the old wiring worked around the previous system and has no counterpart 
 | `inject` buttons to `gateway/.../pairing-mode/start`, `nodes/get`, `nodes/purge` (the same 12-node snippet opens 8 STEM projects) | `tower nodes add`, `list`, `remove`, the `node_*` RPCs; a page of the GUI |
 | `change` nodes rewriting topics and wrapping payloads in quoted JSON strings | typed properties; every value is JSON of its declared type |
 | setpoint against temperature, then the relay (2019 thermostat) | `radio_thermostat` does it on the node (setpoint, mode, weekly program, demand) |
-| `rbe` deadband before publishing | the node's `report-delta` |
+| `rbe` deadband before publishing | the node's `temperature-delta` |
 | a `delay` between commands ("one text command per radio packet", forum topic 366) | the gateway's downlink queue |
 | click and hold recognised from counters | the `button` event: `press`, `release`, `click`, `hold` (counting double clicks still needs a rule) |
 
@@ -373,7 +373,7 @@ Playground had (*Why Playground bundled it*):
   on hand-typed topics; TOWER nodes describe themselves (`tower_protocol::props`), so a Rust back
   end can generate the widgets, run rules with the window closed (as tower-bridge's alerts do)
   and keep history.
-- **The broker and the API are already there.** `tower gateway` hosts a broker (rumqttd), and its
+- **The broker and the API are already there.** `tower gateway` hosts a broker (rmqtt), and its
   topic tree is a documented, versioned interface; an external Node-RED needs one broker node
   pointed at `127.0.0.1:1883`.
 - **tower-bridge already has the outside interfaces:** GUI, CLI and headless service as front

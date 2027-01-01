@@ -39,8 +39,8 @@
 //! **not** detected: it can run one handshake with each side (an unauthenticated Diffie-Hellman),
 //! or simply answer the node itself. Up to v3 both ends logged a 6-digit code for a person to
 //! compare, with a commitment round that kept an attacker from steering it; a node has a button
-//! and a LED but no display, so nobody compared it, and the code went with its round (TASKS.md,
-//! D36). What stands against an active attacker is the short window somebody has to open, and,
+//! and a LED but no display, so nobody compared it, and the code went with its round (D36 in
+//! docs/decisions.md). What stands against an active attacker is the short window somebody has to open, and,
 //! where that is not enough, adding the node over the cable: a random key handed to both ends by
 //! the PC, no key agreement on air at all (docs/security-model.md).
 //!
@@ -82,14 +82,14 @@ pub const ENTROPY_LEN: usize = 64;
 /// Domain label for hashing the TRNG entropy into an X25519 secret.
 const EPHEMERAL_LABEL: &[u8] = b"tower pairing v4 ephemeral";
 
-// Every pairing payload fits the radio MTU (74 B, `tower::radio::frame::MAX_PAYLOAD`; the
-// network layer refuses anything larger). Mirrored here like the CCM nonce length in `nonce`.
+// Every pairing payload fits the radio MTU (74 B, `tower_radio::frame::MAX_PAYLOAD`; the network
+// layer refuses anything larger), repeated here because this crate does not depend on that one.
 const _: () = assert!(REQ_LEN <= 74 && RESP_LEN <= 74 && CONFIRM_LEN <= 74);
 
 /// Which side computes or checks a confirmation tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// The gateway (the host that opened the pairing window); its tag rides the JOIN_RESP.
+    /// The gateway (it opened the pairing window); its tag rides the JOIN_RESP.
     Gateway,
     /// The joining node; its tag rides the JOIN_CONFIRM.
     Node,
@@ -678,6 +678,7 @@ mod tests {
     /// tags do not stay behind in freed memory (a stack frame or a static slot the next handshake
     /// has not overwritten yet).
     #[test]
+    #[expect(unsafe_code, reason = "it looks at a value after its destructor ran")]
     fn secrets_are_wiped_on_drop() {
         use core::mem::ManuallyDrop;
 

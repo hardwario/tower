@@ -33,7 +33,7 @@
 //! away from it; [`Render::reversed`] flips the whole strip for one mounted the other way.
 //!
 //! It is not a driver: the firmware SDK's `tower::strip` drives a WS2812B / SK6812 strip with
-//! it (over `tower::ws2812`). Split out of the `no_std` firmware (which can't `cargo test`) so
+//! it (over `tower::drivers::ws2812`). Split out of the `no_std` firmware (which can't `cargo test`) so
 //! the logic is unit-tested on the host, like `tower-hmi`.
 
 #![no_std]

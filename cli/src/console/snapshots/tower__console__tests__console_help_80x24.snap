@@ -17,16 +17,16 @@ expression: frame
 │ 12:34:5│  F9              mouse off, to select text                 │        │
 ╰────────│  F1              this help                                 │────────╯
 ╭ 3 Shell│  F10             quit                                      │────────╮
-│ ❯ led o│  Ctrl-C          end what is open, then quit               │        │
-│ ✓ done │                                                            │        │
-│ ❯ nonse│  Shell                                                     │        │
-│ ✖ resul│  Enter           run the command                           │        │
-│ ❯ expor│  Tab             complete it; again: the next one          │        │
-│ system │  ↑ ↓             the commands before                       │led=on  │
-│   hold-│  Ctrl-R          search them                               │        │
-│ radio s│                                                            │        │
+│ ✖ not f│  Ctrl-C          end what is open, then quit               │        │
+│ ❯ expor│                                                            │        │
+│ system │  Shell                                                     │        │
+│ system │  Enter           run the command                           │        │
+│ ❯ syste│  Tab             complete it; again: the next one          │        │
+│ last cr│  ↑ ↓             the commands before                       │        │
+│ message│  Ctrl-R          search them                               │ess in  │
+│   5 tri│                                                            │        │
 │ ❯ syste│   ↑ ↓  More  Esc  Close                                    │        │
-╰────────╰────────────────────────────────────────────────────────────╯ 4 more ╯
+╰────────╰────────────────────────────────────────────────────────────╯ 7 more ╯
 
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc

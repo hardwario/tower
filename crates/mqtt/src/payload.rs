@@ -1,41 +1,71 @@
 //! JSON payloads for every topic in `topics.rs`: the other half of the gateway's
-//! public MQTT API. Golden-string tests pin the serialized shapes (the MQTT analog of
-//! tower-protocol's golden vectors): renaming or reordering a field here breaks
-//! external subscribers, so it must be a conscious change. `Status.schema` versions
+//! public MQTT API (its requests and answers are in [`api`](crate::api)). Golden-string tests pin the
+//! serialized shapes (the MQTT analog of tower-protocol's golden vectors): renaming or reordering a
+//! field here breaks external subscribers, so it must be a conscious change. `Status.schema` versions
 //! the whole tree: clients refuse a mismatch, like the serial side refuses a frame
 //! carrying another schema tag.
+//!
+//! One name per thing, in every payload: a node (and the gateway) is its `addr`, a signal strength is
+//! `rssi`, a place in the gateway's queue is a `ref`, and what nobody knows is `null`, never a zero or
+//! an empty text.
 
 use serde::{Deserialize, Serialize};
-use tower_protocol::props::{self, Access, Class};
+use tower_protocol::mgmt::TxOutcome;
+use tower_protocol::props;
 use tower_protocol::table::{self, Description, PropDescription, TypeDescription};
+
+use crate::api::Error;
 
 /// Version of this topic/payload tree, carried in the retained `gateway/status`; clients
 /// refuse a mismatch. Bump it with any change an external subscriber would notice (a topic or
 /// key renamed, removed or retyped). Units live in the field docs, not in the key names.
-pub const SCHEMA: u32 = 8;
+pub const SCHEMA: u32 = 9;
+
+/// How the gateway is ([`Status::state`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayState {
+    /// The bridge runs and has its dongle.
+    Online,
+    /// The bridge runs without its dongle: nothing new comes, and every request fails.
+    Degraded,
+    /// The bridge is gone (the last will).
+    #[default]
+    Offline,
+}
+
+impl GatewayState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Degraded => "degraded",
+            Self::Offline => "offline",
+        }
+    }
+}
 
 /// `gateway/status` (retained). The LWT publishes only `{state:"offline", schema}`
 /// (the broker can't know the rest once we're gone), so every other field is
-/// `#[serde(default)]`: without that, `net status` could not even *parse* the one
+/// `#[serde(default)]`: without that, `tower gateway status` could not even *parse* the one
 /// payload that means "gateway died", which is the state the command exists to report.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct Status {
-    /// `online` (serial + mqtt up) | `degraded` (serial down) | `offline` (LWT).
-    pub state: String,
+    pub state: GatewayState,
     pub schema: u32,
-    pub gateway: String,
+    /// The dongle's radio address.
+    pub addr: String,
     pub firmware: String,
     pub firmware_version: String,
-    pub session_id: u32,
+    /// The dongle's console session; `null` until the bridge has seen it start.
+    pub session_id: Option<u32>,
     /// The bridge's schema tags, `console 0xXXXX radio 0xXXXX` (the console tag is the
     /// dongle's too: startup refuses any other).
     pub wire: String,
     pub serial_port: String,
-    pub serial_up: bool,
 }
 
-/// This build's schema tags as `Status.wire` shows them (and `system resource print` on a
+/// This build's schema tags as `Status.wire` shows them (and `system status` on a
 /// device): `console 0xXXXX radio 0xXXXX`.
 pub fn wire_tags() -> String {
     format!(
@@ -48,27 +78,36 @@ pub fn wire_tags() -> String {
 impl Status {
     /// The last-will payload: everything a broker can say once we're gone.
     pub fn offline() -> serde_json::Value {
-        serde_json::json!({ "state": "offline", "schema": SCHEMA })
+        serde_json::json!({ "state": GatewayState::Offline, "schema": SCHEMA })
     }
 }
 
 /// `gateway/stats` (retained, refreshed on a slow tick).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Stats {
+    /// Seconds.
     pub uptime: u64,
     pub nodes: u32,
     pub uplinks: u64,
+    /// The `queued` of all nodes together.
     pub queued: u32,
     /// Last ambient channel-RSSI sample, if any.
-    pub rssi: Option<i16>,
+    pub rssi: Option<i8>,
     pub channel: Option<u8>,
+}
+
+/// Whether the pairing window is open ([`Pairing::state`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    Idle,
+    Open,
 }
 
 /// `gateway/pairing` (retained).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Pairing {
-    /// `idle` | `open`.
-    pub state: String,
+    pub state: PairingState,
     /// Seconds until the open window closes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
@@ -83,9 +122,97 @@ pub struct Pairing {
 }
 
 impl Pairing {
+    pub fn is_open(&self) -> bool {
+        self.state == PairingState::Open
+    }
+
     /// The address in [`refused`](Self::refused).
     pub fn refused_node(&self) -> Option<u32> {
         crate::topics::parse_node_hex(self.refused.as_deref()?)
+    }
+}
+
+/// How a node uses the radio: `tower_protocol::props::Class` in the API's words.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// It sleeps between uplinks: a command waits for the next one.
+    Sleeping,
+    /// It keeps its receiver on: a command is sent at once.
+    Listening,
+}
+
+impl From<props::Class> for Class {
+    fn from(class: props::Class) -> Self {
+        match class {
+            props::Class::Sleeping => Self::Sleeping,
+            props::Class::Listening => Self::Listening,
+        }
+    }
+}
+
+impl From<Class> for props::Class {
+    fn from(class: Class) -> Self {
+        match class {
+            Class::Sleeping => Self::Sleeping,
+            Class::Listening => Self::Listening,
+        }
+    }
+}
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        props::Class::from(self).name()
+    }
+}
+
+/// How a node keeps up with its `heartbeat` ([`Node::health`]). The bridge says it, so that everybody who
+/// shows it says the same.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    /// Heard within the last two heartbeats.
+    Good,
+    /// Silent for more than two.
+    Late,
+    /// Silent for more than four: out of range, or out of power.
+    Lost,
+    /// Not heard yet, since the gateway started.
+    Unknown,
+}
+
+impl Health {
+    /// Of a node last heard `silent` seconds ago, whose full report comes every `heartbeat` seconds.
+    pub fn of(silent: Option<u64>, heartbeat: u32) -> Self {
+        let heartbeat = u64::from(heartbeat);
+        match silent {
+            None => Self::Unknown,
+            Some(s) if s <= 2 * heartbeat => Self::Good,
+            Some(s) if s <= 4 * heartbeat => Self::Late,
+            Some(_) => Self::Lost,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Late => "late",
+            Self::Lost => "lost",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// An empty text in this program is `null` in the message: nobody gave the name, or knows the kind.
+mod or_null {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(text: &str, s: S) -> Result<S::Ok, S::Error> {
+        (!text.is_empty()).then_some(text).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
     }
 }
 
@@ -93,25 +220,26 @@ impl Pairing {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Node {
     pub addr: String,
+    /// Empty here, `null` in the message: no name given yet.
+    #[serde(with = "or_null")]
     pub name: String,
-    /// What the node is: the name in its property table (e.g. `button`). Until that table is here, the
-    /// one in the node's firmware name; empty until its first `NodeInfo` heartbeat.
+    /// What the node is: the `kind` in its property table (e.g. `button`). Until that table is here, the
+    /// one in the node's firmware name; empty (`null`) until its first `NodeInfo` heartbeat.
+    #[serde(with = "or_null")]
     pub kind: String,
     /// Which property table the node has: the topic `tables/{table}` has it ([`Table`]). `null` until
     /// the node's first `NodeInfo`.
     pub table: Option<String>,
-    pub sleeping: bool,
-    /// No operator/auto name assigned yet.
-    pub unnamed: bool,
-    /// Seconds since the last uplink when the bridge published this: the dongle's count at the
-    /// last registry refresh, or 0 at an uplink the bridge saw since, aged until the publish (a
-    /// retained copy is as old as its publish). `null` = never (since gateway boot).
-    pub last_seen: Option<u32>,
+    pub class: Class,
+    /// Unix time of the last uplink; `null` = none since the gateway started.
+    pub last_seen: Option<u64>,
+    pub health: Health,
     pub rssi: Option<i8>,
     pub uplinks: u32,
-    /// Commands for the node not yet delivered: on the gateway, and sets waiting in the bridge.
-    pub queued: u8,
-    /// Its key is being replaced: asked for (`renew_key`) and not finished.
+    /// Commands the node has not got yet: on the gateway, and sets waiting in the bridge. What they
+    /// are is on `nodes/{addr}/queue`.
+    pub queued: u32,
+    /// Its key is being replaced: asked for (`node_key_renew`) and not finished.
     pub renewing: bool,
 }
 
@@ -128,16 +256,64 @@ impl Node {
 }
 
 /// `tables/{fingerprint}` (retained): a property table, what the nodes whose `nodes/{addr}` names it
-/// report and take. It never changes (another table has another fingerprint) and is not cleared.
+/// report and take. It never changes (another table has another fingerprint), and the topic is cleared
+/// when no node names it any more.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Table {
     /// The `kind` of its nodes.
-    pub name: String,
-    /// `sleeping` | `listening`.
-    pub class: String,
+    pub kind: String,
+    pub class: Class,
     /// Its nodes ask the bridge for the time.
     pub time: bool,
     pub props: Vec<TableProp>,
+}
+
+/// What may be done with a property ([`TableProp::access`]): `props::Access` in the API's words.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    State,
+    Control,
+    Event,
+    Setting,
+    LocalSetting,
+}
+
+impl From<props::Access> for Access {
+    fn from(access: props::Access) -> Self {
+        match access {
+            props::Access::State => Self::State,
+            props::Access::Control => Self::Control,
+            props::Access::Event => Self::Event,
+            props::Access::Setting { .. } => Self::Setting,
+            props::Access::LocalSetting { .. } => Self::LocalSetting,
+        }
+    }
+}
+
+impl Access {
+    /// The access with a setting's `default`; `None` if there is one where none belongs, or none where
+    /// one does.
+    fn with(self, default: Option<i32>) -> Option<props::Access> {
+        Some(match (self, default) {
+            (Self::State, None) => props::Access::State,
+            (Self::Control, None) => props::Access::Control,
+            (Self::Event, None) => props::Access::Event,
+            (Self::Setting, Some(default)) => props::Access::Setting { default },
+            (Self::LocalSetting, Some(default)) => props::Access::LocalSetting { default },
+            _ => return None,
+        })
+    }
+}
+
+/// What a property's value is ([`TableProp::type`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Type {
+    Bool,
+    Number,
+    Enum,
+    Color,
 }
 
 /// One property of a [`Table`].
@@ -147,10 +323,8 @@ pub struct TableProp {
     pub id: u8,
     /// `{prop}` in the topics.
     pub name: String,
-    /// `state` | `control` | `event` | `setting` | `local-setting`.
-    pub access: String,
-    /// `bool` | `number` | `enum`.
-    pub r#type: String,
+    pub access: Access,
+    pub r#type: Type,
     /// A number's: its unit (absent: none), its range and how many decimals it has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
@@ -168,28 +342,9 @@ pub struct TableProp {
     pub default: Option<serde_json::Value>,
 }
 
-const CLASSES: [(Class, &str); 2] = [(Class::Sleeping, "sleeping"), (Class::Listening, "listening")];
-const ACCESSES: [(Access, &str); 5] = [
-    (Access::State, "state"),
-    (Access::Control, "control"),
-    (Access::Event, "event"),
-    (Access::Param, "setting"),
-    (Access::LocalParam, "local-setting"),
-];
-
-fn word_of<T: Copy + PartialEq>(words: &[(T, &'static str)], value: T) -> String {
-    let word = words.iter().find(|(v, _)| *v == value);
-    word.map(|(_, w)| (*w).to_string()).unwrap_or_default()
-}
-
-fn by_word<T: Copy>(words: &[(T, &'static str)], word: &str) -> Option<T> {
-    words.iter().find(|(_, w)| *w == word).map(|(v, _)| *v)
-}
-
 /// A number's wire value as JSON.
 fn json_number(value: i32, decimals: u8) -> serde_json::Number {
-    let mut text = String::new();
-    let _ = props::write_fixed(&mut text, value, decimals);
+    let text = props::Fixed(value, decimals).to_string();
     text.parse().unwrap_or_else(|_| value.into())
 }
 
@@ -199,14 +354,14 @@ impl From<&table::Table> for Table {
             let mut out = TableProp {
                 id: p.id,
                 name: p.name.into(),
-                access: word_of(&ACCESSES, p.access),
-                r#type: "bool".into(),
+                access: p.access.into(),
+                r#type: Type::Bool,
                 unit: None,
                 min: None,
                 max: None,
                 decimals: None,
                 names: None,
-                default: p.ty.parse(p.default).map(|v| prop_value(&p.ty, v)),
+                default: p.access.default().map(|v| prop_value(&p.ty, v)),
             };
             match p.ty {
                 props::Type::Bool => {}
@@ -216,22 +371,23 @@ impl From<&table::Table> for Table {
                     decimals,
                     unit,
                 } => {
-                    out.r#type = "number".into();
+                    out.r#type = Type::Number;
                     out.unit = (!unit.is_empty()).then(|| unit.into());
                     out.min = Some(json_number(min, decimals));
                     out.max = Some(json_number(max, decimals));
                     out.decimals = Some(decimals);
                 }
                 props::Type::Enum(names) => {
-                    out.r#type = "enum".into();
+                    out.r#type = Type::Enum;
                     out.names = Some(names.iter().map(|n| (*n).into()).collect());
                 }
+                props::Type::Color => out.r#type = Type::Color,
             }
             out
         });
         Table {
-            name: t.name.into(),
-            class: word_of(&CLASSES, t.class),
+            kind: t.name.into(),
+            class: t.class.into(),
             time: t.time,
             props: props.collect(),
         }
@@ -243,16 +399,15 @@ impl Table {
     /// ([`Node::known_table`]): a client of the MQTT API has no other source of it. It is made into the
     /// bytes the node has, which must have that fingerprint, and checked like them.
     pub fn learn(&self, fingerprint: u32) -> Result<&'static table::Table, String> {
-        let form = || "not a property table".to_string();
         let props = self
             .props
             .iter()
             .map(|p| p.describe())
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(form)?;
+            .ok_or("not a property table")?;
         let bytes = Description {
-            name: self.name.clone(),
-            class: by_word(&CLASSES, &self.class).ok_or_else(form)?,
+            name: self.kind.clone(),
+            class: self.class.into(),
             time: self.time,
             props,
         }
@@ -271,31 +426,35 @@ impl Table {
 
 impl TableProp {
     fn describe(&self) -> Option<PropDescription> {
-        let ty = match self.r#type.as_str() {
-            "bool" => TypeDescription::Bool,
-            "number" => {
+        let wire = |n: &serde_json::Number, decimals: u8| {
+            let v = (n.as_f64()? * 10f64.powi(decimals.into())).round();
+            (v >= i32::MIN.into() && v <= i32::MAX.into()).then_some(v as i32)
+        };
+        let ty = match self.r#type {
+            Type::Bool => TypeDescription::Bool,
+            Type::Number => {
                 let decimals = self.decimals.filter(|d| *d <= table::MAX_DECIMALS)?;
-                let wire = |n: &serde_json::Number| {
-                    let v = (n.as_f64()? * 10f64.powi(decimals.into())).round();
-                    (v >= i32::MIN.into() && v <= i32::MAX.into()).then_some(v as i32)
-                };
                 TypeDescription::Number {
-                    min: wire(self.min.as_ref()?)?,
-                    max: wire(self.max.as_ref()?)?,
+                    min: wire(self.min.as_ref()?, decimals)?,
+                    max: wire(self.max.as_ref()?, decimals)?,
                     decimals,
                     unit: self.unit.clone().unwrap_or_default(),
                 }
             }
-            "enum" => TypeDescription::Enum(self.names.clone()?),
-            _ => return None,
+            Type::Enum => TypeDescription::Enum(self.names.clone()?),
+            Type::Color => TypeDescription::Color,
         };
-        // As the node has it: a flag in words, a number with all its decimals.
         let default = match (&self.default, &ty) {
-            (None, _) => String::new(),
-            (Some(serde_json::Value::Bool(on)), _) => (if *on { "on" } else { "off" }).into(),
-            (Some(serde_json::Value::String(name)), _) => name.clone(),
+            (None, _) => None,
+            (Some(serde_json::Value::Bool(on)), TypeDescription::Bool) => Some(i32::from(*on)),
+            (Some(serde_json::Value::String(name)), TypeDescription::Enum(names)) => {
+                Some(i32::try_from(names.iter().position(|n| n == name)?).ok()?)
+            }
+            (Some(serde_json::Value::String(color)), TypeDescription::Color) => {
+                Some(props::Type::Color.parse(color)?)
+            }
             (Some(serde_json::Value::Number(n)), TypeDescription::Number { decimals, .. }) => {
-                format!("{:.*}", usize::from(*decimals), n.as_f64()?)
+                Some(wire(n, *decimals)?)
             }
             _ => return None,
         };
@@ -303,20 +462,19 @@ impl TableProp {
             id: self.id,
             name: self.name.clone(),
             ty,
-            access: by_word(&ACCESSES, &self.access)?,
-            default,
+            access: self.access.with(default)?,
         })
     }
 }
 
-/// `nodes/{addr}/key-renewed`: the node proved that it holds its new key (`renew_key`).
+/// `nodes/{addr}/key-renewed`: the node proved that it holds its new key (`node_key_renew`).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct KeyRenewed {
     pub ts: u64,
 }
 
-/// `nodes/{addr}/state/{prop}` (retained): a property's current value, as its type says (`true`,
-/// `21.5`, `"auto"`; see [`prop_value`]).
+/// `nodes/{addr}/state/{prop}` and `nodes/{addr}/setting/{prop}` (retained): a property's current value,
+/// as its type says (`true`, `21.5`, `"auto"`; see [`prop_value`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct State {
     pub value: serde_json::Value,
@@ -335,40 +493,56 @@ pub struct PropEvent {
     pub ts: u64,
 }
 
-/// A property's wire value as JSON: a boolean, a number (fixed-point values exact: `21.5`), or an
-/// enum's name (an out-of-range index stays a number).
+/// `nodes/{addr}/rejected/{prop}`: a set that will not reach the node, and why.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Rejected {
+    /// The value as it was asked for (a text that is no JSON, as a string).
+    pub value: serde_json::Value,
+    pub error: Error,
+    pub ts: u64,
+}
+
+/// A property's wire value as JSON: a boolean, a number (fixed-point values exact: `21.5`), an
+/// enum's name (an out-of-range index stays a number), or a colour (`"#ff8000"`).
 pub fn prop_value(ty: &props::Type, value: i32) -> serde_json::Value {
     match *ty {
         props::Type::Bool => serde_json::Value::Bool(value != 0),
-        props::Type::Number { decimals: 0, .. } => value.into(),
-        props::Type::Number { decimals, .. } => {
-            let mut text = String::new();
-            let _ = props::write_fixed(&mut text, value, decimals);
-            text.parse::<serde_json::Number>()
-                .map(serde_json::Value::Number)
-                .unwrap_or_else(|_| value.into())
-        }
+        props::Type::Number { decimals, .. } => json_number(value, decimals).into(),
         props::Type::Enum(names) => usize::try_from(value)
             .ok()
             .and_then(|i| names.get(i))
             .map_or_else(|| value.into(), |n| serde_json::Value::String((*n).to_string())),
+        props::Type::Color => ty.display(value).to_string().into(),
+    }
+}
+
+/// A property's value as a person reads it: a text without its quotes, the rest as its JSON.
+pub fn value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// What a `set` payload asks for, before any type is known: a JSON value, what is under `"value"` in an
+/// object, or plain text.
+pub fn set_value(data: &[u8]) -> Result<serde_json::Value, String> {
+    let text = std::str::from_utf8(data)
+        .map_err(|_| "the payload is not UTF-8".to_string())?
+        .trim();
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Object(mut map)) => map
+            .remove("value")
+            .ok_or_else(|| "an object payload needs a \"value\"".to_string()),
+        Ok(v) => Ok(v),
+        Err(_) => Ok(serde_json::Value::String(text.to_string())),
     }
 }
 
 /// Parse a `nodes/{addr}/set/{prop}` payload into the property's wire value: a JSON value
 /// (`21.5`, `true`, `"auto"`), an object `{"value": ...}`, or plain text (`on`, `21.5`, `auto`).
 pub fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| "the payload is not UTF-8".to_string())?
-        .trim();
-    let value = match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(serde_json::Value::Object(mut map)) => map
-            .remove("value")
-            .ok_or_else(|| "an object payload needs a \"value\"".to_string())?,
-        Ok(v) => v,
-        Err(_) => serde_json::Value::String(text.to_string()),
-    };
-    let text = match value {
+    let text = match set_value(data)? {
         serde_json::Value::Bool(b) => (if b { "on" } else { "off" }).to_string(),
         // Written out as `f64` does it: an integer that JSON spells `20.0` without the fraction, which its
         // type does not take, and a small number without an exponent.
@@ -385,9 +559,9 @@ pub fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
 
 /// `nodes/{addr}/uplink`: the raw decoded envelope (debug feed).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct UplinkDebug {
+pub struct Uplink {
     pub counter: u32,
-    pub rssi: i16,
+    pub rssi: i8,
     pub lqi: u8,
     pub len: usize,
     pub hex: String,
@@ -400,86 +574,148 @@ pub struct ShellReq {
     /// Client-minted correlation id (uuid) echoed in every `ShellRsp` chunk.
     pub id: String,
     pub line: String,
-    /// Queue TTL; 0/absent = the gateway default (3600 s).
+    /// Seconds it may wait for the node; 0/absent = the gateway default (3600 s).
     #[serde(default)]
     pub ttl: u16,
 }
 
-/// `nodes/{addr}/shell/rsp` (gateway → clients): one response chunk.
+/// `nodes/{addr}/shell/rsp` (gateway → clients): one piece of the output. The last one (`done`) says how
+/// it ended, as an RPC response does: `ok`, or an `error`, of the command on the node or of its way there
+/// ([`ErrorCode::is_the_nodes`](crate::api::ErrorCode::is_the_nodes)).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ShellRsp {
     pub id: String,
     pub chunk: u16,
     pub text: String,
-    pub done: bool,
-    /// Authoritative only when `done` (mirrors the shell-response discipline).
-    pub result: u8,
     /// A chunk gap was detected: the text is incomplete.
     pub truncated: bool,
-    /// Set on gateway-side failures (queue expiry, undeliverable) instead of a node reply.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
 }
 
-/// One entry of `nodes/{addr}/shell/pending` (retained; whole queue mirrored per node).
+impl ShellRsp {
+    /// The end of a dialog that the bridge writes: the line did not run, or nobody can tell.
+    pub fn failed(id: String, chunk: u16, truncated: bool, error: Error) -> Self {
+        Self {
+            id,
+            chunk,
+            text: String::new(),
+            truncated,
+            done: true,
+            ok: Some(false),
+            error: Some(error),
+        }
+    }
+
+    /// The `error`, if the node itself said it: the command ran and failed.
+    pub fn nodes_error(&self) -> Option<&Error> {
+        self.error.as_ref().filter(|e| e.code.is_the_nodes())
+    }
+
+    /// The `error`, if the command did not run, or nobody can tell.
+    pub fn lost(&self) -> Option<&Error> {
+        self.error.as_ref().filter(|e| !e.code.is_the_nodes())
+    }
+}
+
+/// An entry of `nodes/{addr}/queue` (retained): a command on its way to the node.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct PendingEntry {
-    /// The gateway's queue item id, the `nodes dequeue` handle.
-    pub r#ref: u16,
-    /// The originating request's correlation id.
-    pub id: String,
-    pub line: String,
+pub struct Queued {
+    /// Its place in the gateway's queue, for `queue_drop`; `null` while it waits in the bridge.
+    pub r#ref: Option<u16>,
+    pub state: QueueState,
+    #[serde(flatten)]
+    pub what: Command,
+}
+
+/// How far a command has come.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueState {
+    /// In the bridge, until the gateway's queue has room.
+    Waiting,
+    /// On the gateway, until the node takes it.
+    Queued,
+    /// The node has it; its reply is not here yet (a shell line's).
+    Delivered,
+}
+
+/// What a command is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Command {
+    /// A property to set.
+    Set {
+        prop: String,
+        value: serde_json::Value,
+    },
+    /// A remote shell line, and the `id` of its request.
+    Shell {
+        id: String,
+        line: String,
+    },
+    /// The bridge's own: the time a node asked for, and a node that is asked to say what it is.
+    Time,
+    Describe,
 }
 
 /// `radio/rssi`: ambient channel sample.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct RadioRssi {
-    pub dbm: i16,
+    pub rssi: i8,
     pub channel: u8,
-    pub ts: u64,
-}
-
-/// `radio/rx`: one received packet (graph marker).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct RadioRx {
-    pub src: String,
-    pub rssi: i16,
-    pub lqi: u8,
-    pub len: usize,
     pub ts: u64,
 }
 
 /// `radio/tx`: one gateway TX attempt (graph marker + queue outcome).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct RadioTx {
-    pub dest: String,
-    /// Queue item id (0 = not a queue item).
-    pub item: u16,
-    /// `delivered` | `not-delivered` | `busy` | `duty-limited` | `error` | `expired`.
-    pub outcome: String,
+    /// The node it was sent to.
+    pub addr: String,
+    /// Its place in the queue; `null`: it was not in there (the radio's own traffic).
+    pub r#ref: Option<u16>,
+    pub outcome: Outcome,
     pub ack_rssi: Option<i8>,
     pub ts: u64,
 }
 
-/// `gateway/cmd`: an RPC request from a client command.
+/// What became of a transmission: `TxOutcome` in the API's words.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Delivered,
+    NotDelivered,
+    Busy,
+    DutyLimited,
+    Error,
+    Expired,
+}
+
+impl From<TxOutcome> for Outcome {
+    fn from(outcome: TxOutcome) -> Self {
+        match outcome {
+            TxOutcome::Delivered => Self::Delivered,
+            TxOutcome::NotDelivered => Self::NotDelivered,
+            TxOutcome::Busy => Self::Busy,
+            TxOutcome::DutyLimited => Self::DutyLimited,
+            TxOutcome::Error => Self::Error,
+            TxOutcome::Expired => Self::Expired,
+        }
+    }
+}
+
+/// `gateway/cmd`: a request as it crosses the broker ([`api::Request`](crate::api::Request) is what it
+/// says).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct RpcRequest {
     /// Client-minted uuid; the response arrives on `gateway/rsp/{id}`.
     pub id: String,
     pub op: String,
-    #[serde(default)]
-    pub params: serde_json::Value,
-}
-
-/// `gateway/rsp/{uuid}`: the RPC response.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct RpcResponse {
-    pub id: String,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub data: serde_json::Value,
+    pub params: serde_json::Value,
 }
 
 /// Longest accepted request correlation id (`RpcRequest.id` / `ShellReq.id`). A uuid is 36.
@@ -500,7 +736,7 @@ pub fn valid_request_id(id: &str) -> bool {
 }
 
 /// JSON object keys whose values are secrets: the AES node `key` (`node_add` params,
-/// `reveal_key` responses), plus the credential names an auth layer would carry.
+/// `node_key_reveal` responses), plus the credential names an auth layer would carry.
 const SECRET_FIELDS: &[&str] = &["key", "password", "secret", "token"];
 
 /// What a redacted secret value is replaced with (a JSON string, so the payload stays JSON).
@@ -512,7 +748,7 @@ const REDACTED: &str = "\"<redacted>\"";
 /// the RAW bytes like the TUI's highlighter (no re-serialization: everything but the secret
 /// values renders byte-identical, key order included) and is total: malformed or partial
 /// JSON still gets every recognizable secret value blanked. Key names are compared
-/// *decoded*, so an escaped spelling (`"key"`) is caught too. Borrows when nothing was
+/// *decoded*, so an escaped spelling (`"k\u0065y"`) is caught too. Borrows when nothing was
 /// redacted.
 pub fn redact_secrets(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::borrow::Cow;
@@ -616,34 +852,6 @@ pub fn redact_secrets(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
-/// Map a `mgmt::TX_*` outcome code to its wire string.
-pub fn tx_outcome_str(code: u8) -> &'static str {
-    match code {
-        tower_protocol::mgmt::TX_DELIVERED => "delivered",
-        tower_protocol::mgmt::TX_NOT_DELIVERED => "not-delivered",
-        tower_protocol::mgmt::TX_BUSY => "busy",
-        tower_protocol::mgmt::TX_DUTY_LIMITED => "duty-limited",
-        tower_protocol::mgmt::TX_EXPIRED => "expired",
-        _ => "error",
-    }
-}
-
-/// Map a `mgmt::MGMT_*` result code to a human error string (`None` = ok).
-pub fn mgmt_error_str(code: u8) -> Option<&'static str> {
-    use tower_protocol::mgmt as m;
-    match code {
-        m::MGMT_OK => None,
-        m::MGMT_UNSUPPORTED => Some("operation not supported by this device"),
-        m::MGMT_BAD_ARG => Some("invalid argument"),
-        m::MGMT_NOT_FOUND => Some("not found"),
-        m::MGMT_FULL => Some("capacity exhausted"),
-        m::MGMT_BUSY => Some("busy (conflicting operation in flight)"),
-        m::MGMT_STORAGE => Some("device storage error"),
-        m::MGMT_TIMEOUT => Some("window expired"),
-        _ => Some("unknown device error"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,20 +861,24 @@ mod tests {
     #[test]
     fn golden_status() {
         let s = Status {
-            state: "online".into(),
+            state: GatewayState::Online,
             schema: SCHEMA,
-            gateway: "0x0000ab12".into(),
+            addr: "0x0000ab12".into(),
             firmware: "radio_gateway".into(),
-            firmware_version: "v0.1.0".into(),
-            session_id: 7,
+            firmware_version: "1.2.0".into(),
+            session_id: Some(7),
             wire: "console 0x1234 radio 0xabcd".into(),
             serial_port: "/dev/ttyACM0".into(),
-            serial_up: true,
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"state":"online","schema":8,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
+            r#"{"state":"online","schema":9,"addr":"0x0000ab12","firmware":"radio_gateway","firmware_version":"1.2.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0"}"#
         );
+        // The last will is all a subscriber gets of a dead gateway, and it reads as one.
+        let will = Status::offline().to_string();
+        assert_eq!(will, r#"{"schema":9,"state":"offline"}"#);
+        let read: Status = serde_json::from_str(&will).unwrap();
+        assert_eq!((read.state, read.session_id), (GatewayState::Offline, None));
     }
 
     #[test]
@@ -690,9 +902,9 @@ mod tests {
             name: "kitchen".into(),
             kind: "button".into(),
             table: Some("0x1234abcd".into()),
-            sleeping: true,
-            unnamed: false,
-            last_seen: Some(3),
+            class: Class::Sleeping,
+            last_seen: Some(1_700_000_000),
+            health: Health::Good,
             rssi: Some(-67),
             uplinks: 12,
             queued: 1,
@@ -700,8 +912,34 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&n).unwrap(),
-            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","table":"0x1234abcd","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}"#
+            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","table":"0x1234abcd","class":"sleeping","last_seen":1700000000,"health":"good","rssi":-67,"uplinks":12,"queued":1,"renewing":false}"#
         );
+        // What nobody knows is `null`, and reads back as the empty text it is here.
+        let new = Node {
+            name: String::new(),
+            kind: String::new(),
+            table: None,
+            last_seen: None,
+            health: Health::Unknown,
+            rssi: None,
+            ..n
+        };
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            text,
+            r#"{"addr":"0x0000ab12","name":null,"kind":null,"table":null,"class":"sleeping","last_seen":null,"health":"unknown","rssi":null,"uplinks":12,"queued":1,"renewing":false}"#
+        );
+        assert_eq!(serde_json::from_str::<Node>(&text).unwrap(), new);
+    }
+
+    /// Two heartbeats of silence are late, four are lost.
+    #[test]
+    fn health_follows_the_heartbeat() {
+        let of = |silent| Health::of(Some(silent), 900);
+        assert_eq!((of(0), of(1800)), (Health::Good, Health::Good));
+        assert_eq!((of(1801), of(3600)), (Health::Late, Health::Late));
+        assert_eq!(of(3601), Health::Lost);
+        assert_eq!(Health::of(None, 900), Health::Unknown);
     }
 
     #[test]
@@ -710,15 +948,30 @@ mod tests {
             id: "abc".into(),
             chunk: 0,
             text: "ok".into(),
-            done: true,
-            result: 0,
             truncated: false,
+            done: true,
+            ok: Some(true),
             error: None,
         };
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
-            r#"{"id":"abc","chunk":0,"text":"ok","done":true,"result":0,"truncated":false}"#
+            r#"{"id":"abc","chunk":0,"text":"ok","truncated":false,"done":true,"ok":true}"#
         );
+        let more = ShellRsp {
+            done: false,
+            ok: None,
+            ..r
+        };
+        assert_eq!(
+            serde_json::to_string(&more).unwrap(),
+            r#"{"id":"abc","chunk":0,"text":"ok","truncated":false,"done":false}"#
+        );
+        let lost = ShellRsp::failed("abc".into(), 2, true, crate::api::ErrorCode::NoAnswer.into());
+        assert_eq!(
+            serde_json::to_string(&lost).unwrap(),
+            r#"{"id":"abc","chunk":2,"text":"","truncated":true,"done":true,"ok":false,"error":{"code":"no_answer","message":"no answer in time"}}"#
+        );
+        assert!(lost.lost().is_some() && lost.nodes_error().is_none());
     }
 
     #[test]
@@ -753,7 +1006,7 @@ mod tests {
         // `remaining`/`joined`/`refused` are `skip_serializing_if = Option::is_none`: the open
         // window carries the countdown, the idle state omits the keys entirely, a join names the node.
         let open = Pairing {
-            state: "open".into(),
+            state: PairingState::Open,
             remaining: Some(45),
             joined: None,
             refused: None,
@@ -763,14 +1016,14 @@ mod tests {
             r#"{"state":"open","remaining":45}"#
         );
         let idle = Pairing {
-            state: "idle".into(),
+            state: PairingState::Idle,
             remaining: None,
             joined: None,
             refused: None,
         };
         assert_eq!(serde_json::to_string(&idle).unwrap(), r#"{"state":"idle"}"#);
         let joined = Pairing {
-            state: "idle".into(),
+            state: PairingState::Idle,
             remaining: None,
             joined: Some("0x0000ab12".into()),
             refused: None,
@@ -879,8 +1132,8 @@ mod tests {
     }
 
     #[test]
-    fn golden_uplink_debug() {
-        let u = UplinkDebug {
+    fn golden_uplink() {
+        let u = Uplink {
             counter: 5,
             rssi: -67,
             lqi: 30,
@@ -897,28 +1150,13 @@ mod tests {
     #[test]
     fn golden_radio_rssi() {
         let r = RadioRssi {
-            dbm: -98,
+            rssi: -98,
             channel: 0,
             ts: 1_700_000_000,
         };
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
-            r#"{"dbm":-98,"channel":0,"ts":1700000000}"#
-        );
-    }
-
-    #[test]
-    fn golden_radio_rx() {
-        let r = RadioRx {
-            src: "0x0000ab12".into(),
-            rssi: -67,
-            lqi: 30,
-            len: 3,
-            ts: 1_700_000_000,
-        };
-        assert_eq!(
-            serde_json::to_string(&r).unwrap(),
-            r#"{"src":"0x0000ab12","rssi":-67,"lqi":30,"len":3,"ts":1700000000}"#
+            r#"{"rssi":-98,"channel":0,"ts":1700000000}"#
         );
     }
 
@@ -926,35 +1164,73 @@ mod tests {
     fn golden_radio_tx() {
         // `ack_rssi` has no skip: a missing ACK serializes as `null`.
         let t = RadioTx {
-            dest: "0x0000ab12".into(),
-            item: 9,
-            outcome: "delivered".into(),
+            addr: "0x0000ab12".into(),
+            r#ref: Some(9),
+            outcome: Outcome::Delivered,
             ack_rssi: Some(-42),
             ts: 1_700_000_000,
         };
         assert_eq!(
             serde_json::to_string(&t).unwrap(),
-            r#"{"dest":"0x0000ab12","item":9,"outcome":"delivered","ack_rssi":-42,"ts":1700000000}"#
+            r#"{"addr":"0x0000ab12","ref":9,"outcome":"delivered","ack_rssi":-42,"ts":1700000000}"#
         );
-        let t = RadioTx { ack_rssi: None, ..t };
+        let t = RadioTx {
+            r#ref: None,
+            outcome: Outcome::DutyLimited,
+            ack_rssi: None,
+            ..t
+        };
         assert_eq!(
             serde_json::to_string(&t).unwrap(),
-            r#"{"dest":"0x0000ab12","item":9,"outcome":"delivered","ack_rssi":null,"ts":1700000000}"#
+            r#"{"addr":"0x0000ab12","ref":null,"outcome":"duty_limited","ack_rssi":null,"ts":1700000000}"#
         );
     }
 
     #[test]
-    fn golden_pending_entry() {
+    fn golden_queue() {
         // The `r#ref` field serializes as the bare key `ref` (its raw-identifier prefix is
         // a Rust keyword escape, not part of the wire name).
-        let e = PendingEntry {
-            r#ref: 9,
-            id: "u-1".into(),
-            line: "led on".into(),
+        let queue = vec![
+            Queued {
+                r#ref: Some(9),
+                state: QueueState::Queued,
+                what: Command::Shell {
+                    id: "u-1".into(),
+                    line: "led on".into(),
+                },
+            },
+            Queued {
+                r#ref: Some(10),
+                state: QueueState::Queued,
+                what: Command::Time,
+            },
+            Queued {
+                r#ref: None,
+                state: QueueState::Waiting,
+                what: Command::Set {
+                    prop: "setpoint".into(),
+                    value: serde_json::json!(21.5),
+                },
+            },
+        ];
+        let text = serde_json::to_string(&queue).unwrap();
+        assert_eq!(
+            text,
+            r#"[{"ref":9,"state":"queued","kind":"shell","id":"u-1","line":"led on"},{"ref":10,"state":"queued","kind":"time"},{"ref":null,"state":"waiting","kind":"set","prop":"setpoint","value":21.5}]"#
+        );
+        assert_eq!(serde_json::from_str::<Vec<Queued>>(&text).unwrap(), queue);
+    }
+
+    #[test]
+    fn golden_rejected() {
+        let r = Rejected {
+            value: 99.into(),
+            error: Error::new(crate::api::ErrorCode::BadArgument, "\"99\" is not a valid value"),
+            ts: 1_700_000_000,
         };
         assert_eq!(
-            serde_json::to_string(&e).unwrap(),
-            r#"{"ref":9,"id":"u-1","line":"led on"}"#
+            serde_json::to_string(&r).unwrap(),
+            r#"{"value":99,"error":{"code":"bad_argument","message":"\"99\" is not a valid value"},"ts":1700000000}"#
         );
     }
 
@@ -969,16 +1245,9 @@ mod tests {
         let req: RpcRequest = serde_json::from_str(r#"{"id":"u1","op":"node_list"}"#).unwrap();
         assert_eq!(req.op, "node_list");
         assert!(req.params.is_null());
-
-        let rsp = RpcResponse {
-            id: "u1".into(),
-            ok: false,
-            error: Some("not found".into()),
-            data: serde_json::Value::Null,
-        };
         assert_eq!(
-            serde_json::to_string(&rsp).unwrap(),
-            r#"{"id":"u1","ok":false,"error":"not found"}"#
+            serde_json::to_string(&req).unwrap(),
+            r#"{"id":"u1","op":"node_list"}"#
         );
     }
 
@@ -999,14 +1268,14 @@ mod tests {
 
     #[test]
     fn redact_secrets_blanks_key_values_only() {
-        // node_add params (inbound) and a reveal_key response (outbound) carry the AES key.
+        // node_add params (inbound) and a node_key_reveal response (outbound) carry the AES key.
         let req = br#"{"id":"u1","op":"node_add","params":{"addr":"0x0000ab12","key":"00112233445566778899aabbccddeeff","name":"k"}}"#;
         assert_eq!(
             redact_secrets(req).as_ref(),
             br#"{"id":"u1","op":"node_add","params":{"addr":"0x0000ab12","key":"<redacted>","name":"k"}}"#
                 .as_slice()
         );
-        let rsp = br#"{"id":"u2","ok":true,"data":{"addr":"0x0000ab12", "key" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf" }}"#;
+        let rsp = br#"{"id":"u2","ok":true,"result":{"addr":"0x0000ab12", "key" : "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf" }}"#;
         let red = redact_secrets(rsp);
         let s = std::str::from_utf8(&red).unwrap();
         assert!(!s.contains("a0a1a2a3"), "{s}");
@@ -1020,10 +1289,10 @@ mod tests {
     #[test]
     fn redact_secrets_catches_escaped_names_and_non_string_values() {
         // An escaped key name decodes to "key": still redacted.
-        let esc = br#"{"key":"deadbeef"}"#;
+        let esc = br#"{"k\u0065y":"deadbeef"}"#;
         assert_eq!(
             redact_secrets(esc).as_ref(),
-            br#"{"key":"<redacted>"}"#.as_slice()
+            br#"{"k\u0065y":"<redacted>"}"#.as_slice()
         );
         // A non-string secret (array of bytes / number) is replaced wholesale.
         let arr = br#"{"key":[1,2,[3]],"n":1}"#;
@@ -1041,13 +1310,5 @@ mod tests {
         assert_eq!(redact_secrets(cut).as_ref(), br#"{"key":"<redacted>""#.as_slice());
         // Non-UTF-8 passes through untouched (rendered as "(N B binary)").
         assert_eq!(redact_secrets(&[0xFF, 0x00]).as_ref(), &[0xFF, 0x00]);
-    }
-
-    #[test]
-    fn outcome_strings() {
-        assert_eq!(tx_outcome_str(tower_protocol::mgmt::TX_DELIVERED), "delivered");
-        assert_eq!(tx_outcome_str(tower_protocol::mgmt::TX_EXPIRED), "expired");
-        assert_eq!(mgmt_error_str(tower_protocol::mgmt::MGMT_OK), None);
-        assert!(mgmt_error_str(tower_protocol::mgmt::MGMT_FULL).is_some());
     }
 }

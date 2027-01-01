@@ -6,7 +6,7 @@
 use embassy_time::{Duration, Ticker, Timer};
 use heapless::Vec;
 use tower::hmi::{Align, Color, Image, image};
-use tower::lcd::{Event, Gesture, Rgb};
+use tower::modules::lcd::{Event, Gesture, Rgb};
 
 use crate::{Control, Ctx, End, HUD, Pad};
 

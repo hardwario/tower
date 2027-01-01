@@ -328,7 +328,7 @@ fn the_read_tools() {
     // The gateway, its status from gateway/status.
     let gateway = call(port, "get_gateway", json!({}));
     assert_eq!(gateway["gateway"]["state"], "running", "{gateway}");
-    assert_eq!(gateway["dongle"]["serial_up"], true, "{gateway}");
+    assert_eq!(gateway["bridge"]["state"], "online", "{gateway}");
     assert_eq!(gateway["dongle"]["matches_this_app"], true, "{gateway}");
     assert!(gateway["bridge"]["uptime_s"].is_number(), "{gateway}");
 
@@ -542,7 +542,7 @@ fn pair_read_switch_rename_remove() {
     assert_eq!(call(port, "list_nodes", json!({}))["count"], json!(before + 1));
 
     // 3. Switch the relay of the listening `control` node, confirmed by its report.
-    let control = node_of_kind(port, "control");
+    let control = node_of_kind(port, "actuator");
     for on in [true, false] {
         let set = call(
             port,

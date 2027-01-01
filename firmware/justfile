@@ -1,16 +1,16 @@
 # HARDWARIO TOWER firmware SDK (package `tower-sdk`, crate `tower`): task runner
 # (https://just.systems). Run from this directory, or from the repo root as `just fw <recipe>`.
 #
-# The crate is a library; flashable programs come in two kinds: `example` (educational,
-# examples/) and `app` (a ready-made TOWER IoT Kit product, apps/). build/flash/run/size take
-# the kind then the name. Run `just` (or `just default`) for the full recipe list. Common flow:
+# The crate is a library; flashable programs come in two kinds: `example` (examples/, and the
+# tests and instruments of bench/) and `app` (a ready-made TOWER IoT Kit product, apps/).
+# build/flash/run/size take the kind then the name. Run `just` (or `just default`) for the full recipe list. Common flow:
 #
 #   just examples                  # list example names    (just apps  lists product names)
 #   just flash example blinky      # build + flash the blinky example
-#   just run app radio_button # build + flash a product, then open the console TUI
+#   just run app radio_button      # build + flash a product, then open the console TUI
 #
 # Override the serial device: TOWER_DEVICE=/dev/cu.usbserial-XXXX just flash example blinky
-# Pass cargo features:        TOWER_FEATURES=role-gateway just flash example net_confirmed
+# Pass cargo features:        TOWER_FEATURES=role-node just flash example net_confirmed
 # Build for the rev 1.3 Core Module (native USB, no USB-UART bridge; flashed over USB DFU):
 #                             TOWER_FEATURES=core-module-r1 just flash app radio_button
 #
@@ -25,8 +25,8 @@
 # cargo-binutils`); the llvm-tools component they drive comes with rust-toolchain.toml.
 #
 # This directory is its own Cargo workspace (thumbv6m + flip-link via .cargo/config.toml), apart
-# from the repo's host workspace; the shared `crates/*` (protocol, kv, net, radio, gateway, shell)
-# are path dependencies, so there is no version pin to keep in step. The HIL bench harness (../hil)
+# from the repo's host workspace; the shared crates it builds on (`[dependencies]` in Cargo.toml) are
+# path dependencies, so there is no version pin to keep in step. The HIL bench harness (../hil)
 # builds its images from this directory with `just build`.
 #
 # CROSS-PLATFORM: every recipe is a single program invocation (no bash, no sed/awk/ls pipelines),
@@ -46,20 +46,13 @@ device := env_var_or_default("TOWER_DEVICE", "")
 _device_flag := if device == "" { "" } else { "-d " + device }
 
 # Optional cargo features, e.g. a radio example's role selection:
-#   TOWER_FEATURES=role-gateway just flash example net_confirmed
+#   TOWER_FEATURES=role-node just flash example net_confirmed
 features := env_var_or_default("TOWER_FEATURES", "")
 _feat_flag := if features == "" { "" } else { "--features " + features }
 
-# Host triple, needed by `test` ONLY: the committed .cargo/config.toml pins this directory's DEFAULT
-# cargo target to thumbv6m (so bare `cargo build`/`cargo run` cross-compile for the L0), which
-# also applies to `cargo test`, and thumbv6m has no libtest / panic handler. The explicit host
-# --target undoes that one default; it cannot be dropped without dropping the config default.
-# `--print host-tuple` avoids parsing `rustc -vV` and works on every OS.
-host := trim(`rustc --print host-tuple`)
-
 # Relative source paths in the images (TASKS.md, T32). Every panic location keeps its file's path
 # in flash, and built from absolute ones (a dependency's under cargo's registry, a shared crate's
-# under this checkout) they took about 2 KB of `radio_control`, an amount that depended on where
+# under this checkout) they took about 2 KB of `radio_actuator`, an amount that depended on where
 # the checkout and cargo's home are. Remapped, the images are the same size wherever they are
 # built; the panic handler reports only a path's tail anyway (`console::short_path`). Cargo's
 # `trim-paths` profile option would say this in Cargo.toml, but it is unstable on Rust 1.101.0.
@@ -88,78 +81,38 @@ default:
 # === Targets ======================================================================================
 #
 # A buildable target has a KIND and a NAME, and `build`/`flash`/`run`/`size` take both:
-#   example: educational, demonstrates one block        (examples/*.rs, cargo --example)
+#   example: educational, demonstrates one block         (examples/*.rs, cargo --example)
+#            or a test or an instrument for the bench    (bench/*.rs,    cargo --example)
 #   app:     a ready-made TOWER IoT Kit product          (apps/*.rs,     cargo --bin)
 #     just build example blinky
 #     just flash app radio_button
-# `just examples` / `just apps` list the names of each kind.
+# `just examples` / `just bench` / `just apps` list the names.
 
 # Hand-maintained (keeps the recipe OS-independent: no ls/sed vs PowerShell split): add an
 # `@echo <name>` line, kept sorted, when you add examples/<name>.rs. `just lists` (run by CI)
 # fails when this list and examples/*.rs disagree.
-# List the example apps (examples/*.rs); build/flash/run them as kind `example`.
+# List the examples (examples/*.rs); build/flash/run them as kind `example`.
 examples:
     @echo accelerometer
     @echo blinky
     @echo button
-    @echo console_demo
     @echo console_full
-    @echo console_panic
-    @echo crypto_aes_kat
-    @echo crypto_ccm_kat
-    @echo crypto_frame_loopback
-    @echo crypto_x25519_kat
-    @echo edge_frame_limits
-    @echo edge_i2c_stuck
-    @echo edge_rapid
-    @echo edge_recovery
     @echo events_demo
-    @echo fhss_compliance
-    @echo fhss_kat
-    @echo fhss_sweep
-    @echo i2cscan
-    @echo kv_wipe
+    @echo i2c_scan
     @echo lcd_gallery
     @echo lcd_hello
     @echo lcd_input
     @echo lcd_menu
-    @echo lcd_swipe
     @echo lcd_thermometer
-    @echo led_on
-    @echo lowpower
-    @echo lse_probe
     @echo net_bulk
     @echo net_bulk_stream
-    @echo net_bulk_stress
-    @echo net_channel
-    @echo net_collide
     @echo net_confirmed
-    @echo net_duty_kat
     @echo net_keyed_join
     @echo net_p2p
     @echo net_pairing
-    @echo net_persist
-    @echo net_rogue
-    @echo net_secure_ping
-    @echo net_star
     @echo pir
-    @echo pir_signal
-    @echo radio_afa
-    @echo radio_band
-    @echo radio_beacon
-    @echo radio_csma
-    @echo radio_cw
     @echo radio_fhss
-    @echo radio_gateway
-    @echo radio_id
-    @echo radio_interop
-    @echo radio_linkdiag
-    @echo radio_node
-    @echo radio_regdump
-    @echo radio_sleep
-    @echo radio_state
     @echo shell_demo
-    @echo stop_wake
     @echo storage
     @echo strip
     @echo strip_thermometer
@@ -168,16 +121,56 @@ examples:
     @echo thermometer
     @echo watchdog
 
+# Hand-maintained, same deal as `examples`; each has its `[[example]]` in Cargo.toml, too.
+# List the tests and instruments (bench/*.rs); build/flash/run them as kind `example`.
+bench:
+    @echo console_burst
+    @echo console_panic
+    @echo crypto_aes_kat
+    @echo crypto_ccm_kat
+    @echo crypto_frame_loopback
+    @echo crypto_x25519_kat
+    @echo edge_i2c_stuck
+    @echo edge_rapid
+    @echo edge_recovery
+    @echo fhss_compliance
+    @echo fhss_sweep
+    @echo kv_wipe
+    @echo lcd_swipe
+    @echo led_on
+    @echo lowpower
+    @echo lse_probe
+    @echo net_bulk_stress
+    @echo net_collide
+    @echo net_persist
+    @echo net_rogue
+    @echo net_secure_ping
+    @echo net_star
+    @echo pir_signal
+    @echo radio_band
+    @echo radio_beacon
+    @echo radio_csma
+    @echo radio_cw
+    @echo radio_id
+    @echo radio_interop
+    @echo radio_linkdiag
+    @echo radio_regdump
+    @echo radio_sleep
+    @echo radio_state
+    @echo stop_wake
+
 # The apps built at `opt-level = "z"` (cargo profile `release-z`, firmware/Cargo.toml) instead of
 # "s": those short of flash that drive no LED strip ("z" slows the strip's effects and lets its DMA
-# refill run late; TASKS.md, D14): the thermostat with its screen, the climate node with its
+# refill run late; docs/decisions.md, D14): the thermostat with its screen, the climate node with its
 # module drivers (10 KB free on the r1 at "s", 16 KB at "z"). Every other app is in `s_apps`; `just
 # lists` checks that the two lists hold exactly the apps. The recipes pick the profile per app.
 z_apps := "radio_climate radio_thermostat"
-s_apps := "lcd_games led_strip radio_button radio_control radio_gateway radio_motion"
+s_apps := "lcd_games led_strip radio_actuator radio_button radio_gateway radio_motion"
 _bins_s := replace_regex(s_apps, '(\S+)', '--bin $1')
 _bins_z := replace_regex(z_apps, '(\S+)', '--bin $1')
 _z_name := "^(" + replace(z_apps, " ", "|") + ")$"
+# Where the gates build for the rev 1.3 Core Module (`check-r1`, `ram-budget`).
+_r1_dir := "target/core-module-r1"
 # The RAM-budget script's arguments: every app, the "z" ones as `<name>@release-z` (its ELF dir).
 _budget_bins := s_apps + " " + replace_regex(z_apps, '(\S+)', '$1@release-z')
 
@@ -187,9 +180,9 @@ _budget_bins := s_apps + " " + replace_regex(z_apps, '(\S+)', '$1@release-z')
 apps:
     @echo lcd_games
     @echo led_strip
+    @echo radio_actuator
     @echo radio_button
     @echo radio_climate
-    @echo radio_control
     @echo radio_gateway
     @echo radio_motion
     @echo radio_thermostat
@@ -211,16 +204,25 @@ size kind name:
 # `kind` is example|app; extra args after the name pass through to `tower flash`; set
 # TOWER_FEATURES for cargo features:
 #   just flash example blinky --no-verify
-#   TOWER_FEATURES=role-gateway just flash example net_confirmed
+#   TOWER_FEATURES=role-node just flash example net_confirmed
 # Build + flash a target: erase/write/verify/reset.
 flash kind name *args: (build kind name)
-    tower {{_device_flag}} flash {{bin}} {{args}}
+    tower flash {{_device_flag}} {{bin}} {{args}}
 
 # Flash ends by resetting into the app, so the console attaches from a fresh boot. For a plain
 # log stream instead of the TUI, use `tower logs` directly.
 # Build + flash a target (kind example|app), then open the console TUI (logs + events + shell).
 run kind name: (flash kind name)
-    tower {{_device_flag}} console
+    tower console {{_device_flag}}
+
+
+# What a release ships as `tower-firmware-<version>.zip` and a development build of TOWER Playground
+# offers (`just gui firmware`): tools/bundle.py has the list. A relative <dir> is so to where `just` runs.
+#   just fw bundle out/firmware                 the set, with its README.md and licences
+#   just fw bundle out/firmware radio_button    only this image
+# Build the product firmware set into a folder (names: only these images).
+bundle dir *names:
+    python3 tools/bundle.py --z-apps "{{z_apps}}" --from "{{invocation_directory_native()}}" {{dir}} {{names}}
 
 
 # === Tests & checks ===============================================================================
@@ -235,28 +237,21 @@ check *args:
 
 # The rev 1.3 Core Module (feature `core-module-r1`: the console is a USB CDC-ACM port on the
 # STM32's own USB, see docs/firmware/console.md) shares every source file but the console transport, so a
-# change that compiles for the default r2 board can still break it; CI builds it too.
+# change that compiles for the default r2 board can still break it; CI builds it too. In a target
+# directory of its own: an r1 image left where the r2 one of the same name belongs would end up on
+# the wrong board.
 # Compile the library, apps and examples for the rev 1.3 board (feature core-module-r1).
 check-r1:
-    cargo build --locked --release --lib --examples {{_bins_s}} --features core-module-r1
-    cargo build --locked --profile release-z {{_bins_z}} --features core-module-r1
+    cargo build --locked --release --lib --examples {{_bins_s}} --features core-module-r1 --target-dir {{_r1_dir}}
+    cargo build --locked --profile release-z {{_bins_z}} --features core-module-r1 --target-dir {{_r1_dir}}
 
 # The firmware itself is no_std (thumbv6m, no libtest), so its logic is tested through the shared
-# crates it builds on, in the repo's HOST workspace: `tower-protocol` (the console wire format),
-# `tower-kv` (the EEPROM key-value codec), `tower-net` (the network-layer security decision
-# kernels: replay rule, TX-counter watermark/fail-closed nonce safety, ACK resolution, FHSS
-# beacon-epoch acceptance, pairing confirm freshness, CCM nonce construction), `tower-radio` (the
-# EU/US/FHSS duty token-bucket math + the fixed FHSS hop permutation, i.e. the regulatory
-# arithmetic), `tower-gateway` (the gateway node-registry bucket codec + downlink-queue policy) and
-# `tower-shell` (the `addr` setting value parser + its xorshift), `tower-hmi` (the HMI core:
-# framebuffer, drawing, fonts, menus, button gestures, swipe decoding), `tower-strip` (the LED
-# strip effects, colours, palettes and render pipeline), `tower-taf` (the taf kernels) and
-# `tower-modules` (the module drivers' conversions, the LP8's frames, the relay's bridge patterns). The explicit host --target undoes
-# this directory's thumbv6m default (see `host` above). `just test` at the repo root runs the
+# crates it builds on, in the repo's HOST workspace (`firmware_crates` in the root justfile names
+# them; AGENTS.md's layout table says what each one holds). `just test` at the repo root runs the
 # whole host workspace instead.
 # Run the host-side unit tests of the shared crates the firmware builds on.
 test *args:
-    cargo test --locked --manifest-path ../Cargo.toml --target {{host}} -p tower-protocol -p tower-kv -p tower-net -p tower-radio -p tower-gateway -p tower-shell -p tower-hmi -p tower-strip -p tower-taf -p tower-modules {{args}}
+    {{just_executable()}} -f ../justfile test-firmware-crates {{args}}
 
 
 # flip-link puts the stack BELOW the statics on the 20 KB part, so each product bin must
@@ -268,9 +263,9 @@ ram-budget:
     cargo build --locked --release {{_bins_s}}
     cargo build --locked --profile release-z {{_bins_z}}
     python3 tools/check_ram_budget.py {{_budget_bins}}
-    cargo build --locked --release {{_bins_s}} --features core-module-r1
-    cargo build --locked --profile release-z {{_bins_z}} --features core-module-r1
-    python3 tools/check_ram_budget.py {{_budget_bins}}
+    cargo build --locked --release {{_bins_s}} --features core-module-r1 --target-dir {{_r1_dir}}
+    cargo build --locked --profile release-z {{_bins_z}} --features core-module-r1 --target-dir {{_r1_dir}}
+    python3 tools/check_ram_budget.py --target-dir {{_r1_dir}} {{_budget_bins}}
 
 # rustfmt house style: the repo-root rustfmt.toml (110 cols) covers this workspace too.
 # Apply rustfmt to this workspace.
@@ -288,10 +283,8 @@ fmt-check:
 clippy:
     cargo clippy --locked --lib --examples --bins -- -D warnings
     cargo clippy --locked --lib --examples --bins --features core-module-r1 -- -D warnings
-    cargo clippy --locked --examples --features role-gateway -- -D warnings
     cargo clippy --locked --examples --features role-node -- -D warnings
     cargo clippy --locked --examples --features role-node,node-2 -- -D warnings
-    cargo clippy --locked --examples --features role-peer-a -- -D warnings
     cargo clippy --locked --examples --features role-peer-b -- -D warnings
 
 # The two-board examples gate their sender/node/peer halves behind role features, so a
@@ -300,10 +293,8 @@ clippy:
 # the HIL harness's build_and_flash).
 # Release-build every role-gated example variant.
 roles:
-    cargo build --locked --release --examples --features role-gateway
     cargo build --locked --release --examples --features role-node
     cargo build --locked --release --examples --features role-node,node-2
-    cargo build --locked --release --examples --features role-peer-a
     cargo build --locked --release --examples --features role-peer-b
 
 # --document-private-items: the module docs deliberately narrate the internals (writer_loop,
@@ -316,28 +307,11 @@ doc:
     cargo doc --locked --no-deps --lib --document-private-items
     cargo doc --locked --no-deps --lib --document-private-items --features core-module-r1
 
-# `examples` / `apps` are hand-maintained (OS-independent recipes, no ls/sed); this fails when
-# they drift from the files on disk so the lists can't silently go stale.
-# Check that `just examples` / `just apps` match examples/*.rs / apps/*.rs.
-[script("python3")]
+# The lists of this file are kept by hand (OS-independent recipes, no ls/sed), and so are the tables in
+# the documents; tools/lists.py says which, and fails when one differs from the files.
+# Check that every list of the examples, the bench programs, the apps and the release's images is current.
 lists:
-    import pathlib, subprocess, sys
-    drift = False
-    for kind in ("examples", "apps"):
-        on_disk = sorted(p.stem for p in pathlib.Path(kind).glob("*.rs"))
-        out = subprocess.run([r"{{just_executable()}}", kind], capture_output=True, text=True, check=True)
-        listed = sorted(out.stdout.split())
-        if on_disk != listed:
-            drift = True
-            print(f"`just {kind}` drifted from {kind}/*.rs:")
-            print("  file but not listed:", sorted(set(on_disk) - set(listed)))
-            print("  listed but no file: ", sorted(set(listed) - set(on_disk)))
-        if kind == "apps":
-            profiled = sorted("{{s_apps}} {{z_apps}}".split())
-            if profiled != listed:
-                drift = True
-                print("`s_apps` + `z_apps` (the build profiles) drifted from `just apps`:", profiled)
-    sys.exit(1 if drift else 0)
+    python3 tools/lists.py --just "{{just_executable()}}" --s-apps "{{s_apps}}" --z-apps "{{z_apps}}"
 
 # Every hardware-free firmware gate, the same set CI's `firmware` job runs (needs flip-link on
 # PATH; no cargo-binutils, no hardware). The repo-root `just check` runs this too.

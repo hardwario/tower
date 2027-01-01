@@ -80,7 +80,7 @@
 
   <dl>
     {#if live.status}
-      <div><dt>{t().gateway.address}</dt><dd class="mono">{shortAddr(live.status.gateway)}</dd></div>
+      <div><dt>{t().gateway.address}</dt><dd class="mono">{shortAddr(live.status.addr)}</dd></div>
       <div>
         <dt>{t().gateway.firmware}</dt>
         <dd>{live.status.firmware} {live.status.firmware_version}</dd>

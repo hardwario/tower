@@ -14,6 +14,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tower_mqtt::broker::AccessRefusal;
+use tower_mqtt::login::Credentials;
 use tracing::warn;
 
 /// The settings file's version.
@@ -85,7 +87,7 @@ impl GatewaySettings {
 #[serde(default)]
 pub struct BrokerSettings {
     /// Where it listens. Loopback serves anonymous plain MQTT; anything else needs a login and
-    /// TLS unless `allow_plaintext` (`tower_mqtt::mqtt::broker_access`).
+    /// TLS unless `allow_plaintext` (`tower_mqtt::broker::access`).
     pub bind: String,
     pub username: String,
     pub password: String,
@@ -119,8 +121,9 @@ pub struct RemoteSettings {
     pub tls: bool,
     /// Also trust this CA (PEM), on top of the OS roots.
     pub ca: String,
-    /// Present this client certificate (PKCS#12).
+    /// Present this client certificate (PKCS#12), and its password.
     pub client_identity: String,
+    pub client_identity_password: String,
     pub username: String,
     pub password: String,
 }
@@ -133,6 +136,7 @@ impl Default for RemoteSettings {
             tls: false,
             ca: String::new(),
             client_identity: String::new(),
+            client_identity_password: String::new(),
             username: String::new(),
             password: String::new(),
         }
@@ -166,7 +170,8 @@ impl Default for ApiSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationSettings {
-    /// A node silent beyond 3 x its heartbeat.
+    /// A node whose `health` became `lost` (docs/cli/mqtt-api.md): silent for more than four of its
+    /// heartbeats.
     pub node_lost: bool,
     pub gateway_lost: bool,
     /// A node joined while the pairing window was open.
@@ -294,7 +299,7 @@ impl Settings {
 
     /// What a save must refuse, with the message the user reads: a prefix MQTT cannot carry, a
     /// broker address that is not one, a half login, a broker on the network without a login
-    /// and TLS (the CLI's policy and wording, `tower_mqtt::mqtt::broker_access`), remote mode
+    /// and TLS (the bridge's policy, `tower_mqtt::broker::access`), remote mode
     /// without a host.
     pub fn check(&self) -> Result<(), String> {
         tower_mqtt::topics::check_prefix(&self.prefix)?;
@@ -305,12 +310,13 @@ impl Settings {
             )
         })?;
         let creds = login(&self.broker.username, &self.broker.password, "broker")?;
-        tower_mqtt::mqtt::broker_access(
+        tower_mqtt::broker::access(
             bind,
             creds.as_ref(),
             !self.broker.tls_identity.trim().is_empty(),
             self.broker.allow_plaintext,
-        )?;
+        )
+        .map_err(too_open)?;
         login(&self.remote.username, &self.remote.password, "remote broker")?;
         if self.gateway.mode == GatewayMode::Remote && self.remote.host.trim().is_empty() {
             return Err("remote mode needs the gateway's broker host".into());
@@ -390,17 +396,25 @@ impl Settings {
     }
 }
 
+/// A broker that the access policy does not let on the network, and the settings that would.
+fn too_open(refusal: AccessRefusal) -> String {
+    let mut set = Vec::new();
+    if refusal.no_login {
+        set.push("broker.username and broker.password");
+    }
+    if refusal.no_tls {
+        set.push("broker.tls_identity (or broker.allow_plaintext, to do without TLS)");
+    }
+    format!("{refusal} Set {}.", set.join(", and "))
+}
+
 /// A login pair: both or neither.
-pub(crate) fn login(
-    user: &str,
-    password: &str,
-    what: &str,
-) -> Result<Option<tower_mqtt::mqtt::Credentials>, String> {
+pub(crate) fn login(user: &str, password: &str, what: &str) -> Result<Option<Credentials>, String> {
     match (user.trim(), password) {
         ("", "") => Ok(None),
         ("", _) => Err(format!("the {what} password needs a user name")),
         (_, "") => Err(format!("the {what} user needs a password")),
-        (user, password) => Ok(Some(tower_mqtt::mqtt::Credentials {
+        (user, password) => Ok(Some(Credentials {
             user: user.to_string(),
             password: password.to_string(),
         })),
@@ -763,16 +777,23 @@ mod tests {
                 .unwrap_err()
                 .contains("needs a user")
         );
-        // The network without a login, or without TLS, is the CLI's refusal.
-        assert!(with(&|s| s.broker.bind = "0.0.0.0:1883".into()).is_err());
+        // The network without a login, or without TLS, is the bridge's refusal; the settings that
+        // would do are named, not the CLI's flags.
+        let open = with(&|s| s.broker.bind = "0.0.0.0:1883".into()).unwrap_err();
         assert!(
-            with(&|s| {
-                s.broker.bind = "0.0.0.0:1883".into();
-                s.broker.username = "u".into();
-                s.broker.password = "p".into();
-            })
-            .is_err(),
-            "a login without TLS"
+            open.contains("broker.username") && open.contains("broker.tls_identity"),
+            "{open}"
+        );
+        assert!(!open.contains("--"), "{open}");
+        let clear = with(&|s| {
+            s.broker.bind = "0.0.0.0:1883".into();
+            s.broker.username = "u".into();
+            s.broker.password = "p".into();
+        })
+        .unwrap_err();
+        assert!(
+            clear.contains("broker.tls_identity") && !clear.contains("broker.username"),
+            "a login without TLS: {clear}"
         );
         assert_eq!(
             with(&|s| {

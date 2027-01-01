@@ -1,7 +1,6 @@
 <script lang="ts">
   // The Nodes page (docs/gui/design.md, *Nodes*): pair, list, rename, remove; the gateway card.
   import Icon from "../lib/components/Icon.svelte";
-  import { health } from "../lib/format";
   import { fill, plural, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
   import GatewayBanners from "./nodes/GatewayBanners.svelte";
@@ -11,11 +10,7 @@
 
   let pairing = $state(false);
 
-  const good = $derived.by(() => {
-    void live.tick;
-    const now = Date.now() / 1000;
-    return live.nodes.filter((n) => health(n, now) === "good").length;
-  });
+  const good = $derived(live.nodes.filter((n) => n.health === "good").length);
   /** A window opened elsewhere (the CLI, another client) or a join to confirm shows the panel too. */
   const showPairing = $derived(pairing || live.pairing?.state === "open" || live.join !== null);
 </script>

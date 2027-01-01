@@ -1,7 +1,7 @@
 //! net_bulk: bulk transfer via the pull mechanism (docs/firmware/radio.md).
 //!
-//!   TOWER_FEATURES=role-gateway just flash example net_bulk   # sender: serves a blob
-//!   TOWER_FEATURES=role-node    just flash example net_bulk   # requester: pulls + verifies
+//!   just flash example net_bulk                            # sender: serves a blob
+//!   TOWER_FEATURES=role-node just flash example net_bulk   # requester: pulls + verifies
 //!
 //! The sender announces a 200-byte blob (byte[i] = i) and answers BULK_REQ(index)
 //! with BULK_DATA(index, ≤64 B); the requester pulls all 4 chunks, reassembles,
@@ -27,15 +27,7 @@ const KEY: [u8; 16] = [
 const BLOB_LEN: usize = 200;
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = NODE_ADDR;
@@ -48,7 +40,7 @@ async fn run(b: Board) {
         NetConfig {
             addr,
             key: KEY,
-            band: Band::DEFAULT,
+            band: Band::Eu868,
             channel: 0,
             keys_stored: false,
         },

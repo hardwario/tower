@@ -64,7 +64,7 @@ A `tower` binary talks only to firmware built from the same source: every frame 
 tag of the wire types, and a mismatch is refused (exit `125`). Each release therefore also ships
 `tower-firmware-vX.Y.Z.zip`, the product firmware of the same commit for `tower flash`
 (the radio nodes `radio_button.bin`, `radio_climate.bin`, `radio_motion.bin`,
-`radio_control.bin` and `radio_thermostat.bin` for the Core Module r2, the gateway
+`radio_actuator.bin` and `radio_thermostat.bin` for the Core Module r2, the gateway
 `radio_gateway.bin`, and `blinky.bin`); to build
 firmware yourself with a release binary, build it from the release's tag (`git checkout
 vX.Y.Z`). `tower --version` prints the tags it speaks.
@@ -91,8 +91,8 @@ The streaming commands render the framed link to stdout:
 tower logs                        # decoded logs + print! output
 tower logs --color never          # force plain output (--color auto|always|never)
 tower events                      # structured key=value events
-tower exec "system resource print"   # run one shell command, print its reply, exit
-tower exec "slow op" --timeout 30000   # widen the idle timeout (ms, default 7000)
+tower exec "system status"        # run one shell command, print its reply, exit
+tower exec "export" --timeout 30s # let the board be silent for longer (default 7s)
 tower logs --no-reconnect         # exit when the link drops instead of retrying
 ```
 
@@ -103,9 +103,11 @@ tower                             # bare: open the TUI console (same as `tower c
 tower console                     # full-screen TUI: logs + events + shell in one view
 tower console --reset             # NRST-pulse the device on connect to see it boot
 tower shell                       # line-based interactive shell (e.g. `system settings print`)
-tower shell --reset --timeout 3000
-tower complete "sys"             # ask the target to complete a partial command line
+tower shell --reset               # restart the board first, and wait until it is up
+tower complete "sys"              # ask the board to complete a partial command line
 ```
+
+A time is a number with its unit (`500ms`, `30s`, `2min`, `1h`) in every option that takes one.
 
 The two full-screen interfaces, `tower console` and `tower gateway`, have a page of their own:
 [tui.md](tui.md) (the panes, the keys, pictures).
@@ -119,12 +121,13 @@ tower monitor --hex               # dump every raw received byte as hex
 
 Colors default to **auto**: on when stdout is a terminal and `NO_COLOR` is unset,
 off when piped or redirected. The first device open is always fatal (a bad `--device`
-exits non-zero rather than retrying); reconnection only kicks in after a successful
-attach (an auto-detected device is re-detected on each attempt, so a replug that comes
-back under a new name is followed), and `--no-reconnect` disables it entirely: the
-command then exits `1` when the link drops.
+exits non-zero rather than retrying). Once the board was there, a lost link is opened again when it
+comes back: the same board, known by its USB serial number, also in another socket and under another
+port name; a port without a serial number by its name. `--no-reconnect` turns that off: the command then
+exits `1` when the link drops.
 
-The device is selected with `-d`/`--device`. Without it `tower` takes the one board connected
+The board is named with `-d`/`--device`, after the command that opens its port (`tower logs -d
+/dev/ttyUSB0`). Without it `tower` takes the one board connected
 (`tower gateway` the one Radio Dongle among several boards); with several it lists them and asks
 which one, saying what each runs. A script (no terminal to ask on) gets an error naming them instead.
 List what's connected with `tower devices`, the boards before the computer's other ports: the path
@@ -142,10 +145,14 @@ some four seconds for a board that does not answer). A port that a running gatew
 holds is said to be in use:
 
 ```
-/dev/cu.usbserial-2110  Core Module     radio_climate v0.1.0, node 0x5a1f0c27 of gateway 0x3b9e7d10
+/dev/cu.usbserial-2110  Core Module     radio_climate v1.2.0, node 0x5a1f0c27 of gateway 0x3b9e7d10
 /dev/cu.usbserial-2120  Radio Dongle    in use by another program (a running gateway, a console)
-/dev/cu.usbmodem1201    Core Module r1  blinky v0.1.0
+/dev/cu.usbmodem1201    Core Module r1  blinky v1.2.0
 ```
+
+For a program, `tower devices --json` prints the same as a list of objects: `port` (what `-d` takes),
+`kind`, `usb_serial`, and with `--ask` what the board says (`firmware`, `firmware_version`, `role`,
+`addr`, `gateway`, `nodes`), or why it says nothing (`problem`).
 
 On macOS each port appears once, as its `/dev/cu.*` call-out node (the `/dev/tty.*` dial-in
 twin is hidden). A Core Module r1.x (the 2016 board, no USB-UART bridge) shows up as its
@@ -176,8 +183,9 @@ hosts an embedded MQTT broker unless pointed at an external one:
 
 ```sh
 tower gateway                       # TUI + embedded broker on 127.0.0.1:1883 (anonymous)
-tower gateway --service             # headless: MQTT is the only interface, logs to stderr
-                                    #   (exits 1 if the bridge dies, for Restart=on-failure)
+tower gateway --service             # headless: MQTT is the only interface, logs to stderr.
+                                    #   Ctrl-C or SIGTERM ends it in order (exit 0); it exits 1
+                                    #   if the bridge dies, for Restart=on-failure
 tower gateway --broker 0.0.0.0:8883 --broker-tls-identity broker.p12
                                     # embedded broker on every interface, over TLS; needs a
                                     #   login: --mqtt-user (or TOWER_MQTT_USER) +
@@ -205,8 +213,9 @@ tower gateway --simulate            # no hardware: a simulated dongle with a nod
 *Login* is `--mqtt-user` (or `TOWER_MQTT_USER`) plus the password, preferably from
 `TOWER_MQTT_PASSWORD` (argv is visible in `ps`); every client then needs the same login. *TLS*
 is `--broker-tls-identity` (below). On **loopback** any local user or process on the machine
-can control the gateway: list/rename/remove nodes, read node AES keys (`nodes show --keys`),
-run remote shell commands, just as anyone who can open the dongle's serial port could; TLS
+can control the gateway: list/rename/remove nodes, read node AES keys (`nodes show --keys`,
+`nodes export`), run remote shell commands, just as anyone who can open the dongle's serial port
+could; TLS
 does not change that (it protects the network path, and loopback has none). Off loopback,
 the login and all traffic, node keys included, would otherwise cross the network in clear
 text, so TLS is required too; `--broker-allow-plaintext` accepts clear text explicitly (for a
@@ -218,7 +227,7 @@ talking to whatever owns it; with a wildcard bind its own client connects via lo
 
 #### MQTT over TLS
 
-**Clients** (`tower gateway --mqtt`, `tower nodes`, `tower net`) use TLS with
+**Clients** (`tower nodes`, `tower gateway status`, and `tower gateway --mqtt` itself) use TLS with
 `--mqtt mqtts://HOST[:PORT]` (default port 8883), or `--mqtt-tls` with a plain `HOST[:PORT]`:
 
 | Flag / env | Meaning |
@@ -240,15 +249,15 @@ warning (not a refusal: the broker may sit on a segment you trust).
 **The embedded broker** serves TLS with `--broker-tls-identity <P12>`: a PKCS#12 file holding
 the server certificate (with its chain) and private key, its password in
 `TOWER_BROKER_TLS_PASSWORD`. The file is checked and loaded once, at startup: a new
-certificate takes a restart. The port then speaks TLS only, through a front end of the
-gateway's own that hands each finished handshake to the broker behind it, on a plain
-listener on `127.0.0.1` that enforces the same login. A client that connects and never
-completes its handshake is closed after 10 s and holds up no one else: at most 32
-handshakes are in flight and 64 connections open at once, and a connection past either
-limit is closed right away. The bridge's own MQTT client does not use the TLS port either: it
-connects to another plain listener on `127.0.0.1` (both loopback ports are free ones,
-announced at startup, same login), so the certificate does not have to cover `localhost` and
-the bridge keeps its link whatever the network sends the TLS port. The embedded broker does
+certificate takes a restart. The port then speaks TLS only.
+
+The port, with TLS or without, is a front end of the gateway's own that hands each connection to the
+broker behind it, on a plain listener on `127.0.0.1` (a free port, announced at startup) that enforces the
+same login. A client that connects and has not logged in after 10 s is closed and holds up no one else: at
+most 32 TLS handshakes are in flight and 64 connections open at once, and a connection past either
+limit is closed right away. The bridge's own MQTT client connects to the listener behind, so the
+certificate does not have to cover `localhost` and
+the bridge keeps its link whatever the network sends the public port. The embedded broker does
 not request client certificates (authentication is the login; for mutual TLS use an external
 broker), and a peer that keeps the handshake or connection slots full keeps new TLS clients
 out while it does so (sessions already open, and the bridge itself, keep working). On a
@@ -284,7 +293,8 @@ export TOWER_MQTT_USER=ops TOWER_MQTT_PASSWORD='...'    # the login the broker e
 export TOWER_BROKER_TLS_PASSWORD='...'                  # the broker.p12 export password
 tower gateway --service --broker 0.0.0.0:8883 --broker-tls-identity broker.p12
 
-tower net status --mqtt mqtts://gateway.local --mqtt-ca ca.pem   # with the same login exported
+# on a client, with the same login exported
+tower gateway status --mqtt mqtts://gateway.local --mqtt-ca ca.pem
 ```
 
 Keep `ca.key` and `broker.key` private (`broker.p12` contains the key too); clients only need
@@ -300,39 +310,58 @@ subscribe once to `gateway/rsp/+` and match the id. Only nodes in the gateway's 
 are ever published; at startup the gateway drops downlinks a previous `tower gateway` left
 queued on the dongle (their replies could not be matched).
 
-The **client** commands drive a running gateway over MQTT (they share `--mqtt`, the login,
-the TLS flags and `--prefix`; `<node>` is a `0xHHHHHHHH` address or a friendly name):
+#### The commands of a running gateway
+
+The **client** commands talk to a running gateway over MQTT; `<node>` is its `0xHHHHHHHH` address or
+its name:
 
 ```sh
-tower nodes list                                   # the gateway's registered nodes
-tower nodes show <node> [--keys]                   # one node (--keys: its AES key + counter floors)
-tower nodes add --ota [--window 60] [--name N]     # pair over the air (hold the node's button 5 s)
-tower nodes add --port <SERIAL> [--name N]         # pair a node over its USB cable
+tower gateway status [--json]                # how the gateway is; exits 4 when it is not online
+tower gateway reboot                         # restart its dongle, wait until it is back
+
+tower nodes list [--json]                    # the gateway's nodes
+tower nodes show <node> [--keys] [--json]    # one node (--keys: its AES key and counter floors)
+tower nodes add [--window 60s] [--name N]    # pair over the air (hold the node's button 5 s)
+tower nodes add --cable [-d <PORT>] [--name N]   # pair the node on this computer's USB cable
 tower nodes rename <node> <name>
 tower nodes remove <node>
-tower nodes renew-key <node> [--timeout MS] [--no-wait]   # a new link key, over the air
-tower nodes values <node> [property] [--json]      # what it reports, and what can be set to what
-tower nodes watch [node] [--json | --csv]           # what the nodes report, as it comes
-tower nodes set <node> <property> <value> [--timeout MS] [--no-wait]   # done when the node reports it
-tower nodes shell <node> "<line>" [--timeout MS] [--no-wait]   # remote shell, queued until wake
-tower nodes pending <node>                         # commands queued or awaiting the reply
-tower nodes dequeue <node> <ref>                   # drop a queued command by ref
-tower net status                                   # gateway online/offline + stats summary
-tower net reboot                                   # reboot the gateway, wait for its new session
+tower nodes renew-key <node> [--timeout 10min] [--no-wait]    # a new link key, over the air
+tower nodes values <node> [property] [--json]                 # what it reports, what can be set to what
+tower nodes watch [node] [--json | --csv]                     # what the nodes report, as it comes
+tower nodes set <node> <property> <value> [--timeout 10min] [--no-wait]  # done when the node reports it
+tower nodes shell <node> "<line>" [--ttl 6h] [--timeout 10min] [--no-wait]  # a command on the node
+tower nodes queue <node> [--json]            # the commands on their way to it
+tower nodes unqueue <node> [REF]             # take back what it has not got yet: one, or all
+tower nodes export <file>                    # every node with its key, to move them to another dongle
+tower nodes import <file>
 ```
 
-Role is enforced: `tower gateway` at a node, or `nodes add --port` at a gateway, exits `126`.
+They share the options that say where the gateway is, which a shell can hold as well:
+
+| Flag | Environment | Meaning |
+|------|-------------|---------|
+| `--mqtt HOST[:PORT]` | `TOWER_MQTT` | the broker the gateway bridges to (`localhost`); `mqtts://HOST` with TLS |
+| `--mqtt-ca <PEM>` | `TOWER_MQTT_CA` | *MQTT over TLS* above |
+| `--mqtt-user`, `--mqtt-password` | `TOWER_MQTT_USER`, `TOWER_MQTT_PASSWORD` | the login, if the broker wants one |
+| `--prefix` | `TOWER_MQTT_PREFIX` | the gateway's topic prefix (`tower/`) |
+
+`tower gateway` itself reads the login and the prefix from there too, but not the broker: whether it
+hosts one or joins another is said on its command line.
+
+Who is on the cable is checked: `tower gateway` at a node, or `nodes add --cable` at a gateway, exits
+`126`. What a command could not do is an `error:` line on stderr, with a `hint:` line below it where an
+option or a command helps.
 
 **Values.** `tower nodes values <node>` lists every property the node has reported, with its age,
 and what each one that can be set takes; with a property it prints the bare value alone:
 
 ```sh
 tower nodes values lamp
-# PROPERTY            VALUE       AGE  TAKES
-# power-relay         off        12 s  on or off
-# color               0x00ff00  3 min  0xRRGGBB or #RRGGBB
-# temperature/system  21.5 °C    12 s
-# heartbeat           900 s     3 min  60 to 86400 s, whole
+# PROPERTY            VALUE      AGE  TAKES
+# power-relay         off       12 s  on or off
+# strip-color         #00ff00  3 min  #RRGGBB
+# temperature/system  21.5 °C   12 s
+# heartbeat           900 s    3 min  60 to 86400 s, whole
 tower nodes values lamp power-relay                # off
 tower nodes set lamp power-relay on                # power-relay on
 ```
@@ -342,12 +371,14 @@ firmware, and the bridge keeps what it learned in `tables/` of the data folder (
 that is). Until the description has arrived, a few seconds after the node is first heard, its values are
 not shown and a set is refused with that reason.
 
-`tower nodes set` checks the property and the value itself (exit `1`; the bridge refuses a wrong
-one only in its own log), then waits until the node reports the new value: at once from a listening
-node, after its next wake from a sleeping one. `--timeout` is how long (default 2 min, then exit
-`124`; the gateway keeps the value for up to an hour), `--no-wait` sends it and leaves. A node
-without the module a value is for (`signal-relay` without a Relay Module) never confirms it. The settings that
-could cut the radio link (`band`) are set over the node's USB cable only.
+`tower nodes set` checks the property and the value itself (exit `1`), then waits until the node
+reports the new value: at once from a listening node, after its next wake from a sleeping one.
+`--timeout` is how long (default 2 min, then exit `124`; the gateway keeps the value for up to an
+hour), `--no-wait` sends it and leaves. A value that the node does not take ends the command with its
+reason and exit `3`, one that the gateway cannot bring to it with exit `1` or `124`. A node
+without the module a value is for (`signal-relay` without a Relay Module) never confirms it. What could
+cut the radio link (`band`, and the node's own `addr`) is set over its USB cable only, not in the remote
+shell either; pairing over the cable sets the node's band to the gateway's.
 
 `tower nodes watch` prints every value and event (a button, a motion) when it is reported, of all
 the nodes or of one, until Ctrl-C; it goes on after the broker was away. `--csv` writes them for a
@@ -358,9 +389,17 @@ tower nodes watch
 # 02:31:06  hall          button                  click
 # 02:33:52  hall          temperature/climate     22.84 °C
 tower nodes watch hall --csv > hall.csv
-# time,address,name,type,property,value,unit
+# time,addr,name,type,property,value,unit
 # 2026-12-31 02:33:52,0x0000ab12,hall,state,temperature/climate,22.84,°C
 ```
+
+Its `type` is `state`, `setting` or `event`.
+
+**A command on a node.** `tower nodes shell <node> "<line>"` prints what the node answers, as `tower
+exec` does on the cable. A listening node runs the line at once; for a sleeping one it waits on the
+gateway until the node wakes, for an hour unless `--ttl` says otherwise. `--timeout` is how long `tower`
+waits (exit `124`); `tower nodes queue` shows what is on its way meanwhile, and `tower nodes unqueue`
+takes it back.
 
 **A new key.** `tower nodes renew-key <node>` replaces the key the node shares with the gateway,
 without pairing it again: whoever got hold of the old key can no longer read the node or speak for
@@ -368,36 +407,45 @@ it, and does not get what was recorded before the last renewal. It waits until t
 key: about 2 s for a listening node, for a sleeping one until its next uplink (`--timeout`, default 2
 min, then exit `124`; the gateway goes on asking the node all the same). The node works meanwhile. A
 copy of the old key (`nodes show --keys`) is of no use after it. The gateway does the same by itself
-when a key is 30 days old (its `key-renewal` setting, `system settings set key-renewal <days>` on its
+when a key is 30 days old (its `key-renewal` setting, `system settings set key-renewal=<days>` on its
 console, `0` = never); the command is for a key you do not trust any more.
 
-**Pairing over the air.** `tower nodes add --ota` opens the gateway's window; then hold
+**Pairing over the air.** `tower nodes add` opens the gateway's window; then hold
 the node's button for 5 s (BOOT on a Core Module r1; a node with a screen has *Pair* in its
 menu): its LED blinks fast while it looks for the gateway, and stays on for 2 s when it is
 paired. On success
 it prints the node, `paired 0x0000ab12`. A listener learns nothing from the exchange; an active
 attacker during the window is not detected, so where that matters pair over the cable (`nodes
-add --port`) instead. The node keeps the new key only once the gateway acknowledges
+add --cable`) instead. A window that nobody joined ends with exit `124`. The node keeps the new key only once the gateway acknowledges
 its first uplink under it, so a lost handshake frame leaves it unpaired (another hold
 retries) rather than half-paired. A paired node whose gateway forgot it (removed, wiped,
 replaced), or one moving to another gateway, pairs again the same way: remove it on its gateway
 first (`tower nodes remove <node>`; OTA pairing never re-keys a registered address), open a
 window, then hold the button. Its old pairing stays in force unless the new one commits. While
 its gateway still answers, the hold does nothing; the power-up gesture pairs it then
-(docs/firmware/taf.md). The RPC waits the window plus
-15 s; a join the gateway reports even later is logged as such and published, not dropped.
+([taf.md](../firmware/taf.md)). A join that the gateway reports after the command has given up is
+logged and published, not dropped.
 
-**Moving a node key to another gateway** (a replacement dongle, or this one after a factory
-reset): `tower nodes show <node> --keys --json` on the live gateway gives the key and its two
-counter floors, `tx_floor` (the gateway's TX counter, above everything it sent) and `rx_floor`
-(the node's last counter it accepted). Register the node on the new gateway with the `node_add`
-RPC carrying all three (`{"addr", "key", "tx_floor", "rx_floor", "name"}`): the CCM nonce is
-`src ‖ counter`, the counter belongs to the gateway, not to the key, so without the floor a
-gateway at the same address would repeat the key's old nonces. The floors are a snapshot: read
-them right before the move and let the old gateway send nothing more. A key read earlier (a
-backup) is not safe on a gateway at the old address, and neither is one whose `tx_floor` is
-`4294967295` (that gateway lost its counter history; `node_add` refuses it): re-pair those nodes
-instead (`docs/security-model.md`).
+**Moving the nodes to another dongle** (a replacement, or this one after a factory reset), without
+pairing every one again:
+
+```sh
+tower nodes export nodes.json     # at the old dongle, just before the move
+tower nodes import nodes.json     # at the new one
+```
+
+The new dongle has to take the place of the old one exactly: a node sends to one address, on one band
+and channel, and no gateway can tell it another. `import` compares them and says what to set on the new
+dongle's USB console first (its `addr`, `band` or `channel`, then a restart). The file holds
+each node's key (it is written readable by you alone, and never over another file) and its two counter
+floors: `tx_floor`, the gateway's own transmit counter, above everything it sent, and `rx_floor`, the
+node's last counter it accepted. The CCM nonce is `src ‖ counter`, and the counter belongs to the
+gateway, not to the key: without the floor a gateway at the same address would repeat the key's old
+nonces. So the floors are a snapshot for the moment of the move: let the old gateway send nothing more
+after the export, and do not keep the file as a backup. A node whose gateway has lost its counter
+history is left out of the file; pair it again. `import` leaves a node as it is when the gateway has it
+already. What moves one key alone is `tower nodes show <node> --keys` and the `node_add` request of the
+[MQTT API](mqtt-api.md) ([security-model.md](../security-model.md) has the reasons).
 
 ### Exit codes
 
@@ -406,15 +454,16 @@ the cause of a failure:
 
 | Code | Meaning |
 |------|---------|
-| `0`  | success |
-| `1`  | tool error: I/O (incl. a port that fails mid-command, or a `logs`/`events` link lost under `--no-reconnect`), bad file, encode/decode, truncated/incomplete device response; also `flash`/`erase` refusing a readout-protected board, and `protect`/`unprotect` not confirmed |
-| `2`  | usage error (bad arguments, emitted by clap) |
-| `124`| device command timed out (no response at all to `exec` / `complete`; also: no gateway reply to an MQTT RPC) |
-| `125`| protocol mismatch: the device was built from another checkout (its frames carry another schema tag); rebuild `tower` and the firmware from the same checkout |
-| `126`| wrong firmware role (`tower gateway`/`nodes add --port` pointed at the wrong kind of device) |
-| `1..=123` | `exec` only: the device-reported shell result (clamped into this range) |
+| `0`  | done |
+| `1`  | tool error: I/O (a port that fails in the middle of a command, a link of `logs` or `events` lost under `--no-reconnect`), a bad file, an answer that came in part; also what the gateway refuses, `flash` and `erase` refusing a readout-protected board, and `protect` and `unprotect` not confirmed |
+| `2`  | usage error (bad arguments) |
+| `3`  | the command reached the device and failed there: its shell refused it or could not do it (`exec`, `nodes shell`), or the node did not take the value (`nodes set`); the reason is on stderr |
+| `4`  | the gateway is not online: the bridge does not run, or its dongle does not answer |
+| `124`| no answer in time: from a board, a node or the gateway; also a pairing window nobody joined |
+| `125`| protocol mismatch: the device was built from another checkout (its frames carry another schema tag), or the gateway speaks another MQTT schema; rebuild `tower` and the firmware from the same checkout |
+| `126`| wrong firmware: `tower gateway` at a node, or `nodes add --cable` at a gateway |
 
-A response that arrives but is missing chunks (or runs past 256 KiB without ending, or, from
+An answer that arrives but is missing chunks (or runs past 256 KiB without ending, or, from
 `nodes shell`, stops halfway) exits `1`, not `124`: the device *did* answer, the output just can't
 be trusted. Likewise a port
 that errors out (unplugged mid-command) is `1`: `124` strictly means a live link on which
@@ -434,11 +483,11 @@ checkout (`just install-cli`, then reflash).
 
 A mismatch is handled the same way everywhere: the banner on stderr (both tags, and the
 device's firmware name and version, read best effort from its `Hello`), exit code `125` for
-`exec`, `shell --reset`, `complete`, `tower gateway` and `nodes add --port`, and no
+`exec`, `shell --reset`, `complete`, `tower gateway` and `nodes add --cable`, and no
 interpretation of the device's frames: `logs`/`events` and the TUI count them as undecodable
 until frames with this build's tag arrive (the device reflashed from this checkout). The
-`hello:` line `tower logs` prints shows the schema tag, `system resource print` shows both tags
-on the device side (`wire: console 0x… radio 0x…`), and `tower net status` the bridge's.
+`hello:` line `tower logs` prints shows the schema tag, `system status` shows both tags
+on the device side (`wire: console 0x… radio 0x…`), and `tower gateway status` the bridge's.
 
 A change of the **framing** itself (header layout, COBS, CRC) is not covered by the tags: such a
 device's frames all fail their CRC. When many frames in a row fail their CRC and none passes,
@@ -545,8 +594,8 @@ state back in a new bootloader session and print it as the `Readout :` line (std
 
 ```sh
 tower flash app.bin                  # erase, write, read-back verify, start
-tower exec "system resource print"  # the unit's functional check
-tower nodes add --port <SERIAL>      # pair it with the gateway (or: --ota)
+tower exec "system status"           # the unit's functional check
+tower nodes add --cable -d <PORT>    # pair it with the gateway (or over the air: `tower nodes add`)
 tower protect                        # RDP level 1, read back: "Readout : protected (RDP level 1)"
 # power-cycle the unit once (unplug USB): after RDP level 1 is set through the bootloader the
 # STM32L0 runs the application only after a power-down (RM0367 3.4.1)
@@ -558,7 +607,7 @@ tower chip                           # optional: "Readout : protected (RDP level
 ```sh
 tower unprotect                      # type "erase": flash + data EEPROM wiped, "Readout : not protected"
 tower flash app.bin                  # re-flash
-tower nodes add --port <SERIAL>      # re-pair (new key; the default `auto` address is
+tower nodes add --cable -d <PORT>    # re-pair (new key; the default `auto` address is
                                      #   UID-derived and comes back, custom settings do not)
 tower protect                        # lock it again before it goes back out
 ```
@@ -571,9 +620,9 @@ power-cycle it as well.
 
 ## Build from source
 
-The crate is a member of the repository's host workspace. Its console session and the MQTT
-bridge are libraries it shares with the desktop app, TOWER Playground (`crates/host`,
-`crates/mqtt`), so the app runs the same bridge. The toolchain is pinned by the repo-root
+The crate is a member of the repository's host workspace. Its console session, the MQTT bridge and the
+simulated dongle are libraries it shares with the desktop app, TOWER Playground (`crates/host`,
+`crates/mqtt`, `crates/hub`), so the app runs the same bridge. The toolchain is pinned by the repo-root
 `rust-toolchain.toml` (rustup installs it). On Linux the `serialport` dependency
 needs libudev, and OpenSSL (the TLS stack of the MQTT links there) is built from source and
 linked statically, which needs perl, make and a C compiler (macOS and Windows use the OS TLS
@@ -587,9 +636,10 @@ cargo test -p tower-cli -p tower-host -p tower-mqtt   # no hardware needed
 
 ### Tests
 
-The tests of the CLI and of its two libraries need no board and no broker. Besides the unit
-tests and the tests of the binary's command line (`tests/cli.rs`), they hold what an integrator
-relies on:
+The tests of the CLI and of its libraries need no board and no broker. Besides the unit tests (those of
+the console session are in `crates/host`), the tests of the binary's command line (`tests/cli.rs`) and
+those of `tower nodes` against a whole gateway on its simulated dongle (`tests/network.rs`), they hold
+what an integrator relies on:
 
 - **The MQTT API** (`cargo test -p tower-mqtt`). [mqtt-api.md](mqtt-api.md) is read as data
   (`crates/mqtt/src/engine/tests/contract.rs`): its topic table, its field tables, its JSON

@@ -1,6 +1,7 @@
 // The Devices page's pure helpers (docs/gui/design.md, *Devices*): which images fit a board,
 // the progress of a flash as one bar, and what a board can do. Unit-tested.
 
+import { shortAddr } from "./format";
 import type { BoardKind, Described, Device, FirmwareImage, FlashStep } from "./types";
 
 /** The order the wizard lists images in: the products, then the example. */
@@ -9,7 +10,7 @@ const ORDER = [
   "radio_button",
   "radio_climate",
   "radio_motion",
-  "radio_control",
+  "radio_actuator",
   "radio_thermostat",
   "blinky",
 ];
@@ -95,14 +96,15 @@ function addrNum(addr: string): number {
 export function pairing(
   board: { addr: string; paired_to: string | null },
   gateway: string | null,
-  registry: { addr_num: number; name: string }[],
+  registry: { addr: string; addr_num: number; name: string | null }[],
 ): Pairing {
   const holds = board.paired_to;
   if (gateway === null) return holds ? { kind: "credentials", gateway: holds } : { kind: "none" };
   const listed = registry.find((n) => n.addr_num === addrNum(board.addr));
   const ours = holds !== null && addrNum(holds) === addrNum(gateway);
-  if (ours) return listed ? { kind: "here", name: listed.name } : { kind: "orphan" };
-  if (listed) return { kind: "lost_key", name: listed.name };
+  const name = listed && (listed.name ?? shortAddr(listed.addr));
+  if (ours) return name ? { kind: "here", name } : { kind: "orphan" };
+  if (name) return { kind: "lost_key", name };
   return holds ? { kind: "elsewhere", gateway: holds } : { kind: "none" };
 }
 

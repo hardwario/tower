@@ -4,10 +4,12 @@
 //! Shows both value styles of the shared key-value store, surviving reset/power-cycle:
 //!   * a **raw scalar**: a boot counter stored as `u32` little-endian bytes
 //!     (no serializer), and
-//!   * a **postcard record**: a `Settings` struct (any serde type).
+//!   * a **typed record**: a `Settings` struct (any serde type with a `Schema`). It is stored with a
+//!     tag of its type, so after a change of the struct the old record reads as missing, and the
+//!     defaults take its place.
 //!
-//! Adding a new key never disturbs existing ones, so this is also how you evolve
-//! stored data: add a key instead of growing a struct. Reset the board a few
+//! A new key never disturbs the others, so a value of its own is better than a field more in a
+//! struct. (A value that people change belongs to the settings: `shell_demo`.) Reset the board a few
 //! times with `just run example storage` and watch the boot count climb.
 //!
 //!   just run example storage
@@ -17,6 +19,7 @@
 
 use embassy_time::Timer;
 use log::{error, info};
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use tower::storage::NS_APP;
 use tower::{app, board::Board};
@@ -24,9 +27,9 @@ use tower::{app, board::Board};
 // Locals within NS_APP (any u8: the namespace prefix keeps the full key nonzero, so even
 // local 0 is fine). Add a fresh local to add a new value.
 const KEY_BOOTS: u8 = 0x00; // raw u32 (local within NS_APP)
-const KEY_SETTINGS: u8 = 0x01; // postcard struct (local within NS_APP)
+const KEY_SETTINGS: u8 = 0x01; // typed record (local within NS_APP)
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Schema, Debug)]
 struct Settings {
     interval_s: u16,
     name: [u8; 4],
@@ -54,7 +57,7 @@ async fn run(b: Board) {
         error!(target: "storage", "boot counter not saved: {e}");
     }
 
-    // --- postcard record: a settings struct ---------------------------------
+    // --- typed record: a settings struct ---------------------------------
     let settings = match kv.get::<Settings>(KEY_SETTINGS) {
         Ok(Some(s)) => s,
         Ok(None) => {

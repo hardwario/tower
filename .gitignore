@@ -9,11 +9,11 @@
 # The matched firmware set of a development build (`just gui firmware`).
 /gui/src-tauri/firmware
 
-# Release archives / staged binaries of the one release line (e.g.
-# `tower-cli-v1.3.0-aarch64-apple-darwin{,.tar.gz}`, `tower-firmware-v1.3.0.zip`).
-/tower-cli-v*
-/tower-gui-v*
-/tower-firmware-v*
+# What the release's recipes and workflows leave at the root (e.g.
+# `tower-cli-v1.3.0-aarch64-apple-darwin{,.tar.gz}`, `tower-firmware-1.3.0-c4eb3a7/`).
+/tower-cli-*
+/tower-gui-*
+/tower-firmware-*
 
 # cargo-mutants run without `--output` (`just mutants` writes to target/mutants/<crate>/).
 /mutants.out*/
@@ -22,7 +22,7 @@
 # files are committed.
 *.snap.new
 
-# Python tooling (RAM-budget guard, hwtest scripts, the PPK2 sidecar).
+# Python tooling (`tools/`, a component's own `tools/`, the PPK2 sidecar).
 __pycache__/
 *.pyc
 /hil/.venv/

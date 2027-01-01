@@ -1127,7 +1127,9 @@ version = "0.0.0"
 dependencies = [
  "heapless",
  "postcard",
+ "postcard-schema",
  "serde",
+ "tower-protocol",
 ]
 
 [[package]]
@@ -1174,7 +1176,7 @@ version = "0.0.0"
 
 [[package]]
 name = "tower-sdk"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -1191,6 +1193,7 @@ dependencies = [
  "heapless",
  "log",
  "postcard",
+ "postcard-schema",
  "serde",
  "tower-gateway",
  "tower-hmi",

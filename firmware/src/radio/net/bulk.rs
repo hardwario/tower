@@ -16,10 +16,10 @@
 
 use embassy_time::{Duration, Instant, Timer};
 
-use super::{ACK_TURNAROUND, Access, Net, TX_TIMEOUT};
+use super::{ACK_TURNAROUND, Net, TX_TIMEOUT};
 use crate::radio::device::RadioError;
-use crate::radio::duty;
 use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, flags};
+use tower_radio::frame_toa_ms;
 
 /// Bulk chunk size (docs/firmware/radio.md).
 pub const BULK_CHUNK: usize = 64;
@@ -90,7 +90,7 @@ impl<const P: usize> Net<P> {
         if self.txc.locked() {
             return false; // fail closed (nonce safety): can't reserve the session counter
         }
-        if self.access == Access::Fhss {
+        if self.fhss.active {
             return false; // one channel for the whole transfer: not while hopping
         }
         if !self.may_send_to(dest) {
@@ -202,7 +202,7 @@ impl<const P: usize> Net<P> {
         if self.txc.locked() {
             return None; // fail closed (nonce safety): BULK_REQ frames consume TX counters
         }
-        if self.access == Access::Fhss {
+        if self.fhss.active {
             return None; // one channel for the whole transfer: not while hopping
         }
         if !self.may_send_to(src) {
@@ -292,7 +292,7 @@ impl<const P: usize> Net<P> {
         let Ok(n) = frame::seal_frame(&mut self.ccm, key, hdr, payload, &mut buf) else {
             return false;
         };
-        if !self.duty.try_tx(duty::frame_toa_ms(n)) {
+        if !self.may_tx(frame_toa_ms(n)) {
             return false;
         }
         self.radio.tx(&buf[..n], false, TX_TIMEOUT).await.is_ok()

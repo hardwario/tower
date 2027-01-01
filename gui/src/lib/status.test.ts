@@ -5,17 +5,16 @@ import type { GatewayState, GatewayStatus, LinkState } from "./types";
 const RUNNING: GatewayState = { state: "running", port: "p", addr: "0x1", serial_up: true };
 const CONNECTED: LinkState = { state: "connected", target: "127.0.0.1:1883" };
 
-function status(state: string): GatewayStatus {
+function status(state: GatewayStatus["state"]): GatewayStatus {
   return {
     state,
-    schema: 7,
-    gateway: "0x1",
+    schema: 9,
+    addr: "0x1",
     firmware: "radio_gateway",
     firmware_version: "1.2.0",
     session_id: 1,
     wire: "f00d",
     serial_port: "p",
-    serial_up: true,
   };
 }
 

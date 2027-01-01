@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn the_lines_of_help_are_commands() {
         for (line, typed) in [
-            ("system resource print", Some("system resource print")),
+            ("system status", Some("system status")),
             ("system settings set <name>=<value>", Some("system settings set ")),
             ("export\r", Some("export")),
             ("system settings set led=on", None),
@@ -165,19 +165,19 @@ mod tests {
 
     #[test]
     fn response_spots_command_lines() {
-        assert!(looks_like_command("system settings set identity=tower"));
+        assert!(looks_like_command("system settings set addr=random"));
         assert!(!looks_like_command("system settings set <name>=<value>"));
         assert!(!looks_like_command("rebooting"));
-        assert!(!looks_like_command("therm-period = 60"));
+        assert!(!looks_like_command("sample-period = 60"));
         assert!(!looks_like_command("uid: 01473930-36353931-00340027"));
         assert!(!looks_like_command("x=1"), "a bare assignment is no command");
     }
 
     #[test]
     fn response_splits_key_value_and_passes_raw() {
-        let kv = response("therm-period = 60");
+        let kv = response("sample-period = 60");
         let txt: String = kv.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(txt, "therm-period = 60");
+        assert_eq!(txt, "sample-period = 60");
         assert!(kv.spans.len() >= 3, "key / sep / value");
         // A plain line with no separator survives verbatim as one raw span.
         let raw = response("just some text");

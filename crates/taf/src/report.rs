@@ -1,7 +1,7 @@
 //! When a measurement is worth an uplink.
 //!
-//! A sleeping node samples its sensors every `report-period` but spends airtime (and battery) only
-//! when a value moved by at least `report-delta` since the last one it sent, or when the last
+//! A sleeping node samples its sensors every `sample-period` but spends airtime (and battery) only
+//! when a value moved by at least `temperature-delta` since the last one it sent, or when the last
 //! send is a heartbeat old, so the host never goes long without a fresh value.
 
 /// [`Reporter::at`] of a value that was never sent.

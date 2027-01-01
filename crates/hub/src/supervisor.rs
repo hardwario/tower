@@ -1,5 +1,5 @@
 //! The local gateway's supervisor (local mode): finds the Radio Dongle, starts the bridge with
-//! the embedded broker (`tower_mqtt::Gateway`), and reports what the broker cannot carry: the
+//! the embedded broker (`tower_mqtt::bridge`), and reports what the broker cannot carry: the
 //! search, the start, a refusal, the device's log lines, the serial link. Everything else the
 //! service reads from the broker, as any client would.
 //!
@@ -15,8 +15,8 @@
 //!   until they change;
 //! - anything else (the broker's port taken, a thread): `Lost`, try again every 10 s.
 //!
-//! A started gateway cannot be stopped (its threads end with the process, rumqttd has no
-//! shutdown), so the supervisor starts one at most: a crashed engine stays `Lost`. Until it has
+//! The supervisor starts one gateway at most and keeps it until the service stops, which ends it
+//! (its [`Bridge`] is dropped): a crashed engine stays `Lost`. Until it has
 //! started one, newer settings reach it through its [`Retune`] and apply at its next try, at
 //! once when it waits (a new `gateway.port` ends a search or a refusal; remote mode ends it).
 //! Settings handed over during a try are kept for the next: a try on a board that is not a
@@ -32,16 +32,19 @@ use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tower_host::port::{Board, Port, enumerate, usb_ports};
+use tower_host::port::{Board, OpenErrorKind, Port, enumerate, usb_ports};
 use tower_host::term::sanitize_line;
+use tower_mqtt::bridge::{Bridge, BridgeConfig, BrokerChoice, StartError};
+use tower_mqtt::broker::Embedded;
+use tower_mqtt::config::Identity;
 use tower_mqtt::engine::Event;
-use tower_mqtt::gateway::{Gateway, GatewayConfig, Link, Refusal, StartError};
+use tower_mqtt::probe::Refusal;
 use tower_mqtt::topics;
 
 use crate::msg::HubMsg;
 use crate::ports::Ports;
 use crate::scenario::Scenario;
-use crate::settings::{GatewayMode, Settings};
+use crate::settings::{GatewayMode, Settings, login};
 use crate::simulate::{self, FakeDongle};
 use crate::state::{BrokerState, GatewayState, SeenDongle};
 
@@ -75,8 +78,8 @@ pub(crate) fn spawn(
 }
 
 /// Newer settings for a supervisor whose gateway has not started: it takes them on at its next
-/// try, at once if it is waiting, right after the one under way otherwise. A started gateway
-/// cannot be stopped, so from its start on the settings it runs with stay until the service's
+/// try, at once if it is waiting, right after the one under way otherwise. From the gateway's
+/// start on, the settings it runs with stay until the service's
 /// next start; a try under way that starts the gateway keeps its own too (it says so in the log).
 #[derive(Default)]
 pub(crate) struct Retune(Mutex<Slot>);
@@ -90,7 +93,7 @@ struct Slot {
 
 impl Retune {
     /// Hand `settings` over: whether they are taken (no gateway started). Remote mode is refused
-    /// during a try, which may start a local gateway the hub could no longer stop.
+    /// during a try, which may start a local gateway that the hub then has.
     pub(crate) fn offer(&self, settings: Arc<Settings>) -> bool {
         let mut slot = self.slot();
         if slot.started || (slot.trying && settings.gateway.mode != GatewayMode::Local) {
@@ -198,27 +201,29 @@ fn find_dongle(named: Option<&str>, ports: &[Port]) -> Found {
     }
 }
 
-/// The gateway's configuration from the settings (local mode), and the data folder's `tables`.
-pub(crate) fn gateway_config(settings: &Settings, tables: Option<PathBuf>) -> GatewayConfig {
+/// The gateway's configuration from the settings (local mode), and the data folder's `tables`; or
+/// what is wrong with the settings (half a login, which only a file edited by hand can hold).
+pub(crate) fn gateway_config(settings: &Settings, tables: Option<PathBuf>) -> Result<BridgeConfig, String> {
     let broker = &settings.broker;
-    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    GatewayConfig {
+    let identity = broker.tls_identity.trim();
+    Ok(BridgeConfig {
         port: settings.gateway.port_choice().map(str::to_string),
         prefix: settings.prefix.clone(),
-        user: some(broker.username.trim()),
-        password: some(&broker.password),
-        link: Link::Embedded {
+        login: login(&broker.username, &broker.password, "broker")?,
+        broker: BrokerChoice::Embedded(Embedded {
             // `check()` refused an unparsable bind before it was saved; a hand-edited file
             // falls back to the default address.
-            listen: broker.bind.parse().ok(),
-            identity: some(&broker.tls_identity).map(Into::into),
-            identity_password: some(&broker.tls_identity_password),
+            listen: broker.bind.trim().parse().ok(),
+            identity: (!identity.is_empty()).then(|| Identity {
+                path: identity.into(),
+                password: broker.tls_identity_password.clone(),
+            }),
             allow_plaintext: broker.allow_plaintext,
-        },
+        }),
         reset: settings.gateway.reset_on_attach,
         client_id: None,
         tables,
-    }
+    })
 }
 
 struct Supervisor {
@@ -247,6 +252,13 @@ impl Supervisor {
         let _ = self.hub.send(HubMsg::Gateway(state));
     }
 
+    /// A line of the gateway's log. The log file keeps them too: the dongle's view of a pairing that
+    /// did not join (a refusal, "already registered") and why a set waits are only here.
+    fn log(&self, line: String) {
+        tracing::info!(target: "tower_hub::dongle", "{line}");
+        let _ = self.hub.send(HubMsg::GatewayLog(line));
+    }
+
     fn run(self, mut settings: Arc<Settings>, simulated: Option<Scenario>) {
         while !self.stopped() {
             if let Some(newer) = self.retune.begin() {
@@ -269,7 +281,14 @@ impl Supervisor {
     /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
     /// to wait for before the next.
     fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
-        let config = gateway_config(settings, self.tables.clone());
+        let lost = |error: String| self.gateway(GatewayState::Lost { error });
+        let config = match gateway_config(settings, self.tables.clone()) {
+            Ok(config) => config,
+            Err(wrong) => {
+                lost(wrong);
+                return Some(Next::Never);
+            }
+        };
         let (port, started) = match simulated {
             Some(scenario) => {
                 let port = simulate::PORT.to_string();
@@ -278,14 +297,14 @@ impl Supervisor {
                 let _ = self.hub.send(HubMsg::SimReady(sim));
                 let device = Box::new(FakeDongle::new(scenario, commands));
                 let info = simulate::device_info(scenario);
-                let started = Gateway::start_on(config.clone(), port.clone(), device, info);
+                let started = Bridge::start_on(&config, port.clone(), device, info);
                 (port, started)
             }
             None => {
-                let found = match enumerate("listing serial ports") {
+                let found = match enumerate() {
                     Ok(ports) => find_dongle(config.port.as_deref(), &ports),
                     Err(e) => Found::Nothing {
-                        reason: format!("{e:#}"),
+                        reason: e.to_string(),
                         dongles: Vec::new(),
                     },
                 };
@@ -308,15 +327,15 @@ impl Supervisor {
                     tracing::info!("using the Radio Dongle on {port} (gateway.port is \"auto\")");
                 }
                 self.gateway(GatewayState::Starting { port: port.clone() });
-                let config = GatewayConfig {
+                let config = BridgeConfig {
                     port: Some(port.clone()),
                     ..config
                 };
-                (port, Gateway::start(config))
+                (port, Bridge::start(&config))
             }
         };
         Some(match started {
-            Ok(gateway) => {
+            Ok(bridge) => {
                 if self.retune.started() {
                     tracing::warn!(
                         "the gateway settings changed while the gateway was starting on {port}: it \
@@ -325,27 +344,21 @@ impl Supervisor {
                 }
                 let _ = self.hub.send(HubMsg::Broker(BrokerState::Listening {
                     addr: settings.broker.bind.clone(),
-                    tls: !settings.broker.tls_identity.is_empty(),
+                    tls: !settings.broker.tls_identity.trim().is_empty(),
                     login: !settings.broker.username.trim().is_empty(),
                 }));
-                if let Some(addr) = gateway.broker_addr() {
+                if let Some(addr) = bridge.broker_addr() {
                     let _ = self.hub.send(HubMsg::BrokerReady {
                         addr,
                         started: settings.clone(),
                     });
                 }
-                self.pump(gateway);
+                self.pump(bridge);
                 return None;
             }
             Err(StartError::Refused(refusal)) => {
-                let port = match &refusal {
-                    Refusal::WrongFirmware { port, .. }
-                    | Refusal::ProbeRefused { port, .. }
-                    | Refusal::ProtocolMismatch { port, .. }
-                    | Refusal::DeviceTimeout { port }
-                    | Refusal::LinkFailed { port, .. } => port.clone(),
-                };
-                let board = enumerate("listing serial ports")
+                let port = refusal.port().to_string();
+                let board = enumerate()
                     .ok()
                     .and_then(|ports| ports.into_iter().find(|p| p.name == port))
                     .and_then(|p| p.board());
@@ -356,29 +369,28 @@ impl Supervisor {
                 Next::PortsChange
             }
             Err(StartError::Config(e)) => {
-                self.gateway(GatewayState::Lost {
-                    error: format!("{e:#}"),
-                });
+                lost(e.to_string());
                 Next::Never
             }
-            Err(StartError::Io(e)) => {
-                let error = format!("{e:#}");
-                if error.contains("embedded MQTT broker") {
-                    let _ = self.hub.send(HubMsg::Broker(BrokerState::Error {
-                        message: error.clone(),
-                    }));
-                    self.gateway(GatewayState::Lost { error });
-                    Next::After(LOST_EVERY)
-                } else if is_busy(&error) {
-                    self.gateway(GatewayState::Busy {
-                        port: Some(port),
-                        error,
-                    });
-                    Next::After(BUSY_EVERY)
-                } else {
-                    self.gateway(GatewayState::Lost { error });
-                    Next::After(LOST_EVERY)
-                }
+            // Another program has it: `tower gateway`, `tower console`, a terminal.
+            Err(StartError::Port(e)) if e.kind == OpenErrorKind::Busy => {
+                self.gateway(GatewayState::Busy {
+                    port: Some(port),
+                    error: e.to_string(),
+                });
+                Next::After(BUSY_EVERY)
+            }
+            Err(StartError::Broker(e)) => {
+                let message = e.to_string();
+                let _ = self.hub.send(HubMsg::Broker(BrokerState::Error {
+                    message: message.clone(),
+                }));
+                lost(message);
+                Next::After(LOST_EVERY)
+            }
+            Err(e @ (StartError::Port(_) | StartError::Pick(_) | StartError::Thread(_))) => {
+                lost(e.to_string());
+                Next::After(LOST_EVERY)
             }
         })
     }
@@ -408,10 +420,11 @@ impl Supervisor {
         }
     }
 
-    /// Relay the running gateway's log lines and serial link until the stop or its end.
-    fn pump(&self, gateway: Gateway) {
-        let mut port = gateway.port.clone();
-        let addr = topics::node_hex(gateway.gw_params.addr);
+    /// Relay the running gateway's log lines and serial link until the stop, which ends it with this
+    /// call, or its own end.
+    fn pump(&self, bridge: Bridge) {
+        let mut port = bridge.port.clone();
+        let addr = topics::node_hex(bridge.addr);
         let running = |port: &str, serial_up| GatewayState::Running {
             port: port.to_string(),
             addr: addr.clone(),
@@ -420,13 +433,9 @@ impl Supervisor {
         self.gateway(running(&port, true));
         let mut serial_up = true;
         while !self.stopped() {
-            match gateway.events.recv_timeout(Duration::from_millis(200)) {
-                Ok(Event::Log(line)) => {
-                    // The log file keeps them too: the dongle's view of a pairing that did not
-                    // join (a refusal, "already registered") is only here.
-                    tracing::info!(target: "tower_hub::dongle", "{line}");
-                    let _ = self.hub.send(HubMsg::GatewayLog(line));
-                }
+            match bridge.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(Event::Log(line)) => self.log(line),
+                Ok(Event::Set(news)) => self.log(news.to_string()),
                 Ok(Event::Link { serial_up: up, .. }) if up != serial_up => {
                     serial_up = up;
                     self.gateway(running(&port, up));
@@ -439,7 +448,7 @@ impl Supervisor {
                 }
                 // Node state, radio samples, the MQTT mirror: the service reads the broker.
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) if gateway.is_alive() => {}
+                Err(RecvTimeoutError::Timeout) if bridge.is_alive() => {}
                 Err(_) => {
                     self.gateway(GatewayState::Lost {
                         error: "the gateway's engine stopped".into(),
@@ -475,36 +484,46 @@ fn refused_because(refusal: &Refusal, board: Option<Board>) -> String {
     }
 }
 
-/// Whether an open error means another program holds the port (`tower gateway`, `tower
-/// console`, a terminal): EBUSY on Linux and macOS, "Access is denied" on Windows.
-fn is_busy(error: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    error.contains("busy") || error.contains("in use") || error.contains("access is denied")
-}
-
 #[cfg(test)]
 mod tests {
+    use tower_mqtt::probe::Wanted;
+
     use super::*;
 
     #[test]
     fn the_settings_make_the_gateway_config() {
         let mut settings = Settings::default();
-        let config = gateway_config(&settings, None);
+        let config = gateway_config(&settings, None).unwrap();
         assert_eq!(config.port, None, "auto picks the dongle");
-        assert_eq!((config.user, config.password), (None, None));
-        let Link::Embedded { listen, identity, .. } = config.link else {
+        assert_eq!(config.login, None);
+        let BrokerChoice::Embedded(broker) = config.broker else {
             panic!("local mode hosts the broker");
         };
-        assert_eq!(listen, Some("127.0.0.1:1883".parse().unwrap()));
-        assert_eq!(identity, None);
+        assert_eq!(broker.listen, Some("127.0.0.1:1883".parse().unwrap()));
+        assert!(broker.identity.is_none());
 
         settings.gateway.port = "/dev/ttyUSB3".into();
         settings.broker.username = "tower".into();
         settings.broker.password = "secret".into();
-        let config = gateway_config(&settings, None);
+        settings.broker.tls_identity = "/etc/tower/broker.p12".into();
+        let config = gateway_config(&settings, None).unwrap();
         assert_eq!(config.port.as_deref(), Some("/dev/ttyUSB3"));
-        assert_eq!(config.user.as_deref(), Some("tower"));
-        assert_eq!(config.password.as_deref(), Some("secret"));
+        let login = config.login.unwrap();
+        assert_eq!(
+            (login.user.as_str(), login.password.as_str()),
+            ("tower", "secret")
+        );
+        let BrokerChoice::Embedded(broker) = config.broker else {
+            panic!("local mode hosts the broker");
+        };
+        assert_eq!(
+            broker.identity.unwrap().path,
+            std::path::Path::new("/etc/tower/broker.p12")
+        );
+
+        // Half a login, in a file edited by hand, is an error and not an open broker.
+        settings.broker.password.clear();
+        assert!(gateway_config(&settings, None).unwrap_err().contains("password"));
     }
 
     #[test]
@@ -512,7 +531,7 @@ mod tests {
         let node = |port: &str| Refusal::WrongFirmware {
             port: port.into(),
             firmware: "radio_button".into(),
-            role: tower_protocol::mgmt::DeviceRole::Node,
+            wanted: Wanted::Gateway,
         };
         let on_core = refused_because(&node("/dev/cu.usbserial-14130"), Some(Board::CoreModule));
         assert_eq!(
@@ -637,12 +656,5 @@ mod tests {
             "a started gateway keeps its settings"
         );
         assert!(!Retune::default().started(), "none came");
-    }
-
-    #[test]
-    fn a_held_port_reads_as_busy() {
-        assert!(is_busy("opening /dev/ttyUSB0: Device or resource busy"));
-        assert!(is_busy("opening COM3: Access is denied."));
-        assert!(!is_busy("opening /dev/ttyUSB0: Permission denied"));
     }
 }

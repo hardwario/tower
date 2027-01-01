@@ -1,4 +1,4 @@
-//! Non-blocking LED blink dispatcher.
+//! Non-blocking blink dispatcher of the board's LED.
 //!
 //! The LED runs in its own task that owns the pin and plays patterns over time,
 //! so the application never blocks on `Timer`s just to flash a LED. The app
@@ -16,25 +16,20 @@
 //! instant indication reads as distinct from the background blinking rather than
 //! blending into it.
 //!
-//! Pin-agnostic: pass any GPIO via embassy's type-erased [`Output`] (so it is
-//! not tied to the board LED), and declare the polarity with [`Polarity`].
-//!
 //! ```ignore
-//! static STATUS: led::LedChannel = led::LedChannel::new();
 //! static HEARTBEAT: led::Pattern = &[led::Step::on(30), led::Step::off(2970)];
 //! static OK: led::Pattern = &[led::Step::on(40), led::Step::off(60), led::Step::on(40)];
 //!
-//! let led = led::init(spawner, Output::new(p.PH1, Level::Low, Speed::Low), &STATUS, true);
+//! let led = led::init(b.spawner, b.led);
 //! led.set_background(Some(HEARTBEAT));
 //! led.play(OK); // preempts the heartbeat after the switch gap, then it resumes
 //! ```
 
-// Reusable SDK driver surface: full API exposed even if the app uses a subset
-// (e.g. `Polarity::ActiveLow` for off-board LEDs).
-
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::gpio::Output;
+use embassy_stm32::Peri;
+use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::peripherals::PH1;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
@@ -80,38 +75,19 @@ enum Command {
     SwitchDelay(Duration),
 }
 
-/// Command mailbox tying an [`Led`] handle to its dispatcher task. Declare one
-/// `static` per LED: `static STATUS: LedChannel = LedChannel::new();`.
-pub struct LedChannel {
-    inner: Channel<CriticalSectionRawMutex, Command, QUEUE_DEPTH>,
-}
-
-impl LedChannel {
-    pub const fn new() -> Self {
-        Self {
-            inner: Channel::new(),
-        }
-    }
-}
-
-impl Default for LedChannel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// From the [`Led`] handles to the task.
+static COMMANDS: Channel<CriticalSectionRawMutex, Command, QUEUE_DEPTH> = Channel::new();
 
 /// Cheap, copyable handle the application uses to drive a LED. Every method is
 /// best-effort fire-and-forget: it enqueues a command and returns immediately,
 /// dropping the command only if the queue is somehow full.
 #[derive(Clone, Copy)]
-pub struct Led {
-    ch: &'static LedChannel,
-}
+pub struct Led(());
 
 impl Led {
     /// Play `seq` once, at priority over the background pattern.
     pub fn play(&self, seq: Pattern) {
-        let _ = self.ch.inner.try_send(Command::Play(seq));
+        let _ = COMMANDS.try_send(Command::Play(seq));
     }
 
     /// Play a one-shot pulse train (`[on `on_ms`, off `off_ms`] × count`) at
@@ -119,7 +95,7 @@ impl Led {
     /// runtime values (for a configurable flash), so no `'static` [`Pattern`] is
     /// needed. `count == 0` is a no-op.
     pub fn pulse(&self, on_ms: u32, off_ms: u32, count: u16) {
-        let _ = self.ch.inner.try_send(Command::Pulse { on_ms, off_ms, count });
+        let _ = COMMANDS.try_send(Command::Pulse { on_ms, off_ms, count });
     }
 
     /// One-shot single flash: LED on for `ms`. Shorthand for a 1-count [`pulse`](Self::pulse).
@@ -129,54 +105,36 @@ impl Led {
 
     /// Set the looping background pattern, or `None` to turn the background off.
     pub fn set_background(&self, pattern: Option<Pattern>) {
-        let _ = self.ch.inner.try_send(Command::Background(pattern));
+        let _ = COMMANDS.try_send(Command::Background(pattern));
     }
 
     /// Set the off-gap inserted when an instant sequence preempts a running
     /// background (visual separation). Default is 250 ms.
     pub fn set_switch_delay(&self, delay: Duration) {
-        let _ = self.ch.inner.try_send(Command::SwitchDelay(delay));
+        let _ = COMMANDS.try_send(Command::SwitchDelay(delay));
     }
 }
 
-/// Which logic level lights the LED.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Polarity {
-    /// Driving the pin high lights the LED (e.g. the Core Module's PH1).
-    ActiveHigh,
-    /// Driving the pin low lights the LED.
-    ActiveLow,
+/// Spawn the dispatcher for the board's LED ([`Board::led`](crate::board::Board::led), lit by a high
+/// level) and return the handle that drives it. Once per app.
+pub fn init(spawner: Spawner, pin: Peri<'static, PH1>) -> Led {
+    let pin = Output::new(pin, Level::Low, Speed::Low);
+    spawner.spawn(dispatcher(pin).unwrap());
+    Led(())
 }
 
-impl Polarity {
-    const fn is_active_high(self) -> bool {
-        matches!(self, Polarity::ActiveHigh)
-    }
-}
-
-/// Spawn the dispatcher for `pin` and return a handle to drive it.
-pub fn init(spawner: Spawner, pin: Output<'static>, channel: &'static LedChannel, polarity: Polarity) -> Led {
-    // The size-bounded task pool is allocated here; see `dispatcher`'s pool_size.
-    spawner.spawn(dispatcher(pin, channel, polarity.is_active_high()).unwrap());
-    Led { ch: channel }
-}
-
-/// Up to this many LEDs can be driven concurrently (one task per LED). One: the Core Module has
-/// one, and every slot is RAM every app pays for (168 B each; three idle ones cost a strip node its
-/// stack floor). Raise it for a board with more.
-#[embassy_executor::task(pool_size = 1)]
-async fn dispatcher(mut pin: Output<'static>, ch: &'static LedChannel, active_high: bool) {
+#[embassy_executor::task]
+async fn dispatcher(mut pin: Output<'static>) {
     let mut background: Option<Pattern> = None;
     let mut switch_delay = DEFAULT_SWITCH_DELAY;
-    apply(&mut pin, false, active_high);
 
     loop {
         // Run the background (preemptible by any command) or idle until one.
         let cmd = match background {
-            Some(pattern) => run_background(&mut pin, pattern, active_high, ch).await,
+            Some(pattern) => run_background(&mut pin, pattern).await,
             None => {
-                apply(&mut pin, false, active_high);
-                ch.inner.receive().await
+                apply(&mut pin, false);
+                COMMANDS.receive().await
             }
         };
 
@@ -187,34 +145,33 @@ async fn dispatcher(mut pin: Output<'static>, ch: &'static LedChannel, active_hi
             Command::Play(seq) => {
                 // Separate the instant sequence from a *running* background only.
                 if background.is_some() {
-                    apply(&mut pin, false, active_high);
+                    apply(&mut pin, false);
                     Timer::after(switch_delay).await;
                 }
-                play(&mut pin, seq, active_high).await;
-                apply(&mut pin, false, active_high);
+                play(&mut pin, seq).await;
+                apply(&mut pin, false);
             }
             Command::Pulse { on_ms, off_ms, count } => {
                 if background.is_some() {
-                    apply(&mut pin, false, active_high);
+                    apply(&mut pin, false);
                     Timer::after(switch_delay).await;
                 }
                 for _ in 0..count {
-                    apply(&mut pin, true, active_high);
+                    apply(&mut pin, true);
                     Timer::after_millis(on_ms as u64).await;
-                    apply(&mut pin, false, active_high);
+                    apply(&mut pin, false);
                     if off_ms > 0 {
                         Timer::after_millis(off_ms as u64).await;
                     }
                 }
-                apply(&mut pin, false, active_high);
+                apply(&mut pin, false);
             }
         }
     }
 }
 
-/// Drive the pin to the requested logical level, honoring polarity.
-fn apply(pin: &mut Output<'static>, on: bool, active_high: bool) {
-    if on == active_high {
+fn apply(pin: &mut Output<'static>, on: bool) {
+    if on {
         pin.set_high();
     } else {
         pin.set_low();
@@ -222,25 +179,20 @@ fn apply(pin: &mut Output<'static>, on: bool, active_high: bool) {
 }
 
 /// Play a sequence once, start to finish.
-async fn play(pin: &mut Output<'static>, seq: Pattern, active_high: bool) {
+async fn play(pin: &mut Output<'static>, seq: Pattern) {
     for step in seq {
-        apply(pin, step.on, active_high);
+        apply(pin, step.on);
         Timer::after_millis(step.ms as u64).await;
     }
 }
 
 /// Loop `pattern` (assumed non-empty) until a command arrives; return it. The
 /// command preempts the current step immediately rather than waiting it out.
-async fn run_background(
-    pin: &mut Output<'static>,
-    pattern: Pattern,
-    active_high: bool,
-    ch: &'static LedChannel,
-) -> Command {
+async fn run_background(pin: &mut Output<'static>, pattern: Pattern) -> Command {
     loop {
         for step in pattern {
-            apply(pin, step.on, active_high);
-            match select(Timer::after_millis(step.ms as u64), ch.inner.receive()).await {
+            apply(pin, step.on);
+            match select(Timer::after_millis(step.ms as u64), COMMANDS.receive()).await {
                 Either::First(()) => {}
                 Either::Second(cmd) => return cmd,
             }

@@ -1,27 +1,27 @@
 ---
 source: cli/src/client/values.rs
-expression: "table(props::kind(\"control\"), &states, 1042).join(\"\\n\")"
+expression: "lines(Table::standard_named(\"actuator\"), &states, at(1042)).join(\"\\n\")"
 ---
 PROPERTY            VALUE             AGE  TAKES
 power-relay         on               42 s  on or off
 strip               -                   -  on or off
-effect              -                   -  rainbow, palette, fire, twinkle, candle, plasma, scanner, balls, meteor, sparkle, running, chase, wipe, curtain, breathe, solid, sunrise, clock
-brightness          -                   -  0 to 100 %, whole
-color               0x00ff00         42 s  0xRRGGBB or #RRGGBB
-speed               -                   -  10 to 1000 %, whole
+strip-effect        -                   -  rainbow, palette, fire, twinkle, candle, plasma, scanner, balls, meteor, sparkle, running, chase, wipe, curtain, breathe, solid, sunrise, clock
+strip-brightness    -                   -  0 to 100 %, whole
+strip-color         #00ff00          42 s  #RRGGBB
+strip-speed         -                   -  10 to 1000 %, whole
 signal-relay        -                   -  on or off
 temperature/system  21.5 °C          42 s
 relay-boot          -                   -  off, on, last
 heartbeat           900 s            42 s  60 to 86400 s, whole
-report-period       -                   -  5 to 86400 s, whole
-report-delta        -                   -  0 to 10 °C, up to 2 decimals
+sample-period       -                   -  5 to 86400 s, whole
+temperature-delta   -                   -  0 to 10 °C, up to 2 decimals
 led                 -                   -  on or off
 band                eu868            42 s  (over the node's USB cable only)
 hold-time           -                   -  100 to 10000 ms, whole
-accel               -                   -  off, low, medium, high
-press               -                   -  on or off
-release             -                   -  on or off
-click               -                   -  on or off
-hold                -                   -  on or off
+tilt-sensitivity    -                   -  off, low, medium, high
+report-press        -                   -  on or off
+report-release      -                   -  on or off
+report-click        -                   -  on or off
+report-hold         -                   -  on or off
 click-timeout       -                   -  50 to 5000 ms, whole
 newer               than this tower  42 s

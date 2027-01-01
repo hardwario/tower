@@ -1,23 +1,35 @@
-//! The host MQTT bridge of a TOWER radio network, shared by the `tower` CLI and TOWER
-//! Playground: the sans-IO bridge engine (`engine`), the threads around it (`serial`, `mqtt`),
-//! the embedded rumqttd broker with its TLS front end (`tls_front`, feature `embedded-broker`),
-//! the topics and payloads of the MQTT API (`topics`, `payload`; docs/cli/mqtt-api.md, held
-//! against the engine by its contract test), the property tables it reads the nodes by (`tables`), the cable-pairing worker (`pair`), the RPC client
-//! of `tower nodes` / `tower net` (`client`), and [`gateway::Gateway::start`], which puts the
-//! bridge together.
+//! The host MQTT bridge of a TOWER radio network and its clients, shared by the `tower` CLI and TOWER
+//! Playground.
 //!
-//! A library never prints: its notices are `tracing` events (the CLI shows them as `[tower]
-//! <message>`, the app logs them).
+//! - **The MQTT API** ([docs/cli/mqtt-api.md]): its `topics`, its `payload`s, its requests, answers and
+//!   errors (`api`), and the property `tables` the nodes are read by. Its contract test holds the page
+//!   against the engine.
+//! - **The bridge**: [`bridge::Bridge::start`] puts it together from the sans-IO `engine`, the threads
+//!   around it (`serial`, `link` with its `publisher`) and the embedded rmqtt with its TLS front end
+//!   (`broker`).
+//! - **Its clients**: the `client` session of `tower nodes`, and cable pairing (`pair`).
+//! - What both sides share: how a connection is configured (`config`, `login`, `tls`), and who is on a
+//!   serial port (`probe`).
+//!
+//! A library never prints and never names a command line flag: its notices are `tracing` events (the CLI
+//! shows them as `[tower] <message>`, the app logs them), its failures typed errors that the front end
+//! words its advice for.
+//!
+//! [docs/cli/mqtt-api.md]: https://github.com/hardwario/tower/blob/main/docs/cli/mqtt-api.md
 
+pub mod api;
+pub mod bridge;
+pub mod broker;
 pub mod client;
+pub mod config;
 pub mod engine;
-pub mod gateway;
-pub mod mqtt;
+pub mod link;
+pub mod login;
 pub mod pair;
 pub mod payload;
+pub mod probe;
+pub mod publisher;
 pub mod serial;
 pub mod tables;
 pub mod tls;
-#[cfg(feature = "embedded-broker")]
-pub mod tls_front;
 pub mod topics;

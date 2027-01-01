@@ -10,27 +10,27 @@ expression: frame
 │ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":320,"ts":1700000003}              │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":905,"ts":1700000003}                      │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/system (kept)  {"value":23.9,"ts":1700000003}      │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,"ts":1700000003}                │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/heartbeat (kept)  {"value":900,"ts":1700000003}              │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/climate (kept)  {"value":21.4,"ts":1700000003}     │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/humidity (kept)  {"value":44.8,"ts":1700000003}                │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":315,"ts":1700000003}              │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":851,"ts":1700000003}                      │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/system (kept)  {"value":23.9,"ts":1700000003}      │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,"ts":1700000003}                │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/heartbeat (kept)  {"value":900,"ts":1700000003}              │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/climate (kept)  {"value":21.48,"ts":1700000003}    │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/humidity (kept)  {"value":44.5,"ts":1700000003}                │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":312.0,"ts":1700000003}            │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":812,"ts":1700000003}                      │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/system (kept)  {"value":23.9,"ts":1700000003}      │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,"ts":1700000003}                │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/report-period (kept)  {"value":60,"ts":1700000003}             │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/led (kept)  {"value":true,"ts":1700000003}                     │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/accel (kept)  {"value":"medium","ts":1700000003}               │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/band (kept)  {"value":"eu868","ts":1700000003}                 │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/heartbeat (kept)  {"value":900,"ts":1700000003}              │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/sample-period (kept)  {"value":60,"ts":1700000003}           │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/led (kept)  {"value":true,"ts":1700000003}                   │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/tilt-sensitivity (kept)  {"value":"medium","ts":1700000003}  │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/band (kept)  {"value":"eu868","ts":1700000003}               │
 │ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,"counter":1234,            │
 │            "ts":1700000000}                                                                      │
 │ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                            │
-│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,    │
+│ 12:34:56 ▲ radio/tx  {"addr":"0x0000ab12","ref":9,"outcome":"not_delivered","ack_rssi":null,     │
 │            "ts":1700000004}                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────── held ╯
  F  Only this node  Space  Held  Esc  All panes  Tab  Next pane  PgUp  Scroll      ?  Help  Q  Quit
@@ -41,27 +41,27 @@ gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohnnnnhoooooooooo
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohnnnnhoooooooooohjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohnnnnhoooooooooohjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohnnnnhoooooooooohjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohnnnnhoooooooooohjjjjjjjjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhpppphnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjg
-gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohnnnnhoooooooooohjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmhhhhhhhjjhnnnnnnnhpppphnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqqhnnnnhoooooooooohjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjg
 gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmjjhnnnnnnnhqqqqqqqhnnnnnnnhoohnnnnnnnnnhoooohjjjjjjjjjjjjg
 gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhrrlllllllllllllllllmmmmmmmmmjjhnnnnhqqqqqqqhnnnnnnhqqqqqqqqhjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhkkmmmmmmmmjjhnnnnnnhqqqqqqqqqqqqhnnnnnnhohnnnnnnnnnhqqqqqqqqqqqqqqqhnnnnnnnnnnhpppphjjjjg
+gjhhhhhhhhhkkmmmmmmmmjjhnnnnnnhqqqqqqqqqqqqhnnnnnhohnnnnnnnnnhqqqqqqqqqqqqqqqhnnnnnnnnnnhpppphjjjjjg
 gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggssssssg
 tttuuuuuuuuuuuuuuudtttttttuuuuudvvvvvffffffffffdvvvvvffffffffffdvvvvvvfffffffdddddvvvfffffdvvvfffffd

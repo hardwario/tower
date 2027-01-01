@@ -52,7 +52,7 @@ impl std::fmt::Display for NotSettable {
 pub fn settable(prop: &Prop) -> Result<(), NotSettable> {
     match prop.access {
         access if access.settable_over_radio() => Ok(()),
-        Access::LocalParam => Err(NotSettable::ConsoleOnly),
+        Access::LocalSetting { .. } => Err(NotSettable::ConsoleOnly),
         _ => Err(NotSettable::Measured),
     }
 }
@@ -89,13 +89,12 @@ pub(crate) fn check(
         why,
     })?;
     let wire = parse_value(prop, raw).map_err(Error::BadValue)?;
-    if status.is_some_and(|s| !s.serial_up) {
+    if status.is_some_and(|s| s.state != payload::GatewayState::Online) {
         return Err(Error::SerialDown);
     }
-    let wait = if node.sleeping {
-        Duration::ZERO
-    } else {
-        LISTENING_WAIT
+    let wait = match node.class {
+        payload::Class::Sleeping => Duration::ZERO,
+        payload::Class::Listening => LISTENING_WAIT,
     };
     Ok(CheckedSet { prop, wire, wait })
 }
@@ -114,7 +113,7 @@ impl CheckedSet {
         }
     }
 
-    /// Whether a report of the property (a `state/{prop}` payload) gives the value set.
+    /// Whether a report of the property (the payload of its topic) gives the value set.
     pub(crate) fn confirmed_by(&self, report: &str) -> bool {
         serde_json::from_str::<payload::State>(report).is_ok_and(|state| {
             payload::parse_set(&self.prop.ty, state.value.to_string().as_bytes()) == Ok(self.wire)
@@ -147,7 +146,7 @@ pub(crate) fn parse_value(p: &Prop, raw: &Value) -> Result<i32, String> {
     };
     let text = match p.ty {
         // Rounded to the decimals the property has (`21.53` is `21.5`), so the range is checked
-        // on the value sent; hex (`0x00ff00`) and anything else go to the parser as given.
+        // on the value sent; anything else goes to the parser as given.
         Type::Number { decimals, unit, .. } => {
             let number = given.strip_suffix(unit).unwrap_or(&given).trim();
             match number.parse::<f64>() {
@@ -159,7 +158,7 @@ pub(crate) fn parse_value(p: &Prop, raw: &Value) -> Result<i32, String> {
             .iter()
             .find(|n| n.eq_ignore_ascii_case(&given))
             .map_or(given.clone(), |n| n.to_string()),
-        Type::Bool => given.to_ascii_lowercase(),
+        Type::Bool | Type::Color => given.to_ascii_lowercase(),
     };
     p.ty.parse(&text).ok_or_else(|| match p.ty {
         Type::Bool => format!("'{}' is true or false, not {raw}", p.name),
@@ -188,12 +187,14 @@ pub(crate) fn parse_value(p: &Prop, raw: &Value) -> Result<i32, String> {
             format!("'{}' is {lo} to {hi}{unit}, not {raw}", p.name)
         }
         Type::Enum(names) => format!("'{}' is one of {}, not {raw}", p.name, names.join(", ")),
+        Type::Color => format!("'{}' is a colour such as #ff8000, not {raw}", p.name),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tower_mqtt::payload::Class::{Listening, Sleeping};
     use tower_protocol::props;
     use tower_protocol::table::Table;
 
@@ -206,7 +207,7 @@ mod tests {
     #[test]
     fn what_can_be_set() {
         let table = [
-            (prop("control", "power-relay"), Ok(())),
+            (prop("actuator", "power-relay"), Ok(())),
             (prop("thermostat", "setpoint"), Ok(())),
             (prop("button", "heartbeat"), Ok(())),
             (prop("button", "temperature/system"), Err(NotSettable::Measured)),
@@ -219,7 +220,7 @@ mod tests {
         let local: Vec<&Prop> = props::KINDS
             .iter()
             .flat_map(|k| k.all())
-            .filter(|p| p.access == Access::LocalParam)
+            .filter(|p| matches!(p.access, Access::LocalSetting { .. }))
             .collect();
         assert!(!local.is_empty());
         for p in local {
@@ -229,11 +230,11 @@ mod tests {
 
     #[test]
     fn values_are_read_as_the_protocol_reads_them() {
-        let relay = prop("control", "power-relay");
+        let relay = prop("actuator", "power-relay");
         let setpoint = prop("thermostat", "setpoint");
         let heartbeat = prop("button", "heartbeat");
-        let accel = prop("button", "accel");
-        let color = prop("control", "color");
+        let accel = prop("button", "tilt-sensitivity");
+        let color = prop("actuator", "strip-color");
         let table = [
             (relay, json!(true), Some(json!(true))),
             (relay, json!("on"), Some(json!(true))),
@@ -252,8 +253,10 @@ mod tests {
             (accel, json!("HIGH"), Some(json!("high"))),
             (accel, json!("loud"), None),
             (accel, json!(1), None),
-            (color, json!("0x00ff00"), Some(json!(0x00ff00))),
-            (color, json!(255), Some(json!(255))),
+            (color, json!("#00FF00"), Some(json!("#00ff00"))),
+            (color, json!("ff8000"), Some(json!("#ff8000"))),
+            (color, json!("orange"), None),
+            (color, json!(255), None),
         ];
         for (p, raw, parsed) in table {
             let value = parse_value(p, &raw)
@@ -276,15 +279,15 @@ mod tests {
         );
     }
 
-    fn node(kind: &str, sleeping: bool) -> payload::Node {
+    fn node(kind: &str, class: payload::Class) -> payload::Node {
         payload::Node {
             addr: "0x00000007".into(),
             name: "n".into(),
             kind: kind.into(),
             table: Table::standard_named(kind).map(|t| tower_mqtt::tables::hex(t.fingerprint)),
-            sleeping,
-            unnamed: false,
+            class,
             last_seen: None,
+            health: payload::Health::Unknown,
             rssi: None,
             uplinks: 0,
             queued: 0,
@@ -294,10 +297,10 @@ mod tests {
 
     #[test]
     fn a_set_is_checked_as_the_bridge_checks_it() {
-        let control = node("control", false);
+        let control = node("actuator", Listening);
         let set = check(Some(&control), None, 7, "power-relay", &json!("on")).unwrap();
         assert_eq!((set.value(), set.wait), (json!(true), LISTENING_WAIT));
-        let button = node("button", true);
+        let button = node("button", Sleeping);
         assert_eq!(
             check(Some(&button), None, 7, "heartbeat", &json!(600))
                 .unwrap()
@@ -309,7 +312,7 @@ mod tests {
         };
         assert_eq!(refused(None, "power-relay", json!(true)), "unknown_node");
         assert_eq!(
-            refused(Some(&node("", false)), "power-relay", json!(true)),
+            refused(Some(&node("", Listening)), "power-relay", json!(true)),
             "kind_unknown"
         );
         assert_eq!(refused(Some(&control), "colour", json!(1)), "no_such_property");
@@ -322,15 +325,8 @@ mod tests {
             "bad_value"
         );
         let down = payload::Status {
-            state: "degraded".into(),
-            schema: 1,
-            gateway: "0x00000001".into(),
-            firmware: "radio_gateway".into(),
-            firmware_version: "0".into(),
-            session_id: 1,
-            wire: payload::wire_tags(),
-            serial_port: "simulated".into(),
-            serial_up: false,
+            state: payload::GatewayState::Degraded,
+            ..payload::Status::default()
         };
         assert_eq!(
             check(Some(&control), Some(&down), 7, "power-relay", &json!(true)).unwrap_err(),
@@ -340,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_report_of_the_value_confirms_the_set() {
-        let thermostat = node("thermostat", false);
+        let thermostat = node("thermostat", Listening);
         let set = check(Some(&thermostat), None, 7, "setpoint", &json!(21.5)).unwrap();
         assert!(set.confirmed_by(r#"{"value":21.5,"ts":1}"#));
         assert!(!set.confirmed_by(r#"{"value":21.0,"ts":1}"#), "another value");

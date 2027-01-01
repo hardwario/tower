@@ -7,61 +7,23 @@
 //! hour = 36 000 ms) and counts **all** TX: data, ACK, bulk, retransmits, JOIN.
 //! The gateway is governed too (regulatory, independent of mains power).
 //!
-//! The **pure integer** math (refill/consume with the sub-ms residue carry, the frame
-//! time-on-air, and the EU/US/FHSS constants) lives in the host-testable
-//! [`tower_radio`] leaf crate; this module keeps only the thin `embassy_time::Instant`
-//! real-time wrapper ([`DutyGovernor::try_tx`]) on top of it. Splitting the arithmetic out
-//! lets `just test` unit-test the regulatory budget on the host (the firmware itself is
-//! no_std and can't `cargo test`), with **zero** behavioural change on the target.
+//! The arithmetic is [`tower_radio::DutyGovernor`], tested on the host; this file reads the clock for it.
 
 use embassy_time::Instant;
 
-// Re-export the pure core so the rest of the firmware keeps saying `duty::frame_toa_ms`,
-// `duty::BITRATE`, etc.; no external API change from the extraction.
-pub use tower_radio::{
-    BITRATE, EU_CAP_MS, EU_PERMIL, FHSS_DWELL_BURST_MS, FHSS_PERMIL, FHSS_WINDOW_MS, frame_toa_ms,
-};
-
-/// Token-bucket duty governor: the host-testable [`tower_radio::DutyGovernor`] core plus a
-/// `last`-[`Instant`] so [`try_tx`](Self::try_tx) can refill from real elapsed time. All the
-/// integer accounting (cap, permil, residue carry) is in the core; this only measures wall-clock.
+/// The EU 868 airtime budget, refilled from the clock.
 pub struct DutyGovernor {
     core: tower_radio::DutyGovernor,
     last: Instant,
 }
 
 impl DutyGovernor {
-    /// New governor, bucket full, with the given cap and duty (parts-per-thousand).
-    pub fn new(cap_ms: u32, permil: u32) -> Self {
+    /// EU governor (1 %, 36 s cap), its bucket full.
+    pub fn eu() -> Self {
         Self {
-            core: tower_radio::DutyGovernor::new(cap_ms, permil),
+            core: tower_radio::DutyGovernor::eu(),
             last: Instant::now(),
         }
-    }
-
-    /// EU governor (1 %, 36 s cap).
-    pub fn eu() -> Self {
-        Self::new(EU_CAP_MS, EU_PERMIL)
-    }
-
-    /// US 915 governor: no EU-style duty limit (100 % refill). FCC 15.247 governs
-    /// US operation by channel-dwell/PSD rather than a fixed duty cycle, so the
-    /// bucket simply refills as fast as it drains. (A compliant product still owes
-    /// FHSS/wideband: this is for bench testing; see [`Band`](super::config::Band).)
-    pub fn us915() -> Self {
-        Self::new(EU_CAP_MS, 1000)
-    }
-
-    /// FHSS **per-channel** dwell governor (§15.247): caps *transmitted* airtime on
-    /// one hop channel to ≤ [`FHSS_DWELL_BURST_MS`] + 1 %·20 s = **300 ms in any
-    /// 20 s** (a token bucket can spend at most `cap + permil·window`), which is 25 %
-    /// under the 0.4 s/20 s limit. The FHSS layer does not use it: there, occupancy is
-    /// bounded structurally (each channel is tuned at most once per 20 s, for one slot),
-    /// and the transmitted airtime is only counted per channel for the compliance
-    /// histogram (`Net::fhss_channel_airtime_ms`). The `fhss_kat` example checks this
-    /// governor's 300 ms worst case.
-    pub fn fhss_channel() -> Self {
-        Self::new(FHSS_DWELL_BURST_MS, FHSS_PERMIL)
     }
 
     /// Refill from real elapsed time, then try to consume `toa_ms` of airtime.
@@ -78,17 +40,5 @@ impl DutyGovernor {
     #[must_use]
     pub fn budget_ms(&self) -> u32 {
         self.core.budget_ms()
-    }
-
-    /// Add the airtime earned over `elapsed_ms` of wall-clock (capped): the pure-core refill,
-    /// exposed for callers that meter their own elapsed time. See the field docs on the core's
-    /// residue carry (many short intervals sum exactly to one long interval).
-    pub fn refill_ms(&mut self, elapsed_ms: u32) {
-        self.core.refill_ms(elapsed_ms);
-    }
-
-    /// Consume `toa_ms` if available; returns whether it was allowed.
-    pub fn try_consume(&mut self, toa_ms: u32) -> bool {
-        self.core.try_consume(toa_ms)
     }
 }

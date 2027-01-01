@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
+use tower_mqtt::api::{self, ErrorCode};
 use tower_mqtt::payload;
 
 use crate::error::Error;
@@ -30,48 +31,19 @@ pub struct ShellRecord {
     pub line: Option<String>,
     /// The node's answer; `None` when the bridge ended the line instead (`error`).
     pub answer: Option<ShellAnswer>,
-    pub error: Option<String>,
+    pub error: Option<api::Error>,
 }
 
 /// A remote-shell line's answer ([`ServiceHandle::node_shell`](crate::ServiceHandle::node_shell)).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShellAnswer {
-    /// The node's output, its chunks joined.
+    /// The node's output, its chunks joined, without the end of its last line.
     pub text: String,
-    pub result: ShellResult,
+    /// The command failed on the node, and how (`not_found`, `denied`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<api::Error>,
     /// A chunk was lost on the air: the text is incomplete.
     pub truncated: bool,
-}
-
-/// The shell's verdict on a line: the firmware's result codes (`shell::R_*` in the SDK,
-/// docs/cli/mqtt-api.md, section 5). They stay here until a shared crate holds them for both
-/// ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShellResult {
-    Ok,
-    /// No such command.
-    NotFound,
-    BadArgument,
-    /// The node's storage failed.
-    Storage,
-    /// A console-only command, refused over the radio.
-    Denied,
-    /// A code this build does not know.
-    Other(u8),
-}
-
-impl From<u8> for ShellResult {
-    fn from(code: u8) -> Self {
-        match code {
-            0 => Self::Ok,
-            1 => Self::NotFound,
-            2 => Self::BadArgument,
-            3 => Self::Storage,
-            5 => Self::Denied,
-            other => Self::Other(other),
-        }
-    }
 }
 
 /// A line sent with request id `id`, waiting for its answer: the chunks so far.
@@ -103,24 +75,24 @@ impl ShellDialog {
         if !rsp.done {
             return None;
         }
-        Some(match &rsp.error {
-            Some(error) if error == FULL => Err(Error::Refused(format!(
-                "the gateway's queue for the node is full ({PER_NODE_CAP} commands per node, \
-                 {QUEUE_CAP} in all, until the node takes them after its next uplink): try again \
-                 after it"
+        Some(match rsp.lost() {
+            Some(full) if full.code == ErrorCode::Full => Err(Error::Refused(api::Error::new(
+                ErrorCode::Full,
+                format!(
+                    "the gateway's queue for the node is full ({PER_NODE_CAP} commands per node, \
+                     {QUEUE_CAP} in all, until the node takes them after its next uplink): try again \
+                     after it"
+                ),
             ))),
             Some(error) => Err(Error::Refused(error.clone())),
             None => Ok(ShellAnswer {
-                text: std::mem::take(&mut self.text),
-                result: ShellResult::from(rsp.result),
+                text: self.text.trim_end().to_string(),
+                error: rsp.nodes_error().cloned(),
                 truncated: self.truncated,
             }),
         })
     }
 }
-
-/// The bridge's words for a dongle that refused an item as full (`mgmt_error_str`).
-const FULL: &str = "capacity exhausted";
 
 /// The last `limit` lines of a node's remote shell that ended, oldest first, from the MQTT feed
 /// (`messages`): its requests on `req` (`shell/req`, for the line) and the chunks on `rsp`
@@ -156,7 +128,8 @@ pub(crate) fn recent(messages: &[MqttMessage], req: &str, rsp: &str, limit: usiz
             let (id, _) = dialogs.remove(at);
             let (answer, error) = match done {
                 Ok(answer) => (Some(answer), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(Error::Refused(e)) => (None, Some(e)),
+                Err(e) => (None, Some(api::Error::new(ErrorCode::NoAnswer, e.to_string()))),
             };
             ended.push(ShellRecord {
                 line: lines.get(&id).cloned(),
@@ -182,10 +155,14 @@ mod tests {
             chunk: n,
             text: text.into(),
             done,
-            result: if done { 2 } else { 0 },
+            ok: done.then_some(true),
             truncated,
             error: None,
         }
+    }
+
+    fn failed(code: ErrorCode) -> payload::ShellRsp {
+        payload::ShellRsp::failed(ID.into(), 0, false, code.into())
     }
 
     #[test]
@@ -193,15 +170,26 @@ mod tests {
         let mut dialog = ShellDialog::new(ID.into());
         assert_eq!(dialog.take(&chunk(0, "addr 0x0000", false, false)), None);
         assert_eq!(dialog.take(&chunk(1, "0007, ", false, false)), None);
-        // The result counts only with the last chunk.
         assert_eq!(
             dialog.take(&chunk(2, "kind button", true, false)),
             Some(Ok(ShellAnswer {
                 text: "addr 0x00000007, kind button".into(),
-                result: ShellResult::BadArgument,
+                error: None,
                 truncated: false,
             }))
         );
+    }
+
+    /// The node ran the line and it failed: that is an answer, with the node's words.
+    #[test]
+    fn a_command_that_failed_on_the_node_is_an_answer() {
+        let mut dialog = ShellDialog::new(ID.into());
+        assert_eq!(dialog.take(&chunk(0, "no such command\n", false, false)), None);
+        let answer = dialog.take(&failed(ErrorCode::NotFound)).unwrap().unwrap();
+        assert_eq!(answer.text, "no such command");
+        assert_eq!(answer.error.as_ref().unwrap().code, ErrorCode::NotFound);
+        let json = serde_json::to_value(&answer).unwrap();
+        assert_eq!(json["error"]["code"], "not_found");
     }
 
     #[test]
@@ -216,14 +204,9 @@ mod tests {
     #[test]
     fn a_failure_of_the_bridge_is_a_refusal() {
         let mut dialog = ShellDialog::new(ID.into());
-        let mut failed = chunk(0, "", true, false);
-        failed.result = 1;
-        failed.error = Some("queue TTL expired without a confirmed delivery".into());
         assert_eq!(
-            dialog.take(&failed),
-            Some(Err(Error::Refused(
-                "queue TTL expired without a confirmed delivery".into()
-            )))
+            dialog.take(&failed(ErrorCode::Expired)),
+            Some(Err(Error::Refused(ErrorCode::Expired.into())))
         );
     }
 
@@ -240,13 +223,11 @@ mod tests {
     #[test]
     fn a_full_queue_is_said_in_the_apps_words() {
         let mut dialog = ShellDialog::new(ID.into());
-        let mut full = chunk(0, "", true, false);
-        full.error = Some(FULL.into());
-        let Some(Err(Error::Refused(why))) = dialog.take(&full) else {
+        let Some(Err(Error::Refused(why))) = dialog.take(&failed(ErrorCode::Full)) else {
             panic!("a refusal");
         };
         assert_eq!(
-            why,
+            why.message,
             "the gateway's queue for the node is full (2 commands per node, 4 in all, until the node \
              takes them after its next uplink): try again after it"
         );
@@ -266,7 +247,7 @@ mod tests {
             direction: crate::mqtt_log::Direction::Other,
             ours: false,
         };
-        let rsp = |id: &str, n: u16, text: &str, done: bool| serde_json::json!({ "id": id, "chunk": n, "text": text, "done": done, "result": 0, "truncated": false });
+        let rsp = |id: &str, n: u16, text: &str, done: bool| serde_json::json!({ "id": id, "chunk": n, "text": text, "done": done, "truncated": false });
         let (req_t, rsp_t) = (
             "tower/nodes/0x00000007/shell/req",
             "tower/nodes/0x00000007/shell/rsp",
@@ -290,25 +271,5 @@ mod tests {
         );
         assert_eq!((recent[1].id.as_str(), recent[1].line.as_deref()), ("c", None));
         assert_eq!(super::recent(&feed, req_t, rsp_t, 1)[0].id, "c", "the newest");
-    }
-
-    #[test]
-    fn every_result_code_of_the_firmware() {
-        let table = [
-            (0, ShellResult::Ok),
-            (1, ShellResult::NotFound),
-            (2, ShellResult::BadArgument),
-            (3, ShellResult::Storage),
-            (4, ShellResult::Other(4)),
-            (5, ShellResult::Denied),
-            (200, ShellResult::Other(200)),
-        ];
-        for (code, result) in table {
-            assert_eq!(ShellResult::from(code), result, "{code}");
-        }
-        assert_eq!(
-            serde_json::to_value(ShellResult::BadArgument).unwrap(),
-            "bad_argument"
-        );
     }
 }

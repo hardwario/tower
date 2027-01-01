@@ -15,11 +15,13 @@ Fonts are split into blocks (ASCII, Latin-1, ...) so an application links only t
 uses: the linker drops every block no font of the application refers to. Which blocks each size
 gets is the `SIZES` table below; edit it and re-run to change the set.
 
-Usage (stdlib only, run from the repository root):
+Usage (Python >= 3.11, standard library only; run from the repository root):
 
     gh release download 2.2.0 -R fcambus/spleen -p 'spleen-2.2.0.tar.gz' -D /tmp/spleen
     python3 -I crates/hmi/tools/spleen.py /tmp/spleen/spleen-2.2.0.tar.gz
 """
+
+from __future__ import annotations
 
 import hashlib
 import re
@@ -62,8 +64,9 @@ NUMERIC = sorted(ord(c) for c in " %+,-./0123456789:°")
 # Blocks per size: (Rust name, code points or None for the symbol ranges). The preset `Font` of
 # each size (`SPLEEN_<W>X<H>`) is `PRESET` (ASCII + Latin-1); 32x64 keeps to ASCII, Latin-1 and
 # the numeric subset, as its glyphs are 256 bytes each.
-BLOCKS_FULL = [("ASCII", ASCII), ("LATIN1", LATIN1), ("LATIN_EXT_A", LATIN_EXT_A), ("SYMBOLS", None)]
-SIZES = {
+Blocks = list[tuple[str, list[int] | None]]
+BLOCKS_FULL: Blocks = [("ASCII", ASCII), ("LATIN1", LATIN1), ("LATIN_EXT_A", LATIN_EXT_A), ("SYMBOLS", None)]
+SIZES: dict[str, Blocks] = {
     "5x8": BLOCKS_FULL,
     "6x12": BLOCKS_FULL,
     "8x16": BLOCKS_FULL,
@@ -82,20 +85,27 @@ DOCS = {
 }
 
 
-def parse_bdf(text):
+def numbers(pattern: str, text: str) -> tuple[int, ...]:
+    """The groups of the one line of a BDF file that `pattern` names, as numbers."""
+    found = re.search(pattern, text, re.M)
+    if found is None:
+        raise SystemExit(f"no line {pattern} in the font")
+    return tuple(int(v) for v in found.groups())
+
+
+def parse_bdf(text: str) -> tuple[int, int, int, dict[int, bytes]]:
     """Return (width, height, ascent, {codepoint: bytes}) of a fixed-cell BDF font."""
-    bbox = re.search(r"^FONTBOUNDINGBOX (\d+) (\d+) (-?\d+) (-?\d+)$", text, re.M)
-    w, h, _, yoff = (int(v) for v in bbox.groups())
+    w, h, _, yoff = numbers(r"^FONTBOUNDINGBOX (\d+) (\d+) (-?\d+) (-?\d+)$", text)
     ascent = h + yoff  # rows above the baseline
     stride = (w + 7) // 8
     glyphs = {}
     for m in re.finditer(r"^STARTCHAR.*?^ENDCHAR$", text, re.M | re.S):
         g = m.group(0)
-        enc = int(re.search(r"^ENCODING (-?\d+)$", g, re.M).group(1))
+        (enc,) = numbers(r"^ENCODING (-?\d+)$", g)
         if enc < 0:
             continue
-        gb = re.search(r"^BBX (\d+) (\d+) (-?\d+) (-?\d+)$", g, re.M).groups()
-        if tuple(int(v) for v in gb) != (w, h, 0, yoff):
+        gb = numbers(r"^BBX (\d+) (\d+) (-?\d+) (-?\d+)$", g)
+        if gb != (w, h, 0, yoff):
             raise SystemExit(f"U+{enc:04X}: glyph box {gb} differs from the font cell; not supported")
         rows = g.split("BITMAP\n", 1)[1].split("\nENDCHAR", 1)[0].split()
         if len(rows) != h:
@@ -111,7 +121,7 @@ def parse_bdf(text):
 SPACES = {0x20, 0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F}
 
 
-def block_codes(name, codes, glyphs):
+def block_codes(codes: list[int] | None, glyphs: dict[int, bytes]) -> list[int]:
     if codes is None:
         codes = [c for lo, hi in SYMBOL_RANGES for c in range(lo, hi + 1)]
     codes = [c for c in codes if c in glyphs and (c in SPACES or any(glyphs[c]))]
@@ -119,11 +129,11 @@ def block_codes(name, codes, glyphs):
     return codes if any(c not in SPACES for c in codes) else []
 
 
-def is_dense(codes):
+def is_dense(codes: list[int]) -> bool:
     return all(b == a + 1 for a, b in zip(codes, codes[1:]))
 
 
-def main(argv):
+def main(argv: list[str]) -> None:
     if len(argv) != 2:
         raise SystemExit(__doc__)
     tarball = Path(argv[1])
@@ -149,8 +159,10 @@ def main(argv):
     with tarfile.open(tarball) as tar:
         members = {Path(m.name).name: m for m in tar.getmembers()}
         for size, blocks in SIZES.items():
-            text = tar.extractfile(members[f"spleen-{size}.bdf"]).read().decode("ascii")
-            w, h, ascent, glyphs = parse_bdf(text)
+            bdf = tar.extractfile(members[f"spleen-{size}.bdf"])
+            if bdf is None:
+                raise SystemExit(f"spleen-{size}.bdf is not a file")
+            w, h, ascent, glyphs = parse_bdf(bdf.read().decode("ascii"))
             mod = f"spleen_{size}"
             rs += [
                 f"/// Spleen {size}: {w} x {h} pixel cells, baseline {ascent} rows from the top.",
@@ -163,8 +175,8 @@ def main(argv):
                 "    }",
             ]
             present = []
-            for name, codes in blocks:
-                codes = block_codes(name, codes, glyphs)
+            for name, wanted in blocks:
+                codes = block_codes(wanted, glyphs)
                 if not codes:
                     continue
                 present.append(name)

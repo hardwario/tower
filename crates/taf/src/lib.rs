@@ -9,6 +9,7 @@
 //! - [`program`]: a weekly heating program (switch points per day) and the setpoint it gives.
 //! - [`thermostat`]: the heating demand with hysteresis, and how the modes and a manual override
 //!   pick the setpoint.
+//! - [`uplink`]: when a node sends again what did not arrive.
 //!
 //! Units follow the property tables in `tower_protocol::props`: temperatures in hundredths of a
 //! degree Celsius (`centi`), setpoints and hysteresis in tenths (`deci`).
@@ -19,3 +20,4 @@ pub mod clock;
 pub mod program;
 pub mod report;
 pub mod thermostat;
+pub mod uplink;

@@ -16,10 +16,10 @@
 use log::{error, info};
 use tower::hmi::fonts::{self, spleen_8x16};
 use tower::hmi::{Align, Canvas, Color, Font, Image, Rect, Rotation, TextStyle, image};
-use tower::lcd::{Button, Event, Gesture, Kind};
-use tower::{app, board::Board, i2c::I2cBus, lcd, shell};
+use tower::modules::lcd::{Button, Event, Gesture, Kind};
+use tower::{app, board::Board, modules::lcd, shell};
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 const TITLE: TextStyle = TextStyle::new(&fonts::SPLEEN_8X16)
     .align(Align::Center)
@@ -88,7 +88,7 @@ const CHECK: Image = image!(
 const PAGES: usize = 4;
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
     let lcd = match lcd::init(b.spawner, res, bus, lcd::Config::default()).await {
         Ok(lcd) => lcd,
@@ -203,4 +203,4 @@ fn text_page(c: &mut Canvas<'_>) {
     c.text(2, 108, "▁▂▃▄▅▆▇█▇▆▅▄▃▂▁", &TextStyle::new(&RICH));
 }
 
-app!(run, commands: CMDS);
+app!(run, commands: COMMANDS);

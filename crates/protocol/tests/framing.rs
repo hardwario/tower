@@ -11,6 +11,7 @@
 
 use tower_protocol::mgmt::*;
 use tower_protocol::msg::*;
+use tower_protocol::props::Class;
 use tower_protocol::*;
 
 /// The wire bytes of one frame with an explicit tag.
@@ -223,7 +224,7 @@ fn max_queue_push_fits_one_frame() {
         req_id: u16::MAX,
         op: MgmtOp::QueuePush {
             node_addr: u32::MAX,
-            ttl: u16::MAX,
+            ttl_s: u16::MAX,
             data: &data,
         },
     };
@@ -236,9 +237,9 @@ fn max_queue_push_fits_one_frame() {
 fn max_uplink_fits_one_frame() {
     let data = [0xEEu8; 74];
     let up = Uplink {
-        src: u32::MAX,
+        node_addr: u32::MAX,
         counter: u32::MAX,
-        rssi: i16::MIN,
+        rssi: i8::MIN,
         lqi: u8::MAX,
         data: &data,
     };
@@ -246,48 +247,62 @@ fn max_uplink_fits_one_frame() {
     encode_frame(MsgType::Uplink, u16::MAX, &up, &mut out).expect("max Uplink must fit");
 }
 
-/// A `MgmtResponse` / `ShellResponse` chunk carrying the firmware's 192-byte chunk budget must
-/// fit, and a worst-case `NodeEntry` record must stay small enough that a chunk always makes
-/// progress (≥ 4 records per chunk keeps a 32-node list under 8 frames).
+/// A `ShellResponse` chunk carrying the firmware's 192-byte chunk budget must fit, and so must the
+/// largest record of every management answer: a record never spans two frames.
 #[test]
-fn chunking_budget_holds() {
-    let chunk = [0xEEu8; 192];
-    let rsp = MgmtResponse {
-        req_id: u16::MAX,
-        result: u8::MAX,
-        chunk: u16::MAX,
-        last: false,
-        data: &chunk,
-    };
+fn every_answer_fits_one_frame() {
     let mut out = [0u8; MAX_WIRE];
-    encode_frame(MsgType::MgmtResponse, 0, &rsp, &mut out).expect("192-byte chunk must fit");
     let text = "x".repeat(192);
     let sr = ShellResponse {
         cmd_id: u16::MAX,
-        result: u8::MAX,
         chunk: u16::MAX,
-        last: false,
+        end: Some(ShellResult::Failed),
         text: &text,
     };
     encode_frame(MsgType::ShellResponse, 0, &sr, &mut out).expect("192-byte shell chunk must fit");
 
-    let entry = NodeEntry {
+    fn fits<T: serde::Serialize>(record: &T) -> usize {
+        let mut buf = [0u8; MAX_PAYLOAD];
+        let data = postcard::to_slice(record, &mut buf).unwrap();
+        let rsp = MgmtResponse {
+            req_id: u16::MAX,
+            chunk: u16::MAX,
+            end: Some(MgmtResult::Timeout),
+            data,
+        };
+        encode_frame(MsgType::MgmtResponse, 0, &rsp, &mut [0u8; MAX_WIRE]).expect("a record must fit");
+        data.len()
+    }
+    let entry = fits(&NodeEntry {
         addr: u32::MAX,
         name: "sixteen-byte-nam", // MAX_NODE_NAME
-        flags: 0xFF,
+        class: Class::Listening,
         table: u32::MAX,
-        last_seen: LAST_SEEN_NEVER,
-        rssi: i8::MIN,
+        seen_s_ago: Some(u32::MAX),
+        rssi: Some(i8::MIN),
         uplinks: u32::MAX,
         queued: u8::MAX,
         renewing: true,
-    };
-    let mut buf = [0u8; 64];
-    let used = postcard::to_slice(&entry, &mut buf).unwrap().len();
-    assert!(
-        used <= 48,
-        "worst-case NodeEntry grew past the chunking assumption: {used}"
-    );
+    });
+    // What the gateway gives one on its stack.
+    assert!(entry <= 48, "worst-case NodeEntry: {entry}");
+    fits(&QueueEntry {
+        node_addr: u32::MAX,
+        item: u16::MAX,
+        age_s: u16::MAX,
+        ttl_s: u16::MAX,
+        data: &[0xEE; 74],
+    });
+    fits(&DeviceInfo {
+        role: DeviceRole::Node {
+            gw_addr: Some(u32::MAX),
+        },
+        addr: u32::MAX,
+        band: Band::Us915,
+        channel: u8::MAX,
+        firmware_name: "twenty-four-byte-name-of",
+        firmware_version: "v999.999.999",
+    });
 }
 
 /// A payload encoded on its own and framed later (the device's console queue) makes the same
@@ -359,8 +374,7 @@ fn max_event_fits() {
 // --- every message round-trips ----------------------------------------------------------
 
 /// Encode `p` as `mt`, deframe it byte by byte and decode it with `decode_msg`; the decoded
-/// message must print exactly like the original (the payload types are borrow-heavy and do not
-/// all implement `PartialEq`; their `Debug` shows every field).
+/// message must print exactly like the original, under the name of its type.
 fn roundtrip<T: serde::Serialize + core::fmt::Debug>(mt: MsgType, seq: u16, p: &T) {
     let mut out = [0u8; MAX_WIRE];
     let n = encode_frame(mt, seq, p, &mut out).unwrap();
@@ -383,7 +397,7 @@ fn every_message_roundtrips() {
         0,
         &Hello {
             firmware_name: "radio_button",
-            firmware_version: "v0.1.0",
+            firmware_version: "v1.2.0",
             session_id: 0xABCD_0123,
         },
     );
@@ -414,9 +428,8 @@ fn every_message_roundtrips() {
         4,
         &ShellResponse {
             cmd_id: 300,
-            result: 4,
             chunk: 2,
-            last: false,
+            end: Some(ShellResult::Denied),
             text: "hi",
         },
     );
@@ -446,9 +459,8 @@ fn every_message_roundtrips() {
         7,
         &MgmtResponse {
             req_id: 9,
-            result: MGMT_TIMEOUT,
             chunk: 1,
-            last: true,
+            end: Some(MgmtResult::Timeout),
             data: &[1, 2, 3],
         },
     );
@@ -456,7 +468,7 @@ fn every_message_roundtrips() {
         MsgType::Uplink,
         8,
         &Uplink {
-            src: 0x0000_00BB,
+            node_addr: 0x0000_00BB,
             counter: 77,
             rssi: -91,
             lqi: 12,
@@ -464,27 +476,29 @@ fn every_message_roundtrips() {
         },
     );
     roundtrip(
-        MsgType::RadioStat,
+        MsgType::GatewayEvent,
         9,
-        &RadioStat::Channel {
+        &GatewayEvent::ChannelRssi {
             channel: 2,
             rssi: -117,
         },
     );
     roundtrip(
-        MsgType::RadioStat,
+        MsgType::GatewayEvent,
         10,
-        &RadioStat::Tx {
-            dest: 5,
+        &GatewayEvent::Downlink {
+            node_addr: 5,
             item: 3,
-            outcome: TX_NOT_DELIVERED,
+            outcome: TxOutcome::NotDelivered,
             ack_rssi: Some(-80),
         },
     );
     roundtrip(
-        MsgType::RadioStat,
+        MsgType::GatewayEvent,
         10,
-        &RadioStat::KeyRenewed { node: 0x1234_5678 },
+        &GatewayEvent::KeyRenewed {
+            node_addr: 0x1234_5678,
+        },
     );
     roundtrip(
         MsgType::ShellCommand,
@@ -508,7 +522,7 @@ fn every_message_roundtrips() {
         13,
         &MgmtRequest {
             req_id: u16::MAX,
-            op: MgmtOp::PairingOpen { window: 60 },
+            op: MgmtOp::PairingOpen { window_s: 60 },
         },
     );
 }
@@ -572,7 +586,7 @@ fn every_mgmt_op_roundtrips() {
             addr: 0x1234_5678,
             key,
             name: "kitchen",
-            flags: NODE_FLAG_SLEEPING,
+            class: Class::Sleeping,
             tx_floor: 2049,
             rx_floor: 77,
         },
@@ -580,25 +594,26 @@ fn every_mgmt_op_roundtrips() {
         MgmtOp::NodeUpdate {
             addr: 8,
             name: Some("hall"),
-            flags: None,
+            class: None,
             table: None,
         },
         MgmtOp::NodeUpdate {
             addr: 9,
             name: None,
-            flags: Some(NODE_FLAG_UNNAMED),
+            class: Some(Class::Listening),
             table: Some(0x1234_5678),
         },
-        MgmtOp::NodeRevealKey { addr: 10 },
-        MgmtOp::NodeRenewKey { addr: 11 },
-        MgmtOp::PairingOpen { window: 60 },
+        MgmtOp::NodeKeyReveal { addr: 10 },
+        MgmtOp::NodeKeyRenew { addr: 11 },
+        MgmtOp::PairingOpen { window_s: 60 },
         MgmtOp::PairingCancel,
         MgmtOp::QueuePush {
             node_addr: 11,
-            ttl: 600,
+            ttl_s: 600,
             data: &[1, 2, 3],
         },
-        MgmtOp::QueueList { node_addr: 0 },
+        MgmtOp::QueueList { node_addr: None },
+        MgmtOp::QueueList { node_addr: Some(12) },
         MgmtOp::QueueDrop {
             node_addr: 12,
             item: Some(4),
@@ -607,24 +622,22 @@ fn every_mgmt_op_roundtrips() {
             node_addr: 12,
             item: None,
         },
-        MgmtOp::StatsConfig {
-            channel_period_ms: 5000,
-        },
+        MgmtOp::RssiConfig { period_ms: 5000 },
         MgmtOp::Provision(Provision {
             addr: Some(0x0000_00BB),
             gw_addr: 0x2222_2222,
             key,
-            band: BAND_US915,
+            band: Band::Us915,
             channel: 2,
         }),
         MgmtOp::Provision(Provision {
             addr: None,
             gw_addr: 1,
             key,
-            band: BAND_EU868,
+            band: Band::Eu868,
             channel: 0,
         }),
-        MgmtOp::JoinOpen { window: 30 },
+        MgmtOp::JoinOpen { window_s: 30 },
     ];
     for op in &ops {
         let mut buf = [0u8; 128];
@@ -635,28 +648,33 @@ fn every_mgmt_op_roundtrips() {
 #[test]
 fn every_mgmt_record_roundtrips() {
     let mut buf = [0u8; 128];
-    for role in [DeviceRole::Gateway, DeviceRole::Node, DeviceRole::Other] {
+    for role in [
+        DeviceRole::Gateway {
+            capacity: 16,
+            nodes: 3,
+        },
+        DeviceRole::Node { gw_addr: None },
+        DeviceRole::Node {
+            gw_addr: Some(0x2222_2222),
+        },
+    ] {
         let info = DeviceInfo {
             role,
             addr: 0x2222_2222,
-            band: BAND_US915,
+            band: Band::Us915,
             channel: 1,
-            node_capacity: 16,
-            node_count: 3,
-            provisioned: true,
-            gw_addr: 0x2222_2222,
             firmware_name: "radio_gateway",
-            firmware_version: "v0.1.0",
+            firmware_version: "v1.2.0",
         };
         assert_eq!(rec_roundtrip(&info, &mut buf), info);
     }
     let entry = NodeEntry {
         addr: 5,
         name: "button",
-        flags: NODE_FLAG_SLEEPING | NODE_FLAG_UNNAMED,
+        class: Class::Sleeping,
         table: 0x1234_5678,
-        last_seen: LAST_SEEN_NEVER,
-        rssi: RSSI_NONE,
+        seen_s_ago: None,
+        rssi: None,
         uplinks: 99,
         queued: 2,
         renewing: true,
@@ -675,91 +693,15 @@ fn every_mgmt_record_roundtrips() {
     let qe = QueueEntry {
         node_addr: 9,
         item: 10,
-        age: 11,
-        ttl: 12,
+        age_s: 11,
+        ttl_s: 12,
         data: &[3, 2, 1],
     };
     assert_eq!(rec_roundtrip(&qe, &mut buf), qe);
     assert_eq!(
-        rec_roundtrip(&ProvisionAck { addr: 13 }, &mut buf),
-        ProvisionAck { addr: 13 }
+        rec_roundtrip(&Provisioned { addr: 13 }, &mut buf),
+        Provisioned { addr: 13 }
     );
     let joined = Joined { gw_addr: 14 };
     assert_eq!(rec_roundtrip(&joined, &mut buf), joined);
-}
-
-/// The documented `MgmtResponse.data` stream contract: reply records concatenate across chunks
-/// and decode back with repeated `take_from_bytes`. Exercises the real host consumption path (a
-/// `NodeList` split over two frames) end to end.
-#[test]
-fn mgmt_response_record_stream_reassembles() {
-    let entries = [
-        NodeEntry {
-            addr: 1,
-            name: "a",
-            flags: 0,
-            table: 0,
-            last_seen: 0,
-            rssi: -50,
-            uplinks: 1,
-            queued: 0,
-            renewing: false,
-        },
-        NodeEntry {
-            addr: 2,
-            name: "bb",
-            flags: 1,
-            table: 1,
-            last_seen: LAST_SEEN_NEVER,
-            rssi: -70,
-            uplinks: 9,
-            queued: 2,
-            renewing: true,
-        },
-        NodeEntry {
-            addr: 3,
-            name: "ccc",
-            flags: 3,
-            table: u32::MAX,
-            last_seen: 5,
-            rssi: -90,
-            uplinks: 0,
-            queued: 1,
-            renewing: false,
-        },
-    ];
-    let mut stream = Vec::new();
-    for e in &entries {
-        let mut buf = [0u8; 64];
-        stream.extend_from_slice(postcard::to_slice(e, &mut buf).unwrap());
-    }
-    // Split the record stream across two MgmtResponse chunks (chunk 0 not-last, 1 last), each
-    // riding the real frame codec, then reassemble the payloads.
-    let mid = stream.len() / 2;
-    let mut reassembled = Vec::new();
-    for (i, part) in [&stream[..mid], &stream[mid..]].into_iter().enumerate() {
-        let r = MgmtResponse {
-            req_id: 9,
-            result: 0,
-            chunk: i as u16,
-            last: i == 1,
-            data: part,
-        };
-        let mut out = [0u8; MAX_WIRE];
-        let n = encode_frame(MsgType::MgmtResponse, i as u16, &r, &mut out).unwrap();
-        let inner = deframe(&out[..n]);
-        match decode_msg(&inner).unwrap().1 {
-            Msg::MgmtResponse(back) => reassembled.extend_from_slice(back.data),
-            other => panic!("expected MgmtResponse, got {other:?}"),
-        }
-    }
-    // Decode the reassembled stream record by record.
-    let mut rest: &[u8] = &reassembled;
-    let mut decoded = Vec::new();
-    while !rest.is_empty() {
-        let (e, tail) = postcard::take_from_bytes::<NodeEntry>(rest).unwrap();
-        decoded.push((e.addr, e.uplinks, e.queued));
-        rest = tail;
-    }
-    assert_eq!(decoded, vec![(1, 1, 0), (2, 9, 2), (3, 0, 1)]);
 }

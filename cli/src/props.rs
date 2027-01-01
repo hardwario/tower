@@ -14,7 +14,7 @@ pub(crate) fn ordered(table: &'static Table) -> impl Iterator<Item = &'static Pr
         Access::Control => 0,
         Access::State => 1,
         Access::Event => 2,
-        Access::Param | Access::LocalParam => 3,
+        Access::Setting { .. } | Access::LocalSetting { .. } => 3,
     };
     let common = |p: &Prop| props::COMMON.iter().any(|c| c.id == p.id);
     let mut all: Vec<_> = table.props.iter().map(|p| (common(p), p)).collect();
@@ -23,7 +23,7 @@ pub(crate) fn ordered(table: &'static Table) -> impl Iterator<Item = &'static Pr
     all.into_iter().map(|(_, p)| p)
 }
 
-/// `temperature/climate` in words: `Temperature, climate`; `report-period`: `Report period`.
+/// `temperature/climate` in words: `Temperature, climate`; `sample-period`: `Sample period`.
 pub(crate) fn label(name: &str) -> String {
     let words = |s: &str| {
         s.split('-')
@@ -43,7 +43,7 @@ pub(crate) fn label(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The value as text, without its unit: `21.5`, `on`, `auto`.
+/// The value as text, without its unit, as it is typed to set it: `21.5`, `on`, `auto`, `#00ff00`.
 pub(crate) fn plain(json: &serde_json::Value) -> String {
     match json {
         serde_json::Value::Bool(b) => (if *b { "on" } else { "off" }).into(),
@@ -60,48 +60,18 @@ pub(crate) fn unit(prop: Option<&Prop>) -> &'static str {
     }
 }
 
-/// The value the way it is typed to set it: `21.5`, `on`, `0x00ff00` for a colour.
-pub(crate) fn typed(prop: Option<&Prop>, json: &serde_json::Value) -> String {
-    match json.as_u64() {
-        Some(rgb) if prop.is_some_and(is_color) => format!("0x{rgb:06x}"),
-        _ => plain(json),
-    }
-}
-
-/// The value as a line of text shows it, with its unit: `21.5 °C`, `on`, `0x00ff00`.
+/// The value as a line of text shows it, with its unit: `21.5 °C`, `on`, `#00ff00`.
 pub(crate) fn text(prop: Option<&Prop>, json: &serde_json::Value) -> String {
     match unit(prop) {
-        "" => typed(prop, json),
-        unit => format!("{} {unit}", typed(prop, json)),
+        "" => plain(json),
+        unit => format!("{} {unit}", plain(json)),
     }
-}
-
-/// Whether the property is a colour: a number, but written `0xRRGGBB`. By its name and its range: an app of
-/// one's own may call something else so.
-pub(crate) fn is_color(prop: &Prop) -> bool {
-    prop.name == "color"
-        && matches!(
-            prop.ty,
-            Type::Number {
-                min: 0,
-                max: 0xFF_FFFF,
-                decimals: 0,
-                ..
-            }
-        )
 }
 
 /// A value as a person types it, as the wire has it; `None` for what the property does not take. A
-/// colour is `0xRRGGBB`, `#RRGGBB` or `RRGGBB`, always with its six digits: `0xff80` is one that was
-/// not finished, and another colour. A number may have a decimal comma.
+/// colour is `#RRGGBB` or `RRGGBB`, always with its six digits; a number may have a decimal comma.
 pub(crate) fn parse(prop: &Prop, text: &str) -> Option<i32> {
     let text = text.trim();
-    if is_color(prop) {
-        let bare = ["0x", "0X", "#"].iter().find_map(|p| text.strip_prefix(p));
-        let digits = bare.unwrap_or(text);
-        let whole = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
-        return i32::from_str_radix(digits, 16).ok().filter(|_| whole);
-    }
     let text = match prop.ty {
         Type::Number { .. } => text.replacen(',', ".", 1),
         _ => text.to_string(),
@@ -109,18 +79,9 @@ pub(crate) fn parse(prop: &Prop, text: &str) -> Option<i32> {
     payload::parse_set(&prop.ty, text.as_bytes()).ok()
 }
 
-/// What a property takes: `0xRRGGBB` for a colour, else its [`range`].
+/// What a property takes, written out: `5 to 86400 s, whole`.
 pub(crate) fn takes(prop: &Prop) -> String {
-    if is_color(prop) {
-        "0xRRGGBB or #RRGGBB".into()
-    } else {
-        range(&prop.ty)
-    }
-}
-
-/// A value of the type written out: `5 to 86400 s, whole`.
-pub(crate) fn range(ty: &Type) -> String {
-    match *ty {
+    match prop.ty {
         Type::Number {
             min,
             max,
@@ -128,7 +89,7 @@ pub(crate) fn range(ty: &Type) -> String {
             unit,
         } => {
             let text = |v: i32| {
-                let mut s = ty.display(v).to_string();
+                let mut s = prop.ty.display(v).to_string();
                 if s.contains('.') {
                     s = s.trim_end_matches('0').trim_end_matches('.').to_string();
                 }
@@ -148,6 +109,7 @@ pub(crate) fn range(ty: &Type) -> String {
         }
         Type::Bool => "on or off".into(),
         Type::Enum(names) => names.join(", "),
+        Type::Color => "#RRGGBB".into(),
     }
 }
 
@@ -159,7 +121,7 @@ mod tests {
     fn labels_read_as_words() {
         for (name, words) in [
             ("temperature/climate", "Temperature, climate"),
-            ("report-period", "Report period"),
+            ("sample-period", "Sample period"),
             ("co2", "CO2"),
             ("co2-delta", "CO2 delta"),
             ("temperature/co2", "Temperature, CO2"),
@@ -172,20 +134,13 @@ mod tests {
     #[test]
     fn values_are_taken_as_people_type_them() {
         let prop = |kind, name| Table::standard_named(kind).unwrap().prop_named(name).unwrap();
-        let color = prop("control", "color");
-        for text in ["0xff8000", "0XFF8000", "#ff8000", "FF8000", " ff8000 "] {
+        let color = prop("actuator", "strip-color");
+        for text in ["#ff8000", "#FF8000", "FF8000", " ff8000 "] {
             assert_eq!(parse(color, text), Some(0xff8000), "{text}");
         }
         // Not finished, too long, a sign that `from_str_radix` would take, a name.
         for text in [
-            "0xff80",
-            "#f80",
-            "0xff80000",
-            "+f8000",
-            "16744448",
-            "red",
-            "#",
-            "",
+            "0xff8000", "#f80", "#ff80000", "+f8000", "16744448", "red", "#", "",
         ] {
             assert_eq!(parse(color, text), None, "{text}");
         }
@@ -195,15 +150,15 @@ mod tests {
             ..*color
         };
         assert_eq!(parse(&names, "green"), Some(1));
-        let delta = prop("climate", "report-delta");
+        let delta = prop("climate", "temperature-delta");
         assert_eq!(parse(delta, "0,5"), parse(delta, "0.5"));
         assert!(parse(delta, "0.5").is_some());
         assert_eq!(parse(delta, "0,5,1"), None);
         assert_eq!(parse(prop("climate", "led"), "on"), Some(1));
         assert_eq!(parse(prop("climate", "led"), "o,n"), None);
         // What is shown is taken back.
-        for (prop, value) in [(color, 0x00ff00.into()), (delta, 0.5.into())] {
-            assert!(parse(prop, &typed(Some(prop), &value)).is_some(), "{}", prop.name);
+        for (prop, value) in [(color, "#00ff00".into()), (delta, 0.5.into())] {
+            assert!(parse(prop, &plain(&value)).is_some(), "{}", prop.name);
         }
     }
 
@@ -216,16 +171,10 @@ mod tests {
             assert_eq!(listed.len(), table.props.len(), "{}", table.name);
             for p in table.props {
                 assert_eq!(listed.iter().filter(|n| **n == p.name).count(), 1, "{}", p.name);
-                assert!(!range(&p.ty).is_empty());
+                assert!(!takes(p).is_empty());
             }
-            let first_setting = ordered(table)
-                .position(|p| matches!(p.access, Access::Param | Access::LocalParam))
-                .unwrap();
-            assert!(
-                ordered(table)
-                    .skip(first_setting)
-                    .all(|p| matches!(p.access, Access::Param | Access::LocalParam))
-            );
+            let first_setting = ordered(table).position(|p| p.access.is_setting()).unwrap();
+            assert!(ordered(table).skip(first_setting).all(|p| p.access.is_setting()));
         }
     }
 }

@@ -168,12 +168,11 @@ pub(crate) mod tests {
     /// `valve`, one setting, `mast`, and one event, `gust`. (The list is the process's, so every test
     /// has a name of its own.)
     pub(crate) fn of_ones_own(name: &str) -> Vec<u8> {
-        let prop = |id, name: &str, ty, access, default: &str| PropDescription {
+        let prop = |id, name: &str, ty, access| PropDescription {
             id,
             name: name.into(),
             ty,
             access,
-            default: default.into(),
         };
         let number = |min, max, decimals, unit: &str| TypeDescription::Number {
             min,
@@ -192,18 +191,21 @@ pub(crate) mod tests {
                     "temperature/system",
                     number(-4000, 12500, 2, "°C"),
                     Access::State,
-                    "",
                 ),
-                prop(16, "wind", number(0, 600, 1, "m/s"), Access::State, ""),
+                prop(16, "wind", number(0, 600, 1, "m/s"), Access::State),
                 prop(
                     17,
                     "valve",
                     TypeDescription::Enum(names.map(String::from).to_vec()),
                     Access::Control,
-                    "",
                 ),
-                prop(18, "mast", number(-100, 5000, 3, "m"), Access::Param, "2.500"),
-                prop(19, "gust", number(0, 600, 1, "m/s"), Access::Event, ""),
+                prop(
+                    18,
+                    "mast",
+                    number(-100, 5000, 3, "m"),
+                    Access::Setting { default: 2500 },
+                ),
+                prop(19, "gust", number(0, 600, 1, "m/s"), Access::Event),
             ],
         }
         .encode()

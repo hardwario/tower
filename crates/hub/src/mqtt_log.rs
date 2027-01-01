@@ -1,7 +1,7 @@
 //! The MQTT explorer's feed (T42): a ring of the last `mqtt_log_size` messages the service saw on
 //! the broker and the ones it published itself, each with a sequence number, so a front end loads the ring once, follows the new ones and reloads
 //! on a gap. Secret values are blanked before a message is stored (`payload::redact_secrets`):
-//! a `node_add`'s key or a `reveal_key` answer crosses the broker, but the explorer never shows
+//! a `node_add`'s key or a `node_key_reveal` answer crosses the broker, but the explorer never shows
 //! it, as the CLI's traffic feed never does.
 
 use std::collections::VecDeque;

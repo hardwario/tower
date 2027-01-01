@@ -2,7 +2,7 @@
 
 The SDK drives addressable LED strips (WS2812B RGB and SK6812 RGBW, such as the 144-pixel RGBW
 TOWER LED strip) on **PA1** through `tower::strip`: a frame of colours you compose with the
-effects, rendered over the `tower::ws2812` timer + DMA driver. The hardware-free core (the frame,
+effects, rendered over the `tower::drivers::ws2812` timer + DMA driver. The hardware-free core (the frame,
 the effects, colours and palettes, the render pipeline) is the `tower-strip` crate
 (`crates/strip`, re-exported as `tower::strip`), host-tested like the other shared crates.
 
@@ -154,26 +154,26 @@ off and on. Everything else is the `strip` shell menu (`tower shell`, the consol
 | `strip effect <name>`, `strip next` | `rainbow palette fire twinkle candle plasma scanner balls meteor sparkle running chase wipe curtain breathe solid sunrise clock` |
 | `strip on`, `strip off` | Light or blank the strip |
 | `strip brightness <0-100>` | Global brightness (perceptual) |
-| `strip color <name\|rrggbb>` | The colour of the one-colour effects |
+| `strip color <name\|#rrggbb>` | The colour of the one-colour effects |
 | `strip palette <name>` | The palette of `palette` and `plasma` |
 | `strip speed <10-1000>` | Animation speed, % of normal |
 | `strip gamma <linear\|2.0\|2.2\|2.8>`, `strip dither <on\|off>`, `strip reverse <on\|off>` | The render settings |
 | `strip limit <mA\|off>` | The current cap (1500 mA by default); USB console only |
-| `strip time <hh:mm[:ss]>` | Set the clock (it counts from 00:00 at boot; on `radio_control` the gateway host syncs it) |
+| `strip time <hh:mm[:ss]>` | Set the clock (it counts from 00:00 at boot; on `radio_actuator` the gateway host syncs it) |
 | `strip sunrise <minutes>` | Start a sunrise of that length |
 | `strip save` | Keep the settings in EEPROM; they load at boot; USB console only |
 
 Its statics are 9.0 KB, so 11.5 KB of stack is left (measured peak 2.8 KB), well over the RAM
 budget's 8 KB floor. `strip status` also shows the driver's underrun and cut counts.
 
-## On the radio: `radio_control`
+## On the radio: `radio_actuator`
 
-`radio_control` (`docs/firmware/taf.md`) is the strip on the radio: a listening node with the Power
+`radio_actuator` (`docs/firmware/taf.md`) is the strip on the radio: a listening node with the Power
 Module's relay and the same player (`tower::strip_player`), so `strip`, `effect`, `brightness`,
 `color` and `speed` are MQTT properties and the `strip` commands work over the radio's remote
 shell too, except `strip limit` and `strip save`, which are USB console only: anyone who can
 publish to the gateway's MQTT can queue a remote line, a raised limit can overload the supply,
-and `radio_control` stores its changes by itself 10 s after the last one. Bench: an MQTT set
+and `radio_actuator` stores its changes by itself 10 s after the last one. Bench: an MQTT set
 takes effect in about 0.7 s, with no underruns while the radio works.
 
 ## Not (yet) here

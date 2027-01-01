@@ -1,6 +1,6 @@
 //! Wall-clock time as an offset over the node's crystal clock.
 //!
-//! The node's own clock (`tower::clock::now_ms`, milliseconds on the 32.768 kHz crystal since
+//! The node's own clock (`tower::rt::clock::now_ms`, milliseconds on the 32.768 kHz crystal since
 //! boot) is monotonic and never set: the US 915 hop schedule runs on it. Wall-clock time is that
 //! clock plus an offset learned from the host's time sync (`NodeCmd::Time`: Unix seconds and the
 //! host's UTC offset), so a sync never moves the crystal clock, and between syncs the time drifts

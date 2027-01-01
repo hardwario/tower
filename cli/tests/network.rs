@@ -1,8 +1,6 @@
-//! `tower nodes` and `tower net` against a running gateway: `tower gateway --service` on its
-//! simulated dongle with the embedded broker on a free loopback port, driven through the compiled
+//! `tower nodes` and `tower gateway status|reboot` against a running gateway: `tower gateway --service`
+//! on its simulated dongle with the embedded broker on a free loopback port, driven through the compiled
 //! binary as a person or a script does. No hardware.
-
-#![cfg(feature = "simulate")]
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -41,7 +39,7 @@ impl Gateway {
         let mut scenario = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
         std::io::Write::write_all(
             &mut scenario,
-            b"pace: fast\nnodes:\n  - {kind: control, name: lamp}\n  - {kind: climate, name: hall, offline: true}\n",
+            b"pace: fast\nnodes:\n  - {kind: actuator, name: lamp}\n  - {kind: climate, name: hall, offline: true}\n",
         )
         .unwrap();
         let port = TcpListener::bind("127.0.0.1:0")
@@ -74,7 +72,7 @@ impl Gateway {
         };
         // The dongle and the broker answer in either order.
         if gateway.wait_log_or(
-            "registry: 2 node(s) · lamp · hall",
+            "registry: 2 nodes: lamp, hall",
             "cannot host the embedded MQTT broker",
         ) {
             return None;
@@ -106,9 +104,11 @@ impl Gateway {
         }
     }
 
+    /// `tower <group> <args>`, told where this gateway is.
     fn run(&self, group: &str, args: &[&str]) -> Assert {
         assert_cmd::Command::from_std(tower())
-            .args([group, "--mqtt", &self.broker])
+            .env("TOWER_MQTT", &self.broker)
+            .arg(group)
             .args(args)
             .timeout(Duration::from_secs(30))
             .assert()
@@ -116,6 +116,10 @@ impl Gateway {
 
     fn nodes(&self, args: &[&str]) -> Assert {
         self.run("nodes", args)
+    }
+
+    fn gateway(&self, args: &[&str]) -> Assert {
+        self.run("gateway", args)
     }
 
     /// What `tower nodes` prints as JSON comes to hold.
@@ -140,17 +144,40 @@ impl Drop for Gateway {
     }
 }
 
-/// The binary, deaf to the login an operator's shell may hold.
+/// The binary, deaf to the broker and the login that an operator's shell may hold.
 fn tower() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tower"));
-    command
-        .env_remove("TOWER_MQTT_USER")
-        .env_remove("TOWER_MQTT_PASSWORD");
+    for name in [
+        "TOWER_MQTT",
+        "TOWER_MQTT_CA",
+        "TOWER_MQTT_PREFIX",
+        "TOWER_MQTT_USER",
+        "TOWER_MQTT_PASSWORD",
+    ] {
+        command.env_remove(name);
+    }
     command
 }
 
 fn json(done: &Assert) -> serde_json::Value {
     serde_json::from_slice(&done.get_output().stdout).expect("JSON on stdout")
+}
+
+/// A service that is told to end does so in order: it takes its leave, and it is no failure.
+#[cfg(unix)]
+#[test]
+fn the_service_ends_when_it_is_told_to() {
+    let mut gateway = Gateway::start();
+    let pid = gateway.process.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    gateway.wait_log("gateway service stopped");
+    assert_eq!(gateway.process.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -159,12 +186,13 @@ fn nodes_are_listed_shown_renamed_and_removed() {
     gateway.nodes(&["list"]).success().stdout(
         contains(LAMP)
             .and(contains("lamp"))
-            .and(contains("control"))
+            .and(contains("actuator"))
             .and(contains(HALL)),
     );
     let list = json(&gateway.nodes(&["list", "--json"]).success());
     assert_eq!(list.as_array().unwrap().len(), 2);
-    assert_eq!(list[0]["sleeping"], false, "a control node listens");
+    assert_eq!(list[0]["class"], "listening", "an actuator listens");
+    assert_eq!(list[1]["health"], "unknown", "never heard");
 
     // By name or by address; the key only for who asks for it.
     let shown = json(&gateway.nodes(&["show", "lamp", "--json"]).success());
@@ -178,15 +206,14 @@ fn nodes_are_listed_shown_renamed_and_removed() {
         .nodes(&["show", "Desk lamp"])
         .success()
         .stdout(contains(LAMP));
-    gateway
-        .nodes(&["show", "lamp"])
-        .code(1)
-        .stderr(contains("no node named \"lamp\" (known: Desk lamp, hall)"));
+    gateway.nodes(&["show", "lamp"]).code(1).stderr(contains(
+        "no node \"lamp\" on this gateway (it has: Desk lamp, hall)",
+    ));
 
     gateway
         .nodes(&["remove", "hall"])
         .success()
-        .stdout(contains(HALL));
+        .stdout("removed hall\n");
     gateway.nodes(&["list"]).success().stdout(contains("hall").not());
 }
 
@@ -201,12 +228,12 @@ fn a_node_gets_a_new_key() {
     gateway
         .nodes(&["renew-key", "lamp"])
         .success()
-        .stdout(contains(format!("{LAMP} has a new key")));
+        .stdout("lamp has a new key\n");
     assert_ne!(key("lamp"), old);
 
     // Out of range: the gateway goes on asking, and tells no key meanwhile.
     gateway
-        .nodes(&["renew-key", "hall", "--timeout", "300"])
+        .nodes(&["renew-key", "hall", "--timeout", "300ms"])
         .code(124)
         .stderr(contains("has no new key yet"));
     let shown = json(&gateway.nodes(&["show", "hall", "--json"]).success());
@@ -218,12 +245,12 @@ fn a_node_gets_a_new_key() {
 
     // A restart of the gateway loses the request, which whoever waits for it is told.
     let mut waits = tower()
-        .args(["nodes", "--mqtt", &gateway.broker, "renew-key", "hall"])
+        .args(["nodes", "renew-key", "hall", "--mqtt", &gateway.broker])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_secs(1));
-    gateway.run("net", &["reboot"]).success();
+    gateway.gateway(&["reboot"]).success();
     let mut told = String::new();
     std::io::Read::read_to_string(&mut waits.stderr.take().unwrap(), &mut told).unwrap();
     assert_eq!(waits.wait().unwrap().code(), Some(1), "{told}");
@@ -233,41 +260,49 @@ fn a_node_gets_a_new_key() {
     gateway
         .nodes(&["renew-key", "hall", "--no-wait"])
         .success()
-        .stdout(contains(HALL));
+        .stdout(contains("when the gateway hears it"));
     gateway.eventually(&["show", "hall", "--json"], |hall| hall["renewing"] == true);
     gateway.nodes(&["renew-key", "attic"]).code(1);
 }
 
 #[test]
-fn a_node_answers_its_shell_and_a_sleeping_one_keeps_its_commands() {
+fn a_node_answers_its_shell_and_what_waits_can_be_taken_back() {
     let gateway = Gateway::start();
     gateway
-        .nodes(&["shell", "lamp", "system resource print"])
+        .nodes(&["shell", "lamp", "system status"])
         .success()
         .stdout(contains("ok (simulated)"));
 
     // Out of range: the command waits on the gateway, and can be taken back.
     gateway
-        .nodes(&["shell", "hall", "system resource print", "--timeout", "300"])
+        .nodes(&["shell", "hall", "system status", "--timeout", "300ms"])
         .code(124)
-        .stderr(contains("still pending on the gateway"));
-    let pending = json(&gateway.nodes(&["pending", "hall", "--json"]).success());
-    assert_eq!(pending[0]["line"], "system resource print");
-    let command = pending[0]["ref"].to_string();
-    gateway.nodes(&["dequeue", "hall", &command]).success();
+        .stderr(contains("still waits for the node (`tower nodes unqueue hall"));
     gateway
-        .nodes(&["pending", "hall"])
+        .nodes(&["queue", "hall"])
         .success()
-        .stdout(contains("no queued commands"));
-    gateway.nodes(&["dequeue", "hall", &command]).code(1);
+        .stdout(contains("shell \"system status\""));
+    let queue = json(&gateway.nodes(&["queue", "hall", "--json"]).success());
+    assert_eq!(queue[0]["line"], "system status");
+    let command = queue[0]["ref"].to_string();
+    gateway.nodes(&["unqueue", "hall", &command]).success();
+    gateway
+        .nodes(&["queue", "hall"])
+        .success()
+        .stdout("nothing is queued\n");
+    gateway
+        .nodes(&["unqueue", "hall", &command])
+        .code(1)
+        .stderr(contains("error: "));
+    gateway.nodes(&["unqueue", "hall"]).success();
 
     // Not waiting for the reply still sends the command.
     gateway
         .nodes(&["shell", "hall", "node status", "--no-wait"])
         .success()
-        .stdout(contains("sent for").and(contains(HALL)));
-    gateway.eventually(&["pending", "hall", "--json"], |pending| {
-        pending[0]["line"] == "node status"
+        .stdout(contains("sent to hall").and(contains(HALL)));
+    gateway.eventually(&["queue", "hall", "--json"], |queue| {
+        queue[0]["line"] == "node status"
     });
 }
 
@@ -319,7 +354,10 @@ fn a_nodes_values_are_read_and_set() {
         ),
         (["lamp", "band", "us915"], "USB cable only"),
         (["lamp", "temperature/system", "20"], "what the node reports"),
-        ([NEW, "power-relay", "on"], "no node 0x51570103"),
+        (
+            [NEW, "power-relay", "on"],
+            "no node \"0x51570103\" on this gateway",
+        ),
     ] {
         let mut line = vec!["set"];
         line.extend(args);
@@ -332,9 +370,9 @@ fn a_nodes_values_are_read_and_set() {
 
     // Nobody confirms in no time.
     gateway
-        .nodes(&["set", "lamp", "heartbeat", "600", "--timeout", "0"])
+        .nodes(&["set", "lamp", "heartbeat", "600", "--timeout", "0s"])
         .code(124)
-        .stderr(contains("has not reported it within the wait window"));
+        .stderr(contains("error").not());
 
     // Never heard: no values, and the gateway can't tell what it takes.
     gateway
@@ -358,7 +396,7 @@ fn reports_are_followed_as_they_come() {
         values["power-relay"]["value"] == false
     });
     let mut watch = tower()
-        .args(["nodes", "--mqtt", &gateway.broker, "watch", "lamp", "--csv"])
+        .args(["nodes", "watch", "lamp", "--csv", "--mqtt", &gateway.broker])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -366,7 +404,7 @@ fn reports_are_followed_as_they_come() {
     let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
     assert_eq!(
         lines.next().unwrap().unwrap(),
-        "time,address,name,type,property,value,unit"
+        "time,addr,name,type,property,value,unit"
     );
     let mut said = String::new();
     BufReader::new(watch.stderr.take().unwrap())
@@ -388,61 +426,83 @@ fn reports_are_followed_as_they_come() {
     gateway
         .nodes(&["watch", NEW])
         .code(1)
-        .stderr(contains("no node 0x51570103"));
+        .stderr(contains("no node \"0x51570103\" on this gateway"));
 }
 
 #[test]
 fn a_node_pairs_over_the_air_and_gets_its_name() {
     let gateway = Gateway::start();
     gateway
-        .nodes(&["add"])
-        .code(1)
-        .stderr(contains("--ota or --port"));
-    gateway
-        .nodes(&["add", "--ota", "--window", "20", "--name", "porch"])
+        .nodes(&["add", "--window", "20s", "--name", "porch"])
         .success()
-        .stdout(contains(format!("paired {NEW}")).and(contains("named \"porch\"")));
+        .stdout(format!("paired {NEW}\nnamed it porch\n"));
     gateway.nodes(&["show", "porch"]).success().stdout(contains(NEW));
 }
 
 #[test]
-fn the_network_says_how_it_is_and_reboots() {
+fn nodes_move_to_another_gateway_with_their_keys() {
+    let gateway = Gateway::start();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nodes.json");
+    let file = file.to_str().unwrap();
+    gateway
+        .nodes(&["export", file])
+        .success()
+        .stdout(contains("2 nodes in"));
+    let export: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(export["nodes"][0]["addr"], LAMP);
+    assert_eq!(export["nodes"][0]["key"].as_str().map(str::len), Some(32));
+    // Never over another file: it may be the only copy of other keys.
+    gateway.nodes(&["export", file]).code(1);
+
+    // What the gateway has stays: its counters have moved on.
+    gateway.nodes(&["remove", "hall"]).success();
+    gateway
+        .nodes(&["import", file])
+        .success()
+        .stdout("added hall\n1 node added\n")
+        .stderr(contains("left lamp as it is"));
+    let hall = json(&gateway.nodes(&["show", "hall", "--json", "--keys"]).success());
+    assert_eq!(hall["key"], export["nodes"][1]["key"]);
+}
+
+#[test]
+fn the_gateway_says_how_it_is_and_reboots() {
     let mut gateway = Gateway::start();
     gateway
-        .run("net", &["status"])
+        .gateway(&["status"])
         .success()
-        .stdout(contains("online").and(contains("2 node(s)")));
-    let before = json(&gateway.run("net", &["status", "--json"]).success());
+        .stdout(is_match("(?m)^state: +online$").unwrap());
+    let before = json(&gateway.gateway(&["status", "--json"]).success());
     assert_eq!(
-        (&before["state"], &before["serial_up"]),
-        (&"online".into(), &true.into())
+        (&before["state"], &before["addr"]),
+        (&"online".into(), &"0x51570000".into())
     );
     gateway
-        .run("net", &["reboot"])
+        .gateway(&["reboot"])
         .success()
-        .stdout(contains("gateway back, session"));
-    let after = json(&gateway.run("net", &["status", "--json"]).success());
+        .stdout(contains("the gateway is back, session"));
+    let after = json(&gateway.gateway(&["status", "--json"]).success());
     assert_ne!(before["session_id"], after["session_id"]);
     gateway.wait_log("gateway rebooted");
 
     // Another prefix is another network, and there is none.
     let begin = Instant::now();
     gateway
-        .run("net", &["--prefix", "elsewhere/", "status"])
-        .code(1)
-        .stderr(contains("no gateway has ever bridged"));
-    assert!(begin.elapsed() < Duration::from_secs(10));
+        .gateway(&["status", "--prefix", "elsewhere/"])
+        .code(4)
+        .stderr(contains("hint: start `tower gateway`"));
     // How long to wait for a node is not how long to wait for a gateway.
     gateway
         .nodes(&[
-            "--prefix",
-            "elsewhere/",
             "shell",
             "lamp",
             "?",
             "--timeout",
-            "60000",
+            "1min",
+            "--prefix",
+            "elsewhere/",
         ])
-        .code(124)
-        .stderr(contains("no gateway response"));
+        .code(4);
+    assert!(begin.elapsed() < Duration::from_secs(20));
 }

@@ -4,9 +4,9 @@ Three TOWER modules that live on the board's I2C bus and need no pin of their ow
 
 | Module | What it is | Driver | In the app |
 |--------|------------|--------|------------|
-| **Climate Module** | Humidity, illuminance, pressure (and a thermometer) | `tower::climate_module` | `radio_climate` |
-| **CO2 Module** | A Senseair LP8 NDIR sensor with its own energy reservoir | `tower::co2_module` | `radio_climate` |
-| **Relay Module** | A latching (bistable) relay, one changeover contact | `tower::relay_module` | `radio_control` |
+| **Climate Module** | Humidity, illuminance, pressure (and a thermometer) | `tower::modules::climate` | `radio_climate` |
+| **CO2 Module** | A Senseair LP8 NDIR sensor with its own energy reservoir | `tower::modules::co2` | `radio_climate` |
+| **Relay Module** | A latching (bistable) relay, one changeover contact | `tower::modules::relay` | `radio_actuator` |
 
 Two rules hold for all three:
 
@@ -25,26 +25,26 @@ The arithmetic, the frames and the pin patterns are in the hardware-free crate
 
 | Module | Part | Address | Part driver | Note |
 |--------|------|---------|-------------|------|
-| Climate (first revision) | SHT20, humidity | `0x40` | `tower::sht20` | Also the Humidity Tag |
-| Climate (first revision) | TMP112, temperature | `0x48` | `tower::tmp112` | The room's temperature, `temperature/climate` (below) |
-| Climate (second revision) | SHT30, humidity and temperature | `0x45` | `tower::sht30` | Not on the bench yet |
-| Climate | OPT3001, illuminance | `0x44` | `tower::opt3001` | Also the Lux Meter Tag |
-| Climate | MPL3115A2, pressure | `0x60` | `tower::mpl3115a2` | Also the Barometer Tag |
-| CO2 | TCA9534A, the power switches and RDY | `0x38` | `tower::tca9534a` | |
-| CO2 | SC16IS740, UART to the LP8 | `0x4D` | `tower::sc16is740` | 9600 baud, 8N2 |
-| Relay | TCA9534A, the H-bridge and two LEDs | `0x3B` (`0x3F`; a TCA9534 at `0x23`, `0x27`) | `tower::tca9534a` | All four are probed |
+| Climate (first revision) | SHT20, humidity | `0x40` | `tower::drivers::sht20` | Also the Humidity Tag |
+| Climate (first revision) | TMP112, temperature | `0x48` | `tower::drivers::tmp112` | The room's temperature, `temperature/climate` (below) |
+| Climate (second revision) | SHT30, humidity and temperature | `0x45` | `tower::drivers::sht30` | Not on the bench yet |
+| Climate | OPT3001, illuminance | `0x44` | `tower::drivers::opt3001` | Also the Lux Meter Tag |
+| Climate | MPL3115A2, pressure | `0x60` | `tower::drivers::mpl3115a2` | Also the Barometer Tag |
+| CO2 | TCA9534A, the power switches and RDY | `0x38` | `tower::drivers::tca9534a` | |
+| CO2 | SC16IS740, UART to the LP8 | `0x4D` | `tower::drivers::sc16is740` | 9600 baud, 8N2 |
+| Relay | TCA9534A, the H-bridge and two LEDs | `0x3B` (`0x3F`; a TCA9534 at `0x23`, `0x27`) | `tower::drivers::tca9534a` | All four are probed |
 
 The part drivers are generic over `embedded_hal::i2c::I2c`, like `tmp112` and `lis2dh12`. The
 module drivers take the board's shared [`I2cBus`](sdk.md) and do each burst of transfers through
 its `raw` access with one `rest` at the end, so the board's ATSHA204A is put back to sleep once
 per burst with an awaited delay instead of a 3 ms busy-wait after every transfer.
 
-`examples/i2cscan` lists what answers, with the part each address usually is. It probes with a
+`examples/i2c_scan` lists what answers, with the part each address usually is. It probes with a
 register pointer write and, failing that, a read: the bare one-byte read it used before missed
 the two expanders of the bench stack. The SHT20 answers neither (it takes commands and has
 nothing to read before it measured), so `0x40` is probed with its "read user register" command.
 
-## Climate Module (`tower::climate_module`)
+## Climate Module (`tower::modules::climate`)
 
 ```rust
 let mut climate = ClimateModule::new(bus);
@@ -90,7 +90,7 @@ Choices worth knowing:
   and is tried again 10 ms later. An answer of the wrong kind (a stale temperature) or with a
   bad CRC is refused.
 
-## CO2 Module (`tower::co2_module`)
+## CO2 Module (`tower::modules::co2`)
 
 The LP8 is built for batteries: it is powered for one measurement at a time and keeps nothing in
 between. The module adds a capacitor that supplies the lamp's pulse (which a battery could not),
@@ -153,7 +153,7 @@ What `measure` does, with the LP8 guideline's timing and the legacy SDK's margin
   module is switched off after every one. Three failures in a row and `gone()` says so
   (`radio_climate` then leaves the module alone for ten minutes before it looks again).
 
-## Relay Module (`tower::relay_module`)
+## Relay Module (`tower::modules::relay`)
 
 A latching relay keeps its position without current, so the module costs energy only when it
 switches: one 20 ms coil pulse (from the module's reservoir capacitor) and five short bus
@@ -191,25 +191,24 @@ if let Some(mut relay) = RelayModule::probe(bus).await {
 
 ## In the apps
 
-**`radio_climate`** reads the Climate Module in the runtime's sampling round (every
-`report-period`; `taf::round`), so a round's news is one uplink. The thermometers are the
-group `temperature/` on MQTT, each named for where it sits, and none is a plain `temperature`:
-`temperature/climate` is the module's (the room's), next to the Core Module's
-`temperature/system` that every taf node reports. The app also reports the other sensors'
-own (`temperature/hygrometer`, `temperature/barometer`, `temperature/co2`): there to compare
-and to diagnose. Each is held to `report-delta`. There is no setting to turn them off: only
-the SHT20's costs a measurement (36 mC a day at a 60 s round), and a report holds ten values,
-so the nine states of a node with both modules are still one uplink with the heartbeat. A
-value is news once it moved by its delta since it was last sent: `humidity-delta` (2 %),
-`pressure-delta` (1 hPa), `co2-delta` (50 ppm) and `illuminance-delta` (20 % of the reading, 1 lx
-at the least); everything goes again with the heartbeat. A sensor that stops answering leaves the
-reports, and so does the CO2 after three measurements in a row whose value the sensor withheld. CO2 is measured every `co2-period`
-(300 s) in the first round after it: the charging starts 5 s before that round (a minute before
-the first measurement), and the reading is compensated with the round's pressure. `climate print`
-(USB console and remote shell) shows the sensors found and their last values. The app is built at
-opt-level "z" (the drivers cost 14 KB at "s", which left the r1 board 2.4 KB; TASKS.md, D15).
+**`radio_climate`** reads the Climate Module in the runtime's sampling round (every `sample-period`;
+`taf::round`), so a round's news is one uplink. The thermometers are the group `temperature/` on MQTT,
+each named for where it sits, and none is a plain `temperature`: `temperature/climate` is the module's
+(the room's), next to the Core Module's `temperature/system` that every taf node reports. The app also
+reports the other sensors' own (`temperature/hygrometer`, `temperature/barometer`, `temperature/co2`):
+there to compare and to diagnose. Each is held to `temperature-delta`. There is no setting to turn them off:
+only the SHT20's costs a measurement (36 mC a day at a 60 s round), and a report holds ten values, so
+the nine states of a node with both modules are still one uplink with the heartbeat. A value is news
+once it moved by its delta since it was last sent: `humidity-delta` (2 %), `pressure-delta` (1 hPa),
+`co2-delta` (50 ppm) and `illuminance-delta` (20 % of the reading, 1 lx at the least); everything goes
+again with the heartbeat. A sensor that stops answering leaves the reports, and so does the CO2 after
+three measurements in a row whose value the sensor withheld. CO2 is measured every `co2-period` (300 s)
+in the first round after it: the charging starts 5 s before that round (a minute before the first
+measurement), and the reading is compensated with the round's pressure. `climate print` (USB console and
+remote shell) shows the sensors found and their last values. The app is built at opt-level "z" (the
+drivers cost 14 KB at "s", which left the r1 board 2.4 KB; docs/decisions.md, D15).
 
-**`radio_control`** looks for the Relay Module at start and every 10 s while it is missing. When
+**`radio_actuator`** looks for the Relay Module at start and every 10 s while it is missing. When
 it is found its relay is pulsed to the `relay-boot` state (`off`, `on`, or `last` from EEPROM),
 the same setting the Power Module's relay follows (with `last`, what a relay did under another
 `relay-boot` counts too: its state is stored whatever the setting). `signal-relay` is a control like
@@ -234,7 +233,7 @@ is [results/2026-11-10.md](results/2026-11-10.md).
 - **Over the radio**: every value on its MQTT `state` topic; with each delta at its minimum one
   uplink per round, carrying what moved.
 - **Budget** (2026-12-31): `radio_climate` peaks at 5.1 KB of its 11.0 KB of stack (r2, "z") and
-  leaves 35.8 KB of flash (21.6 KB on the r1); `radio_control`, which drives the Relay Module,
+  leaves 35.8 KB of flash (21.6 KB on the r1); `radio_actuator`, which drives the Relay Module,
   peaks at 5.3 KB of 9.2 KB and leaves 18.9 KB of flash.
 - **HIL**: `hil/tests/modules.rs` repeats the first three on the bench (`just hil bench
   modules_`).

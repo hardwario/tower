@@ -1,17 +1,12 @@
-//! AES-128-CCM (NIST SP 800-38C / RFC 3610), the **pure** algorithm.
-//!
-//! Extracted from `firmware/src/radio/ccm.rs` so the CCM construction can be tested on the host against
-//! the RFC 3610 vectors (the firmware is no_std / thumbv6m and can't `cargo test`). It is
-//! generic over an [`AesBlock`] (the single-block ECB primitive), so the firmware plugs in the
-//! L0 hardware AES engine and the host tests plug in a pure-Rust AES. The math (CBC-MAC + CTR,
-//! N=13/L=2/M=8) is byte-for-byte identical to the on-target original: **zero** behavioural
-//! change on device, this only makes the block cipher a parameter.
+//! AES-128-CCM (NIST SP 800-38C / RFC 3610), generic over an [`AesBlock`] (the single-block ECB
+//! primitive): the firmware plugs in the L0's AES engine, the host tests a pure-Rust AES, which
+//! check the construction (CBC-MAC + CTR) against the RFC 3610 vectors.
 //!
 //! Fixed parameters for the TOWER radio: **13-byte nonce (N=13, L=2)** and an
 //! **8-byte tag (M=8)**, confidentiality + integrity in one AEAD. CCM = CBC-MAC
 //! over the AAD + plaintext for the tag, plus CTR for confidentiality, both from
-//! single-block AES encryption. The nonce is derived from the clear header; the AAD is the
-//! whole cleartext header.
+//! single-block AES encryption. The nonce is derived from the clear header ([`nonce`](crate::nonce));
+//! the AAD is the whole clear header ([`frame`](crate::frame)).
 
 /// CCM length-field size (bytes used for the message length / counter).
 const L: usize = 2;
@@ -30,9 +25,8 @@ const _: () = assert!(L >= 2);
 pub const MAX_AAD: usize = 32;
 
 /// The single-block AES-128 ECB primitive CCM is built on. `key` is the 16-byte key and
-/// `block` is encrypted in place. The firmware's hardware impl caches the key and only reloads
-/// it when it changes, so re-passing the (constant, per-frame) key here costs nothing and the
-/// register-access sequence is identical to the original set-key-once code.
+/// `block` is encrypted in place. The firmware's hardware impl keeps the loaded key and loads another
+/// only when it changes, so passing the key with every block costs nothing.
 pub trait AesBlock {
     /// Encrypt one 16-byte block in place under `key` (ECB).
     fn encrypt_block(&mut self, key: &[u8; 16], block: &mut [u8; 16]);
@@ -41,6 +35,12 @@ pub trait AesBlock {
 /// AES-128-CCM context holding the AES engine `A`.
 pub struct Ccm<A: AesBlock> {
     aes: A,
+}
+
+impl<A: AesBlock + Default> Default for Ccm<A> {
+    fn default() -> Self {
+        Self::new(A::default())
+    }
 }
 
 impl<A: AesBlock> Ccm<A> {
@@ -195,4 +195,4 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

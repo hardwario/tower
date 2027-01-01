@@ -17,16 +17,16 @@ expression: frame
 │ 12:34:56 printed by the app                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ 3 Shell ─────────────────────────────────────────────────────────────────────╮
-│ ❯ led on                                                                     │
-│ ✓ done                                                                       │
-│ ❯ nonsense                                                                   │
-│ ✖ result 1: not found                                                        │
+│ ✖ not found                                                                  │
 │ ❯ export                                                                     │
-│ system settings set heartbeat=900 report-period=60 report-delta=0.50 led=on  │
-│   hold-time=1000 accel=medium click-timeout=500                              │
-│ radio settings set band=eu868 channel=0                                      │
-│ ❯ system settings set report-period=30                                       │
-╰──────────────────────────────────────────────────────────────────── ↑ 4 more ╯
+│ system settings set heartbeat=900                                            │
+│ system settings set sample-period=60                                         │
+│ ❯ system crash status                                                        │
+│ last crash: panic                                                            │
+│ message: src/main.rs:41:9: the sensor on I2C1 did not answer its address in  │
+│   5 tries, one second apart                                                  │
+│ ❯ system settings set sample-period=30                                       │
+╰──────────────────────────────────────────────────────────────────── ↑ 7 more ╯
  Enter  Run  Tab  Complete  Esc  Logs  ↑  History           F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc
@@ -42,15 +42,15 @@ figgggggggggggggggggppppppggggggggmmmmmmiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
 figggggggggiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 qrrrrrrrrrqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
-qiggsssittiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qiuuuuuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qiggttttttttiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qivvvvvvvvvvvvvvvvvvvvviiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qisssssssssssiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
 qiggttttttiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qissssssissssssssitttiwwwwwwwwwguuuiwwwwwwwwwwwwwguuiwwwwwwwwwwwwguuuuiwwwguuiiq
-qiiiwwwwwwwwwguuuuiwwwwwguuuuuuiwwwwwwwwwwwwwguuuiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qisssssissssssssitttiwwwwguuuuuiwwwwwwwguiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
-qijjssssssissssssssitttiwwwwwwwwwwwwwguuxiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qiuuuuuuiuuuuuuuuitttivvvvvvvvvgwwwiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qiuuuuuuiuuuuuuuuitttivvvvvvvvvvvvvgwwiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qigguuuuuuiuuuuuittttttiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qivvvvvvvvvvggwwwwwiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qivvvvvvvggwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwiiq
+qiiiwwwwwwwwwwwwwwwwwwwwwwwwwiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
+qijjuuuuuuiuuuuuuuuitttivvvvvvvvvvvvvgwwxiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiq
 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqggggggggggq
 yyyyyyyccccdyyyyycccccccccdyyyyycccccdyyyccccccccddddddddddyyyycccccdyyyyycccccd
 --- legend ---
@@ -72,10 +72,10 @@ o: bad on bg BOLD
 p: muted on bg BOLD
 q: info on bg
 r: bg on info BOLD
-s: cyan on bg
+s: bad on bg
 t: warn on bg
-u: good on bg
-v: bad on bg
-w: violet on bg
+u: cyan on bg
+v: violet on bg
+w: good on bg
 x: bg on text
 y: text on raised BOLD

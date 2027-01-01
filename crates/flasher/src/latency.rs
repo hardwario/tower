@@ -107,6 +107,7 @@ pub(crate) fn of(port: &serialport::TTYPort, _path: &str) -> LatencyTimer {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "the setting is an ioctl")]
 mod macos {
     use std::io;
     use std::os::fd::RawFd;
@@ -163,6 +164,7 @@ mod macos {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "the setting is an ioctl")]
 mod linux {
     use std::io;
     use std::os::fd::RawFd;

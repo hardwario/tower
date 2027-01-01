@@ -11,29 +11,15 @@
 #![no_std]
 #![no_main]
 
-use embassy_stm32::gpio::{Level, Output, Speed};
 use log::info;
 use tower::{app, board::Board, button, led};
 
-static BTN_CH: button::ButtonChannel = button::ButtonChannel::new();
-static LED_CH: led::LedChannel = led::LedChannel::new();
 static SHORT: led::Pattern = &[led::Step::on(60)];
 static LONG: led::Pattern = &[led::Step::on(400)];
 
 async fn run(b: Board) {
-    let led = led::init(
-        b.spawner,
-        Output::new(b.led, Level::Low, Speed::Low),
-        &LED_CH,
-        led::Polarity::ActiveHigh,
-    );
-    let btn = button::init_exti(
-        b.spawner,
-        b.button,
-        button::Polarity::ActiveHigh,
-        button::Config::default(),
-        &BTN_CH,
-    );
+    let led = led::init(b.spawner, b.led);
+    let btn = button::init(b.spawner, b.button, button::Config::default());
 
     info!("press, click or hold the button");
     loop {

@@ -1,5 +1,4 @@
-//! ACK acceptance / delivery resolution for the sender's ACK window (moved from
-//! `firmware/src/radio/net/mod.rs::await_ack`; docs/firmware/radio.md).
+//! ACK acceptance / delivery resolution for the sender's ACK window (docs/firmware/radio.md).
 //!
 //! The sender of a confirmed frame opens an ACK window and offers every frame it hears to this
 //! kernel; the kernel decides which single frame resolves the delivery. Everything else (a

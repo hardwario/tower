@@ -116,22 +116,22 @@ pub enum ApiState {
     },
 }
 
-/// One node: its registry row, its pending remote-shell queue, its properties' latest values.
+/// One node: its registry row, the commands waiting for it, its properties' latest values.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NodeState {
     #[serde(flatten)]
     pub node: payload::Node,
     pub addr_num: u32,
-    pub pending: Vec<payload::PendingEntry>,
-    /// Retained `state/{prop}` values by property name.
+    /// The commands on their way to it (`nodes/{addr}/queue`).
+    pub queue: Vec<payload::Queued>,
+    /// Retained `state/{prop}` and `setting/{prop}` values by property name.
     pub states: BTreeMap<String, payload::State>,
-    /// When the node was last heard (Unix seconds): the newest of its states' and events' `ts`
-    /// and of what a live registry row's `last_seen` (aged by the bridge) dates; a node heard
-    /// before the app started has it from its first row.
+    /// When the node was last heard (Unix seconds): the newest of its registry row's `last_seen`
+    /// and of its states' and events' `ts`.
     pub heard_ts: Option<u64>,
 }
 
-/// A property's new value (`nodes/{addr}/state/{prop}`).
+/// A property's new value (`nodes/{addr}/state/{prop}` or `setting/{prop}`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StateSample {
     pub addr: u32,

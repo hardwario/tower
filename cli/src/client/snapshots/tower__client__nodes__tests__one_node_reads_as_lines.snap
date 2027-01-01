@@ -1,0 +1,14 @@
+---
+source: cli/src/client/nodes.rs
+expression: "lines(&renewing).join(\"\\n\")"
+---
+addr:      0x0000ab12
+name:      kitchen
+kind:      button
+class:     sleeping
+heard:     not since the gateway started
+health:    good
+rssi:      -67 dBm
+uplinks:   12
+queued:    1
+renewing:  its key, when the gateway hears it

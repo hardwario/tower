@@ -8,7 +8,9 @@
 # schema tags every frame carries (crates/protocol). There is no hardware in CI: the HIL bench
 # tests are #[ignore]d and only compiled.
 #
-# `just check` runs the same gates locally.
+# The jobs call the recipes of the justfiles, one step each, so what CI checks is what `just check`
+# checks on a developer's machine: a gate is changed in the recipe, never here. What only CI runs is
+# what needs its machines: the other operating systems, Mosquitto, QEMU, WebKit.
 #
 # Supply chain: every action is pinned to a full commit SHA (the comment names the release;
 # bumped with a 7-day cooldown), the workflow token is read-only, checkouts don't persist it,
@@ -35,9 +37,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # MUST equal `channel` in rust-toolchain.toml (the `audit` job enforces it), so CI builds with
-  # exactly the toolchain a local checkout uses. Bump both together (release.yml too).
-  RUST_TOOLCHAIN: "1.101.0"
 
 jobs:
   # 1. The host workspace: the shared crates, the `tower` CLI and the HIL harness. The app's crate
@@ -45,6 +44,7 @@ jobs:
   host:
     name: host workspace (fmt, clippy, test, rustdoc)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,67 +53,49 @@ jobs:
       # OpenSSL (its MQTT TLS stack) builds with the runner's perl, make and gcc.
       - name: Install libudev
         run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
-      - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-      - name: clippy (-D warnings)
-        run: cargo clippy --workspace --exclude tower-gui --all-targets --locked -- -D warnings
-      # The PPK2 power group is feature-gated (`power`), so the plain workspace pass skips it.
-      - name: clippy (tower-hil --features power)
-        run: cargo clippy -p tower-hil --all-targets --features power --locked -- -D warnings
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - name: one version everywhere
+        run: just versions
+      - name: no em or en dashes
+        run: just style
+      - name: fmt
+        run: just fmt-check
+      - name: clippy
+        run: just clippy
       - name: test
-        run: cargo test --workspace --exclude tower-gui --locked
+        run: just test
+      # The firmware's SHA-256 backend (soft, compact), which the tests above do not build.
+      - name: test tower-net on the firmware's SHA-256 backend
+        run: just test-sha2-compact
+      # The bench tests are #[ignore]d: this proves every HIL group (incl. power) compiles.
+      - name: the HIL harness compiles
+        run: just hil check
+      - name: the fuzz targets compile
+        run: just fuzz-check
+      - name: no_std build of the shared crates (thumbv6m)
+        run: just no-std
+      - name: rustdoc (libraries)
+        run: just doc
       # The tests above meet the embedded broker only: `tower gateway` on its simulated dongle
-      # against another implementation of MQTT and TLS, with logins and a restart (`just mosquitto`).
+      # against another implementation of MQTT and TLS, with logins and a restart.
       - name: the MQTT bridge against a real Mosquitto
         run: |
           sudo apt-get install -y mosquitto mosquitto-clients
           # Ubuntu 26.04's AppArmor profile lets Mosquitto read /etc/mosquitto only, not the test's
           # own configuration in /tmp. An image without the profile has nothing to unload.
           if [ -f /etc/apparmor.d/mosquitto ]; then sudo apparmor_parser -R /etc/apparmor.d/mosquitto; fi
-          python3 tools/mosquitto.py
-      # The firmware builds SHA-256 with sha2's compact software backend (firmware/.cargo/
-      # config.toml); run the pairing kernel's tests on exactly that backend (`just
-      # test-sha2-compact`), in a target dir of its own.
-      - name: test tower-net on the firmware's SHA-256 backend (soft, compact)
-        run: cargo test -p tower-net --locked
-        env:
-          RUSTFLAGS: --cfg sha2_backend="soft" --cfg sha2_backend_soft="compact"
-          CARGO_TARGET_DIR: target/sha2-compact
-      # The host tests run x25519-dalek; the module runs hand-written assembly (`just x25519`).
+          just mosquitto
+      # The host tests run x25519-dalek; the module runs hand-written assembly.
       - name: the module's X25519 on an emulated Cortex-M0
         run: |
           sudo apt-get install -y qemu-system-arm
-          python3 crates/net/tools/x25519_cm0.py test
-      # The bench tests are #[ignore]d: this proves every HIL group (incl. power) compiles.
-      - name: HIL harness compiles (incl. power, no hardware)
-        run: cargo test -p tower-hil --features power --no-run --locked
-      # The fuzz targets run weekly on nightly (fuzz.yml); this stable check catches a target
-      # that a wire or API change broke on the day of the change.
-      - name: fuzz targets compile
-        run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
-        env:
-          CARGO_TARGET_DIR: target/fuzz-check
-      # The shared crates must stay no_std on their own (the firmware job builds them only with
-      # the SDK's feature set).
-      - name: no_std build of the shared crates (thumbv6m)
-        run: >-
-          cargo build --locked --target thumbv6m-none-eabi -p tower-protocol -p tower-kv
-          -p tower-net -p tower-radio -p tower-gateway -p tower-shell -p tower-hmi -p tower-strip
-          -p tower-taf -p tower-modules
-      # The libraries' public docs (and their links to each other) must resolve. A public doc may
-      # link to a private item (the comments of the code moved out of the CLI narrate the
-      # internals that way) until the first release (TASKS.md T14); broken links still fail.
-      - name: rustdoc (libraries, -D warnings)
-        run: cargo doc --locked --no-deps --workspace --exclude tower-cli --exclude tower-hil --exclude tower-gui
-        env:
-          RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
+          just x25519
 
   # 1b. The CLI ships for macOS and Windows too: run its (and its libraries') behavioural tests
   #     there (TTY/SIGPIPE handling, serial enumeration and timeouts are platform-sensitive; the
@@ -121,6 +103,7 @@ jobs:
   host-os:
     name: tower CLI build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -129,12 +112,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust (rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build (release)
         run: cargo build --locked --release -p tower-cli
@@ -143,7 +122,7 @@ jobs:
 
   # 1c. The desktop app (gui/): the Svelte front end and the Tauri crate tower-gui, on the three
   #     platforms it ships for. The front end's checks are the same everywhere, so they run once
-  #     (Linux, with the UI smoke test in Chrome, as Windows renders the app, and in WebKit, as
+  #     (ubuntu-24.04, with the UI smoke test in Chrome, as Windows renders the app, and in WebKit, as
   #     macOS and Linux do); every OS builds the bundle and compiles the crate against its own
   #     WebView. In dev mode (no `custom-protocol`) the crate embeds no bundle, so clippy and the
   #     tests need no `dist`. ubuntu-22.04 keeps the AppImage's glibc floor (the release builds
@@ -151,6 +130,7 @@ jobs:
   gui:
     name: desktop app (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -172,34 +152,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev pkg-config patchelf
-      - name: Install Rust (rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
       - name: svelte-check
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: npm run check
       - name: unit tests
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: npm test
       - name: UI smoke test (Chrome)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: npm run test:ui
       - name: UI smoke test (WebKit)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           npx playwright-core install --with-deps webkit
           npm run test:ui:webkit
       - name: bundle
         run: npm run build
       # The notices cover every shipped platform from any one (cargo metadata --filter-platform).
-      # tools/notices.py needs only the standard library (Python >= 3.10, the runner's own).
+      # tools/notices.py needs only the standard library (Python >= 3.11, the runner's own).
       - name: third-party notices up to date
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         working-directory: .
         run: python3 tools/notices.py --check
       - name: clippy (tower-gui, -D warnings)
@@ -212,6 +188,7 @@ jobs:
   firmware:
     name: firmware (build, RAM budget, clippy, rustdoc)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: firmware
@@ -219,12 +196,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
@@ -236,68 +209,36 @@ jobs:
       # every embedded link needs the binary on PATH. Exact version + its own lockfile.
       - name: Install flip-link (the firmware linker)
         run: cargo install --locked --version 0.1.12 flip-link
-      # The one root rustfmt.toml (110 cols) covers this workspace too.
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-      # Each app at its build profile: the justfile's `z_apps` at opt-level "z" (profile
-      # `release-z`), the rest at "s" (TASKS.md, D14). `just check` = the r2 build.
-      - name: Build lib + product bins + examples (thumbv6m)
+      # The recipes of `just fw ci`, one step each (firmware/justfile says what each one is for).
+      - name: fmt
+        run: just fmt-check
+      - name: build the library, the apps and the examples (Core Module r2)
         run: just check
-      # flip-link puts the stack below the statics on the 20 KB part; guard that every product
-      # bin still leaves enough stack (see tools/check_ram_budget.py + docs/firmware/gateway.md),
-      # on both boards.
-      - name: RAM budget guard
+      - name: build the library, the apps and the examples (Core Module r1)
+        run: just check-r1
+      - name: RAM budget (both boards)
         run: just ram-budget
-      # clippy can't run --all-targets on thumbv6m (tests need host libtest), so the buildable
-      # targets are linted. The ~20 two-board examples gate their sender/node/peer halves behind
-      # role features: lint AND build each role, so a warning or an API break inside a
-      # #[cfg(feature = "role-...")] branch can't merge green.
-      - name: clippy (lib, examples, bins)
-        run: cargo clippy --locked --lib --examples --bins -- -D warnings
-      - name: clippy + build (role-gated example variants)
-        run: |
-          for f in role-gateway role-node role-node,node-2 role-peer-a role-peer-b; do
-            echo "::group::--features $f"
-            cargo clippy --locked --examples --features "$f" -- -D warnings
-            cargo build --locked --release --examples --features "$f"
-            echo "::endgroup::"
-          done
-      # --document-private-items: the module docs deliberately narrate the internals with
-      # intra-doc links; building the private items keeps those links live, and the -A silences
-      # the corresponding lint (broken links, bare URLs, malformed HTML still fail).
-      - name: rustdoc (-D warnings, incl. private items)
-        run: cargo doc --locked --no-deps --lib --document-private-items
-        env:
-          RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
-      # `just examples` / `just apps` are hand-maintained (OS-independent recipes, no ls/sed);
-      # fail when they drift from the files on disk.
-      - name: just examples / apps match examples/*.rs / apps/*.rs
+      - name: clippy (both boards)
+        run: just clippy
+      - name: the two-board examples' other roles (clippy, build)
+        run: just roles
+      - name: rustdoc (both boards)
+        run: just doc
+      - name: the recipes' lists match the files
         run: just lists
 
-  # 3. RustSec advisories for all three lockfiles, and npm's for the app's. Vulnerabilities fail the job; informational
-  #    warnings (unmaintained / unsound / yanked) are printed but do not, notably `bare-metal`
-  #    (unmaintained, RUSTSEC-2026-0110), pulled in by cortex-m 0.7 with no maintained
+  # 3. RustSec advisories for all three lockfiles, and npm's for the app's. Vulnerabilities fail the
+  #    job; informational warnings (unmaintained / unsound / yanked) are printed but do not, notably
+  #    `bare-metal` (unmaintained, RUSTSEC-2026-0110), pulled in by cortex-m 0.7 with no maintained
   #    replacement upstream yet.
   audit:
-    name: cargo audit (RustSec)
+    name: advisories (RustSec, npm)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: CI toolchain == rust-toolchain.toml
-        run: |
-          want="$(sed -n 's/^channel *= *"\(.*\)".*/\1/p' rust-toolchain.toml)"
-          if [ "$want" != "$RUST_TOOLCHAIN" ]; then
-            echo "::error::rust-toolchain.toml pins '$want' but the workflows use RUST_TOOLCHAIN='$RUST_TOOLCHAIN'; bump both together"
-            exit 1
-          fi
-          for wf in .github/workflows/*.yml; do
-            if ! grep -q "RUST_TOOLCHAIN: \"$want\"" "$wf"; then
-              echo "::error::$wf does not set RUST_TOOLCHAIN \"$want\"; bump every workflow together"
-              exit 1
-            fi
-          done
       - name: Install cargo-audit
         uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:

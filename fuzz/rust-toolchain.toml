@@ -2,7 +2,7 @@
 # cargo-fuzz drives libFuzzer through nightly-only rustc flags (`-Zsanitizer=address`, the
 # SanitizerCoverage passes), so this directory selects nightly. rustup finds this file before the
 # repo-root rust-toolchain.toml (1.101.0) whenever cargo runs inside fuzz/; from the repo root,
-# `cargo +nightly fuzz ...` (what `just fuzz` and .github/workflows/fuzz.yml run) does the same.
+# `cargo +nightly fuzz ...` (what `just fuzz` and .github/workflows/weekly.yml run) does the same.
 # Floating on purpose: the weekly fuzz workflow installs the current nightly too.
 [toolchain]
 channel = "nightly"

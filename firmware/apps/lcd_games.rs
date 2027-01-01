@@ -40,13 +40,13 @@ mod snake;
 
 use embassy_time::{Duration, Instant, Timer};
 use log::{error, info};
+use tower::drivers::lis2dh12::{self, Lis2dh12, Odr};
 use tower::hmi::menu::{Item, Menu, MenuState, MenuStyle, Nav, Table};
 use tower::hmi::{Align, Canvas, Color, Rect, TextStyle, fonts};
 use tower::i2c::I2cBus;
-use tower::lcd::{self, Button, Event, Gesture, Kind, Lcd, MenuExit, Rgb};
-use tower::lis2dh12::{self, Lis2dh12, Odr};
+use tower::modules::lcd::{self, Button, Event, Gesture, Kind, Lcd, MenuExit, Rgb};
 use tower::storage::{NS_APP, Scoped};
-use tower::{app, board, board::Board, shell};
+use tower::{app, board::Board, rng, shell};
 
 // ---- the menu ----------------------------------------------------------------------------------
 
@@ -292,7 +292,7 @@ pub const TEXT: TextStyle = TextStyle::new(&fonts::SPLEEN_6X12);
 pub const HUD: TextStyle = TextStyle::new(&fonts::SPLEEN_5X8);
 const BIG: TextStyle = TextStyle::new(&fonts::SPLEEN_16X32_NUMERIC).align(Align::Center);
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 /// A new best score: three green flashes.
 static RECORD: lcd::Pattern = &[
@@ -425,7 +425,7 @@ pub struct Tilt {
 impl Tilt {
     /// Start sampling at 50 Hz and take the current lean as level.
     pub async fn start(bus: I2cBus) -> Self {
-        let _ = bus.raw(|b| Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT).init_rate(Odr::Hz50));
+        let _ = bus.raw(|b| Lis2dh12::new(b, lis2dh12::ADDR).init_rate(Odr::Hz50));
         let mut t = Self { bus, neutral: (0, 0) };
         let (mut sx, mut sy) = (0, 0);
         for _ in 0..4 {
@@ -444,7 +444,7 @@ impl Tilt {
     fn gravity(&self) -> (i32, i32) {
         let a = self
             .bus
-            .raw(|b| Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT).read())
+            .raw(|b| Lis2dh12::new(b, lis2dh12::ADDR).read())
             .unwrap_or_default();
         // The accelerometer reads the opposite of gravity.
         let (x, y) = lcd::auto_rotate::mounting(a);
@@ -459,9 +459,7 @@ impl Tilt {
 
     /// Power the accelerometer down.
     pub async fn stop(self) {
-        let _ = self
-            .bus
-            .raw(|b| Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT).power_down());
+        let _ = self.bus.raw(|b| Lis2dh12::new(b, lis2dh12::ADDR).shutdown());
         self.bus.rest().await;
     }
 }
@@ -476,7 +474,7 @@ pub fn panel(c: &mut Canvas<'_>, r: Rect) {
 // ---- the app -----------------------------------------------------------------------------------
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
     let lcd = match lcd::init(b.spawner, res, bus, lcd::Config::default()).await {
         Ok(lcd) => lcd,
@@ -489,7 +487,7 @@ async fn run(b: Board) {
     let mut ctx = Ctx {
         lcd,
         bus,
-        rng: Rng(board::rand_u32() | 1),
+        rng: Rng(rng::rand_u32() | 1),
         control: Control::Buttons,
         tilt: None,
     };
@@ -715,4 +713,4 @@ async fn high_scores(lcd: Lcd, scores: Scoped) {
     ) {}
 }
 
-app!(run, commands: CMDS);
+app!(run, commands: COMMANDS);

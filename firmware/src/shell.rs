@@ -1,10 +1,8 @@
-//! RouterOS-style shell over the framed console, with **target-authoritative TAB
-//! completion**, a **declarative settings framework**, and an **app-extensible
-//! command tree**.
+//! The shell over the framed console, with TAB completion answered by the device: a command tree that
+//! an app extends, and the commands for its [`settings`](mod@crate::settings).
 //!
-//! Opt-in: an app calls [`serve`] (base only) or [`serve_ext`] (with its own commands +
-//! settings), which registers the command tree + settings + KV in a static and spawns a small
-//! **shell drain task**. The console [`manager`](crate::console::manager) owns the RX half and
+//! [`serve`] ([`app!`](crate::app) calls it) keeps the app's command tree in a static and spawns a
+//! small **shell drain task**. The console [`manager`](crate::console::manager) owns the RX half and
 //! copies each decoded shell frame into its [`SHELL_RX`](crate::console::SHELL_RX) channel; the
 //! drain task dispatches from there (so the console depends only on `tower-protocol`, never
 //! calling up into the shell). It handles two request types against one command tree:
@@ -21,156 +19,53 @@
 //! ## Extending it (apps)
 //! App commands merge into the SDK tree **at every level**: drop a command into an
 //! existing menu (`system hello`) or grow your own nested subtree (`radio test ping`).
-//! App settings join the same `system settings` table and complete their values.
 //! ```ignore
-//! fn cmd_hi(ctx: &mut shell::Ctx, _args: &[&str]) -> shell::Outcome {
-//!     let _ = write!(ctx, "hello");        // Ctx: core::fmt::Write
-//!     shell::Outcome::ok()
+//! fn cmd_hi(ctx: &mut shell::Ctx, _args: &[&str]) -> ShellResult {
+//!     let _ = writeln!(ctx, "hello");      // Ctx: core::fmt::Write
+//!     ShellResult::Ok
 //! }
-//! use shell::{Args, Entry, Kind, Setting};
-//! static CMDS: &[Entry] = &[
+//! use shell::{Args, Entry, ShellResult};
+//! static COMMANDS: &[Entry] = &[
 //!     Entry::menu("system", &[Entry::cmd("hello", Args::None, cmd_hi)]), // into system
 //!     Entry::menu("radio", &[Entry::cmd("status", Args::None, cmd_hi)]), // new subtree
 //! ];
-//! static SETS: &[Setting] = &[
-//!     Setting { key: 0x10, name: "interval", kind: Kind::Uint { min: 1, max: 3600 }, default: "30" },
-//!     Setting { key: 0x11, name: "mode", kind: Kind::Enum(&["p2p", "star", "mesh"]), default: "star" },
-//! ];
-//! app!(run, commands: CMDS, settings: SETS); // or: shell::serve_ext(b.spawner, b.kv, CMDS, SETS)
+//! app!(run, commands: COMMANDS);
 //! ```
+//!
+//! **The form of a reply**, which people read and scripts parse: a status is lines of `key: value`,
+//! every line ends with `\n`, and what a command did is one short sentence.
 
+use core::cell::Cell;
 use core::fmt::{self, Write};
 
+use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_time::Instant;
 use heapless::string::StringView;
 use heapless::{String, Vec};
-use tower_protocol::msg::{Candidate, CandidateKind, ShellCommand, ShellComplete, ShellCompletions};
-use tower_protocol::{CONSOLE_TAG, MsgType, decode_frame};
-use tower_shell::{CompletionBudget, Window};
+pub use tower_protocol::msg::ShellResult;
+use tower_protocol::msg::{Candidate, CandidateKind, CompletionBudget, ShellCompletions};
+use tower_protocol::props;
+use tower_protocol::{CONSOLE_TAG, Msg, decode_msg};
+use tower_shell::Window;
 
 use crate::console;
-use crate::storage::{FLIP_BUDGET, NS_SHELL, Nv, Scoped};
+use crate::settings::{self, Setting, Type};
+use crate::storage::{FLIP_BUDGET, Nv};
 
 const MAX_LINE: usize = 96;
 /// Max whitespace-separated tokens a command line may hold. An over-long line is rejected
 /// rather than having its tail silently dropped (see [`tokenize`] and the `ShellCommand` handler).
 const MAX_TOKENS: usize = 8;
-/// Largest value (bytes) a setting can hold (and a `Str` setting's `max`).
-pub const MAX_SETTING: usize = 64;
-
-/// Result codes (0 = success).
-pub const R_OK: u8 = 0;
-pub const R_NOT_FOUND: u8 = 1;
-pub const R_BAD_ARG: u8 = 2;
-pub const R_STORAGE: u8 = 3;
-/// Refused because the line arrived over a **remote** transport (the radio remote shell,
-/// [`remote_page`]) and the command (or, for `settings set`, an address
-/// setting) is **console-only**: destructive or link-breaking operations (a factory wipe,
-/// re-addressing a node) need physical access to the cable, never just a queued MQTT command.
-/// See [`Entry::cmd_console_only`] and [`Ctx::is_remote`].
-pub const R_DENIED: u8 = 5;
-
-// ---- declarative settings ---------------------------------------------------
-
-/// How a [`Setting`]'s value is validated, encoded in EEPROM, and parsed / printed.
-#[derive(Clone, Copy)]
-pub enum Kind {
-    /// UTF-8 text, 1..=`max` bytes (`max` is clamped to [`MAX_SETTING`]).
-    Str { max: u16 },
-    /// Unsigned integer constrained to `min..=max` (decimal in; 4 LE bytes stored).
-    /// Use `0..=u32::MAX` for "unbounded". For intervals, ports, counts, thresholds.
-    Uint { min: u32, max: u32 },
-    /// Signed integer constrained to `min..=max`. For offsets, tx-power dBm, calibration.
-    Int { min: i32, max: i32 },
-    /// A decimal with `decimals` fraction digits (`21.5`), stored as the integer `value *
-    /// 10^decimals` (4 LE bytes) within `min..=max` (in those units). For temperatures, ratios.
-    Fixed { min: i32, max: i32, decimals: u8 },
-    /// Boolean: accepts `true`/`false`, `on`/`off`, `1`/`0`; stored as one byte.
-    Bool,
-    /// One of a fixed set of string values (stored verbatim; the choices complete after
-    /// `=`). For modes, regions, roles.
-    Enum(&'static [&'static str]),
-    /// A 32-bit network **address**, shown and entered as hex (`0x1a2b3c4d`; a bare
-    /// `1a2b3c4d` is accepted too). Stored as 4 LE bytes. The literal `random` mints a
-    /// fresh non-zero address; `auto` (the stored `0`) resolves to the chip-UID-derived
-    /// default. See [`radio_addr`]. This is the radio device address (`addr`).
-    Addr,
-}
-
-/// A persisted, named setting. The shell derives `system settings print|set|get`
-/// and `export` from the table; no per-setting code.
-pub struct Setting {
-    /// Local key within the shell namespace (`NS_SHELL`); the shell prefixes it, so a setting can
-    /// never collide with another subsystem's keys. **`0x00..=0x0F` is reserved for the SDK base
-    /// table** (`identity` = `0x00`, `addr` = `0x01`, the rest headroom for base growth); app
-    /// settings start at `0x10`. A collision doesn't error: two settings would silently alias the
-    /// same stored bytes, so the partition is load-bearing for persisted config.
-    pub key: u8,
-    /// Name used on the command line and in `print`/`export`.
-    pub name: &'static str,
-    /// Value type (drives validation + formatting).
-    pub kind: Kind,
-    /// Shown by `get`/`print` when the key has never been set. A bool's is `"on"` or `"off"`
-    /// (the shell prints either spelling of it that way).
-    pub default: &'static str,
-}
-
-/// `NS_SHELL` local key of the base `addr` setting (the radio device address). Public so a
-/// provisioning path can pin it (see the cable-`Provision` handler).
-pub const ADDR_KEY: u8 = 0x01;
-
-/// SDK base settings; apps add their own via [`serve_ext`].
-static BASE_SETTINGS: &[Setting] = &[
-    Setting {
-        key: 0x00,
-        name: "identity",
-        kind: Kind::Str { max: 32 },
-        default: "tower",
-    },
-    // The device's 32-bit radio address (`addr`). Default `auto` = the stored 0
-    // sentinel, which [`radio_addr`] resolves to the chip-UID-derived address.
-    Setting {
-        key: ADDR_KEY,
-        name: "addr",
-        kind: Kind::Addr,
-        default: "auto",
-    },
-];
-
-/// The device's effective 32-bit radio address: the `addr` base setting when pinned
-/// to a non-zero value, else the chip-UID-derived default ([`crate::board::unique_id32`]).
-/// This is the `addr` / clear-header `src` a radio app should transmit under.
-pub fn radio_addr(kv: Nv) -> u32 {
-    let mut b = [0u8; 4];
-    match kv.scope(NS_SHELL).get_bytes(ADDR_KEY, &mut b) {
-        Ok(Some(4)) if u32::from_le_bytes(b) != 0 => u32::from_le_bytes(b),
-        _ => crate::board::unique_id32(),
-    }
-}
-
-/// The merged settings table (SDK base + the app's) handed to handlers + completion.
-#[derive(Clone, Copy)]
-pub struct SettingsTable {
-    base: &'static [Setting],
-    app: &'static [Setting],
-}
-
-impl SettingsTable {
-    /// Iterate all settings (base then app).
-    pub fn iter(&self) -> impl Iterator<Item = &'static Setting> {
-        self.base.iter().chain(self.app)
-    }
-    /// Find a setting by name.
-    pub fn find(&self, name: &str) -> Option<&'static Setting> {
-        self.iter().find(|s| s.name == name)
-    }
-}
 
 // ---- command tree (extensible; handlers are plain fn pointers) --------------
 
-/// A command handler: write the response with `write!(ctx, …)`, return an [`Outcome`].
-pub type Handler = fn(&mut Ctx<'_>, &[&str]) -> Outcome;
+/// A command handler: write the response with `write!(ctx, …)` and say how it went. One that came over
+/// a **remote** transport (the radio, [`remote_page`]) is refused ([`ShellResult::Denied`]) if it is
+/// **console-only**: destructive or link-breaking operations (a factory wipe, re-addressing a node)
+/// need the cable, never just a queued MQTT command ([`Entry::cmd_console_only`],
+/// [`Ctx::is_remote`]).
+pub type Handler = fn(&mut Ctx<'_>, &[&str]) -> ShellResult;
 
 /// What completing a command's first argument offers (anti-divergence: the same
 /// data the handler will accept).
@@ -184,48 +79,22 @@ pub enum Args {
     Settings { assign: bool },
 }
 
-/// A command's result code plus an optional reboot request (the framework flushes
-/// the response, then resets).
-pub struct Outcome {
-    pub result: u8,
-    pub reboot: bool,
-}
-
-impl Outcome {
-    /// Success, no reboot.
-    pub fn ok() -> Self {
-        Self {
-            result: R_OK,
-            reboot: false,
-        }
-    }
-    /// A non-zero result code, no reboot.
-    pub fn code(result: u8) -> Self {
-        Self {
-            result,
-            reboot: false,
-        }
-    }
-}
-
-/// Execution context for a command handler. Write the response via `write!(ctx, …)`
-/// (Ctx is [`core::fmt::Write`]); persistent state is `ctx.kv` / `ctx.settings`.
+/// What a command handler works with. It writes its response with `write!(ctx, …)` (this is
+/// [`core::fmt::Write`]).
 ///
 /// A handler always writes its **whole** response, obliviously: the `Ctx` keeps only the one
 /// [`Window`] its transport asked for and discards the rest (while still counting the total). Both
 /// transports run the handler again with an advancing window to page the whole response out (see
 /// [`remote_page`]).
 pub struct Ctx<'a> {
-    /// The shell's namespace-scoped EEPROM handle (`NS_SHELL`); settings are keyed by `u8` local.
-    pub kv: Scoped,
-    /// The merged settings table (SDK base + app).
-    pub settings: SettingsTable,
+    pub kv: Nv,
     out: &'a mut StringView,
     /// The captured window of this run: `feed` keeps only its slice for `out`, and
     /// [`more`](Window::more) says whether the reply goes on past it.
     window: Window,
     /// Which transport the line arrived on (see [`is_remote`](Self::is_remote)).
     origin: Origin,
+    reboot: bool,
 }
 
 /// Where a command line came from: the console cable, or a remote transport (the radio remote
@@ -240,28 +109,33 @@ impl<'a> Ctx<'a> {
     /// A context that captures the window starting at byte `skip` of the handler's output into the
     /// (cleared) `out` buffer. The window is as large as `out`, so every captured segment fits; the
     /// `push_str`s below never lose bytes.
-    fn new(
-        kv: Scoped,
-        settings: SettingsTable,
-        out: &'a mut StringView,
-        skip: usize,
-        origin: Origin,
-    ) -> Self {
+    fn new(kv: Nv, out: &'a mut StringView, skip: usize, origin: Origin) -> Self {
         out.clear();
         let window = Window::new(skip, out.capacity());
         Self {
             kv,
-            settings,
             out,
             window,
             origin,
+            reboot: false,
         }
+    }
+
+    /// Reset the board once the whole response has left.
+    pub fn reboot(&mut self) {
+        self.reboot = true;
+    }
+
+    /// Refuse a line that is not as the command takes it, and say how it does.
+    pub fn usage(&mut self, usage: &str) -> ShellResult {
+        let _ = writeln!(self, "usage: {usage}");
+        ShellResult::BadArgument
     }
 
     /// Whether this line arrived over a **remote** transport (the radio remote shell) rather than
     /// the console cable. The dispatcher already refuses [console-only](Entry::cmd_console_only)
     /// commands for remote lines; a handler that is only *partly* sensitive (like `settings set`,
-    /// which refuses address settings) checks this itself and answers [`R_DENIED`].
+    /// which refuses address settings) checks this itself and answers [`ShellResult::Denied`].
     pub fn is_remote(&self) -> bool {
         self.origin == Origin::Remote
     }
@@ -287,7 +161,7 @@ pub struct Command {
     pub name: &'static str,
     pub args: Args,
     pub run: Handler,
-    /// Refuse the command ([`R_DENIED`]) when the line arrives over a remote transport; set via
+    /// Refuse the command ([`ShellResult::Denied`]) when the line arrives over a remote transport; set via
     /// [`Entry::cmd_console_only`]. Default `false` ([`Entry::cmd`]).
     pub console_only: bool,
 }
@@ -309,7 +183,7 @@ impl Entry {
         })
     }
     /// Build a **console-only** command entry: it runs only for lines from the console cable;
-    /// over the radio remote shell it is refused with [`R_DENIED`] before its handler runs. For
+    /// over the radio remote shell it is refused ([`ShellResult::Denied`]) before its handler runs. For
     /// destructive / link-breaking operations that any client able to queue a downlink (e.g. an
     /// MQTT publisher on the gateway) must not trigger.
     pub const fn cmd_console_only(name: &'static str, args: Args, run: Handler) -> Self {
@@ -326,22 +200,22 @@ impl Entry {
     }
 }
 
-/// SDK base command tree (apps append their own top-level entries via [`serve_ext`]).
+/// SDK base command tree (apps add theirs: [`serve`]).
 static BASE_ROOT: &[Entry] = &[
     Entry::Menu(
         "system",
         &[
-            Entry::Menu("resource", &[Entry::cmd("print", Args::None, cmd_resource)]),
-            Entry::Menu("stack", &[Entry::cmd("print", Args::None, cmd_stack)]),
+            Entry::cmd("status", Args::None, cmd_status),
+            Entry::Menu("stack", &[Entry::cmd("status", Args::None, cmd_stack)]),
             Entry::Menu(
                 "eeprom",
                 &[
-                    Entry::cmd("print", Args::None, cmd_eeprom),
+                    Entry::cmd("status", Args::None, cmd_eeprom),
                     // Console-only: a factory reset must never be queueable over the radio.
                     Entry::cmd_console_only("wipe", Args::None, cmd_eeprom_wipe),
                 ],
             ),
-            Entry::Menu("crash", &[Entry::cmd("print", Args::None, cmd_crash)]),
+            Entry::Menu("crash", &[Entry::cmd("status", Args::None, cmd_crash)]),
             #[cfg(all(feature = "bench-unplug", not(feature = "core-module-r1")))]
             Entry::cmd_console_only("unplug", Args::None, cmd_unplug),
             Entry::Menu(
@@ -431,23 +305,12 @@ fn resolve(toks: &[&str], app: &'static [Entry]) -> Resolved {
 
 // ---- task / dispatch --------------------------------------------------------
 
-/// Shell parameters registered by [`serve_ext`] and consumed by the console's RX router
-/// (the [`manager`](crate::console::manager)) via [`dispatch_frame`]. `None` until a
-/// shell is served; an app using `no_shell` leaves it unset, so incoming shell frames
-/// are simply ignored. `Nv` and the slices are `Copy`, so a `Cell` suffices.
-// The tuple-in-Cell-in-Mutex type reads as "complex" to clippy but is a plain shared-state cell;
-// suppress the lint here (annotation only, no logic change) so the CI clippy `-D warnings` gate
-// is green over intentional shared state.
-#[allow(clippy::type_complexity)]
-static SHELL_PARAMS: critical_section::Mutex<
-    core::cell::Cell<Option<(Nv, &'static [Entry], &'static [Setting])>>,
-> = critical_section::Mutex::new(core::cell::Cell::new(None));
+/// The store and the app's command tree, from [`serve`]. `None` until a shell is served; an app using
+/// `no_shell` leaves it unset, so incoming shell frames are simply ignored. `Nv` and the slice are
+/// `Copy`, so a `Cell` suffices.
+static SERVED: Mutex<Cell<Option<Served>>> = Mutex::new(Cell::new(None));
 
-/// Set once the shell drain task has been spawned, so repeated [`serve`]/[`serve_ext`] calls
-/// don't try to spawn it twice (which would exhaust the task's pool of 1). A critical-section
-/// cell rather than an atomic swap; Cortex-M0+ has no atomic read-modify-write.
-static SHELL_SPAWNED: critical_section::Mutex<core::cell::Cell<bool>> =
-    critical_section::Mutex::new(core::cell::Cell::new(false));
+type Served = (Nv, &'static [Entry]);
 
 /// Drain the console-owned [`SHELL_RX`](crate::console::SHELL_RX) channel and dispatch each
 /// shell frame. Running on its own task (rather than inline on the console RX loop) is what lets
@@ -461,65 +324,27 @@ async fn shell_rx_task() {
     }
 }
 
-/// Serve the shell with only the SDK base tree + settings.
-pub fn serve(spawner: Spawner, kv: Nv) {
-    serve_ext(spawner, kv, &[], &[]);
+/// Serve the shell: the (dynamic, USB-gated) console routes `ShellCommand`/`ShellComplete` frames into
+/// [`SHELL_RX`](crate::console::SHELL_RX), and [`shell_rx_task`] dispatches them here. `commands` is
+/// the app's own tree (`&[]`: none). [`app!`](crate::app) calls it, once.
+pub(crate) fn serve(spawner: Spawner, kv: Nv, commands: &'static [Entry]) {
+    critical_section::with(|cs| SERVED.borrow(cs).set(Some((kv, commands))));
+    spawner.spawn(shell_rx_task().unwrap());
 }
 
-/// Register the shell and spawn its drain task: the (dynamic, USB-gated) console routes
-/// `ShellCommand`/`ShellComplete` frames into [`SHELL_RX`](crate::console::SHELL_RX), and
-/// [`shell_rx_task`] dispatches them here. `app_commands`/`app_settings` add an app command tree
-/// / settings (pass `&[]` for none). The task is spawned at most once across repeated calls.
-pub fn serve_ext(spawner: Spawner, kv: Nv, app_commands: &'static [Entry], app_settings: &'static [Setting]) {
-    critical_section::with(|cs| {
-        SHELL_PARAMS
-            .borrow(cs)
-            .set(Some((kv, app_commands, app_settings)));
-    });
-    let first = critical_section::with(|cs| {
-        let c = SHELL_SPAWNED.borrow(cs);
-        let was = c.get();
-        c.set(true);
-        !was
-    });
-    if first {
-        // Spawn once; the guard above guarantees the pool (size 1) is free, so this can't fail.
-        spawner.spawn(shell_rx_task().unwrap());
-    }
+fn served() -> Option<(Nv, &'static [Entry])> {
+    critical_section::with(|cs| SERVED.borrow(cs).get())
 }
 
-/// Handle one decoded shell RX frame, called by [`shell_rx_task`]. No-op if no shell was
-/// served (`no_shell` apps leave [`SHELL_PARAMS`] unset).
+/// Act on one decoded shell frame, a `ShellCommand` or a `ShellComplete`.
 async fn dispatch_frame(inner: &[u8]) {
-    let Some((kv, app_commands, app_settings)) = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get())
-    else {
-        return;
-    };
-    let settings = SettingsTable {
-        base: BASE_SETTINGS,
-        app: app_settings,
-    };
-    handle(kv.scope(NS_SHELL), app_commands, settings, inner).await;
-}
-
-/// Decode a complete frame and act on `ShellCommand` / `ShellComplete`.
-async fn handle(kv: Scoped, app: &'static [Entry], settings: SettingsTable, inner: &[u8]) {
-    let Ok((mt, _seq, payload)) = decode_frame(inner) else {
-        return;
-    };
-    match mt {
-        MsgType::ShellCommand => {
-            if let Ok(cmd) = postcard::from_bytes::<ShellCommand>(payload) {
-                dispatch(kv, app, settings, cmd.cmd_id, cmd.line).await;
-            }
-        }
-        MsgType::ShellComplete => {
-            if let Ok(req) = postcard::from_bytes::<ShellComplete>(payload) {
-                // `complete` returns only 'static data (tree + settings names), so the
-                // frame borrow can end before we await.
-                let comp = complete(app, settings, req.req_id, req.line, req.cursor);
-                console::shell_completions(comp).await;
-            }
+    let Some((kv, app)) = served() else { return };
+    match decode_msg(inner) {
+        Ok((_, Msg::ShellCommand(cmd))) => dispatch(kv, app, cmd.cmd_id, cmd.line).await,
+        // `complete` returns only 'static data (tree + settings names), so the frame borrow can end
+        // before we await.
+        Ok((_, Msg::ShellComplete(req))) => {
+            console::shell_completions(complete(app, req.req_id, req.line, req.cursor)).await
         }
         _ => {}
     }
@@ -527,11 +352,11 @@ async fn handle(kv: Scoped, app: &'static [Entry], settings: SettingsTable, inne
 
 /// The part of a console reply that one run of its handler gives ([`page`]): a few frames, held on
 /// the stack while they are queued. More than most replies are, as each further run costs what the
-/// first did: `system settings print` reads every setting from the EEPROM again (0.1 s).
+/// first did, and some read the whole store (`system eeprom status`).
 const CONSOLE_PAGE: usize = 512;
 
 /// Run one console command line and send its reply, page by page ([`page`]).
-async fn dispatch(kv: Scoped, app: &'static [Entry], settings: SettingsTable, cmd_id: u16, line: &str) {
+async fn dispatch(kv: Nv, app: &'static [Entry], cmd_id: u16, line: &str) {
     let mut skip = 0usize;
     let mut chunk = 0u16;
     let reboot = loop {
@@ -540,13 +365,13 @@ async fn dispatch(kv: Scoped, app: &'static [Entry], settings: SettingsTable, cm
         // that one is asked for again.
         let (frame, end) = {
             let mut text = String::<CONSOLE_PAGE>::new();
-            let page = page(kv, app, settings, line, Origin::Console, skip, &mut text);
+            let page = page(kv, app, line, Origin::Console, skip, &mut text);
             let mut rest = text.as_str();
             loop {
                 let head = console::clip_str(rest, console::SHELL_CHUNK);
                 rest = rest.get(head.len()..).unwrap_or("");
                 let last = rest.is_empty() && page.next.is_none();
-                let frame = console::ShellFrame::new(cmd_id, page.result, chunk, last, head);
+                let frame = console::ShellFrame::new(cmd_id, chunk, last.then_some(page.result), head);
                 skip += head.len();
                 chunk = chunk.wrapping_add(1);
                 if rest.is_empty() || !frame.try_send() {
@@ -574,8 +399,8 @@ async fn dispatch(kv: Scoped, app: &'static [Entry], settings: SettingsTable, cm
 
 /// One window of a command line's reply, captured by one run of its handler ([`remote_page`]).
 pub struct Page {
-    /// The command's result (an `R_*` code): the reply's, on its last page.
-    pub result: u8,
+    /// The command's result: the reply's, on its last page.
+    pub result: ShellResult,
     /// The command asks for a reset, once the whole reply is out.
     pub reboot: bool,
     /// Where the next page starts; `None` after the reply's end.
@@ -594,30 +419,26 @@ pub struct Page {
 ///
 /// **Purity contract:** a handler whose output can exceed one page runs again for each, so it MUST
 /// reproduce the identical byte stream and change nothing in the runs after the first. The SDK's
-/// long ones are read-only (`help`, `export`, `settings print`, `resource`, `eeprom print`, `crash
-/// print`); the mutating handlers (`set`, `wipe`, `reboot`) emit a few bytes and so never run
+/// long ones are read-only (`help`, `export`, `system settings print`, `system status`, `system crash
+/// status`); the mutating handlers (`set`, `wipe`, `reboot`) emit a few bytes and so never run
 /// again. App handlers must follow the same rule. For the same reason **keep the page a few hundred
 /// bytes long, not a frame's 56**: a status whose numbers change from one run to the next (`strip
 /// status`) reads right only as long as it comes from one run.
 ///
 /// [Console-only](Entry::cmd_console_only) commands (`system eeprom wipe`) and `settings set` of an
-/// address setting (`addr`) are refused with [`R_DENIED`]; everything else (including `system
+/// address setting (`addr`) are refused ([`ShellResult::Denied`]); everything else (including `system
 /// reboot`) runs as on the console.
 pub fn remote_page(line: &str, skip: usize, out: &mut StringView) -> Page {
-    let Some((kv, app, app_settings)) = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get()) else {
+    let Some((kv, app)) = served() else {
         out.clear();
         let _ = out.push_str("no shell served");
         return Page {
-            result: R_NOT_FOUND,
+            result: ShellResult::NotFound,
             reboot: false,
             next: None,
         };
     };
-    let settings = SettingsTable {
-        base: BASE_SETTINGS,
-        app: app_settings,
-    };
-    page(kv.scope(NS_SHELL), app, settings, line, Origin::Remote, skip, out)
+    page(kv, app, line, Origin::Remote, skip, out)
 }
 
 /// One run of `line` for either transport (`origin` decides what a remote line may not do). The
@@ -627,35 +448,34 @@ pub fn remote_page(line: &str, skip: usize, out: &mut StringView) -> Page {
 /// between pages), the Window skips the partial char instead of panicking and paging still
 /// terminates.
 fn page(
-    kv: Scoped,
+    kv: Nv,
     app: &'static [Entry],
-    settings: SettingsTable,
     line: &str,
     origin: Origin,
     skip: usize,
     out: &mut StringView,
 ) -> Page {
-    let mut ctx = Ctx::new(kv, settings, out, skip, origin);
-    let outcome = run_line(&mut ctx, app, line);
+    let mut ctx = Ctx::new(kv, out, skip, origin);
+    let result = run_line(&mut ctx, app, line);
     Page {
-        result: outcome.result,
-        reboot: outcome.reboot,
+        result,
+        reboot: ctx.reboot,
         next: ctx.window.more().then(|| skip + ctx.window.consumed()),
     }
 }
 
 /// Parse `line` and run its command, or say what is wrong with it.
-fn run_line(ctx: &mut Ctx<'_>, app: &'static [Entry], line: &str) -> Outcome {
-    let mut refuse = |text: &str, result: u8| {
-        let _ = ctx.write_str(text);
-        Outcome::code(result)
+fn run_line(ctx: &mut Ctx<'_>, app: &'static [Entry], line: &str) -> ShellResult {
+    let mut refuse = |text: &str, result: ShellResult| {
+        let _ = writeln!(ctx, "{text}");
+        result
     };
     // Reject an over-long line or too many tokens rather than run a silently truncated one.
     if line.len() > MAX_LINE {
-        return refuse("line too long", R_BAD_ARG);
+        return refuse("line too long", ShellResult::BadArgument);
     }
     if line.split_whitespace().count() > MAX_TOKENS {
-        return refuse("too many arguments", R_BAD_ARG);
+        return refuse("too many arguments", ShellResult::BadArgument);
     }
     let mut toks = tokenize(line);
     if let Some(first) = toks.first_mut()
@@ -664,54 +484,51 @@ fn run_line(ctx: &mut Ctx<'_>, app: &'static [Entry], line: &str) -> Outcome {
         *first = HELP;
     }
     let Resolved::Cmd(cmd, arg_start) = resolve(&toks, app) else {
-        return refuse("no such command (help lists them)", R_NOT_FOUND);
+        return refuse("no such command (help lists them)", ShellResult::NotFound);
     };
     if cmd.console_only && ctx.is_remote() {
-        let _ = ctx.write_str(DENIED_MSG);
-        return Outcome::code(R_DENIED);
+        let _ = writeln!(ctx, "{DENIED_MSG}");
+        return ShellResult::Denied;
     }
     (cmd.run)(ctx, &toks[arg_start..])
 }
 
 /// Reply text for a [console-only](Entry::cmd_console_only) command refused over a remote link.
-const DENIED_MSG: &str = "console-only command: refused over the radio (use the USB console)";
+const DENIED_MSG: &str = "only on the cable, not over the radio";
 
 // ---- built-in command handlers ----------------------------------------------
 
-fn cmd_reboot(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    let _ = write!(ctx, "rebooting");
-    Outcome {
-        result: R_OK,
-        reboot: true,
-    }
+fn cmd_reboot(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    let _ = writeln!(ctx, "rebooting");
+    ctx.reboot();
+    ShellResult::Ok
 }
 
 /// `system unplug <seconds>` (bench builds): sleep as on batteries, with the cable in.
 #[cfg(all(feature = "bench-unplug", not(feature = "core-module-r1")))]
-fn cmd_unplug(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+fn cmd_unplug(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
     let Some(secs) = args
         .first()
         .and_then(|a| a.parse().ok())
         .filter(|s| (1..=86_400).contains(s))
     else {
-        let _ = write!(ctx, "usage: system unplug <seconds>");
-        return Outcome::code(R_BAD_ARG);
+        return ctx.usage("system unplug <seconds>");
     };
-    crate::power::unplug(secs);
-    let _ = write!(ctx, "unplugged for {secs} s");
-    Outcome::ok()
+    crate::rt::power::unplug(secs);
+    let _ = writeln!(ctx, "unplugged for {secs} s");
+    ShellResult::Ok
 }
 
-fn cmd_help(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    let app = critical_section::with(|cs| SHELL_PARAMS.borrow(cs).get()).map_or(&[][..], |(_, app, _)| app);
+fn cmd_help(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let app = served().map_or(&[][..], |(_, app)| app);
     let mut path = Vec::new();
     // Both are walked, whichever has something.
     let found = help_level(ctx, BASE_ROOT, args, &mut path) | help_level(ctx, app, args, &mut path);
     if !found {
-        let _ = write!(ctx, "no such command");
-        return Outcome::code(R_NOT_FOUND);
+        let _ = writeln!(ctx, "no such command");
+        return ShellResult::NotFound;
     }
-    Outcome::ok()
+    ShellResult::Ok
 }
 
 /// List the commands of `level`, which is at `path`, and below it: each whole, on a line of its
@@ -736,7 +553,7 @@ fn help_level(
             Entry::Cmd(c) if c.console_only && ctx.is_remote() => {
                 if path.len() == want.len() {
                     any = true;
-                    let _ = write!(ctx, "{DENIED_MSG}\r\n");
+                    let _ = writeln!(ctx, "{DENIED_MSG}");
                 }
             }
             Entry::Cmd(c) => {
@@ -745,10 +562,10 @@ fn help_level(
                     let _ = write!(ctx, "{}{word}", if i == 0 { "" } else { " " });
                 }
                 let _ = ctx.write_str(match c.args {
-                    Args::None => "\r\n",
-                    Args::Values(_) => " ...\r\n",
-                    Args::Settings { assign: true } => " <name>=<value>\r\n",
-                    Args::Settings { assign: false } => " <name>\r\n",
+                    Args::None => "\n",
+                    Args::Values(_) => " ...\n",
+                    Args::Settings { assign: true } => " <name>=<value>\n",
+                    Args::Settings { assign: false } => " <name>\n",
                 });
                 if path.len() == want.len() {
                     help_args(ctx, c.args);
@@ -766,25 +583,22 @@ fn help_args(ctx: &mut Ctx<'_>, args: Args) {
         Args::None => {}
         Args::Values(values) => {
             for value in values {
-                let _ = write!(ctx, "  {value}\r\n");
+                let _ = writeln!(ctx, "  {value}");
             }
         }
         Args::Settings { .. } => {
-            let table = ctx.settings;
-            for s in table.iter() {
-                let _ = write!(ctx, "  {}: ", s.name);
-                write_constraint(ctx, s.kind);
-                let _ = ctx.write_str("\r\n");
+            for s in settings::all() {
+                let _ = writeln!(ctx, "  {}: {}", s.name, s.range());
             }
         }
     }
 }
 
-fn cmd_resource(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
+fn cmd_status(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
     let us = Instant::now().as_micros();
     // "firmware:" reports the app/example NAME + version and the per-boot session id: the exact
     // fields the boot `Hello` carries and `tower` prints on connect (they must agree). The name
-    // is per-app; the version is the SDK crate version; the session bumps once per boot. "wire:"
+    // is per-app; the version is the release line's; the session bumps once per boot. "wire:"
     // is the schema tags this image was built with (the console tag every frame header carries,
     // the radio tag every radio envelope leads with): a host or node built from another checkout
     // shows other values. Multi-line summary (spans more than one wire frame, which exercises
@@ -795,16 +609,16 @@ fn cmd_resource(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
     // uptime, the one value that differs from one run of the handler to the next, on the first page
     // of either transport (`remote_page`). `rng:` names the source behind `addr=random` and the
     // pairing ephemerals: the hardware TRNG, or the non-cryptographic fallback if the TRNG failed to
-    // come up (`board::rand_source`; probes once if nothing has drawn yet, then stays cached).
+    // come up (`rng::rand_source`; probes once if nothing has drawn yet, then stays cached).
     let _ = write!(
         ctx,
-        "firmware: {} {}\r\n\
-         session: {}\r\n\
-         wire: console {:#06x} radio {:#06x}\r\n\
-         uptime: {}.{:03} s\r\n\
-         mcu: STM32L083CZ @ 16 MHz, LSE RTC, 192K flash, 20K RAM, 6K EEPROM\r\n\
-         uid: {}\r\n\
-         rng: {}\r\n",
+        "firmware: {} {}\n\
+         session: {}\n\
+         wire: console {:#06x} radio {:#06x}\n\
+         uptime: {}.{:03} s\n\
+         mcu: STM32L083CZ @ 16 MHz, LSE RTC, 192K flash, 20K RAM, 6K EEPROM\n\
+         uid: {}\n\
+         rng: {}\n",
         console::firmware_name(),
         console::firmware_version(),
         console::session_id(),
@@ -813,28 +627,27 @@ fn cmd_resource(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
         us / 1_000_000,
         (us % 1_000_000) / 1000,
         crate::board::UniqueId::read(),
-        crate::board::rand_source().as_str(),
+        crate::rng::rand_source().as_str(),
     );
-    Outcome::ok()
+    ShellResult::Ok
 }
 
-fn cmd_eeprom(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
+fn cmd_eeprom(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
     // Wear gauge: the KV compaction-flip count (the persisted superblock generation; a pure read,
     // no added wear) vs the conservative flip budget (FLIP_BUDGET), plus the store's occupancy
     // (live/free) and the background-maintenance pre-blank state. All pure reads. See
     // docs/firmware/storage.md.
-    let nv = ctx.kv.raw();
+    let nv = ctx.kv;
     let flips = nv.flip_generation();
     // Per-mille of budget in integer math (no FPU on the M0+): rendered as X.X%.
     let permille = ((flips as u64) * 1000 / FLIP_BUDGET as u64) as u32;
     let _ = write!(
         ctx,
-        "eeprom: 6 KiB data EEPROM\r\n\
-         flips: {} / {} ({}.{}%)\r\n\
-         live: {} B\r\n\
-         free: {} B\r\n\
-         dead-half blanked: {}\r\n\
-         resets: {}\r\n",
+        "flips: {} of {} ({}.{} %)\n\
+         live: {} B\n\
+         free: {} B\n\
+         dead half blank: {}\n\
+         fast resets: {}\n",
         flips,
         FLIP_BUDGET,
         permille / 10,
@@ -842,486 +655,189 @@ fn cmd_eeprom(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
         nv.live_bytes(),
         nv.free_bytes(),
         if nv.dead_half_blank() { "yes" } else { "no" },
-        crate::bootguard::consecutive_resets(),
+        crate::rt::bootguard::consecutive_resets(),
     );
-    Outcome::ok()
+    ShellResult::Ok
 }
 
-fn cmd_stack(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
+fn cmd_stack(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
     // Measured stack high-water: the boot painter (`stack::paint`) filled the free stack with a
     // sentinel; this reports how much has since been overwritten: the deepest the call graph +
     // ISR frames ever reached. Weigh `used` against the 8 KB budget floor (docs/firmware/gateway.md); a
     // small `free` is a near-overflow warning on this 20 KB part. All pure reads.
-    let total = crate::stack::total();
-    let used = crate::stack::used();
-    let free = crate::stack::free();
+    let total = crate::rt::stack::total();
+    let used = crate::rt::stack::used();
+    let free = crate::rt::stack::free();
     // Per-mille in integer math (no FPU on the M0+), rendered X.X%.
     let permille = if total > 0 {
         (used as u64 * 1000 / total as u64) as u32
     } else {
         0
     };
-    let layout = if crate::stack::flip_link_layout() {
+    let layout = if crate::rt::stack::flip_link_layout() {
         "RAM bottom, flip-link"
     } else {
         "above statics, no flip-link"
     };
     let _ = write!(
         ctx,
-        "stack: {total} B total ({layout})\r\n\
-         used: {used} B ({}.{}%) peak high-water\r\n\
-         free: {free} B at the deepest reach\r\n",
+        "total: {total} B ({layout})\n\
+         used: {used} B at the most ({}.{} %)\n\
+         free: {free} B then\n",
         permille / 10,
         permille % 10,
     );
     // The run that ended in the last software/IWDG reset; its paint survived in RAM.
-    if let Some(prev) = crate::stack::previous_used() {
-        let _ = write!(ctx, "previous boot: {prev} B used\r\n");
+    if let Some(prev) = crate::rt::stack::previous_used() {
+        let _ = writeln!(ctx, "previous boot: {prev} B used at the most");
     }
-    Outcome::ok()
+    ShellResult::Ok
 }
 
-fn cmd_crash(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
+fn cmd_crash(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
     // The crash the reset-surviving breadcrumb recovered at THIS boot (cleared by the read, so
     // it reflects the most recent fault since power-on; a brown-out that lost RAM reads clean).
-    match crate::crashlog::last() {
+    match crate::rt::crashlog::last() {
         Some(c) => {
-            let _ = write!(ctx, "last crash: {}\r\n{}\r\n", c.kind.as_str(), c.message());
+            let _ = writeln!(ctx, "last crash: {}\nmessage: {}", c.kind.as_str(), c.message());
         }
         None => {
-            let _ = write!(ctx, "no crash recorded since power-on\r\n");
+            let _ = writeln!(ctx, "last crash: none since power-on");
         }
     }
-    Outcome::ok()
+    ShellResult::Ok
 }
 
-fn cmd_eeprom_wipe(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+fn cmd_eeprom_wipe(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
     // Factory reset. Destroys EVERYTHING the store holds (pairing keys, peer tables, replay
     // lanes, the TX watermark, settings, the session counter), so it demands the literal
     // `confirm` argument (which completion never offers) rather than firing on a bare line.
     // Console-only (`Entry::cmd_console_only`): never reachable over the radio remote shell.
     if args != ["confirm"] {
-        let _ = write!(
-            ctx,
-            "usage: system eeprom wipe confirm
-erases the WHOLE store (keys, peers, settings) and reboots"
-        );
-        return Outcome::code(R_BAD_ARG);
+        return ctx
+            .usage("system eeprom wipe confirm\nerases the WHOLE store (keys, peers, settings) and reboots");
     }
     // A flip to an empty store (`storage::factory_wipe`): ~2.6-5.2 s CPU stall (docs/firmware/storage.md),
     // atomic and power-loss-safe. The store is then frozen (every other task's write fails), so
     // nothing re-populates it from pre-wipe RAM state before the reboot. Reboot on failure too:
     // a failed wipe still leaves a consistent store (old or empty), but this boot's store is
     // frozen and its subsystems' RAM state can't be trusted against it.
-    match ctx.kv.raw().wipe() {
+    ctx.reboot();
+    match ctx.kv.wipe() {
         Ok(()) => {
-            let _ = write!(ctx, "eeprom wiped - rebooting");
-            Outcome {
-                result: R_OK,
-                reboot: true,
-            }
+            let _ = writeln!(ctx, "eeprom wiped, rebooting");
+            ShellResult::Ok
         }
         Err(e) => {
-            let _ = write!(ctx, "wipe failed ({e}); store left whole or empty - rebooting");
-            Outcome {
-                result: R_STORAGE,
-                reboot: true,
-            }
+            let _ = writeln!(ctx, "wipe failed ({e}), the store is whole or empty, rebooting");
+            ShellResult::Storage
         }
     }
 }
 
-/// One setting's line for `print` (`name = value`) or `export` (`system settings
-/// set name=value`), trailing CRLF included. Shared by the sync handlers below and the
-/// paged replies ([`remote_page`]) so the two formats can never drift.
-fn write_setting(kv: Scoped, s: &Setting, export: bool, out: &mut impl Write) {
-    let mut val = String::<MAX_SETTING>::new();
-    // `get`/`print` show an unset address as the *effective* UID-derived value, but
-    // exporting that literal would pin it on whatever device replays the export (two
-    // nodes sharing one radio address share a replay lane: the lower-counter one goes
-    // silently dead). Export the stored `auto` sentinel instead.
-    if export && matches!(s.kind, Kind::Addr) && stored_addr(kv, s.key).unwrap_or(0) == 0 {
-        let _ = val.push_str("auto");
+// ---- the settings' commands -------------------------------------------------
+
+fn settings_print(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    for s in settings::all() {
+        let _ = writeln!(ctx, "{}: {}", s.name, s.show(settings::get(s.key)));
+    }
+    ShellResult::Ok
+}
+
+/// The settings as the commands that make them: what a replay on another board takes.
+fn cmd_export(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    for s in settings::all() {
+        let value = settings::get(s.key);
+        let _ = write!(ctx, "system settings set {}=", s.name);
+        // An address that is not pinned shows as the one that comes from the chip's ID, but exporting
+        // that literal would pin it on whatever device replays the export (two nodes sharing one radio
+        // address share a replay lane: the lower-counter one goes silently dead).
+        let _ = if matches!(s.ty, Type::Address) && value == 0 {
+            writeln!(ctx, "auto")
+        } else {
+            writeln!(ctx, "{}", s.show(value))
+        };
+    }
+    ShellResult::Ok
+}
+
+/// The setting `name`, or the reply that there is none.
+fn named(ctx: &mut Ctx<'_>, name: &str) -> Result<&'static Setting, ShellResult> {
+    settings::find(name).ok_or_else(|| {
+        let _ = writeln!(ctx, "no such setting: {name}");
+        ShellResult::NotFound
+    })
+}
+
+fn settings_get(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let &[name] = args else {
+        return ctx.usage("system settings get <name>");
+    };
+    let s = match named(ctx, name) {
+        Ok(s) => s,
+        Err(result) => return result,
+    };
+    let _ = writeln!(
+        ctx,
+        "{}: {}\nrange: {}\ndefault: {}",
+        s.name,
+        s.show(settings::get(s.key)),
+        s.range(),
+        s.show(s.default)
+    );
+    ShellResult::Ok
+}
+
+fn settings_set(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    // `name=value` or `name value`. No value has a space in it, so more words are a mistake: storing
+    // the first of them and answering `ok` would hide it.
+    let (name, value) = match *args {
+        [pair] if pair.contains('=') => pair.split_once('=').unwrap_or((pair, "")),
+        [name, value] if !name.contains('=') => (name, value),
+        _ => return ctx.usage("system settings set <name>=<value>"),
+    };
+    let s = match named(ctx, name) {
+        Ok(s) => s,
+        Err(result) => return result,
+    };
+    // Another address or band would cut the very link the command arrived on (and an address can bring
+    // two nodes onto one replay lane).
+    if ctx.is_remote() && s.local {
+        let _ = writeln!(ctx, "{DENIED_MSG}");
+        return ShellResult::Denied;
+    }
+    let random = matches!(s.ty, Type::Address) && value.eq_ignore_ascii_case("random");
+    let parsed = if random {
+        Some(crate::rng::rand_u32().max(1) as i32)
     } else {
-        read_value(kv, s, &mut val);
-    }
-    if export {
-        let _ = write!(out, "system settings set {}={}\r\n", s.name, val);
-    } else {
-        let _ = write!(out, "{} = {}\r\n", s.name, val);
-    }
-}
-
-fn cmd_export(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    let table = ctx.settings;
-    for s in table.iter() {
-        write_setting(ctx.kv, s, true, ctx);
-    }
-    Outcome::ok()
-}
-
-/// The raw stored `Addr` value for `key`, `None` when unset/unreadable (both of which
-/// read back as the `auto` sentinel `0` for export purposes).
-fn stored_addr(kv: Scoped, key: u8) -> Option<u32> {
-    let mut b = [0u8; 4];
-    match kv.get_bytes(key, &mut b) {
-        Ok(Some(4)) => Some(u32::from_le_bytes(b)),
-        _ => None,
-    }
-}
-
-// ---- derived settings commands ----------------------------------------------
-
-fn settings_print(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    let table = ctx.settings;
-    for s in table.iter() {
-        write_setting(ctx.kv, s, false, ctx);
-    }
-    Outcome::ok()
-}
-
-fn settings_get(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    let Some(&name) = args.first() else {
-        let _ = write!(ctx, "usage: get <name>");
-        return Outcome::code(R_BAD_ARG);
+        s.parse(value)
     };
-    let table = ctx.settings;
-    let Some(s) = table.find(name) else {
-        let _ = write!(ctx, "no such setting: {name}");
-        return Outcome::code(R_NOT_FOUND);
+    let stored = match parsed {
+        Some(value) => settings::set(s.key, value),
+        None => Err(settings::Error::BadValue),
     };
-    let mut val = String::<MAX_SETTING>::new();
-    read_value(ctx.kv, s, &mut val);
-    let (kind, default) = (s.kind, default_text(s));
-    let _ = write!(ctx, "{} = {} [", s.name, val);
-    write_constraint(ctx, kind);
-    let _ = write!(ctx, ", default {default}]");
-    Outcome::ok()
-}
-
-fn settings_set(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    let Some((name, value)) = parse_assign(args) else {
-        let _ = write!(ctx, "usage: set <name>=<value>");
-        return Outcome::code(R_BAD_ARG);
-    };
-    // The tokenizer splits on whitespace, so a value containing a space or tab arrives as
-    // EXTRA tokens (`identity=a b` → ["identity=a", "b"]). Storing just the first piece and
-    // answering `ok` would be silent truncation; reject instead.
-    let consumed = if args.first().is_some_and(|a| a.contains('=')) {
-        1
-    } else {
-        2
-    };
-    if args.len() > consumed {
-        let _ = write!(ctx, "value must not contain a space or tab");
-        return Outcome::code(R_BAD_ARG);
-    }
-    let table = ctx.settings;
-    let Some(s) = table.find(name) else {
-        let _ = write!(ctx, "no such setting: {name}");
-        return Outcome::code(R_NOT_FOUND);
-    };
-    // Re-addressing a node over the radio would cut the very link the command arrived on (and
-    // can collide two nodes onto one replay lane), so address settings are console-only.
-    if ctx.is_remote() && matches!(s.kind, Kind::Addr) {
-        let _ = write!(
-            ctx,
-            "{name} is console-only: refused over the radio (use the USB console)"
-        );
-        return Outcome::code(R_DENIED);
-    }
-    let mut buf = [0u8; MAX_SETTING];
-    // `addr=random` mints a fresh non-zero address here (the pure encoder has no RNG);
-    // everything else goes through the normal validated encode.
-    let (n, generated) = if matches!(s.kind, Kind::Addr) && value.eq_ignore_ascii_case("random") {
-        let mut a = crate::board::rand_u32();
-        if a == 0 {
-            a = 1;
-        }
-        buf[..4].copy_from_slice(&a.to_le_bytes());
-        (4, Some(a))
-    } else {
-        match encode_value(s.kind, value, &mut buf) {
-            Ok(n) => (n, None),
-            Err(()) => {
-                let kind = s.kind;
-                let _ = write!(ctx, "invalid value for {name} (");
-                write_constraint(ctx, kind);
-                let _ = write!(ctx, ")");
-                return Outcome::code(R_BAD_ARG);
-            }
-        }
-    };
-    match ctx.kv.set_bytes(s.key, &buf[..n]) {
+    match stored {
         Ok(()) => {
-            crate::taf::setting_changed(s.key);
-            match generated {
-                Some(a) => {
-                    // Name the entropy source, so a TRNG that failed to start (and fell back to
-                    // the non-cryptographic PRNG) is visible right where it matters.
-                    let src = crate::board::rand_source().as_str();
-                    let _ = write!(ctx, "ok (0x{a:08x}, {src})");
-                }
-                None => {
-                    let _ = write!(ctx, "ok");
-                }
+            let _ = write!(ctx, "{}: {}", s.name, s.show(settings::get(s.key)));
+            if random {
+                // Name the entropy source, so a TRNG that failed to start (and fell back to the
+                // non-cryptographic PRNG) is visible right where it matters.
+                let _ = write!(ctx, " ({})", crate::rng::rand_source().as_str());
             }
-            Outcome::ok()
+            let _ = ctx.write_str(if s.at_start {
+                ", from the next start on\n"
+            } else {
+                "\n"
+            });
+            ShellResult::Ok
+        }
+        Err(settings::Error::Storage) => {
+            let _ = writeln!(ctx, "storage error");
+            ShellResult::Storage
         }
         Err(_) => {
-            let _ = write!(ctx, "storage error");
-            Outcome::code(R_STORAGE)
-        }
-    }
-}
-
-/// Parse `name=value` (one token) or `name value` (two tokens).
-fn parse_assign<'a>(args: &[&'a str]) -> Option<(&'a str, &'a str)> {
-    let first = args.first()?;
-    if let Some(pair) = first.split_once('=') {
-        Some(pair)
-    } else {
-        args.get(1).map(|v| (*first, *v))
-    }
-}
-
-fn parse_bool(s: &str) -> Option<bool> {
-    match s {
-        "true" | "on" | "1" => Some(true),
-        "false" | "off" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-/// A bool as the shell prints it, stored or not, and as TAB completion offers it: one spelling
-/// (`set` accepts the others too), the one the taf property tables and the node's log use.
-fn bool_text(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
-}
-
-/// A setting's default as `get` and `print` show it: a bool in the shell's spelling, whichever
-/// one its table uses (`"false"` reads `off`), so an unset bool reads like a stored one.
-fn default_text(s: &Setting) -> &'static str {
-    match s.kind {
-        Kind::Bool => parse_bool(s.default).map_or(s.default, bool_text),
-        _ => s.default,
-    }
-}
-
-/// Validate `value` against `kind` and encode it into `buf`; returns the byte count, or
-/// `Err(())` if it's out of range / malformed (the caller prints the constraint).
-fn encode_value(kind: Kind, value: &str, buf: &mut [u8; MAX_SETTING]) -> Result<usize, ()> {
-    match kind {
-        Kind::Str { max } => {
-            let lim = (max as usize).min(MAX_SETTING);
-            let b = value.as_bytes();
-            if b.is_empty() || b.len() > lim {
-                return Err(());
-            }
-            buf[..b.len()].copy_from_slice(b);
-            Ok(b.len())
-        }
-        Kind::Uint { min, max } => {
-            let v: u32 = value.parse().map_err(|_| ())?;
-            if v < min || v > max {
-                return Err(());
-            }
-            buf[..4].copy_from_slice(&v.to_le_bytes());
-            Ok(4)
-        }
-        Kind::Int { min, max } => {
-            let v: i32 = value.parse().map_err(|_| ())?;
-            if v < min || v > max {
-                return Err(());
-            }
-            buf[..4].copy_from_slice(&v.to_le_bytes());
-            Ok(4)
-        }
-        Kind::Fixed { min, max, decimals } => {
-            let v = tower_protocol::props::parse_fixed(value, decimals).ok_or(())?;
-            if v < min || v > max {
-                return Err(());
-            }
-            buf[..4].copy_from_slice(&v.to_le_bytes());
-            Ok(4)
-        }
-        Kind::Bool => {
-            buf[0] = parse_bool(value).ok_or(())? as u8;
-            Ok(1)
-        }
-        Kind::Enum(choices) => {
-            let b = value.as_bytes();
-            if !choices.contains(&value) || b.len() > MAX_SETTING {
-                return Err(());
-            }
-            buf[..b.len()].copy_from_slice(b);
-            Ok(b.len())
-        }
-        // `random` is resolved to a generated hex value in `settings_set` before this,
-        // so here `Addr` only ever sees `auto` (→ 0) or a hex literal.
-        Kind::Addr => {
-            let v = tower_shell::parse_addr(value).ok_or(())?;
-            buf[..4].copy_from_slice(&v.to_le_bytes());
-            Ok(4)
-        }
-    }
-}
-
-/// Read a setting's current value (or its default if unset / unreadable) as text.
-fn read_value(kv: Scoped, s: &Setting, out: &mut String<MAX_SETTING>) {
-    let mut buf = [0u8; MAX_SETTING];
-    if let Ok(Some(n)) = kv.get_bytes(s.key, &mut buf) {
-        let n = n.min(MAX_SETTING);
-        match s.kind {
-            Kind::Str { .. } | Kind::Enum(..) => {
-                if let Ok(st) = core::str::from_utf8(&buf[..n]) {
-                    let _ = out.push_str(st);
-                    return;
-                }
-            }
-            Kind::Uint { .. } if n >= 4 => {
-                let v = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-                let _ = write!(out, "{v}");
-                return;
-            }
-            Kind::Int { .. } if n >= 4 => {
-                let v = i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-                let _ = write!(out, "{v}");
-                return;
-            }
-            Kind::Fixed { decimals, .. } if n >= 4 => {
-                let v = i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-                let _ = tower_protocol::props::write_fixed(out, v, decimals);
-                return;
-            }
-            Kind::Bool if n >= 1 => {
-                let _ = out.push_str(bool_text(buf[0] != 0));
-                return;
-            }
-            // Show the *effective* address (hex): a stored 0 = "auto" resolves to the
-            // chip-UID-derived value, so `get addr` reports what the radio actually uses.
-            Kind::Addr if n >= 4 => {
-                let a = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-                let eff = if a != 0 { a } else { crate::board::unique_id32() };
-                let _ = write!(out, "0x{eff:08x}");
-                return;
-            }
-            _ => {}
-        }
-    }
-    // Unset: an address still has an effective value (the UID-derived default).
-    if matches!(s.kind, Kind::Addr) {
-        let _ = write!(out, "0x{:08x}", crate::board::unique_id32());
-    } else {
-        let _ = out.push_str(default_text(s));
-    }
-}
-
-/// A settings table as the [`Values`](tower_hmi::menu::Values) of an on-device menu
-/// ([`tower_hmi::menu`]): a menu item whose id is a setting's `key` edits that setting, stored in
-/// EEPROM exactly as `system settings set` stores it, so the console and the menu see one value.
-/// A `Bool` setting is a toggle (0 or 1), a `Uint` or `Int` a number, an `Enum` a choice (the
-/// index of its value; list the same strings in the menu item). `Str` and `Addr` settings read 0
-/// and ignore writes; a value out of the setting's range is refused (not stored).
-///
-/// ```ignore
-/// static SETS: &[Setting] = &[Setting { key: 0x10, name: "period", kind: Kind::Uint { min: 5, max: 600 }, default: "60" }];
-/// static MENU: Menu = Menu::new("Settings", &[Item::number("Period", 0x10, 5, 600, 5).unit(" s")]);
-/// let mut values = shell::SettingsValues::new(b.kv, SETS);
-/// ```
-#[derive(Clone, Copy)]
-pub struct SettingsValues {
-    kv: Scoped,
-    table: &'static [Setting],
-}
-
-impl SettingsValues {
-    /// The settings of `table` (an app's own, as passed to [`serve_ext`]) in the shell's
-    /// namespace of `kv`.
-    pub fn new(kv: Nv, table: &'static [Setting]) -> Self {
-        Self {
-            kv: kv.scope(NS_SHELL),
-            table,
-        }
-    }
-
-    fn find(&self, id: u16) -> Option<&'static Setting> {
-        self.table.iter().find(|s| s.key as u16 == id)
-    }
-}
-
-impl tower_hmi::menu::Values for SettingsValues {
-    fn get(&self, id: u16) -> i32 {
-        let Some(s) = self.find(id) else { return 0 };
-        let mut text = String::<MAX_SETTING>::new();
-        read_value(self.kv, s, &mut text);
-        match s.kind {
-            Kind::Uint { .. } => text.parse::<u32>().map_or(0, |v| v.min(i32::MAX as u32) as i32),
-            Kind::Int { .. } => text.parse().unwrap_or(0),
-            Kind::Fixed { decimals, .. } => tower_protocol::props::parse_fixed(&text, decimals).unwrap_or(0),
-            Kind::Bool => parse_bool(&text).unwrap_or(false) as i32,
-            Kind::Enum(choices) => choices.iter().position(|c| *c == text.as_str()).unwrap_or(0) as i32,
-            Kind::Str { .. } | Kind::Addr => 0,
-        }
-    }
-
-    fn set(&mut self, id: u16, value: i32) {
-        let Some(s) = self.find(id) else { return };
-        let mut text = String::<MAX_SETTING>::new();
-        match s.kind {
-            Kind::Uint { .. } | Kind::Int { .. } => {
-                let _ = write!(text, "{value}");
-            }
-            Kind::Fixed { decimals, .. } => {
-                let _ = tower_protocol::props::write_fixed(&mut text, value, decimals);
-            }
-            Kind::Bool => {
-                let _ = text.push_str(bool_text(value != 0));
-            }
-            Kind::Enum(choices) => match usize::try_from(value).ok().and_then(|i| choices.get(i)) {
-                Some(c) => {
-                    let _ = text.push_str(c);
-                }
-                None => return,
-            },
-            Kind::Str { .. } | Kind::Addr => return,
-        }
-        let mut buf = [0u8; MAX_SETTING];
-        if let Ok(n) = encode_value(s.kind, &text, &mut buf) {
-            let _ = self.kv.set_bytes(s.key, &buf[..n]);
-        }
-    }
-}
-
-/// Write a human-readable constraint for `kind` (e.g. `uint 1..=3600`, `enum p2p|star`).
-fn write_constraint(ctx: &mut Ctx<'_>, kind: Kind) {
-    match kind {
-        Kind::Str { max } => {
-            let _ = write!(ctx, "str 1..={max}");
-        }
-        Kind::Uint { min, max } => {
-            let _ = write!(ctx, "uint {min}..={max}");
-        }
-        Kind::Int { min, max } => {
-            let _ = write!(ctx, "int {min}..={max}");
-        }
-        Kind::Fixed { min, max, decimals } => {
-            let _ = write!(ctx, "decimal ");
-            let _ = tower_protocol::props::write_fixed(ctx, min, decimals);
-            let _ = write!(ctx, "..=");
-            let _ = tower_protocol::props::write_fixed(ctx, max, decimals);
-        }
-        Kind::Bool => {
-            let _ = write!(ctx, "bool");
-        }
-        Kind::Enum(choices) => {
-            let _ = write!(ctx, "enum ");
-            for (i, c) in choices.iter().enumerate() {
-                let _ = write!(ctx, "{}{c}", if i == 0 { "" } else { "|" });
-            }
-        }
-        Kind::Addr => {
-            let _ = write!(ctx, "hex 32-bit | auto | random");
+            let _ = writeln!(ctx, "{name} takes {}", s.range());
+            ShellResult::BadArgument
         }
     }
 }
@@ -1339,13 +855,7 @@ fn clip_idx(s: &str, max: usize) -> usize {
 
 /// Walk the tree to the cursor and enumerate candidates. Returns only 'static data
 /// (tree names + setting names), so it never borrows the request line.
-fn complete(
-    app: &'static [Entry],
-    settings: SettingsTable,
-    req_id: u16,
-    line: &str,
-    cursor: u16,
-) -> ShellCompletions<'static> {
+fn complete(app: &'static [Entry], req_id: u16, line: &str, cursor: u16) -> ShellCompletions<'static> {
     let cur = clip_idx(line, cursor as usize);
     let upto = line.get(..cur).unwrap_or(line);
     // The token being completed = from the last separator to the cursor (empty if the
@@ -1363,7 +873,7 @@ fn complete(
     // The reply must fit ONE frame (the host matches it by req_id): stop admitting candidates
     // before the encoded payload would exceed it, and flag `more`: long app setting / enum
     // names (16 × ~20 B) would otherwise fail to encode and the host's TAB would just time out.
-    let mut budget = CompletionBudget::new(tower_protocol::MAX_PAYLOAD);
+    let mut budget = CompletionBudget::new();
     let mut push = |cands: &mut Vec<Candidate<'static>, 16>, c: Candidate<'static>| -> bool {
         cands.len() < cands.capacity() && budget.try_add(c.text.len()) && cands.push(c).is_ok()
     };
@@ -1414,12 +924,12 @@ fn complete(
             Args::Settings { assign } if assign && partial.contains('=') => {
                 let (name, vpart) = partial.split_once('=').unwrap_or((partial, ""));
                 token_start = partial_start + name.len() + 1;
-                if let Some(s) = settings.find(name) {
-                    let vals: &[&'static str] = match s.kind {
-                        Kind::Enum(choices) => choices,
-                        Kind::Bool => &["on", "off"],
-                        Kind::Addr => &["auto", "random"],
-                        _ => &[],
+                if let Some(s) = settings::find(name) {
+                    let vals: &[&'static str] = match s.ty {
+                        Type::Value(props::Type::Enum(names)) => names,
+                        Type::Value(props::Type::Bool) => &["on", "off"],
+                        Type::Address => &["auto", "random"],
+                        Type::Value(_) => &[],
                     };
                     for &v in vals {
                         if v.starts_with(vpart)
@@ -1443,7 +953,7 @@ fn complete(
                 } else {
                     CandidateKind::Value
                 };
-                for s in settings.iter() {
+                for s in settings::all() {
                     if s.name.starts_with(partial) && !push(&mut candidates, Candidate { text: s.name, kind })
                     {
                         more = true;

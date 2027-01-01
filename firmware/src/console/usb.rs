@@ -156,7 +156,7 @@ const LINE_SETTLE: Duration = Duration::from_millis(30);
 /// `USB_CNTR.PDWN`).
 const PROBE_STARTUP_US: u32 = 2;
 /// How long the probe's pull-up is on before D+ is read: the argument to `cortex_m::asm::delay`,
-/// whose 6-cycle loop (see [`clock::delay_us`](crate::clock::delay_us)) makes `delay(6)` 4
+/// whose 6-cycle loop (see [`clock::delay_us`](crate::rt::clock::delay_us)) makes `delay(6)` 4
 /// iterations, 24 cycles, 1.5 µs at 16 MHz: six time constants of 1.5 kΩ against ~150 pF of line.
 /// With the register accesses around it the pull-up is on about 2 µs, under the 2.5 µs a hub needs
 /// to see a connect. (It was `delay(24)` until 2026-11-08, written for a 1-cycle loop: 4.9 µs.)
@@ -282,6 +282,7 @@ async fn session() -> End {
     // On USB the board runs from the bus: the LDO supplies VDD and `BAT_OFF` disconnects a
     // Battery Module. 100 mA covers the MCU and a transmitting radio.
     config.max_power = 100;
+    // SAFETY: as above.
     let (config_desc, bos_desc, control_buf, watch, state) = unsafe {
         addr_of_mut!(CDC_STATE).write(State::new());
         (
@@ -407,7 +408,7 @@ async fn lines_loop(control: &ControlChanged<'static>) -> ! {
         // r2 board's NRST rise does.
         Timer::after(LINE_SETTLE).await;
         if control.dtr() && !control.rts() {
-            crate::sysboot::reboot_into_bootloader();
+            crate::rt::sysboot::reboot_into_bootloader();
         }
         SCB::sys_reset();
     }
@@ -539,7 +540,7 @@ fn host_probe() -> bool {
     RCC.apb1enr().modify(|w| w.set_usben(true));
     // Transceiver powered, peripheral out of reset, no interrupt enabled.
     regs.cntr().write(|w| w.set_pdwn(false));
-    crate::clock::delay_us(PROBE_STARTUP_US);
+    crate::rt::clock::delay_us(PROBE_STARTUP_US);
     let high = critical_section::with(|_| {
         regs.bcdr().write(|w| w.set_dppu(true));
         cortex_m::asm::delay(PROBE_PULLUP_DELAY);
@@ -571,7 +572,7 @@ fn park_pins() {
 
 /// Start-up cleanup: the D+ pull-up must be off until a probe has seen a host. After a reset it is
 /// (and an application the ROM bootloader's DFU "leave" jumped to restarts through a reset
-/// first, see [`sysboot`](crate::sysboot)), so this is belt and braces: a peripheral reset clears
+/// first, see [`sysboot`](crate::rt::sysboot)), so this is belt and braces: a peripheral reset clears
 /// the pull-up (`USB_BCDR`) and powers the transceiver down.
 fn quiesce() {
     RCC.apb1enr().modify(|w| w.set_usben(true));

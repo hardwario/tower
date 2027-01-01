@@ -18,37 +18,8 @@ for those who build TOWER.
 
 ## Layout
 
-| Path | Package | Role |
-|------|---------|------|
-| [`crates/protocol`](crates/protocol) | `tower-protocol` | The wire contract: COBS + CRC-32 framing and the postcard console, management and radio schemas (`no_std`). |
-| [`crates/kv`](crates/kv) | `tower-kv` | Power-loss-safe EEPROM key-value codec behind the SDK's storage (`no_std`, hardware-free). |
-| [`crates/net`](crates/net) | `tower-net` | Decision kernels of the radio network layer's security invariants (replay, nonce, ACK, FHSS epoch, pairing). |
-| [`crates/radio`](crates/radio) | `tower-radio` | Radio timing / CCM / compliance logic the SDK builds on (duty cycle, time-on-air, FHSS hops); not the SPIRIT1 driver. |
-| [`crates/gateway`](crates/gateway) | `tower-gateway` | Decision core of the Radio Dongle gateway firmware (node registry, downlink queue); not the `tower gateway` command. |
-| [`crates/shell`](crates/shell) | `tower-shell` | Pure kernels behind the device shell (address parsing, pagination, TAB completion). |
-| [`crates/hmi`](crates/hmi) | `tower-hmi` | The HMI core behind the LCD Module: a 1-bit framebuffer, drawing, the bundled Spleen fonts, images, menus, button gestures (`no_std`, hardware-free); not the LCD driver. |
-| [`crates/strip`](crates/strip) | `tower-strip` | The LED strip effects core: frame, effects, colours and palettes, the render pipeline (gamma, RGBW white, dithering, current limit); not the WS2812 driver (`no_std`, hardware-free). |
-| [`crates/taf`](crates/taf) | `tower-taf` | The TOWER Application Framework's kernels: report policy, wall clock, weekly program, thermostat demand (`no_std`, hardware-free); the runtime is `tower::taf` ([`docs/firmware/taf.md`](docs/firmware/taf.md)). |
-| [`crates/modules`](crates/modules) | `tower-modules` | The hardware-free cores of the module drivers: the Climate Module's sensor conversions, the CO2 Module's LP8 frames, the Relay Module's H-bridge patterns (`no_std`); the drivers are `tower::climate_module`, `tower::co2_module`, `tower::relay_module` ([`docs/firmware/modules.md`](docs/firmware/modules.md)). |
-| [`crates/flasher`](crates/flasher) | `tower-flasher` | The flasher, around the STM32 ROM bootloader: UART flash / erase / verify, chip info, readout protection, NRST/BOOT0 reset pulses; USB DFU for the Core Module r1.x. |
-| [`crates/host`](crates/host) | `tower-host` | The host side of the framed console, shared by the CLI and TOWER Playground: port selection and reset pulses, the console session, the management channel, terminal-safe text, the data folder. |
-| [`crates/mqtt`](crates/mqtt) | `tower-mqtt` | The host MQTT bridge, shared by the CLI and TOWER Playground: the bridge engine, the embedded broker and its TLS front end, the MQTT API's topics and payloads, cable pairing, the RPC client. |
-| [`crates/hub`](crates/hub) | `tower-hub` | The headless service TOWER Playground runs: the gateway it supervises, the MQTT link it reads the network through, its settings and lock, a simulated dongle. |
-| [`crates/rules`](crates/rules) | `tower-rules` | The rules engine of the host side (no I/O, no clock): the rule data TOWER Playground edits, the engine, the `Rule` trait for rules written in Rust. |
-| [`crates/sim`](crates/sim) | `tower-sim` | The radio network simulated on the computer: the firmware's own files over a simulated radio, EEPROM and clock, thousands of networks with random faults (tests only; [`docs/firmware/simulation.md`](docs/firmware/simulation.md)). |
-| [`firmware/`](firmware) | `tower-sdk` (lib `tower`) | Embassy firmware SDK, `examples/` and the TOWER IoT Kit product `apps/`. Its own Cargo workspace for `thumbv6m-none-eabi`. |
-| [`cli/`](cli) | `tower-cli` (bin `tower`) | Host CLI/TUI: logs, events, shell, flash / erase / reset / chip / protect, `tower gateway` (radio to MQTT), `tower nodes`, `tower net`. |
-| [`gui/`](gui) | `tower-gui` | TOWER Playground, the desktop app (Tauri 2 + Svelte 5): pairing, watching, rules, MQTT and flashing in one window. A skeleton for now; the design is [`docs/gui/design.md`](docs/gui/design.md), the work in [`TASKS.md`](TASKS.md) (T36, T40 onwards). |
-| [`hil/`](hil) | `tower-hil` | HIL bench harness: builds images from `firmware/`, flashes real boards, decodes the console natively, measures power (PPK2). |
-
-**Naming rule:** the directory `crates/X` holds the package `tower-X`. Short directories,
-prefixed packages, so the crate names (`tower_net`, `tower_radio`, ...) can't be confused with
-the SDK's own modules (`tower::radio`, `tower::shell`) or the `tower` commands.
-
-Siblings depend on each other **by path**: the firmware, the CLI and the HIL harness all build
-the one `crates/protocol` tree, so the wire format cannot drift between them at build time
-(postcard is not self-describing; this used to be a tag-pinning discipline across five
-repositories, whose full histories were imported here).
+[The architecture](docs/architecture.md) is the page to read first: the parts, the data flow between a
+node, its gateway and the computer, who owns what, and where a change goes.
 
 ```
 tower/
@@ -57,29 +28,31 @@ tower/
 ├── rust-toolchain.toml   the one toolchain (1.101.0 + rustfmt, clippy, llvm-tools, thumbv6m)
 ├── rustfmt.toml          the one house style (110 columns), applied everywhere
 ├── justfile              just check / test / fw / hil / gui
-├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, modules,
-│                         flasher, host, mqtt, hub, rules, sim
-├── firmware/             tower-sdk: src/, examples/, apps/, tools/ (own workspace)
+├── crates/               the shared crates, `crates/X` is the package `tower-X`:
+│                         the wire, the firmware's hardware-free decisions, the host libraries
+├── firmware/             tower-sdk: src/, examples/, bench/, apps/ (own workspace)
 ├── cli/                  tower-cli: the `tower` binary
 ├── gui/                  TOWER Playground: the npm project and src-tauri (tower-gui)
 ├── hil/                  tower-hil: the bench harness
 ├── fuzz/                 cargo-fuzz targets for the decoders and kernels (own workspace)
+├── tools/                the repository's own scripts (Python), called by the recipes
 ├── docs/                 all documentation, by component (index: docs/README.md)
 ├── AGENTS.md             the operating manual for coding agents
 ├── SECURITY.md           vulnerability reporting
-├── TASKS.md              open work and decisions (every session keeps it current)
+├── TASKS.md              the open work (every session keeps it current)
 ├── .claude/skills/       /bootstrap, /build
 ├── THIRD-PARTY-NOTICES.md  the licenses of what the app and the CLI ship (generated; the
 │                         firmware's are in firmware/)
-└── .github/              CI and the release workflow
+└── .github/              CI, the nightly and weekly runs, the release
 ```
 
 ## Documentation
 
-Everything is in [`docs/`](docs/README.md), by component: the firmware SDK and its subsystem
-guides (console, radio, storage, taf and the apps, the gateway, the LCD, the LED strip, PIR), the
-`tower` CLI and its MQTT API, the desktop app's design, the protocol
-and the flasher, testing (HIL, fuzzing) and the security model. [TASKS.md](TASKS.md) holds the open work and the decisions.
+Everything is in [`docs/`](docs/README.md), by component: the firmware SDK and its subsystem guides
+(console, radio, storage, taf and the apps, the gateway, the modules, the LCD, the LED strip), the
+`tower` CLI and its MQTT API, the desktop app's design, the protocol and the flasher, testing and the
+security model. [TASKS.md](TASKS.md) holds the open work, [docs/decisions.md](docs/decisions.md) why
+things are as they are.
 
 ## Quick start
 
@@ -98,11 +71,11 @@ cd tower
 cargo install --locked --path cli  # the `tower` CLI on your PATH (= just install-cli)
 tower devices --ask                # the connected boards, and what each one runs
 
-just fw examples                   # firmware example names
+just fw examples                   # the names of the examples
 just fw flash example blinky       # build + flash over the UART bootloader (board attached)
 tower logs                         # decoded console
 tower                              # the console TUI: events, shell and logs
-tower exec "system resource print"  # one shell command, its reply, exit
+tower exec "system status"         # one shell command, its reply, exit
 
 just gui dev                       # TOWER Playground in development mode
 ```
@@ -140,7 +113,7 @@ advisory database).
   its callers; see the runbook in [`AGENTS.md`](AGENTS.md).
 - Security issues: see [`SECURITY.md`](SECURITY.md) (private vulnerability reporting). What the stack
   protects, against whom and its known limits: [`docs/security-model.md`](docs/security-model.md).
-- No em or en dashes in code, comments, docs, UI texts or commit messages.
+- No em or en dashes in code, comments, docs, UI texts or commit messages (`just style`).
 
 ## License
 

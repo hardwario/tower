@@ -5,36 +5,37 @@
 //! The gateway is a *transparent bridge*: it authenticates/decrypts the radio frame
 //! (net layer) and forwards the payload verbatim; it never decodes this schema. Only
 //! the **node firmware** and the **host CLI** must agree on it, which is why it carries a
-//! schema tag of its own: [`RADIO_TAG`] (the radio schema's structural hash folded to 16 bits,
-//! [`fingerprint::RADIO_HASH`](crate::fingerprint::RADIO_HASH)) leads every envelope, apart from
+//! schema tag of its own: [`RADIO_TAG`] (the radio schema's hash folded to 16 bits,
+//! [`schema_tag::RADIO_HASH`](crate::schema_tag::RADIO_HASH)) leads every envelope, apart from
 //! the console's [`CONSOLE_TAG`](crate::CONSOLE_TAG).
 //!
 //! Envelope: `RADIO_TAG (2, LE) ‖ postcard(NodeMsg | NodeCmd)`, always ≤
 //! [`MAX_RADIO_PAYLOAD`] bytes (the radio MTU; the firmware static-asserts equality
 //! with its net-layer `MAX_PAYLOAD`).
 //!
-//! Evolution: change the types and rebuild every end from the same checkout; the tag follows.
+//! To change it, change the types and rebuild every end from the same checkout; the tag follows.
 //! A node or host built from another checkout is refused per envelope
 //! ([`Error::SchemaMismatch`]), never half-understood.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, from_bytes_exact};
+use crate::props::Class;
+use crate::{Error, ShellResponse, decode_payload};
 
 /// The radio schema tag leading every envelope (little-endian):
-/// [`fingerprint::RADIO_HASH`](crate::fingerprint::RADIO_HASH) folded to 16 bits.
-pub const RADIO_TAG: u16 = crate::fingerprint::fold16(crate::fingerprint::RADIO_HASH);
+/// [`schema_tag::RADIO_HASH`](crate::schema_tag::RADIO_HASH) folded to 16 bits.
+pub const RADIO_TAG: u16 = crate::schema_tag::fold16(crate::schema_tag::RADIO_HASH);
 
 /// Envelope header: the 2-byte [`RADIO_TAG`].
 pub const ENVELOPE_HDR: usize = 2;
 
 /// Max envelope size = the radio MTU (net-layer `MAX_PAYLOAD`). One `NodeMsg` /
 /// `NodeCmd` always fits a single radio frame: there is no radio-level chunking;
-/// [`NodeShellChunk`] chunks *content* instead.
+/// [`NodeMsg::Shell`] chunks *content* instead.
 pub const MAX_RADIO_PAYLOAD: usize = 74;
 
-/// Shell text bytes per [`NodeShellChunk`] / longest [`NodeCmd::Shell`] line: the
+/// Shell text bytes per [`NodeMsg::Shell`] / longest [`NodeCmd::Shell`] line: the
 /// MTU minus the worst-case envelope overhead, with margin. Pinned ≤ MTU by test.
 pub const RADIO_SHELL_CHUNK: usize = 56;
 
@@ -56,9 +57,9 @@ pub struct NodeInfo<'a> {
     /// ≤ 8 bytes.
     pub firmware_version: &'a str,
     pub session_id: u32,
-    /// The node sleeps between uplinks (downlinks must be queued on the gateway); `false` for a
-    /// listening node, which keeps its receiver on.
-    pub sleeping: bool,
+    /// Whether a downlink has to wait for the node's next uplink. (The table says it, too; the host may
+    /// not have it yet.)
+    pub class: Class,
     /// The node has no wall-clock time, or its last sync is old: the host answers with
     /// [`NodeCmd::Time`].
     pub wants_time: bool,
@@ -68,20 +69,7 @@ pub struct NodeInfo<'a> {
     pub table: u32,
 }
 
-/// One chunk of a remote-shell response (mirrors the console `ShellResponse`
-/// discipline: `result` authoritative on the `last` chunk, `chunk` indexes detect
-/// a lost chunk mid-response).
-#[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
-pub struct NodeShellChunk<'a> {
-    pub cmd_id: u16,
-    pub result: u8,
-    pub chunk: u16,
-    pub last: bool,
-    /// ≤ [`RADIO_SHELL_CHUNK`] bytes.
-    pub text: &'a str,
-}
-
-/// Node → host application messages. Variant order is the wire; never reorder.
+/// Node → host application messages.
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub enum NodeMsg<'a> {
     #[serde(borrow)]
@@ -89,22 +77,22 @@ pub enum NodeMsg<'a> {
     /// Current values of properties, `(id, value)` (see [`props`](crate::props)): what changed,
     /// and every state and setting on a heartbeat.
     Report {
-        /// Which table the ids are of ([`mark`](crate::table::mark)).
-        table: u16,
+        /// Which table the ids are of ([`table_mark`](crate::table::table_mark)).
+        table_mark: u16,
         values: heapless::Vec<(u8, i32), MAX_REPORT>,
     },
     /// The event property `id` happened; `value` is its detail, `count` the running count of this
     /// event since boot (RAM-only: a reset means the node rebooted, see [`NodeInfo::session_id`]),
     /// so the host can see events lost on the air.
     Event {
-        /// Which table the id is of ([`mark`](crate::table::mark)).
-        table: u16,
+        /// Which table the id is of ([`table_mark`](crate::table::table_mark)).
+        table_mark: u16,
         id: u8,
         value: i32,
         count: u32,
     },
     #[serde(borrow)]
-    Shell(NodeShellChunk<'a>),
+    Shell(ShellResponse<'a>),
     /// A piece of the node's property table ([`table`](crate::table)), as [`NodeCmd::Table`] asked for
     /// it: the bytes from `from` on, at most [`RADIO_TABLE_CHUNK`] of them; `last` with the table's
     /// end. The node sends piece after piece and stops at the first that is lost: the host asks again
@@ -119,7 +107,7 @@ pub enum NodeMsg<'a> {
 }
 
 /// Host → node application messages: from the gateway's downlink queue on a sleeping node's next
-/// uplink, or at once to a listening node. Variant order is the wire; never reorder.
+/// uplink, or at once to a listening node.
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub enum NodeCmd<'a> {
     /// Run `line` in the node's shell dispatcher; respond with [`NodeMsg::Shell`]
@@ -134,8 +122,8 @@ pub enum NodeCmd<'a> {
     /// was made for another table (the node was flashed with another app meanwhile) changes nothing: the
     /// node answers as to [`NodeCmd::Describe`].
     Set {
-        /// Which table the id is of ([`mark`](crate::table::mark)).
-        table: u16,
+        /// Which table the id is of ([`table_mark`](crate::table::table_mark)).
+        table_mark: u16,
         id: u8,
         value: i32,
     },
@@ -194,7 +182,7 @@ pub fn encode_node_msg(msg: &NodeMsg<'_>, out: &mut [u8]) -> Result<usize, Error
 /// fails to parse **or carries trailing bytes** is [`Error::Malformed`] (the net layer hands
 /// over the exact payload length, so a tail means a node built from another schema).
 pub fn decode_node_msg(data: &[u8]) -> Result<NodeMsg<'_>, Error> {
-    from_bytes_exact(split_envelope(data)?)
+    decode_payload(split_envelope(data)?)
 }
 
 /// Encode a [`NodeCmd`] envelope into `out` (the bytes a host hands to the
@@ -206,5 +194,5 @@ pub fn encode_node_cmd(cmd: &NodeCmd<'_>, out: &mut [u8]) -> Result<usize, Error
 /// Decode a [`NodeCmd`] envelope (what a node receives in its downlink window). A body that
 /// fails to parse or carries trailing bytes is [`Error::Malformed`].
 pub fn decode_node_cmd(data: &[u8]) -> Result<NodeCmd<'_>, Error> {
-    from_bytes_exact(split_envelope(data)?)
+    decode_payload(split_envelope(data)?)
 }

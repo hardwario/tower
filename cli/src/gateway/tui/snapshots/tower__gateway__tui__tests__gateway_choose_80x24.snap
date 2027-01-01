@@ -6,7 +6,7 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
-│   ╭ Effect ──────────────────────────────────────────────────────────────╮   │
+│   ╭ Strip effect ────────────────────────────────────────────────────────╮   │
 │ ▌●│                                                                      │   │
 │  ○│  On lights:                                                          │   │
 │  ·│                                                                      │et │
@@ -23,7 +23,7 @@ expression: frame
 │  B│                                                                      │ow │
 │ Se│  3 of 18                                                             │─  │
 │  H│                                                                      │ow │
-│  R│   Enter  Set  ↑ ↓  Choose  Esc  Cancel                               │ow │
+│  S│   Enter  Set  ↑ ↓  Choose  Esc  Cancel                               │ow │
 │  L╰──────────────────────────────────────────────────────────────────────╯ow │
 │  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯
@@ -31,7 +31,7 @@ expression: frame
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
-gggghiiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhgggg
+gggghiiiiiiiiiiiiiihhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg
 gggghddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddhgggg

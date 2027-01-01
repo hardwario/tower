@@ -5,7 +5,7 @@
 
 use embassy_time::{Duration, Ticker, Timer};
 use tower::hmi::{Color, Rect};
-use tower::lcd::{Event, Gesture, Rgb};
+use tower::modules::lcd::{Event, Gesture, Rgb};
 
 use crate::{Control, Ctx, End, HUD, Pad};
 

@@ -4,9 +4,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tower_protocol::mgmt::{MGMT_OK, MgmtOp, TX_DELIVERED};
-use tower_protocol::msg::RadioStat;
-use tower_protocol::props::{common, control};
+use tower_protocol::mgmt::{MgmtOp, MgmtResult, TxOutcome};
+use tower_protocol::msg::{GatewayEvent, ShellResult};
+use tower_protocol::props::{Class, actuator, common};
 use tower_protocol::radio::{MAX_RADIO_PAYLOAD, NodeCmd, NodeMsg, decode_node_msg, encode_node_cmd};
 use tower_protocol::table::Table;
 use tower_sim::link::App;
@@ -57,19 +57,19 @@ pub struct Node {
 
 impl Node {
     pub fn listens(&self) -> bool {
-        self.app == App::Control
+        self.app == App::Actuator
     }
 
     /// What a value for it carries of its table.
     pub fn mark(&self) -> u16 {
-        let app = if self.listens() { "control" } else { "button" };
+        let app = if self.listens() { "actuator" } else { "button" };
         Table::standard_named(app).unwrap().mark()
     }
 
     /// Something to set on it, and the range of its values.
     pub fn property(&self) -> (u8, i32, i32) {
         if self.listens() {
-            (control::BRIGHTNESS, 0, 100)
+            (actuator::BRIGHTNESS, 0, 100)
         } else {
             (common::HOLD_TIME, 100, 4000)
         }
@@ -125,22 +125,26 @@ impl Network {
         let n = self.w.shell(id, line);
         self.w
             .hear(id, 5 * SECOND, |h| match h {
-                Heard::Shell { command, code, text } if *command == n => Some((*code, text.clone())),
+                Heard::Shell {
+                    command,
+                    result,
+                    text,
+                } if *command == n => Some((*result, text.clone())),
                 _ => None,
             })
-            .filter(|(code, _)| *code == 0)
+            .filter(|(result, _)| *result == ShellResult::Ok)
             .unwrap_or_else(|| panic!("`{line}` on board {id}"))
             .1
     }
 
     pub fn pair(&mut self, i: usize) {
-        let window = self.w.ask(self.gateway, MgmtOp::PairingOpen { window: 60 });
+        let window = self.w.ask(self.gateway, MgmtOp::PairingOpen { window_s: 60 });
         self.w.run(200 * MS);
         self.w.press(self.nodes[i].id, 5_500 * MS);
         let answer = self.w.answer(self.gateway, 70 * SECOND, window);
         assert_eq!(
             answer.expect("no answer to the pairing").0,
-            MGMT_OK,
+            MgmtResult::Ok,
             "node {i} did not pair"
         );
         self.w.run(10 * SECOND);
@@ -157,12 +161,12 @@ impl Network {
         if self.w.answer(self.gateway, 20 * SECOND, removal).is_none() {
             return false;
         }
-        let window = self.w.ask(self.gateway, MgmtOp::PairingOpen { window: 60 });
+        let window = self.w.ask(self.gateway, MgmtOp::PairingOpen { window_s: 60 });
         self.w.run(200 * MS);
         self.w.shell(self.nodes[i].id, "node pair");
         let answer = self.w.answer(self.gateway, 70 * SECOND, window);
         self.w.run(10 * SECOND);
-        answer.is_some_and(|(code, _)| code == MGMT_OK)
+        answer.is_some_and(|(result, _)| result == MgmtResult::Ok)
     }
 
     /// The bridge tells the gateway of a node that listens, once it has read its `NodeInfo`: a node the
@@ -173,12 +177,12 @@ impl Network {
         let op = MgmtOp::NodeUpdate {
             addr: self.nodes[i].addr,
             name: None,
-            flags: Some(0),
+            class: Some(Class::Listening),
             table: None,
         };
         let update = self.w.ask(self.gateway, op);
         let answer = self.w.answer(self.gateway, SECOND, update);
-        answer.is_some_and(|(code, _)| code == MGMT_OK)
+        answer.is_some_and(|(result, _)| result == MgmtResult::Ok)
     }
 
     /// What the gateway hears from a node, up to something `wanted`.
@@ -190,7 +194,7 @@ impl Network {
     ) -> Option<R> {
         let addr = self.nodes[i].addr;
         self.w.hear(self.gateway, limit, |h| match h {
-            Heard::Uplink { src, data, .. } if *src == addr => {
+            Heard::Uplink { node_addr, data, .. } if *node_addr == addr => {
                 decode_node_msg(data).ok().and_then(|m| wanted(&m))
             }
             _ => None,
@@ -227,20 +231,28 @@ impl Network {
         self.click_again(i, limit)
     }
 
-    /// Put a value for a node into the gateway's queue, for `ttl` seconds.
-    pub fn push(&mut self, i: usize, value: i32, ttl: u16) -> u16 {
+    /// Put a value for a node into the gateway's queue, for `ttl_s` seconds.
+    pub fn push(&mut self, i: usize, value: i32, ttl_s: u16) -> u16 {
         let (id, ..) = self.nodes[i].property();
-        let table = self.nodes[i].mark();
-        self.command(i, &NodeCmd::Set { table, id, value }, ttl)
+        let table_mark = self.nodes[i].mark();
+        self.command(
+            i,
+            &NodeCmd::Set {
+                table_mark,
+                id,
+                value,
+            },
+            ttl_s,
+        )
     }
 
     /// Put any command for a node there.
-    pub fn command(&mut self, i: usize, command: &NodeCmd<'_>, ttl: u16) -> u16 {
+    pub fn command(&mut self, i: usize, command: &NodeCmd<'_>, ttl_s: u16) -> u16 {
         let mut data = [0; MAX_RADIO_PAYLOAD];
         let len = encode_node_cmd(command, &mut data).unwrap();
         let op = MgmtOp::QueuePush {
             node_addr: self.nodes[i].addr,
-            ttl,
+            ttl_s,
             data: &data[..len],
         };
         self.w.ask(self.gateway, op)
@@ -250,7 +262,7 @@ impl Network {
     pub fn set(&mut self, i: usize, value: i32, limit: u64) -> bool {
         let push = self.push(i, value, 600);
         let queued = self.w.answer(self.gateway, SECOND, push);
-        if queued.is_none_or(|(code, _)| code != MGMT_OK) {
+        if queued.is_none_or(|(result, _)| result != MgmtResult::Ok) {
             return false;
         }
         let (id, ..) = self.nodes[i].property();
@@ -272,7 +284,7 @@ impl Network {
             let from = have.len() as u16;
             let push = self.command(i, &NodeCmd::Table { from }, 600);
             asked += 1;
-            if self.w.answer(self.gateway, SECOND, push)?.0 != MGMT_OK {
+            if self.w.answer(self.gateway, SECOND, push)?.0 != MgmtResult::Ok {
                 return None;
             }
             if !self.nodes[i].listens() {
@@ -296,14 +308,14 @@ impl Network {
 
     pub fn renew(&mut self, i: usize) -> u16 {
         let addr = self.nodes[i].addr;
-        self.w.ask(self.gateway, MgmtOp::NodeRenewKey { addr })
+        self.w.ask(self.gateway, MgmtOp::NodeKeyRenew { addr })
     }
 
     /// Renew a node's key, waking it if it sleeps: whether the gateway says it is done.
     pub fn renewed(&mut self, i: usize, limit: u64) -> bool {
         let asked = self.renew(i);
         let answer = self.w.answer(self.gateway, SECOND, asked);
-        if answer.is_none_or(|(code, _)| code != MGMT_OK) {
+        if answer.is_none_or(|(result, _)| result != MgmtResult::Ok) {
             return false;
         }
         if !self.nodes[i].listens() {
@@ -312,13 +324,13 @@ impl Network {
         let addr = self.nodes[i].addr;
         self.w
             .hear(self.gateway, limit, |h| match h {
-                Heard::Stat(RadioStat::KeyRenewed { node }) if *node == addr => Some(()),
+                Heard::Gateway(GatewayEvent::KeyRenewed { node_addr }) if *node_addr == addr => Some(()),
                 _ => None,
             })
             .is_some()
     }
 
     pub fn delivered(heard: &Heard, to: u32) -> bool {
-        matches!(heard, Heard::Stat(RadioStat::Tx { dest, outcome: TX_DELIVERED, .. }) if *dest == to)
+        matches!(heard, Heard::Gateway(GatewayEvent::Downlink { node_addr, outcome: TxOutcome::Delivered, .. }) if *node_addr == to)
     }
 }

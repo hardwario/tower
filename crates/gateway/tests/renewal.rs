@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use tower_gateway::registry::{self, ALL_BUCKETS, BucketIo, IoError, NodeRecord, RegistryError};
 use tower_net::renewal::NodeKeys;
+use tower_protocol::props::Class;
 
 const NODE: u32 = 7;
 /// Renewals the gateway may start in one walk: a second can meet the leftovers of the first, a third
@@ -155,7 +156,7 @@ impl State {
             addr: NODE,
             key: bytes(PAIRED),
             key_day: 0,
-            flags: 0,
+            class: Class::Sleeping,
             table: 0,
             name: Default::default(),
         };

@@ -180,7 +180,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     if let Some(text) = trouble(app) {
         left.push(Span::styled(text, bad.add_modifier(Modifier::BOLD)));
     }
-    let port = ui::short_port(&app.port_name);
+    let port = ui::short_port(app.link.port());
     let right = if app.connected() {
         ui::lamp(true, port).to_vec()
     } else {

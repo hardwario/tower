@@ -13,7 +13,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tower_hub::devices::{self, Described, Device, FlashStep, Image};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
-use tower_hub::{Applied, GatewayOp, MqttMessage, PairingWindow, Service, ServiceHandle, Settings, payload};
+use tower_hub::{Applied, MqttMessage, Request, Service, ServiceHandle, Settings, payload};
 
 /// What the commands share: the service (or why it did not start). The app is the service's one
 /// owner: it stops it at the exit (`shutdown` in `lib.rs`); a command only takes a handle.
@@ -132,39 +132,40 @@ pub fn get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdRes
     })
 }
 
-/// One request to the gateway; answers its `data`.
-async fn ask_gateway(state: State<'_, AppState>, op: GatewayOp) -> CmdResult<Value> {
-    blocking(state, move |handle| handle.ask_gateway(op)).await
+/// One request to the gateway; answers its `result`.
+async fn ask_gateway(state: State<'_, AppState>, request: Request) -> CmdResult<Value> {
+    blocking(state, move |handle| handle.ask_gateway(request)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn start_pairing(state: State<'_, AppState>, window_s: u64) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::OpenPairing(PairingWindow::from_secs(window_s))).await
+pub async fn start_pairing(state: State<'_, AppState>, window_s: u16) -> CmdResult<Value> {
+    let window = Some(window_s);
+    ask_gateway(state, Request::PairingOpen { window }).await
 }
 
 #[tauri::command]
 pub async fn cancel_pairing(state: State<'_, AppState>) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::CancelPairing).await
+    ask_gateway(state, Request::PairingCancel).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn rename_node(state: State<'_, AppState>, addr: String, name: String) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::Rename { addr, name }).await
+    ask_gateway(state, Request::NodeRename { addr, name }).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn remove_node(state: State<'_, AppState>, addr: String) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::Remove { addr }).await
+    ask_gateway(state, Request::NodeRemove { addr }).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn renew_node_key(state: State<'_, AppState>, addr: String) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::RenewKey { addr }).await
+    ask_gateway(state, Request::NodeKeyRenew { addr }).await
 }
 
 #[tauri::command]
 pub async fn reboot_gateway(state: State<'_, AppState>) -> CmdResult<Value> {
-    ask_gateway(state, GatewayOp::Reboot).await
+    ask_gateway(state, Request::Reboot).await
 }
 
 /// The last `limit` lines the dongle logged, oldest first.

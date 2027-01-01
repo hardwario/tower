@@ -1,60 +1,33 @@
 //! The wire values the schema tags cannot see.
 //!
-//! `CONSOLE_TAG` and `RADIO_TAG` follow the *shape* of the schema (docs/protocol.md): a field
-//! added, a variant moved. A constant carried in a `u8` field has no shape: change `MGMT_FULL`
-//! from 4 to 5 and both tags stay where they are, the frames still decode, and the two ends
-//! read the same byte as two different things. So these values are pinned here, written out as
-//! numbers: changing one is a wire change like any other (every end rebuilt from the same
-//! checkout), and it has to be made on purpose.
+//! `CONSOLE_TAG` and `RADIO_TAG` follow the schema (docs/protocol.md): a field added, a variant moved or
+//! renamed. A limit both ends hold to, or a part of the framing, is not in it: change one and both
+//! tags stay where they are. So these values are pinned here, written out as numbers: changing one is a
+//! wire change like any other (every end rebuilt from the same checkout), and it has to be made on
+//! purpose.
 
 use tower_protocol::MsgType;
-use tower_protocol::mgmt::*;
+use tower_protocol::mgmt::{Band, MAX_CHANNEL, MAX_NODE_NAME};
 use tower_protocol::radio::{ENVELOPE_HDR, MAX_RADIO_PAYLOAD, MAX_REPORT, RADIO_SHELL_CHUNK};
 
-/// `MgmtResponse.result`.
+/// The limits a request is checked against.
 #[test]
-fn management_result_codes() {
-    assert_eq!(
-        [
-            MGMT_OK,
-            MGMT_UNSUPPORTED,
-            MGMT_BAD_ARG,
-            MGMT_NOT_FOUND,
-            MGMT_FULL,
-            MGMT_BUSY,
-            MGMT_STORAGE,
-            MGMT_TIMEOUT
-        ],
-        [0, 1, 2, 3, 4, 5, 6, 7]
-    );
-}
-
-/// `RadioStat::Tx.outcome`.
-#[test]
-fn transmit_outcome_codes() {
-    assert_eq!(
-        [
-            TX_DELIVERED,
-            TX_NOT_DELIVERED,
-            TX_BUSY,
-            TX_DUTY_LIMITED,
-            TX_ERROR,
-            TX_EXPIRED
-        ],
-        [0, 1, 2, 3, 4, 5]
-    );
-}
-
-/// `NodeEntry.flags` (one bit each), the "never" sentinels of a registry row, the bands and the
-/// limits a request is checked against.
-#[test]
-fn registry_flags_sentinels_and_limits() {
-    assert_eq!((NODE_FLAG_SLEEPING, NODE_FLAG_UNNAMED), (0x01, 0x02));
-    assert_eq!(LAST_SEEN_NEVER, 0xFFFF_FFFF);
-    assert_eq!(RSSI_NONE, 127);
-    assert_eq!((BAND_EU868, BAND_US915), (0, 1));
+fn limits() {
     assert_eq!(MAX_CHANNEL, 2);
     assert_eq!(MAX_NODE_NAME, 16);
+}
+
+/// The names of the bands and the values of the `band` setting are one list in one order.
+#[test]
+fn bands() {
+    for (i, name) in tower_protocol::props::BANDS.iter().enumerate() {
+        let band = Band::from_index(i as i32).unwrap();
+        assert_eq!((band.name(), Band::from_name(name)), (*name, Some(band)));
+    }
+    assert_eq!(Band::ALL.len(), tower_protocol::props::BANDS.len());
+    assert_eq!(Band::from_index(2), None);
+    assert_eq!(Band::from_index(-1), None);
+    assert_eq!(Band::from_name("EU868"), None);
 }
 
 /// The type byte of every console frame: target to host from 0, host to target from 16.
@@ -73,7 +46,7 @@ fn message_type_bytes() {
             (MsgType::Dropped, 6),
             (MsgType::MgmtResponse, 7),
             (MsgType::Uplink, 8),
-            (MsgType::RadioStat, 9),
+            (MsgType::GatewayEvent, 9),
             (MsgType::ShellCommand, 16),
             (MsgType::ShellComplete, 17),
             (MsgType::MgmtRequest, 18),

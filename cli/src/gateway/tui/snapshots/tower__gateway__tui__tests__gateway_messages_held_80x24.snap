@@ -6,51 +6,51 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes  2 Values  3 Shell  4 Messages  5 Log  6 Radio ──────── only kitchen ╮
-│            "ts":1700000003}                                                  │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/illuminance (kept)  {"value":312.0,        │
 │            "ts":1700000003}                                                  │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/co2 (kept)  {"value":812,"ts":1700000003}  │
 │ 12:34:56 ▲ nodes/0x0000ab12/state/temperature/system (kept)  {"value":23.9,  │
 │            "ts":1700000003}                                                  │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/heartbeat (kept)  {"value":900,            │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/heartbeat (kept)  {"value":900,          │
 │            "ts":1700000003}                                                  │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/report-period (kept)  {"value":60,         │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/sample-period (kept)  {"value":60,       │
 │            "ts":1700000003}                                                  │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/led (kept)  {"value":true,"ts":1700000003} │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/accel (kept)  {"value":"medium",           │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/led (kept)  {"value":true,               │
 │            "ts":1700000003}                                                  │
-│ 12:34:56 ▲ nodes/0x0000ab12/state/band (kept)  {"value":"eu868",             │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/tilt-sensitivity (kept)                  │
+│            {"value":"medium","ts":1700000003}                                │
+│ 12:34:56 ▲ nodes/0x0000ab12/setting/band (kept)  {"value":"eu868",           │
 │            "ts":1700000003}                                                  │
 │ 12:34:56 ▲ nodes/0x0000ab12/event/button  {"value":"click","count":42,       │
 │            "counter":1234,"ts":1700000000}                                   │
 │ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}        │
-│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,                          │
-│            "outcome":"not-delivered","ack_rssi":null,"ts":1700000004}        │
+│ 12:34:56 ▲ radio/tx  {"addr":"0x0000ab12","ref":9,"outcome":"not_delivered", │
+│            "ack_rssi":null,"ts":1700000004}                                  │
 ╰──────────────────────────────────────────────────────────────────────── held ╯
  F  Only this node  Space  Held  Esc  All panes                ?  Help  Q  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
 ghhhhhhhhhhhhhhhhhhhhhhhhhhhhiiiiiiiiiiiihhhhhhhhhhhhhhhhgggggggghhhhhhhhhhhhhhg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooooooooooohhhhhhhjjhkkkkkkkhlllllhjjjjjjjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooohhhhhhhjjhkkkkkkkhlllhkkkkhllllllllllhjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnoooooooooooooooooooooooohhhhhhhjjhkkkkkkkhllllhjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooooooooohhhhhhhjjhkkkkkkkhlllhjjjjjjjjjjjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooooooooooooohhhhhhhjjhkkkkkkkhllhjjjjjjjjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooohhhhhhhjjhkkkkkkkhpppphkkkkhllllllllllhjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnooooooooooohhhhhhhjjhkkkkkkkhqqqqqqqqhjjjjjjjjjjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnoooooooooohhhhhhhjjhkkkkkkkhqqqqqqqhjjjjjjjjjjjjjg
-gjjjjjjjjjjjjkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhmmnnnnnnnnnnnnnnnnnoooooooooooojjhkkkkkkkhqqqqqqqhkkkkkkkhllhjjjjjjjg
-gjjjjjjjjjjjjkkkkkkkkkhllllhkkkkhllllllllllhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhrrnnnnnnnnnnnnnnnnnooooooooojjhkkkkhqqqqqqqhkkkkkkhqqqqqqqqhjjjjjjjjg
-gjhhhhhhhhhmmoooooooojjhkkkkkkhqqqqqqqqqqqqhkkkkkkhlhjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjjjjjjjjjjjjkkkkkkkkkhqqqqqqqqqqqqqqqhkkkkkkkkkkhpppphkkkkhllllllllllhjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooooohjjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmhhhhhhhjjhnnnnnnnhooohnnnnhoooooooooohjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoooohjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhooohjjjjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhoohjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmhhhhhhhjjhnnnnnnnhpppphjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmmmmmmmmmmmmmhhhhhhhjjjjjjjjjjjjjjjjjjg
+gjjjjjjjjjjjjhnnnnnnnhqqqqqqqqhnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmhhhhhhhjjhnnnnnnnhqqqqqqqhjjjjjjjjjjjg
+gjjjjjjjjjjjjnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhkklllllllllllllllllmmmmmmmmmmmmjjhnnnnnnnhqqqqqqqhnnnnnnnhoohjjjjjjjg
+gjjjjjjjjjjjjnnnnnnnnnhoooohnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
+gjhhhhhhhhhrrlllllllllllllllllmmmmmmmmmjjhnnnnhqqqqqqqhnnnnnnhqqqqqqqqhjjjjjjjjg
+gjhhhhhhhhhkkmmmmmmmmjjhnnnnnnhqqqqqqqqqqqqhnnnnnhohnnnnnnnnnhqqqqqqqqqqqqqqqhjg
+gjjjjjjjjjjjjnnnnnnnnnnhpppphnnnnhoooooooooohjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggssssssg
 tttuuuuuuuuuuuuuuudtttttttuuuuudvvvvvffffffffffdddddddddddddddvvvfffffdvvvfffffd
 --- legend ---
@@ -64,11 +64,11 @@ g: info on bg
 h: muted on bg
 i: bg on info BOLD
 j: text on bg
-k: cyan on bg
-l: violet on bg
-m: info on bg BOLD
-n: soft on bg
-o: text on bg BOLD
+k: info on bg BOLD
+l: soft on bg
+m: text on bg BOLD
+n: cyan on bg
+o: violet on bg
 p: warn on bg
 q: good on bg
 r: violet on bg BOLD

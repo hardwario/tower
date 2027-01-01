@@ -6,8 +6,8 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long             ● Dongle ttyTEST  ● MQTT 127.0.0.1:1883 tower/
 ╭ 1 Nodes ────────────────────────────── 4 nodes ╮╭ 2 Values ──────── kitchen, climate, 0x0000ab12 ╮
-│    NAME                      SIGNAL    HEARD   ││ ● Reporting, heard now                ▂▄▆█ -67 │
-│ ▌● kitchen ↓2                ▂▄▆█ -67  now     ││ ↓ 2 commands wait for its next report          │
+│    NAME                      SIGNAL    HEARD   ││ ● Reporting, heard 12 s ago           ▂▄▆█ -67 │
+│ ▌● kitchen ↓2                ▂▄▆█ -67  12 s    ││ ↓ 2 commands wait for its next report          │
 │  ○ greenhouse-mon:0          ▂▄▆█ -101 2 h     ││  Temperature, climate  21.48 °C            now │
 │  · 0x00010203                ▂▄▆█      not yet ││  Humidity              44.5 %              now │
 │  ● lights                    ▂▄▆█ -48  now     ││  Illuminance           312.0 lx            now │
@@ -17,10 +17,10 @@ expression: frame
 │                                                ││ Settings ────────────────────────────────────  │
 │                                                │╰────────────────────────────────────── ↓ 5 more ╯
 ╰────────────────────────────────────────────────╯╭ 3 Shell ────────────────────────────── kitchen ╮
-╭ 6 Radio ──────────── channel 3, noise -103 dBm ╮│ ✖ result 5: denied (console-only command)      │
+╭ 6 Radio ──────────── channel 3, noise -103 dBm ╮│ ✖ not allowed over the radio                   │
 │ -30 │                  ▀▀                ▀▀    ││ ❯ led on                                       │
-│     │               ▄▄                         ││ ✖ the node did not confirm it in time          │
-│ -70 │               ██ ▄▄ ▄▄                   ││ ↓ system settings set report-period=30  waitin │
+│     │               ▄▄                         ││ ✖ the node did not take it in time             │
+│ -70 │               ██ ▄▄ ▄▄                   ││ ↓ system settings set sample-period=30  waitin │
 │ -110│██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ▀▀ ██ ██ ██ ││ ↓ led blink  waiting                           │
 │     └───────────────────────────────────────── ││ ❯ system settings set heartbeat=600            │
 │   -7s                  -3s                 now ││ The node sleeps: a command runs when it report │
@@ -30,15 +30,15 @@ expression: frame
 │ 12:34:56 ▲ gateway/rsp/u1  {"id":"u1","ok":true}                                                 │
 │ 12:34:56 ▼ nodes/0x0000ab12/shell/req  {"id":"tui-5","line":"led on"}                            │
 │ 12:34:56 ▲ nodes/0x00000077 (kept)  (cleared)                                                    │
-│ 12:34:56 ▲ radio/tx  {"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,    │
+│ 12:34:56 ▲ radio/tx  {"addr":"0x0000ab12","ref":9,"outcome":"not_delivered","ack_rssi":null,     │
 │            "ts":1700000004}                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  Enter  Run  Esc  Nodes  Tab  Complete  ↑  History  Ctrl-R  Search              F1  Help  F10  Quit
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddeeffffffffffffffffeeffffffffffffffffffffffffffff
 ghhhiiiiiigggggggggggggggggggggggggggggghhhhhhhhhgghhhiiiiiiigggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhg
-gjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjggjkkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjkkkghhhhjg
-gjlmnooooooopppnnnnnnnnnnnnnnnnmmmqrrrrnnsssnnnnjggjtttttttttttttttttttttttttttttttttttttjjjjjjjjjjg
+gjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjggjkjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjkkkghhhhjg
+gjlmnooooooopppnnnnnnnnnnnnnnnnmmmqrrrrnnssssnnnjggjtttttttttttttttttttttttttttttttttttttjjjjjjjjjjg
 gjjujiiiiiiiiiiiiiiiijjjjjjjjjjuggghhhhhjvvvjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiiihhhjjjjjjjjjjjjhhhjg
 gjjhjiiiiiiiiiijjjjjjjjjjjjjjjjggggjjjjjjvvvvvvvjggjjvvvvvvvvvvvvvvvvvvvvvviiiihhjjjjjjjjjjjjjjhhhjg
 gjjkjiiiiiijjjjjjjjjjjjjjjjjjjjkkkkhhhhjjvvvjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiiihhhjjjjjjjjjjjjhhhjg
@@ -48,9 +48,9 @@ gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjjvvvvvvvvvvvvvvvvvvvvvviiiii
 gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjggjhhhhhhhhhggggggggggggggggggggggggggggggggggggjjg
 gjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjgggggggggggggggggggggggggggggggggggggggghhhhhhhhhhg
 ggggggggggggggggggggggggggggggggggggggggggggggggggwxxxxxxxxxwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwhhhhhhhhhw
-ghhhiiiiiigggggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhgwjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjw
+ghhhiiiiiigggggggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhgwjuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjjjjjjjjjjjjjjw
 gjhhhjgyyyyyyyyyyyyyyyyyyzzyyyyyyyyyyyyyyyyzzyyyjgwjhhAAAjttjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjw
-gjjjjjgyyyyyyyyyyyyyyyBByyyyyyyyyyyyyyyyyyyyyyyyjgwjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjjjjjw
+gjjjjjgyyyyyyyyyyyyyyyBByyyyyyyyyyyyyyyyyyyyyyyyjgwjuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuujjjjjjjjjjjjjw
 gjhhhjgyyyyyyyyyyyyyyyCCyDDyEEyyyyyyyyyyyyyyyyyyjgwjtttttttttttttttttttttttttttttttttttttthhhhhhhhjw
 gjhhhhgFFyFFyFFyFFyFFyCCyFFyGGyFFyFFyHHyFFyFFyFFjgwjttttttttttthhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjw
 gjjjjjggggggggggggggggggggggggggggggggggggggggggjgwjIIAAAAAAjAAAAAAAAjtttjJJJJJJJJJhkkkKjjjjjjjjjjjw
@@ -61,7 +61,7 @@ gjjjjjjjjjjjjAAAAAhkkkkkkkkkkkkhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
 gjhhhhhhhhhIIiiiiiiiiiiiiiijjhAAAAhkkkkhAAAAhtttthjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhLLvvvvvvvvvvvvvvvvviiiiiiiiijjhAAAAhkkkkkkkhAAAAAAhkkkkkkkkhjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gjhhhhhhhhhIIvvvvvvvvvvvvvvvvhhhhhhhjjhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
-gjhhhhhhhhhIIiiiiiiiijjhAAAAAAhkkkkkkkkkkkkhAAAAAAhJhAAAAAAAAAhkkkkkkkkkkkkkkkhAAAAAAAAAAhtttthjjjjg
+gjhhhhhhhhhIIiiiiiiiijjhAAAAAAhkkkkkkkkkkkkhAAAAAhJhAAAAAAAAAhkkkkkkkkkkkkkkkhAAAAAAAAAAhtttthjjjjjg
 gjjjjjjjjjjjjAAAAhJJJJJJJJJJhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 oooooooffffdoooooffffffdooooofffffffffdoooffffffffdoooooooofffffffdddddddddddddoooofffffdooooofffffd

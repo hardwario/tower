@@ -4,12 +4,13 @@
 
 use serde_json::{Map, Value, json};
 use tower_gateway::queue::PER_NODE_CAP;
-use tower_protocol::props::{Access, Class, Prop, Type};
+use tower_protocol::props::{Access, Prop, Type};
 
 use crate::devices::{Described, Device, Image};
+use crate::payload::Class;
 use crate::settings::GatewayMode;
 use crate::state::{GatewayState, LinkState, NodeState, ServiceState, Snapshot};
-use crate::{MqttMessage, SetOutcome, ShellAnswer, ShellResult, payload, settable};
+use crate::{MqttMessage, SetOutcome, ShellAnswer, payload, settable};
 
 /// The program, where its gateway is, and the state of its parts.
 pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
@@ -82,8 +83,8 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
 
 /// The gateway: the app's gateway state (as `get_app_status` shows it), the dongle as its
 /// bridge describes it (`gateway/status`; its USB serial number when it is among `devices`), the
-/// bridge's own counters (`gateway/stats`, which count from the bridge's start, not the
-/// dongle's), the radio, the pairing window. Each fact once.
+/// bridge itself (its state, and its counters in `gateway/stats`, which count from its start, not
+/// the dongle's), the radio, the pairing window. Each fact once.
 pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
     let local = s.settings.gateway.mode == GatewayMode::Local;
     let mut out = json!({
@@ -93,25 +94,28 @@ pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
         "pairing": s.pairing,
     });
     let mut dongle = Map::new();
+    let mut bridge = Map::new();
     if let Some(st) = &s.status {
-        dongle.insert("addr".into(), json!(st.gateway));
+        dongle.insert("addr".into(), json!(st.addr));
         dongle.insert("firmware".into(), json!(st.firmware));
         dongle.insert("firmware_version".into(), json!(st.firmware_version));
         if !local {
             // A local gateway's port is the gateway state's.
             dongle.insert("serial_port".into(), json!(st.serial_port));
         }
-        dongle.insert("serial_up".into(), json!(st.serial_up));
-        dongle.insert("bridge_online".into(), json!(st.state != "offline"));
         dongle.insert("session".into(), json!(st.session_id));
         dongle.insert(
             "session_note".into(),
-            json!("A new number after every restart of the dongle (reboot_gateway, a power cut)."),
+            json!(
+                "A new number after every restart of the dongle (reboot_gateway, a power cut); null \
+                 until the bridge has seen one."
+            ),
         );
         dongle.insert(
             "matches_this_app".into(),
             json!(st.schema == payload::SCHEMA && st.wire == payload::wire_tags()),
         );
+        bridge.insert("state".into(), json!(st.state));
     }
     if local && let Some(device) = devices.iter().find(|d| d.gateway) {
         dongle.insert("usb_serial".into(), json!(device.usb_serial));
@@ -120,28 +124,23 @@ pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
         out["dongle"] = Value::Object(dongle);
     }
     if let Some(stats) = &s.stats {
-        out["bridge"] = json!({
-            "uptime_s": stats.uptime,
-            "uplinks_since_start": stats.uplinks,
-            "nodes": stats.nodes,
-            "shell_lines_pending": stats.queued,
-            "note": "The bridge's counters, from its start (in local mode, the app's gateway \
-                start); a node's uplinks count from the dongle's.",
-        });
+        bridge.insert("uptime_s".into(), json!(stats.uptime));
+        bridge.insert("uplinks_since_start".into(), json!(stats.uplinks));
+        bridge.insert("nodes".into(), json!(stats.nodes));
+        bridge.insert("queued".into(), json!(stats.queued));
+        bridge.insert(
+            "note".into(),
+            json!(
+                "The counters are the bridge's, from its start (in local mode, the app's gateway \
+                 start); a node's uplinks count from the dongle's."
+            ),
+        );
         out["radio"] = json!({ "ambient_rssi_dbm": stats.rssi, "channel": stats.channel });
     }
-    out
-}
-
-/// Whether a node sleeps between uplinks or listens: its table's class, else what the registry
-/// says.
-fn class(n: &NodeState) -> &'static str {
-    match n.node.known_table().map(|t| t.class) {
-        Some(Class::Listening) => "listening",
-        Some(Class::Sleeping) => "sleeping",
-        None if n.node.sleeping => "sleeping",
-        None => "listening",
+    if !bridge.is_empty() {
+        out["bridge"] = Value::Object(bridge);
     }
+    out
 }
 
 /// A node as `list_nodes` shows it: its registry row, its latest values (what it measures and
@@ -160,16 +159,17 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
         if let Some(unit) = prop.and_then(unit) {
             v["unit"] = json!(unit);
         }
-        let setting = prop.is_some_and(|p| matches!(p.access, Access::Param | Access::LocalParam));
+        let setting = prop.is_some_and(|p| p.access.is_setting());
         if setting { &mut settings } else { &mut values }.insert(name.clone(), v);
     }
     let mut out = json!({
         "addr": n.node.addr,
         "name": n.node.name,
         "kind": if n.node.kind.is_empty() { Value::Null } else { json!(n.node.kind) },
-        "class": class(n),
+        "class": n.node.class,
         "last_heard": n.heard_ts.and_then(local_time),
         "last_heard_age_s": n.heard_ts.map(|ts| now.saturating_sub(ts)),
+        "health": n.node.health,
         "rssi_dbm": n.node.rssi,
         "uplinks": n.node.uplinks,
         "queued": n.node.queued,
@@ -177,7 +177,7 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
         "values": values,
         "settings": settings,
     });
-    if n.heard_ts.is_none() && n.node.last_seen.is_none() {
+    if n.heard_ts.is_none() {
         // A row the dongle keeps for a node it has not heard: asleep, out of reach, without
         // power, or paired elsewhere since.
         out["heard"] = json!("not since the dongle started");
@@ -185,11 +185,11 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
     out
 }
 
-/// A node as `get_node` shows it: its summary, the shell lines waiting for it, and its
+/// A node as `get_node` shows it: its summary, the commands waiting for it, and its
 /// property table (or a note while that is not known).
 pub(super) fn node_detail(n: &NodeState, now: u64) -> Value {
     let mut out = node_summary(n, now);
-    out["pending_shell"] = json!(n.pending);
+    out["queue"] = json!(n.queue);
     match n.node.known_table() {
         Some(table) => out["properties"] = table.props.iter().map(prop).collect(),
         None => {
@@ -217,8 +217,8 @@ fn access(a: Access) -> &'static str {
         Access::State => "state",
         Access::Control => "control",
         Access::Event => "event",
-        Access::Param => "setting",
-        Access::LocalParam => "local setting",
+        Access::Setting { .. } => "setting",
+        Access::LocalSetting { .. } => "local setting",
     }
 }
 
@@ -247,12 +247,11 @@ pub(super) fn prop(p: &Prop) -> Value {
             v["type"] = json!("enum");
             v["values"] = json!(names);
         }
+        Type::Color => v["type"] = json!("color"),
     }
-    if !p.default.is_empty() {
-        // Typed as the values are (`900`, `true`), the text where it does not parse.
-        v["default"] =
-            p.ty.parse(p.default)
-                .map_or_else(|| json!(p.default), |raw| payload::prop_value(&p.ty, raw));
+    if let Some(default) = p.access.default() {
+        // Typed as the values are (`900`, `true`).
+        v["default"] = payload::prop_value(&p.ty, default);
     }
     v
 }
@@ -281,7 +280,7 @@ pub(super) fn pairing_open(window_s: u64, simulated: bool) -> Value {
         "window_s": window_s,
         "next": "Ask the user to start pairing on the node now. Then call get_gateway: \
             pairing.joined is the node's address. get_node with the address gives its name a few seconds after the join, and its values after \
-            its first report (a listening node: 24 to 48 s).",
+            its first report (a listening node on US 915: up to 24 s).",
     })
 }
 
@@ -303,7 +302,7 @@ pub(super) fn set(n: &NodeState, property: &str, outcome: &SetOutcome) -> Value 
 /// one is: the queue changes under it (a set of the same property replaced, the node took one),
 /// so `get_node`'s `queued` is the count to read.
 fn set_note(n: &NodeState) -> String {
-    if !n.node.sleeping {
+    if n.node.class == Class::Listening {
         return "Sent; no confirming report yet. get_node shows the property's value and time.".into();
     }
     format!(
@@ -320,15 +319,15 @@ pub(super) fn shell(n: &NodeState, line: &str, answer: &ShellAnswer) -> Value {
         "node": n.node.addr,
         "line": line,
         "output": answer.text,
-        "result": answer.result,
-        "ok": answer.result == ShellResult::Ok,
+        "ok": answer.error.is_none(),
+        "error": answer.error,
         "truncated": answer.truncated,
     })
 }
 
 /// A shell line still queued after `wait_s`: where its answer will appear.
 pub(super) fn shell_pending(n: &NodeState, line: &str, id: &str, wait_s: u64) -> Value {
-    let sleeps = if n.node.sleeping {
+    let sleeps = if n.node.class == Class::Sleeping {
         " (the node sleeps until its next uplink)"
     } else {
         ""
@@ -346,7 +345,6 @@ pub(super) fn shell_pending(n: &NodeState, line: &str, id: &str, wait_s: u64) ->
     })
 }
 
-/// One message of the MQTT feed.
 /// Which topics `get_mqtt_log` answers: those containing `topic`, without `exclude`.
 pub(super) struct TopicFilter {
     pub topic: String,
@@ -444,25 +442,27 @@ mod tests {
     use tower_protocol::table::Table;
 
     use super::*;
+    use crate::ErrorCode;
     use crate::devices::BoardKind;
+    use crate::payload::Class::{Listening, Sleeping};
 
-    fn node(kind: &str, sleeping: bool) -> NodeState {
+    fn node(kind: &str, class: Class) -> NodeState {
         NodeState {
             node: payload::Node {
                 addr: topics::node_hex(7),
                 name: "hall".into(),
                 kind: kind.into(),
                 table: Table::standard_named(kind).map(|t| tables::hex(t.fingerprint)),
-                sleeping,
-                unnamed: false,
-                last_seen: Some(3),
+                class,
+                last_seen: Some(1_000),
+                health: payload::Health::Good,
                 rssi: Some(-70),
                 uplinks: 12,
                 queued: 1,
                 renewing: false,
             },
             addr_num: 7,
-            pending: Vec::new(),
+            queue: Vec::new(),
             states: BTreeMap::from([(
                 "temperature/system".to_string(),
                 payload::State {
@@ -476,9 +476,12 @@ mod tests {
 
     #[test]
     fn a_node_with_its_values_and_their_units() {
-        let summary = node_summary(&node("button", true), 1_030);
+        let summary = node_summary(&node("button", Sleeping), 1_030);
         assert_eq!(summary["addr"], "0x00000007");
-        assert_eq!(summary["class"], "sleeping");
+        assert_eq!(
+            (&summary["class"], &summary["health"]),
+            (&json!("sleeping"), &json!("good"))
+        );
         assert_eq!(summary["last_heard_age_s"], 30);
         let value = &summary["values"]["temperature/system"];
         assert_eq!(
@@ -489,7 +492,7 @@ mod tests {
         assert!(summary.get("heard").is_none());
 
         // A setting apart from the values.
-        let mut button = node("button", true);
+        let mut button = node("button", Sleeping);
         button.states.insert(
             "heartbeat".into(),
             payload::State {
@@ -503,7 +506,7 @@ mod tests {
         assert!(summary["values"].get("temperature/system").is_some());
 
         // A row the dongle keeps for a node it has not heard.
-        let mut stale = node("button", true);
+        let mut stale = node("button", Sleeping);
         (stale.node.last_seen, stale.heard_ts) = (None, None);
         assert_eq!(
             node_summary(&stale, 1_030)["heard"],
@@ -511,14 +514,14 @@ mod tests {
         );
 
         // Not introduced yet: no kind, the class from the registry, no property table.
-        let unknown = node_detail(&node("", false), 1_030);
+        let unknown = node_detail(&node("", Listening), 1_030);
         assert_eq!(
             (&unknown["kind"], &unknown["class"]),
             (&Value::Null, &json!("listening"))
         );
         assert_eq!(unknown["properties"], Value::Null);
         assert!(unknown["note"].is_string());
-        let known = node_detail(&node("control", false), 1_030);
+        let known = node_detail(&node("actuator", Listening), 1_030);
         assert!(known.get("note").is_none());
         let props = known["properties"].as_array().unwrap();
         assert!(
@@ -547,9 +550,9 @@ mod tests {
         // Defaults typed as the values are.
         assert!(p("button", "heartbeat")["default"].is_number());
         assert!(p("button", "led")["default"].is_boolean());
-        assert_eq!(p("button", "accel")["type"], "enum");
+        assert_eq!(p("button", "tilt-sensitivity")["type"], "enum");
         assert!(
-            p("button", "accel")["values"]
+            p("button", "tilt-sensitivity")["values"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
         );
@@ -583,33 +586,33 @@ mod tests {
             value: json!(600),
             confirmed: false,
         };
-        let queued = set(&node("button", true), "heartbeat", &unconfirmed);
+        let queued = set(&node("button", Sleeping), "heartbeat", &unconfirmed);
         let note = queued["note"].as_str().unwrap();
         assert!(note.starts_with("Queued: the node sleeps"), "{queued}");
         assert!(note.contains("2 commands per node"), "{queued}");
-        let sent = set(&node("control", false), "power-relay", &unconfirmed);
+        let sent = set(&node("actuator", Listening), "power-relay", &unconfirmed);
         assert!(sent["note"].as_str().unwrap().starts_with("Sent"), "{sent}");
         let confirmed = SetOutcome {
             value: json!(true),
             confirmed: true,
         };
         assert!(
-            set(&node("control", false), "power-relay", &confirmed)
+            set(&node("actuator", Listening), "power-relay", &confirmed)
                 .get("note")
                 .is_none()
         );
 
         let answer = ShellAnswer {
             text: "denied".into(),
-            result: ShellResult::Denied,
+            error: Some(ErrorCode::Denied.into()),
             truncated: false,
         };
-        let shown = shell(&node("control", false), "system eeprom wipe", &answer);
+        let shown = shell(&node("actuator", Listening), "system eeprom wipe", &answer);
         assert_eq!(
-            (&shown["result"], &shown["ok"]),
+            (&shown["error"]["code"], &shown["ok"]),
             (&json!("denied"), &json!(false))
         );
-        let pending = shell_pending(&node("button", true), "node status", "shell-42c6e8-2", 30);
+        let pending = shell_pending(&node("button", Sleeping), "node status", "shell-42c6e8-2", 30);
         assert_eq!(pending["id"], "shell-42c6e8-2");
         let note = pending["note"].as_str().unwrap();
         assert!(note.contains("sleeps"), "{pending}");

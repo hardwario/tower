@@ -7,7 +7,9 @@ use std::time::Instant;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use tower_mqtt::payload::{PendingEntry, RpcResponse, ShellRsp};
+use tower_mqtt::api::{Error, ErrorCode, NodeKey};
+use tower_mqtt::pair::{PairError, Step};
+use tower_mqtt::payload::{Class, Health, PairingState, Queued};
 use tower_protocol::table::Table;
 
 use super::draw::json_spans;
@@ -17,6 +19,8 @@ use super::*;
 const KITCHEN: u32 = 0x0000_AB12;
 const GREENHOUSE: u32 = 0x0000_CD34;
 const LIGHTS: u32 = 0x00F0_0D01;
+/// The Unix time at which these tests stand.
+const NOW: u64 = 1_700_000_000;
 
 /// An app with nothing in it, the bridge's end of its two channels, and a clock that stands.
 fn test_app() -> (App, Sender<Event>, Receiver<Input>) {
@@ -30,16 +34,12 @@ fn test_app() -> (App, Sender<Event>, Receiver<Input>) {
             port: "/dev/ttyTEST".into(),
             broker: "127.0.0.1:1883".into(),
             simulated: false,
-            gw: GwParams {
-                addr: 1,
-                band: 0,
-                channel: 0,
-            },
         },
         History::in_memory(Vec::new()),
     );
     app.mqtt_up = true;
     app.clock = || "12:34:56".into();
+    app.now = || NOW;
     (app, etx, irx)
 }
 
@@ -76,14 +76,14 @@ fn node(addr: u32, name: &str, kind: &str) -> NodeView {
         name: name.into(),
         kind: kind.into(),
         table: Table::standard_named(kind),
-        sleeping: true,
-        unnamed: false,
-        last_seen: Some(12),
+        class: Class::Sleeping,
+        last_seen: Some(NOW - 12),
+        health: Health::Good,
         rssi: Some(-67),
         uplinks: 12,
         queued: 0,
         renewing: false,
-        pending: Vec::new(),
+        queue: Vec::new(),
     }
 }
 
@@ -98,7 +98,11 @@ fn message(dir: MqttDir, topic: &str, payload: &str, retain: bool) -> Event {
 
 /// A node reports `prop` = `json`.
 fn state(app: &mut App, addr: u32, prop: &str, json: &str) {
-    let topic = format!("nodes/{}/state/{prop}", topics::node_hex(addr));
+    let known = app.node(addr).and_then(|n| n.view.table?.prop_named(prop));
+    let topic = match known {
+        Some(prop) => topics::node_prop("", addr, prop),
+        None => topics::node_state("", addr, prop),
+    };
     app.on_event(message(
         MqttDir::Out,
         &topic,
@@ -108,19 +112,34 @@ fn state(app: &mut App, addr: u32, prop: &str, json: &str) {
 }
 
 fn kitchen() -> NodeView {
-    let entry = |r, line: &str| PendingEntry {
-        r#ref: r,
-        id: format!("tui-{r}"),
-        line: line.into(),
+    let entry = |at: u16, line: &str| Queued {
+        r#ref: Some(at),
+        state: QueueState::Queued,
+        what: Command::Shell {
+            id: format!("tui-{at}"),
+            line: line.into(),
+        },
     };
     NodeView {
-        pending: vec![
-            entry(9, "system settings set report-period=30"),
+        queue: vec![
+            entry(9, "system settings set sample-period=30"),
             entry(10, "led blink"),
         ],
         queued: 2,
         renewing: false,
         ..node(KITCHEN, "kitchen", "climate")
+    }
+}
+
+fn shell_rsp(id: &str, chunk: u16, text: &str, done: bool, error: Option<ErrorCode>) -> ShellRsp {
+    ShellRsp {
+        id: id.into(),
+        chunk,
+        text: text.into(),
+        truncated: false,
+        done,
+        ok: done.then_some(error.is_none()),
+        error: error.map(Error::from),
     }
 }
 
@@ -133,57 +152,43 @@ fn busy() -> App {
     app.on_event(Event::Registry(vec![
         kitchen(),
         NodeView {
-            last_seen: Some(7412),
+            last_seen: Some(NOW - 7412),
+            health: Health::Lost,
             rssi: Some(-101),
             uplinks: 3051,
             ..node(GREENHOUSE, "greenhouse-mon:0", "greenhouse-monitor")
         },
         NodeView {
-            unnamed: true,
             last_seen: None,
+            health: Health::Unknown,
             rssi: None,
             uplinks: 0,
             ..node(0x0001_0203, "", "")
         },
         NodeView {
-            sleeping: false,
-            last_seen: Some(0),
+            class: Class::Listening,
+            last_seen: Some(NOW),
             rssi: Some(-48),
-            ..node(LIGHTS, "lights", "control")
+            ..node(LIGHTS, "lights", "actuator")
         },
     ]));
 
-    let answer = |id: &str, text: &str, result: u8, error: Option<&str>| Event::Shell {
+    let answer = |id: &str, text: &str, error: Option<ErrorCode>| Event::Shell {
         node: KITCHEN,
-        rsp: ShellRsp {
-            id: id.into(),
-            chunk: 0,
-            text: text.into(),
-            done: true,
-            result,
-            truncated: false,
-            error: error.map(Into::into),
-        },
+        rsp: shell_rsp(id, 0, text, true, error),
     };
-    app.dialog_push(KITCHEN, ShellLine::Sent("system resource print".into()));
+    app.dialog_push(KITCHEN, ShellLine::Sent("system status".into()));
     app.on_event(answer(
         "tui-1",
-        "uptime = 3600 s\nstack = 1840 of 2048 bytes\n",
-        0,
+        "firmware: radio_climate v1.2.0\nuptime: 3600 s\n",
         None,
     ));
     app.dialog_push(KITCHEN, ShellLine::Sent("system eeprom wipe".into()));
-    app.on_event(answer("tui-2", "", 5, None));
+    app.on_event(answer("tui-2", "", Some(ErrorCode::Denied)));
     app.dialog_push(KITCHEN, ShellLine::Sent("led on".into()));
-    app.on_event(answer(
-        "tui-3",
-        "",
-        1,
-        Some("queue TTL expired without a confirmed delivery"),
-    ));
+    app.on_event(answer("tui-3", "", Some(ErrorCode::Expired)));
 
-    let status =
-        r#"{"state":"online","schema":6,"gateway":"0x00000001","firmware":"radio_gateway","serial_up":true}"#;
+    let status = r#"{"state":"online","schema":9,"addr":"0x00000001","firmware":"radio_gateway","firmware_version":"v1.2.0"}"#;
     app.on_event(message(MqttDir::Out, "gateway/status", status, true));
     // The reports before the last one: a room that someone came into.
     for (celsius, percent, lux, ppm) in [
@@ -211,15 +216,15 @@ fn busy() -> App {
         ("co2", "812"),
         ("temperature/system", "23.9"),
         ("heartbeat", "900"),
-        ("report-period", "60"),
+        ("sample-period", "60"),
         ("led", "true"),
-        ("accel", r#""medium""#),
+        ("tilt-sensitivity", r#""medium""#),
         ("band", r#""eu868""#),
     ] {
         state(&mut app, KITCHEN, prop, json);
     }
     state(&mut app, LIGHTS, "power-relay", "true");
-    state(&mut app, LIGHTS, "color", "16744448");
+    state(&mut app, LIGHTS, "strip-color", r##""#ff8000""##);
     state(&mut app, LIGHTS, "temperature/system", "25.1");
     let key = br#"{"id":"u1","op":"node_add","params":{"addr":"0x0000cd34","key":"0123456789abcdef0001020304050607"}}"#;
     let redacted = String::from_utf8(tower_mqtt::payload::redact_secrets(key).into_owned()).unwrap();
@@ -242,7 +247,7 @@ fn busy() -> App {
         (
             MqttDir::Out,
             "radio/tx",
-            r#"{"dest":"0x0000ab12","item":9,"outcome":"not-delivered","ack_rssi":null,"ts":1700000004}"#,
+            r#"{"addr":"0x0000ab12","ref":9,"outcome":"not_delivered","ack_rssi":null,"ts":1700000004}"#,
             false,
         ),
     ] {
@@ -253,10 +258,18 @@ fn busy() -> App {
         "auto-naming node 0x0000cd34 \"greenhouse-mon:0\"",
         "[   12.345] WARN  radio: duty budget at 80 %",
         "[   13.001] ERROR net: replay lane write failed",
-        "refusing set power-relay on 0x0000ab12: a `button` has no property `power-relay`",
     ] {
         app.on_event(Event::Log(line.into()));
     }
+    app.on_event(Event::Set(SetNews {
+        node: KITCHEN,
+        prop: "power-relay".into(),
+        value: true.into(),
+        fate: SetFate::Rejected(Error::new(
+            ErrorCode::BadArgument,
+            "a `climate` has no property `power-relay`",
+        )),
+    }));
     // A noise floor with a busy stretch and two hot spikes.
     let readings = (0..60i32).map(|i| {
         let spike = match i % 17 {
@@ -284,7 +297,7 @@ fn pictures() {
     crate::snapshot::picture("gateway-chart", size, |f| draw::ui(f, &mut app));
     let mut app = busy();
     app.on_event(Event::Pairing(Pairing {
-        state: "open".into(),
+        state: PairingState::Open,
         remaining: Some(45),
         joined: None,
         refused: None,
@@ -321,23 +334,22 @@ fn click(app: &mut App, column: u16, row: u16) {
 }
 
 /// The RPC the screen sent last, if it sent one.
-fn sent_rpc(irx: &Receiver<Input>) -> Option<(String, serde_json::Value)> {
+fn sent_rpc(irx: &Receiver<Input>) -> Option<Request> {
     irx.try_iter()
         .filter_map(|i| match i {
-            Input::Frontend(FrontendCmd::Rpc(r)) => Some((r.op, r.params)),
+            Input::Frontend(FrontendCmd::Rpc { request, .. }) => Some(request),
             _ => None,
         })
         .last()
 }
 
-fn answer(app: &mut App, data: serde_json::Value, error: Option<&str>) {
+fn answer(app: &mut App, outcome: Result<serde_json::Value, Error>) {
     let id = format!("tui-{}", app.next_req);
-    app.on_event(Event::Rpc(RpcResponse {
-        id,
-        ok: error.is_none(),
-        error: error.map(Into::into),
-        data,
-    }));
+    app.on_event(Event::Rpc(Response::new(id, outcome)));
+}
+
+fn kitchen_addr() -> String {
+    topics::node_hex(KITCHEN)
 }
 
 // ---- the panes ----
@@ -473,33 +485,25 @@ fn a_command_goes_to_the_selected_node() {
     assert_eq!((app.selected, app.focus), (Some(GREENHOUSE), Pane::Shell));
 }
 
-/// "report-delta = 50" straddles two chunks: the 56 B radio chunks split at byte offsets, not
+/// "temperature-delta: 0.5" straddles two chunks: the 56 B radio chunks split at byte offsets, not
 /// at line breaks.
 #[test]
 fn chunks_are_put_together_across_line_breaks() {
     let (mut app, _etx, _irx) = test_app();
     app.on_event(Event::Registry(vec![node(KITCHEN, "hello", "climate")]));
     for (chunk, text, done) in [
-        (0, "report-period = 60\r\nre", false),
-        (1, "port-delta = 50\r\naccel = medium\r\n", true),
+        (0, "sample-period: 60\ntemp", false),
+        (1, "erature-delta: 0.5\r\ntilt-sensitivity: medium\n", true),
     ] {
-        let rsp = ShellRsp {
-            id: "u-1".into(),
-            chunk,
-            text: text.into(),
-            done,
-            result: 0,
-            truncated: false,
-            error: None,
-        };
+        let rsp = shell_rsp("u-1", chunk, text, done, None);
         app.on_event(Event::Shell { node: KITCHEN, rsp });
     }
     let said: Vec<ShellLine> = app.dialogs[&KITCHEN].iter().cloned().collect();
     let text = |s: &str| ShellLine::Text(s.into());
     let want = [
-        text("report-period = 60"),
-        text("report-delta = 50"),
-        text("accel = medium"),
+        text("sample-period: 60"),
+        text("temperature-delta: 0.5"),
+        text("tilt-sensitivity: medium"),
     ];
     assert_eq!(said, want);
 }
@@ -541,14 +545,19 @@ fn a_switch_is_turned_and_waits_for_the_node() {
     assert!(!text.contains("→ off"), "{text}");
     assert!(text.contains("✓ lights: Power relay is off"), "{text}");
 
-    // Refused by the bridge: the arrow goes, and a notice says why.
+    // It will not reach the node: the arrow goes, and a notice says why. Not for the value that
+    // another client set meanwhile.
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.wanted.len(), 1);
-    app.on_event(Event::Log(
-        "refusing set power-relay on 0x00f00d01: its queue is full".into(),
-    ));
-    assert!(app.wanted.is_empty());
-    assert!(render(&mut app).contains("Power relay is not set: its queue is full"));
+    for (value, left) in [("off", 1), ("on", 0)] {
+        app.on_event(Event::Set(SetNews {
+            node: LIGHTS,
+            prop: "power-relay".into(),
+            value: value.into(),
+            fate: SetFate::Rejected(Error::new(ErrorCode::Expired, "it was not heard for an hour")),
+        }));
+        assert_eq!(app.wanted.len(), left, "{value}");
+    }
+    assert!(render(&mut app).contains("Power relay is not set: it was not heard for an hour"));
 }
 
 #[test]
@@ -557,7 +566,7 @@ fn a_number_is_checked_before_it_is_sent() {
     let (itx, irx) = channel();
     app.input = itx;
     press(&mut app, KeyCode::Char('2'));
-    app.value = Some("report-period".into());
+    app.value = Some("sample-period".into());
     press(&mut app, KeyCode::Enter);
     // What is typed takes the place of the old value, it is never added to it.
     type_in(&mut app, "4x");
@@ -565,7 +574,7 @@ fn a_number_is_checked_before_it_is_sent() {
     assert!(irx.try_recv().is_err());
     let text = render(&mut app);
     assert!(
-        text.contains("Report period takes 5 to 86400 s, whole, not \"4x\""),
+        text.contains("Sample period takes 5 to 86400 s, whole, not \"4x\""),
         "{text}"
     );
     on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
@@ -575,25 +584,25 @@ fn a_number_is_checked_before_it_is_sent() {
     // It sleeps: nothing is done yet, and the screen does not say so.
     let text = render(&mut app);
     assert!(
-        text.contains("› kitchen: Report period will be 30 s at its next report"),
+        text.contains("› kitchen: Sample period will be 30 s at its next report"),
         "{text}"
     );
     // A report on its way meanwhile still has the old value; the one after it is the answer.
-    state(&mut app, KITCHEN, "report-period", "60");
+    state(&mut app, KITCHEN, "sample-period", "60");
     assert_eq!(app.wanted.len(), 1);
-    state(&mut app, KITCHEN, "report-period", "30");
+    state(&mut app, KITCHEN, "sample-period", "30");
     assert!(app.wanted.is_empty());
     assert_eq!(
         app.notice.as_ref().unwrap().text,
-        "kitchen: Report period is 30 s"
+        "kitchen: Sample period is 30 s"
     );
     // Somebody else's value came through: it is not told as this one.
     press(&mut app, KeyCode::Enter);
     type_in(&mut app, "20");
     press(&mut app, KeyCode::Enter);
     assert!(irx.try_recv().is_ok());
-    state(&mut app, KITCHEN, "report-period", "45");
-    state(&mut app, KITCHEN, "report-period", "45");
+    state(&mut app, KITCHEN, "sample-period", "45");
+    state(&mut app, KITCHEN, "sample-period", "45");
     assert!(app.wanted.is_empty());
     assert!(app.notice.as_ref().unwrap().text.contains("will be 20 s"));
     // A measurement, and what only the cable may set, say why not.
@@ -635,19 +644,16 @@ fn a_colour_is_typed_in_hex() {
     let (itx, irx) = channel();
     app.input = itx;
     app.select(LIGHTS);
-    state(&mut app, LIGHTS, "color", "65280");
+    state(&mut app, LIGHTS, "strip-color", r##""#00ff00""##);
     press(&mut app, KeyCode::Char('2'));
-    app.value = Some("color".into());
+    app.value = Some("strip-color".into());
     press(&mut app, KeyCode::Enter);
     let text = render(&mut app);
-    assert!(text.contains(" 0x00ff00"), "{text}");
+    assert!(text.contains(" #00ff00"), "{text}");
     type_in(&mut app, "red");
     press(&mut app, KeyCode::Enter);
     let text = render(&mut app);
-    assert!(
-        text.contains("Color takes 0xRRGGBB or #RRGGBB, not \"red\""),
-        "{text}"
-    );
+    assert!(text.contains("Strip color takes #RRGGBB, not \"red\""), "{text}");
     on_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     type_in(&mut app, "#FF80");
     assert!(!render(&mut app).contains("#FF80             ██"));
@@ -656,14 +662,14 @@ fn a_colour_is_typed_in_hex() {
     type_in(&mut app, "00");
     let text = render(&mut app);
     assert!(
-        text.contains("██") && text.contains("It takes 0xRRGGBB or #RRGGBB."),
+        text.contains("██") && text.contains("It takes #RRGGBB."),
         "{text}"
     );
     press(&mut app, KeyCode::Enter);
     assert!(
-        matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"0xff8000")
+        matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::Set { value, .. })) if value == b"#ff8000")
     );
-    state(&mut app, LIGHTS, "color", "16744448");
+    state(&mut app, LIGHTS, "strip-color", r##""#ff8000""##);
     assert!(app.wanted.is_empty());
 }
 
@@ -714,13 +720,19 @@ fn a_node_key_is_shown_only_when_confirmed() {
     assert!(matches!(app.modal, Some(Modal::ConfirmReveal(KITCHEN))));
     assert!(sent_rpc(&irx).is_none(), "nothing before the confirmation");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(sent_rpc(&irx).unwrap().0, "reveal_key");
-    let key = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
-    answer(
-        &mut app,
-        serde_json::json!({ "addr": "0x0000ab12", "key": key }),
-        None,
+    let addr = kitchen_addr();
+    assert_eq!(
+        sent_rpc(&irx).unwrap(),
+        Request::NodeKeyReveal { addr: addr.clone() }
     );
+    let key = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
+    let revealed = RevealedKey {
+        addr,
+        key: NodeKey::from_hex(key).unwrap(),
+        tx_floor: 1,
+        rx_floor: 1,
+    };
+    answer(&mut app, Ok(serde_json::to_value(revealed).unwrap()));
     let text = render(&mut app).replace(' ', "");
     assert!(text.contains(key), "{text}");
     press(&mut app, KeyCode::Esc);
@@ -739,13 +751,13 @@ fn the_selected_node_is_renamed_and_removed() {
     press(&mut app, KeyCode::Char('r'));
     type_in(&mut app, "a name far too long for it");
     press(&mut app, KeyCode::Enter);
-    let (op, params) = sent_rpc(&irx).unwrap();
-    assert_eq!(
-        (op.as_str(), &params["name"]),
-        ("node_rename", &"a name far too l".into()),
-        "16 bytes"
-    );
-    answer(&mut app, serde_json::Value::Null, Some("name taken"));
+    let rename = |name: &str| Request::NodeRename {
+        addr: kitchen_addr(),
+        name: name.into(),
+    };
+    assert_eq!(sent_rpc(&irx).unwrap(), rename("a name far too l"), "16 bytes");
+    let taken = Error::new(ErrorCode::BadArgument, "name taken");
+    answer(&mut app, Err(taken));
     assert!(render(&mut app).contains("Renaming kitchen failed: name taken"));
 
     for pane in Pane::ALL {
@@ -771,8 +783,9 @@ fn the_selected_node_is_renamed_and_removed() {
     assert!(sent_rpc(&irx).is_none());
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Char('y'));
-    assert_eq!(sent_rpc(&irx).unwrap().0, "node_remove");
-    answer(&mut app, serde_json::Value::Null, None);
+    let addr = kitchen_addr();
+    assert_eq!(sent_rpc(&irx).unwrap(), Request::NodeRemove { addr });
+    answer(&mut app, Ok(serde_json::Value::Null));
     assert!(render(&mut app).contains("Removed kitchen"));
 
     app.set_focus(Pane::Shell);
@@ -806,12 +819,19 @@ fn a_name_that_would_not_do_stays_in_the_dialog() {
     type_in(&mut app, " pantry ");
     assert!(!render(&mut app).contains("already."), "typing clears it");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(sent_rpc(&irx).unwrap().1["name"], "pantry");
-    answer(&mut app, serde_json::Value::Null, None);
+    assert!(matches!(sent_rpc(&irx).unwrap(), Request::NodeRename { name, .. } if name == "pantry"));
+    answer(&mut app, Ok(serde_json::Value::Null));
     assert_eq!(app.notice.as_ref().unwrap().text, "Renamed kitchen to pantry");
 }
 
-/// What waits for a sleeping node can be taken back: a command, and a value set.
+fn take_back(at: u16) -> Request {
+    Request::QueueDrop {
+        addr: kitchen_addr(),
+        r#ref: std::num::NonZeroU16::new(at),
+    }
+}
+
+/// What waits for a sleeping node can be taken back: a command, and a value set, by another client too.
 #[test]
 fn what_waits_is_taken_back() {
     let mut app = busy();
@@ -821,8 +841,7 @@ fn what_waits_is_taken_back() {
     press(&mut app, KeyCode::Down);
     assert!(render(&mut app).contains("led blink"));
     press(&mut app, KeyCode::Char('x'));
-    let (op, params) = sent_rpc(&irx).unwrap();
-    assert_eq!((op.as_str(), &params["ref"]), ("queue_drop", &10.into()));
+    assert_eq!(sent_rpc(&irx).unwrap(), take_back(10));
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('2'));
@@ -830,8 +849,7 @@ fn what_waits_is_taken_back() {
     press(&mut app, KeyCode::Enter);
     app.on_event(Event::Registry(vec![NodeView {
         queued: 1,
-        renewing: false,
-        pending: Vec::new(),
+        queue: Vec::new(),
         ..kitchen()
     }]));
     let text = render(&mut app);
@@ -848,6 +866,26 @@ fn what_waits_is_taken_back() {
     assert!(app.wanted.is_empty());
     assert!(app.notice.as_ref().unwrap().text.contains("kitchen: LED stays "));
     assert!(render(&mut app).contains("Nothing waits"));
+
+    let set = Queued {
+        r#ref: None,
+        state: QueueState::Waiting,
+        what: Command::Set {
+            prop: "sample-period".into(),
+            value: 30.into(),
+        },
+    };
+    app.on_event(Event::Registry(vec![NodeView {
+        queued: 1,
+        queue: vec![set],
+        ..kitchen()
+    }]));
+    press(&mut app, KeyCode::Down);
+    assert!(render(&mut app).contains("Sample period → 30"));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(
+        matches!(irx.try_recv(), Ok(Input::Frontend(FrontendCmd::TakeBack { node: KITCHEN, prop })) if prop == "sample-period")
+    );
 }
 
 /// The commands `help` listed complete with Tab, as far as they are the same; then what they go on
@@ -867,19 +905,19 @@ fn tab_completes_what_help_listed() {
     };
     assert!(tab(&mut app, "sys").1.contains("help lists the commands"));
     for line in [
-        "system resource print",
+        "system status",
         "system settings print",
         "system settings set <name>=<value>",
-        "climate print",
+        "climate status",
         "climate: 21.5",
     ] {
         app.dialog_push(KITCHEN, ShellLine::Text(line.into()));
     }
     let done = |line: &str, said: &str| (line.to_string(), said.to_string());
-    assert_eq!(tab(&mut app, "cl"), done("climate print", ""));
+    assert_eq!(tab(&mut app, "cl"), done("climate status", ""));
     assert_eq!(
         tab(&mut app, "sys"),
-        done("system ", "resource print, settings print, settings set ")
+        done("system s", "settings print, settings set , status")
     );
     assert_eq!(
         tab(&mut app, "system se"),
@@ -943,46 +981,47 @@ fn a_node_paired_over_the_air_is_named_next() {
     let (mut app, _etx, irx) = test_app();
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Enter);
-    assert_eq!(sent_rpc(&irx).unwrap().0, "node_add_ota");
-    let pairing = |state: &str, joined: Option<&str>| {
+    assert_eq!(sent_rpc(&irx).unwrap(), Request::PairingOpen { window: Some(60) });
+    let pairing = |state: PairingState, joined: Option<&str>| {
         Event::Pairing(Pairing {
-            state: state.into(),
-            remaining: (state == "open").then_some(42),
+            remaining: (state == PairingState::Open).then_some(42),
+            state,
             joined: joined.map(Into::into),
             refused: None,
         })
     };
-    app.on_event(pairing("open", None));
+    app.on_event(pairing(PairingState::Open, None));
     tick_pairing(&mut app);
     let text = render(&mut app);
     assert!(text.contains("PAIRING 42 s"), "{text}");
     app.on_event(Event::Registry(vec![node(KITCHEN, "climate:0", "climate")]));
-    app.on_event(pairing("idle", Some("0x0000ab12")));
+    app.on_event(pairing(PairingState::Idle, Some("0x0000ab12")));
     assert!(
         matches!(&app.modal, Some(Modal::Rename { node: KITCHEN, fresh: true, field, .. }) if field.text() == "climate:0")
     );
     assert_eq!(app.selected, Some(KITCHEN));
 
     // One that is in the list already gets no answer: the panel says why, and the end does too.
-    let refused = |state: &str| {
+    let refused = |state: PairingState| {
+        let open = state == PairingState::Open;
         Event::Pairing(Pairing {
-            state: state.into(),
-            remaining: (state == "open").then_some(30),
+            state,
+            remaining: open.then_some(30),
             joined: None,
-            refused: (state == "open").then(|| "0x0000ab12".into()),
+            refused: open.then(|| "0x0000ab12".into()),
         })
     };
     app.modal = Some(Modal::PairOta {
         opened_at: Instant::now(),
         seen_open: true,
     });
-    app.on_event(refused("open"));
+    app.on_event(refused(PairingState::Open));
     let text = render(&mut app);
     assert!(
         text.contains("climate:0 asks to pair, but it is in the list already."),
         "{text}"
     );
-    app.on_event(refused("idle"));
+    app.on_event(refused(PairingState::Idle));
     let text = render(&mut app);
     assert!(
         text.contains("No node joined: climate:0 is in the list already"),
@@ -994,14 +1033,14 @@ fn a_node_paired_over_the_air_is_named_next() {
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     press(&mut app, KeyCode::Esc);
-    assert_eq!(sent_rpc(&irx).unwrap().0, "pairing_cancel");
+    assert_eq!(sent_rpc(&irx).unwrap(), Request::PairingCancel);
     // Nobody came.
-    app.on_event(pairing("open", None));
+    app.on_event(pairing(PairingState::Open, None));
     app.modal = Some(Modal::PairOta {
         opened_at: Instant::now(),
         seen_open: true,
     });
-    app.on_event(pairing("idle", None));
+    app.on_event(pairing(PairingState::Idle, None));
     assert!(app.modal.is_none());
     assert!(app.notice.as_ref().unwrap().text.starts_with("No node joined"));
 }
@@ -1011,7 +1050,7 @@ fn a_node_paired_over_the_air_is_named_next() {
 fn without_kitchen() -> Event {
     Event::Registry(vec![
         node(GREENHOUSE, "greenhouse", "climate"),
-        node(LIGHTS, "lights", "control"),
+        node(LIGHTS, "lights", "actuator"),
     ])
 }
 
@@ -1064,14 +1103,14 @@ fn a_command_does_not_go_to_the_neighbour() {
     assert_eq!(app.selected, None, "not at the next list either");
     app.on_event(Event::Registry(vec![
         kitchen(),
-        node(LIGHTS, "lights", "control"),
+        node(LIGHTS, "lights", "actuator"),
     ]));
     assert_eq!(app.selected, Some(KITCHEN));
     // In the list of nodes the one that took its place is selected, as in any list.
     app.on_event(without_kitchen());
     press(&mut app, KeyCode::Esc);
     assert_eq!((app.focus, app.selected), (Pane::Nodes, Some(GREENHOUSE)));
-    app.on_event(Event::Registry(vec![node(LIGHTS, "lights", "control")]));
+    app.on_event(Event::Registry(vec![node(LIGHTS, "lights", "actuator")]));
     assert_eq!(app.selected, Some(LIGHTS));
     app.on_event(Event::Registry(Vec::new()));
     assert_eq!(app.selected, None);
@@ -1131,7 +1170,7 @@ fn a_new_node_stays_selected_until_it_is_listed() {
 fn a_selection_stays_on_its_entry() {
     let (mut app, _etx, irx) = test_app();
     app.on_event(Event::Registry(vec![kitchen()]));
-    state(&mut app, KITCHEN, "report-period", "60");
+    state(&mut app, KITCHEN, "sample-period", "60");
     press(&mut app, KeyCode::Char('2'));
     render(&mut app);
     let first = app.value.clone();
@@ -1154,11 +1193,11 @@ fn a_selection_stays_on_its_entry() {
     press(&mut app, KeyCode::Char('w'));
     press(&mut app, KeyCode::Down); // `led blink`
     let mut view = kitchen();
-    view.pending.remove(0);
+    view.queue.remove(0);
     app.on_event(Event::Registry(vec![view.clone()]));
     press(&mut app, KeyCode::Char('x'));
-    assert_eq!(sent_rpc(&irx).unwrap().1["ref"], 10);
-    view.pending[0].r#ref = 11;
+    assert_eq!(sent_rpc(&irx).unwrap(), take_back(10));
+    view.queue[0].r#ref = Some(11);
     app.on_event(Event::Registry(vec![view]));
     press(&mut app, KeyCode::Char('x'));
     assert!(sent_rpc(&irx).is_none());
@@ -1178,21 +1217,21 @@ fn a_selection_stays_on_its_entry() {
 #[test]
 fn a_running_cable_pairing_is_shown_again() {
     let mut app = busy();
-    let (ptx, prx) = channel();
-    let (rtx, _rrx) = channel();
+    let (reports, progress) = channel();
+    let (answers, _receiver) = channel();
     app.cable = Some(CableSession {
-        rx: prx,
-        rpc_tx: rtx,
+        progress,
+        answers,
         port: "/dev/cu.usbserial-2130".into(),
         steps: Vec::new(),
     });
-    ptx.send(CableMsg::Progress("looking at the board".into()))
-        .unwrap();
+    reports.send(Progress::Step(Step::Registering)).unwrap();
     tick_pairing(&mut app);
     press(&mut app, KeyCode::Char('p'));
-    assert!(render(&mut app).contains("looking at the board"));
+    assert!(render(&mut app).contains("registering it on the gateway"));
     press(&mut app, KeyCode::Esc);
-    ptx.send(CableMsg::Failed("no answer".into())).unwrap();
+    let failed = PairError::Key("no random numbers".into());
+    reports.send(Progress::Ended(Err(failed))).unwrap();
     tick_pairing(&mut app);
     press(&mut app, KeyCode::Char('p'));
     assert!(matches!(app.modal, Some(Modal::PairMenu { .. })));
@@ -1371,9 +1410,9 @@ fn the_whole_help_can_be_read() {
 #[test]
 fn a_node_that_is_silent_has_another_sign() {
     let mut app = busy();
-    let now = Instant::now();
-    for (i, silent) in [Some(5), Some(3000), Some(9000), None].into_iter().enumerate() {
-        app.nodes[i].heard = silent.and_then(|s| now.checked_sub(Duration::from_secs(s)));
+    let healths = [Health::Good, Health::Late, Health::Lost, Health::Unknown];
+    for (node, health) in app.nodes.iter_mut().zip(healths) {
+        node.view.health = health;
     }
     let text = render(&mut app);
     for (name, mark) in [("kitchen", '●'), ("lights", '·')] {
@@ -1544,17 +1583,17 @@ fn snapshot_course() {
 /// count down on the wall clock, so they are left out.)
 #[test]
 fn snapshot_dialogs() {
-    let effect = Table::standard_named("control")
+    let effect = Table::standard_named("actuator")
         .unwrap()
-        .prop_named("effect")
+        .prop_named("strip-effect")
         .unwrap();
     let period = Table::standard_named("climate")
         .unwrap()
-        .prop_named("report-period")
+        .prop_named("sample-period")
         .unwrap();
-    let color = Table::standard_named("control")
+    let color = Table::standard_named("actuator")
         .unwrap()
-        .prop_named("color")
+        .prop_named("strip-color")
         .unwrap();
     // A field somebody has typed in.
     let typed = |text: &str| {
@@ -1640,7 +1679,7 @@ fn snapshot_dialogs() {
             Modal::Enter {
                 node: LIGHTS,
                 prop: color,
-                field: typed("0xff8000"),
+                field: typed("#ff8000"),
                 error: None,
             },
         ),

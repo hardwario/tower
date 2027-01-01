@@ -47,13 +47,12 @@ fn a_fingerprint_names_one_table() {
     assert_eq!(fingerprint(&[0x9D, 0x0A, 0xD9, 0x6D]), 1);
 }
 
-fn prop(id: u8, name: &str, ty: TypeDescription, access: Access, default: &str) -> PropDescription {
+fn prop(id: u8, name: &str, ty: TypeDescription, access: Access) -> PropDescription {
     PropDescription {
         id,
         name: name.into(),
         ty,
         access,
-        default: default.into(),
     }
 }
 
@@ -88,18 +87,17 @@ fn an_app_of_ones_own() {
             "temperature/system",
             number(-4000, 12500, 2, "°C"),
             Access::State,
-            "",
         ),
-        prop(16, "wind", number(0, 600, 1, "m/s"), Access::State, ""),
+        prop(16, "wind", number(0, 600, 1, "m/s"), Access::State),
         prop(
             200,
             "valve",
             names(&["closed", "half-open", "open"]),
             Access::Control,
-            "",
         ),
-        prop(17, "gust", number(i32::MIN, i32::MAX, 0, ""), Access::Event, ""),
-        prop(18, "mast", TypeDescription::Bool, Access::Param, "on"),
+        prop(17, "gust", number(i32::MIN, i32::MAX, 0, ""), Access::Event),
+        prop(18, "mast", TypeDescription::Bool, Access::Setting { default: 1 }),
+        prop(19, "lamp", TypeDescription::Color, Access::Control),
     ]);
     let bytes = d.encode().unwrap();
     let t = Table::learn(&bytes).unwrap();
@@ -119,9 +117,9 @@ fn an_app_of_ones_own() {
 /// What no table may say, one thing wrong at a time.
 #[test]
 fn what_a_host_refuses() {
-    let state = |id, name: &str| prop(id, name, TypeDescription::Bool, Access::State, "");
-    let control = |id, name: &str| prop(id, name, TypeDescription::Bool, Access::Control, "");
-    let typed = |ty| prop(20, "x", ty, Access::State, "");
+    let state = |id, name: &str| prop(id, name, TypeDescription::Bool, Access::State);
+    let control = |id, name: &str| prop(id, name, TypeDescription::Bool, Access::Control);
+    let typed = |ty| prop(20, "x", ty, Access::State);
     let many = |n: u8| (0..n).map(|i| state(i, &format!("p{i}"))).collect::<Vec<_>>();
     let long = "w".repeat(MAX_WORD + 1);
     for (props, flaw) in [
@@ -159,10 +157,6 @@ fn what_a_host_refuses() {
         (vec![typed(names(&["on", "off", "on"]))], Flaw::Names { id: 20 }),
         (vec![typed(names(&["on", ""]))], Flaw::Names { id: 20 }),
         (vec![typed(names(&["very high"]))], Flaw::Names { id: 20 }),
-        (
-            vec![prop(5, "a", TypeDescription::Bool, Access::State, "on")],
-            Flaw::Default { id: 5 },
-        ),
     ] {
         let d = weather(props);
         assert_eq!(d.encode(), Err(flaw), "{d:?}");
@@ -184,60 +178,45 @@ fn what_a_host_refuses() {
     assert!(check(&vec![0; MAX_TABLE + 1]) == Err(Flaw::TooLong));
 }
 
-/// A setting's default is a value of its type, written as the host prints one.
+/// A setting's default is a value of its type.
 #[test]
 fn a_setting_has_a_default_of_its_type() {
     let flag = || TypeDescription::Bool;
     let level = || names(&["low", "high"]);
-    let seconds = || number(0, 86_400, 0, "s");
-    let hundredths = || number(0, 1000, 2, "");
-    let tenths = || number(-40, 40, 1, "");
+    let tenths = || number(-40, 400, 1, "");
     let whole = || number(i32::MIN, i32::MAX, 0, "");
     for (ty, default, good) in [
-        (flag(), "on", true),
-        (flag(), "off", true),
-        (flag(), "", false),
-        (flag(), "true", false),
-        (level(), "high", true),
-        (level(), "medium", false),
-        (level(), "", false),
-        (seconds(), "900", true),
-        (seconds(), "0", true),
-        (seconds(), "0900", false),
-        (seconds(), "900.0", false),
-        (seconds(), "86401", false),
-        (seconds(), "-1", false),
-        (seconds(), "", false),
-        (seconds(), "+5", false),
-        (seconds(), "0x10", false),
-        (hundredths(), "0.50", true),
-        (hundredths(), "10.00", true),
-        (hundredths(), "10.01", false),
-        (hundredths(), "0.5", false),
-        (hundredths(), ".50", false),
-        (hundredths(), "5", false),
-        (hundredths(), "1,50", false),
-        (hundredths(), "00.50", false),
-        (tenths(), "-0.5", true),
-        (tenths(), "-0.0", false),
-        (tenths(), "-", false),
-        (tenths(), "-.5", false),
-        (whole(), "-2147483648", true),
-        (whole(), "2147483648", false),
-        (whole(), "99999999999999999999", false),
-        (number(i32::MIN, i32::MAX, 9, ""), "-2.147483648", true),
+        (flag(), 0, true),
+        (flag(), 1, true),
+        (flag(), 2, false),
+        (flag(), -1, false),
+        (level(), 0, true),
+        (level(), 1, true),
+        (level(), 2, false),
+        (level(), -1, false),
+        (tenths(), -40, true),
+        (tenths(), 400, true),
+        (tenths(), -41, false),
+        (tenths(), 401, false),
+        (whole(), i32::MIN, true),
+        (whole(), i32::MAX, true),
+        (TypeDescription::Color, 0xFF_FFFF, true),
+        (TypeDescription::Color, 0x100_0000, false),
+        (TypeDescription::Color, -1, false),
     ] {
-        let d = weather(vec![prop(7, "a", ty, Access::Param, default)]);
-        let expected = if good {
-            Ok(())
-        } else {
-            Err(Flaw::Default { id: 7 })
-        };
-        assert_eq!(d.encode().map(|_| ()), expected, "{d:?}");
-        if good {
-            let t = Table::learn(&d.encode().unwrap()).unwrap();
-            let ty = t.props[0].ty;
-            assert_eq!(ty.display(ty.parse(default).unwrap()).to_string(), default);
+        for access in [Access::Setting { default }, Access::LocalSetting { default }] {
+            let d = weather(vec![prop(7, "a", ty.clone(), access)]);
+            let expected = if good {
+                Ok(())
+            } else {
+                Err(Flaw::Default { id: 7 })
+            };
+            assert_eq!(d.encode().map(|_| ()), expected, "{d:?}");
+            if good {
+                // The one rule at compile time and on reception is the type's own.
+                let t = Table::learn(&d.encode().unwrap()).unwrap();
+                assert!(t.props[0].ty.accepts(default));
+            }
         }
     }
 }

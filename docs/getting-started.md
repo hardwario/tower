@@ -49,7 +49,7 @@ What goes into the Core Module depends on what it is to do:
 | A button, a thermometer, a tilt sensor | `radio_button.bin` | None |
 | The climate of a room | `radio_climate.bin` | Climate Module, CO2 Module, either or both |
 | A motion detector | `radio_motion.bin` | PIR Module |
-| A switch, an LED strip | `radio_control.bin` | Relay Module, Power Module |
+| A switch, an LED strip | `radio_actuator.bin` | Relay Module, Power Module |
 | A thermostat | `radio_thermostat.bin` | LCD Module |
 
 ```sh

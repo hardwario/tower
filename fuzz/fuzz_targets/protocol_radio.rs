@@ -1,9 +1,9 @@
-//! `protocol_radio`: the radio application schema and the management record stream.
+//! `protocol_radio`: the radio application schema and the management records.
 //!
 //! * The whole input is decoded as a `NodeMsg` envelope (what the host does with a forwarded
-//!   `Uplink.data`) and as a `NodeCmd` envelope (what a node does with a downlink), and as a
-//!   management reply record stream of every record type (the host's `parse_records`). Decodes
-//!   must be total, fail with the documented error, and round-trip whatever they accept.
+//!   `Uplink.data`) and as a `NodeCmd` envelope (what a node does with a downlink), and as the
+//!   record of a management reply, of every type. Decodes must be total, fail with the documented
+//!   error, and round-trip whatever they accept.
 //! * The same bytes also drive [`arbitrary`] to BUILD `NodeMsg` / `NodeCmd` values the way node
 //!   firmware and the host do, checking the encoders never emit an over-MTU envelope and that
 //!   everything they emit decodes back to the same value.
@@ -12,9 +12,22 @@
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use tower_fuzz::{
-    check_encode_node_cmd, check_encode_node_msg, check_node_cmd, check_node_msg, check_records,
+    check_encode_node_cmd, check_encode_node_msg, check_node_cmd, check_node_msg, check_record,
 };
-use tower_protocol::radio::{MAX_REPORT, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk};
+use tower_protocol::ShellResponse;
+use tower_protocol::ShellResult;
+use tower_protocol::props::Class;
+use tower_protocol::radio::{MAX_REPORT, NodeCmd, NodeInfo, NodeMsg};
+
+const RESULTS: [ShellResult; 7] = [
+    ShellResult::Ok,
+    ShellResult::NotFound,
+    ShellResult::BadArgument,
+    ShellResult::Storage,
+    ShellResult::Denied,
+    ShellResult::Busy,
+    ShellResult::Failed,
+];
 
 #[derive(Arbitrary, Debug)]
 enum MsgSpec<'a> {
@@ -27,20 +40,19 @@ enum MsgSpec<'a> {
         wants_time: bool,
     },
     Report {
-        table: u16,
+        table_mark: u16,
         values: Vec<(u8, i32)>,
     },
     Event {
-        table: u16,
+        table_mark: u16,
         id: u8,
         value: i32,
         count: u32,
     },
     Shell {
         cmd_id: u16,
-        result: u8,
         chunk: u16,
-        last: bool,
+        end: Option<u8>,
         text: &'a str,
     },
     Table {
@@ -65,28 +77,41 @@ impl<'a> MsgSpec<'a> {
                 firmware_version,
                 session_id,
                 table,
-                sleeping,
+                class: if sleeping {
+                    Class::Sleeping
+                } else {
+                    Class::Listening
+                },
                 wants_time,
             }),
             // A node never packs more than MAX_REPORT values into one Report.
-            MsgSpec::Report { table, ref values } => {
-                NodeMsg::Report {
-                    table,
-                    values: values.iter().copied().take(MAX_REPORT).collect(),
-                }
-            }
-            MsgSpec::Event { table, id, value, count } => NodeMsg::Event { table, id, value, count },
+            MsgSpec::Report {
+                table_mark,
+                ref values,
+            } => NodeMsg::Report {
+                table_mark,
+                values: values.iter().copied().take(MAX_REPORT).collect(),
+            },
+            MsgSpec::Event {
+                table_mark,
+                id,
+                value,
+                count,
+            } => NodeMsg::Event {
+                table_mark,
+                id,
+                value,
+                count,
+            },
             MsgSpec::Shell {
                 cmd_id,
-                result,
                 chunk,
-                last,
+                end,
                 text,
-            } => NodeMsg::Shell(NodeShellChunk {
+            } => NodeMsg::Shell(ShellResponse {
                 cmd_id,
-                result,
                 chunk,
-                last,
+                end: end.map(|code| RESULTS[code as usize % RESULTS.len()]),
                 text,
             }),
             MsgSpec::Table { from, last, data } => NodeMsg::Table { from, last, data },
@@ -97,7 +122,7 @@ impl<'a> MsgSpec<'a> {
 #[derive(Arbitrary, Debug)]
 enum CmdSpec<'a> {
     Shell { epoch: u32, cmd_id: u16, line: &'a str },
-    Set { table: u16, id: u8, value: i32 },
+    Set { table_mark: u16, id: u8, value: i32 },
     Time { unix: u32, utc_offset_min: i16 },
     Describe,
     Table { from: u16 },
@@ -107,7 +132,15 @@ impl<'a> CmdSpec<'a> {
     fn build(&self) -> NodeCmd<'a> {
         match *self {
             CmdSpec::Shell { epoch, cmd_id, line } => NodeCmd::Shell { epoch, cmd_id, line },
-            CmdSpec::Set { table, id, value } => NodeCmd::Set { table, id, value },
+            CmdSpec::Set {
+                table_mark,
+                id,
+                value,
+            } => NodeCmd::Set {
+                table_mark,
+                id,
+                value,
+            },
             CmdSpec::Time { unix, utc_offset_min } => NodeCmd::Time { unix, utc_offset_min },
             CmdSpec::Describe => NodeCmd::Describe,
             CmdSpec::Table { from } => NodeCmd::Table { from },
@@ -119,7 +152,7 @@ fuzz_target!(|data: &[u8]| {
     // Decoder side: the same bytes under every interpretation a consumer may apply.
     check_node_msg(data);
     check_node_cmd(data);
-    check_records(data);
+    check_record(data);
 
     // Encoder side: values built from the bytes.
     let mut u = Unstructured::new(data);

@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use tower_mqtt::api::{self, ErrorCode, Request};
+use tower_mqtt::pair::{self, PairError, Registrar};
 use tower_mqtt::{payload, topics};
 
 use crate::Paths;
 use crate::devices::{self, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
-use crate::gateway_op::{GatewayOp, NodeKey};
 use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
@@ -169,7 +170,7 @@ impl Service {
     /// not end in time (it still stops: call again to wait longer). Once this answered `true`,
     /// the data folder is free for the next service and every handle's request answers
     /// [`Error::Stopped`]. A request waiting for the gateway is answered `Stopped` by the stop.
-    /// A local gateway's threads stay until the process ends (the module docs of `supervisor`).
+    /// A local gateway ends a moment later, with its supervisor.
     ///
     /// It takes `&self`, so a front end that only shares the service (the app's managed state)
     /// can stop it.
@@ -237,10 +238,11 @@ impl ServiceHandle {
     }
 
     /// One request to the gateway (docs/cli/mqtt-api.md, section 4), within the time its kind
-    /// takes: `Ok` is the answer's `data`. Blocks until the answer, the timeout or the link's
-    /// end; call it off the UI thread.
-    pub fn ask_gateway(&self, op: GatewayOp) -> Result<serde_json::Value, Error> {
-        self.ask(|reply| HubMsg::AskGateway { op, reply })
+    /// takes: `Ok` is the answer's `result` (`null` where the operation has none;
+    /// `tower_mqtt::api::answer` has the types of the others). Blocks until the answer, the timeout or
+    /// the link's end; call it off the UI thread.
+    pub fn ask_gateway(&self, request: Request) -> Result<serde_json::Value, Error> {
+        self.ask(|reply| HubMsg::AskGateway { request, reply })
     }
 
     /// Run one line in node `addr`'s remote shell (docs/cli/mqtt-api.md, section 5) and wait up
@@ -291,13 +293,14 @@ impl ServiceHandle {
         )
     }
 
-    /// Set `property` of node `addr` to `value` (`true`, `21.5`, `"22 °C"`, `"auto"`, `"0x00ff00"`),
+    /// Set `property` of node `addr` to `value` (`true`, `21.5`, `"22 °C"`, `"auto"`, `"#00ff00"`),
     /// checked against the node kind's property table first, as the bridge checks it, and wait
     /// for the node's report of the value. `wait` is how long; `None` is the node's class: 5 s
     /// for a listening node, which takes a set at once, nothing for a sleeping one, which takes it
     /// after its next uplink. When the wait runs out the set was still sent: the outcome says it
-    /// is not confirmed. A set the table refuses, or one the bridge would refuse (its serial link
-    /// to the dongle down), is an [`Error`] and was not sent. Blocks; call it off the UI thread.
+    /// is not confirmed. A set the table refuses, or one made while the bridge's serial link
+    /// to the dongle is down, is an [`Error`] and was not sent; one that the bridge rejects while this
+    /// waits is [`Error::Refused`]. Blocks; call it off the UI thread.
     ///
     /// Like [`node_shell`](Self::node_shell) it publishes through the handle and reads the
     /// node's report from the MQTT feed on the caller's thread. The first live report of the
@@ -326,11 +329,21 @@ impl ServiceHandle {
         if wait.is_zero() {
             return Ok(set.outcome(false));
         }
-        let reports = topics::node_state(&prefix, addr, set.prop.name);
-        let confirmed = self.watch(seen, wait, |m| {
-            (m.topic == reports && !m.retained && set.confirmed_by(m.payload.as_deref()?)).then_some(())
+        let reports = topics::node_prop(&prefix, addr, set.prop);
+        let rejections = topics::node_rejected(&prefix, addr, set.prop.name);
+        let end = self.watch(seen, wait, |m| {
+            let body = m.payload.as_deref().filter(|_| !m.retained)?;
+            if m.topic == rejections {
+                let rejected: payload::Rejected = serde_json::from_str(body).ok()?;
+                // Another client's set of the property is not this one.
+                return (rejected.value == set.value()).then_some(Err(rejected.error));
+            }
+            (m.topic == reports && set.confirmed_by(body)).then_some(Ok(()))
         })?;
-        Ok(set.outcome(confirmed.is_some()))
+        match end {
+            Some(Err(error)) => Err(Error::Refused(error)),
+            end => Ok(set.outcome(end.is_some())),
+        }
     }
 
     /// Read the MQTT feed after sequence number `seen` on the caller's thread until `step` finds
@@ -515,54 +528,55 @@ impl ServiceHandle {
         Ok(result?)
     }
 
-    /// Pair the node on `port` to the gateway by its cable (the CLI's `tower nodes add --port`):
-    /// probe it, learn the gateway's band and channel, mint the key here, register the node on
-    /// the gateway (`node_add`), then install the credentials on the node (`Provision`, a typed
-    /// frame, so the key never shows in a log); a node that does not take them is removed from
-    /// the gateway again. `name` is the node's name as typed (empty: the gateway names the node).
-    /// Returns the node's address.
+    /// Pair the node on `port` to the gateway by its cable ([`pair::by_cable`], as `tower nodes add
+    /// --cable` does it): the key is made here, the gateway gets it first, then the node. `name` is
+    /// the node's name as typed (empty: it keeps the one it has here, and the gateway names a new
+    /// one). Returns the node's address.
     pub fn pair_by_cable(&self, port: &str, name: &str) -> Result<String, Error> {
         let _claim = self.claim(port, "pairing it by cable")?;
-        // 1. The node, on a board that can be one.
+        // On a board that can be a node: a Radio Dongle never is, whatever it runs.
         let boards = devices::list(None)?;
         let on_port = boards.iter().find(|d| same_port(&d.port, port)).map(|d| &d.board);
         devices::check_node_board(port, on_port)?;
-        let node = devices::probe_node(port)?;
-        let addr = node.addr.clone();
-        // 2. The gateway's network.
-        let gw = self.ask_gateway(GatewayOp::Describe).map_err(gateway_side)?;
-        let (gw_addr, band, channel) = devices::gateway_params(&gw)?;
-        // 3. The key, minted on this computer.
-        let key = tower_mqtt::client::mint_key().map_err(|e| DeviceError::Failed(format!("{e:#}")))?;
-        // 4. The gateway first: a node provisioned toward a gateway that does not know it would
-        // send into rejection. It waits as long as any request: a shorter wait could give up on a
-        // `node_add` that still succeeds, leaving a node the gateway knows and the board does not.
-        let add = GatewayOp::AddNode {
-            addr: addr.clone(),
-            key: NodeKey::new(key),
-            name: name.to_string(),
+        let name = Some(name.trim()).filter(|name| !name.is_empty());
+        let mut gateway = Registry {
+            handle: self,
+            stopped: false,
         };
-        self.ask_gateway(add).map_err(gateway_side)?;
-        // 5. The node; it reboots into its new identity on success.
-        match node.install(gw_addr, band, channel, key) {
-            Ok(()) => {
+        let paired = pair::by_cable(port, name, &mut gateway, |step| {
+            tracing::debug!("cable pairing on {port}: {step}");
+        });
+        match paired {
+            Ok(paired) => {
+                let addr = topics::node_hex(paired.addr);
                 tracing::info!("node {addr} paired by cable on {port}");
                 Ok(addr)
             }
-            Err(failure) => {
-                // No phantom node on the gateway.
-                let _ = self.ask_gateway(GatewayOp::Remove { addr });
-                Err(failure.into())
-            }
+            // A stopped service stays [`Error::Stopped`], as from every call, unless there is more to
+            // say: the node did not take its key.
+            Err(PairError::Gateway { .. }) if gateway.stopped => Err(Error::Stopped),
+            Err(e) => Err(DeviceError::from(e).into()),
         }
     }
 }
 
-/// A failure of the gateway's half of a cable pairing: the board's `gateway` error, the code the
-/// window explains for it; a stopped service stays [`Error::Stopped`], as from every call.
-fn gateway_side(e: Error) -> Error {
-    match e {
-        Error::Stopped => Error::Stopped,
-        other => DeviceError::Gateway(other.to_string()).into(),
+/// The gateway of a cable pairing, asked as every front end asks it.
+struct Registry<'a> {
+    handle: &'a ServiceHandle,
+    stopped: bool,
+}
+
+impl Registrar for Registry<'_> {
+    fn ask(&mut self, request: Request) -> Result<serde_json::Value, api::Error> {
+        self.handle.ask_gateway(request).map_err(|e| {
+            self.stopped = e == Error::Stopped;
+            match e {
+                Error::Refused(e) => e,
+                // Nothing was sent.
+                Error::LinkDown => api::Error::new(ErrorCode::GatewayOffline, e.to_string()),
+                // The gateway may have done it all the same.
+                other => api::Error::new(ErrorCode::NoAnswer, other.to_string()),
+            }
+        })
     }
 }

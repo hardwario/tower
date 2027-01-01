@@ -71,7 +71,7 @@ describe("the board helpers", () => {
 
 describe("pairing", () => {
   const GW = "0x00a1b2c3";
-  const registry = [{ addr_num: 0xab10, name: "kitchen" }];
+  const registry = [{ addr: "0x0000ab10", addr_num: 0xab10, name: "kitchen" }];
   const board = (paired_to: string | null, addr = "0x0000ab10") => ({ addr, paired_to });
 
   it("reads both records: the board's key and the gateway's registry", () => {
@@ -132,7 +132,7 @@ describe("describeDue", () => {
   });
 
   it("asks again a board that was not TOWER firmware, once the wait is over", () => {
-    for (const described of [{ state: "silent" }, { state: "refused", code: 1 }, { state: "mismatch", what: "x" }] as Described[]) {
+    for (const described of [{ state: "silent" }, { state: "refused", reason: "busy" }, { state: "mismatch", what: "x" }] as Described[]) {
       expect(describeDue(answer({ described }), "A", at + RECHECK_EVERY_MS - 1)).toBe(false);
       expect(describeDue(answer({ described }), "A", at + RECHECK_EVERY_MS)).toBe(true);
     }

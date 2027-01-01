@@ -1,5 +1,5 @@
 //! radio_thermostat (TOWER IoT Kit product firmware): a room thermostat with a weekly program, a
-//! sleeping taf node (`docs/firmware/taf.md`) that reports its **heating demand**; a `radio_control` relay
+//! sleeping taf node (`docs/firmware/taf.md`) that reports its **heating demand**; a `radio_actuator` relay
 //! (or any MQTT automation) switches the boiler on `state/demand`.
 //!
 //! Modes (`mode`): **auto** follows the weekly program; a setpoint set by hand
@@ -18,7 +18,7 @@
 //! setpoint, the mode, the day and time, a flame while it heats. The left and right buttons step the
 //! setpoint by 0.5 °C (applied 3 s after the last press: one save, one report); holding either
 //! button opens the menu (the mode, pairing, the node's address, the factory reset). The LCD driver
-//! runs in page mode (`tower::lcd::init_paged`): a frame would not fit next to the radio
+//! runs in page mode (`tower::modules::lcd::init_paged`): a frame would not fit next to the radio
 //! (`docs/firmware/taf.md`, "RAM"). The module's buttons share the Core button's line, so the
 //! driver takes the Core button too: pairing and the factory reset are in its menu then.
 //! Without the module, and always on the Core Module r1 (no room for the screen in its RAM), the
@@ -36,34 +36,33 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
-use tower::shell::{self, Args, Ctx, Entry, Outcome};
+use postcard_schema::Schema;
+use serde::{Deserialize, Serialize};
+use tower::shell::{Args, Ctx, Entry, ShellResult};
 use tower::storage::{NS_APP, Nv};
 use tower::{app, board::Board, taf};
-use tower_protocol::props::{self, thermostat};
+use tower_protocol::props::thermostat;
 use tower_taf::program::{
     DAY_NAMES, Day, MAX_DECI, MIN_DECI, WEEK_BYTES, Week, minutes_until, parse_minute, parse_setpoint,
 };
 use tower_taf::thermostat::{Demand, Mode, Override};
 
-const KIND: props::Kind = thermostat::KIND;
-static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
-static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
+static APP: taf::App = tower::taf_app!(thermostat::KIND);
 #[cfg(not(feature = "core-module-r1"))]
 static COMMANDS: &[Entry] = &[
-    taf::NODE_COMMANDS,
-    taf::BUTTON_COMMANDS,
+    taf::NODE_MENU,
+    taf::BUTTON_MENU,
     Entry::menu("thermostat", THERMOSTAT_COMMANDS),
-    Entry::menu("lcd", tower::lcd::SHELL),
+    tower::modules::lcd::MENU,
 ];
 #[cfg(feature = "core-module-r1")]
 static COMMANDS: &[Entry] = &[
-    taf::NODE_COMMANDS,
-    taf::BUTTON_COMMANDS,
+    taf::NODE_MENU,
+    taf::BUTTON_MENU,
     Entry::menu("thermostat", THERMOSTAT_COMMANDS),
 ];
 
-/// `NS_APP` locals: the weekly program, and the mode with the manual setpoint (clear of the taf
-/// runtime's 0x00).
+/// `NS_APP` locals: the weekly program, and the mode with the manual setpoint.
 const KEY_PROGRAM: u8 = 0x10;
 const KEY_STATE: u8 = 0x11;
 
@@ -71,7 +70,7 @@ const KEY_STATE: u8 = 0x11;
 static PROGRAM_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// The mode and the manual setpoint, kept across a reboot.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Schema, Clone, Copy)]
 struct Saved {
     mode: u8,
     manual: i16,
@@ -141,7 +140,7 @@ impl State {
     /// Recompute the demand and report the state.
     fn update(&mut self) {
         let setpoint = self.setpoint();
-        let hysteresis = taf::param(thermostat::HYSTERESIS) as i16;
+        let hysteresis = taf::setting(thermostat::HYSTERESIS) as i16;
         let was = self.demand.is_on();
         let on = self.demand.update(self.temperature, setpoint, hysteresis);
         if on != was {
@@ -184,7 +183,7 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
         if let Some(ui) = &mut ui {
             ui.show(&mut s).await;
         }
-        // Wake at the runtime's next temperature sample (every `report-period`), at the next
+        // Wake at the runtime's next temperature sample (every `sample-period`), at the next
         // minute (a switch point, the clock on the screen), or when the screen has something due.
         let mut wake = match taf::local_time() {
             Some(t) => Instant::now() + Duration::from_secs(60 - u64::from(t.second)),
@@ -200,7 +199,7 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
             }
         };
         match select4(
-            taf::next_set(),
+            taf::next_change(),
             select(taf::temperature_sampled(), Timer::at(wake)),
             // The wall clock arrived (or moved): the program's setpoint is looked up again.
             select(PROGRAM_CHANGED.wait(), taf::clock_synced()),
@@ -208,7 +207,7 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
         )
         .await
         {
-            Either4::First((id, value)) => match id {
+            Either4::First(taf::Change::Control { id, value }) => match id {
                 thermostat::SETPOINT => {
                     s.set_by_hand(value as i16);
                     s.save(kv);
@@ -218,8 +217,9 @@ async fn regulator(kv: Nv, ui: Option<screen::Ui>) {
                         s.set_mode(m, kv);
                     }
                 }
-                _ => {} // hysteresis and the common settings: read when used
+                _ => {}
             },
+            Either4::First(taf::Change::Setting { .. }) => {} // read when used
             Either4::Second(Either::First(centi)) => {
                 if centi.is_none() {
                     warn!(target: "thermostat", "no temperature: no heat until it is measured again");
@@ -275,8 +275,8 @@ fn days_of(which: &str) -> Option<&'static [usize]> {
 
 /// Store `week` if it differs from what is stored (the shell pages a long reply by running the
 /// command again: the second run finds nothing to store) and tell the regulator.
-fn store_week(ctx: &mut Ctx<'_>, week: &Week) -> Result<(), Outcome> {
-    let kv = ctx.kv.raw();
+fn store_week(ctx: &mut Ctx<'_>, week: &Week) -> Result<(), ShellResult> {
+    let kv = ctx.kv;
     if load_week(kv) == *week {
         return Ok(());
     }
@@ -286,34 +286,29 @@ fn store_week(ctx: &mut Ctx<'_>, week: &Week) -> Result<(), Outcome> {
         .set_bytes(KEY_PROGRAM, week.encode(&mut buf))
         .is_err()
     {
-        let _ = write!(ctx, "not saved");
-        return Err(Outcome::code(shell::R_STORAGE));
+        return Err(ShellResult::Storage);
     }
     PROGRAM_CHANGED.signal(());
     Ok(())
 }
 
 /// Print the program of `days`, a line each.
-fn print_days(ctx: &mut Ctx<'_>, week: &Week, days: &[usize]) -> Outcome {
+fn print_days(ctx: &mut Ctx<'_>, week: &Week, days: &[usize]) -> ShellResult {
     for &d in days {
         let _ = writeln!(ctx, "{} {}", DAY_NAMES[d], week.days[d]);
     }
-    Outcome::ok()
+    ShellResult::Ok
 }
 
 /// `thermostat program`: print the week; `thermostat program <days> <hh:mm> <°C> ...`: replace
 /// those days' switch points (as many as one line holds; `thermostat point` sets one at a time).
-fn cmd_program(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    let mut week = load_week(ctx.kv.raw());
+fn cmd_program(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let mut week = load_week(ctx.kv);
     let Some((&which, points)) = args.split_first() else {
         return print_days(ctx, &week, &[0, 1, 2, 3, 4, 5, 6]);
     };
     let Some(days) = days_of(which) else {
-        let _ = write!(
-            ctx,
-            "usage: thermostat program [<mon..sun|workdays|weekend|all> <hh:mm> <°C> ...]"
-        );
-        return Outcome::code(shell::R_BAD_ARG);
+        return ctx.usage("thermostat program [<mon..sun|workdays|weekend|all> <hh:mm> <°C> ...]");
     };
     let mut text: heapless::String<96> = heapless::String::new();
     for (i, p) in points.iter().enumerate() {
@@ -322,8 +317,8 @@ fn cmd_program(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
     let day = match Day::parse(&text) {
         Ok(d) => d,
         Err(_) => {
-            let _ = write!(ctx, "not a program: <hh:mm> <°C> pairs, up to six, in time order");
-            return Outcome::code(shell::R_BAD_ARG);
+            let _ = writeln!(ctx, "not a program: <hh:mm> <°C> pairs, up to six, in time order");
+            return ShellResult::BadArgument;
         }
     };
     for &d in days {
@@ -337,37 +332,33 @@ fn cmd_program(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
 
 /// `thermostat point <days> <hh:mm> <°C>`: set one switch point of those days (added, or the one
 /// at that time replaced); `... <hh:mm> -` removes it. Short enough for a remote shell line.
-fn cmd_point(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+fn cmd_point(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
     let &[which, time, value] = args else {
-        let _ = write!(
-            ctx,
-            "usage: thermostat point <mon..sun|workdays|weekend|all> <hh:mm> <°C|->"
-        );
-        return Outcome::code(shell::R_BAD_ARG);
+        return ctx.usage("thermostat point <mon..sun|workdays|weekend|all> <hh:mm> <°C|->");
     };
     let Some(days) = days_of(which) else {
-        let _ = write!(ctx, "not a day: mon..sun, workdays, weekend or all");
-        return Outcome::code(shell::R_BAD_ARG);
+        let _ = writeln!(ctx, "not a day: mon..sun, workdays, weekend or all");
+        return ShellResult::BadArgument;
     };
     let Some(minute) = parse_minute(time) else {
-        let _ = write!(ctx, "not a time of day (hh:mm)");
-        return Outcome::code(shell::R_BAD_ARG);
+        let _ = writeln!(ctx, "not a time of day (hh:mm)");
+        return ShellResult::BadArgument;
     };
     let deci = match value {
         "-" => None,
         v => match parse_setpoint(v) {
             Some(d) => Some(d),
             None => {
-                let _ = write!(ctx, "not a setpoint (5.0 to 30.0 °C, one decimal)");
-                return Outcome::code(shell::R_BAD_ARG);
+                let _ = writeln!(ctx, "not a setpoint (5.0 to 30.0 °C, one decimal)");
+                return ShellResult::BadArgument;
             }
         },
     };
-    let mut week = load_week(ctx.kv.raw());
+    let mut week = load_week(ctx.kv);
     for &d in days {
         if week.days[d].set_point(minute, deci).is_err() {
-            let _ = write!(ctx, "{} is full (six switch points)", DAY_NAMES[d]);
-            return Outcome::code(shell::R_BAD_ARG);
+            let _ = writeln!(ctx, "{} is full (six switch points)", DAY_NAMES[d]);
+            return ShellResult::BadArgument;
         }
     }
     if let Err(o) = store_week(ctx, &week) {
@@ -386,8 +377,8 @@ async fn run(b: Board) {
     // The LCD Module's buttons share the Core button's line: with the module, its driver takes the
     // button and the runtime goes without (pairing and the reset are in the menu then).
     let mut base = tower::taf_base!(b, no_button);
-    let ui = if tower::lcd::probe(base.i2c).await {
-        let res = tower::lcd::Resources::new(b.header_spi, b.button, b.header_int);
+    let ui = if tower::modules::lcd::probe(base.i2c).await {
+        let res = tower::modules::lcd::Resources::new(b.header_spi, b.button, b.header_int);
         screen::Ui::start(b.spawner, res, base.i2c).await
     } else {
         info!(target: "thermostat", "no LCD Module: headless");
@@ -395,13 +386,13 @@ async fn run(b: Board) {
         None
     };
     b.spawner.spawn(regulator(b.kv, ui).unwrap());
-    taf::run(base, &KIND, &SETTINGS, &TABLE).await
+    taf::run(base, &APP).await
 }
 
 #[cfg(feature = "core-module-r1")]
 async fn run(b: Board) {
     b.spawner.spawn(regulator(b.kv, None).unwrap());
-    taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
+    taf::run(tower::taf_base!(b), &APP).await
 }
 
 /// The screen, on the LCD Module (Core Module r2).
@@ -430,4 +421,4 @@ mod screen {
     }
 }
 
-app!(run, commands: COMMANDS, settings: &SETTINGS);
+app!(run, commands: COMMANDS, settings: APP.settings);

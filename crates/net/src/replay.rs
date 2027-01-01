@@ -1,11 +1,10 @@
-//! Per-peer replay-acceptance rule (moved from `firmware/src/radio/net/mod.rs::recv`; docs/firmware/radio.md
-//! §Security model).
+//! Per-peer replay-acceptance rule (docs/firmware/radio.md, "Security model").
 //!
-//! One [`ReplayLane`] per sender: its last-seen counter plus the lazy-persist cadence. The rule
-//! is **strictly monotonic**: `counter > last_seen` is fresh, `== last_seen` is the benign
-//! retransmit of the most-recently-accepted transfer (re-ACK, don't re-deliver), `< last_seen`
+//! One [`ReplayLane`] per sender: its RX counter plus the lazy-persist cadence. The rule
+//! is **strictly monotonic**: `counter > rx_counter` is fresh, `== rx_counter` is the benign
+//! retransmit of the most-recently-accepted transfer (re-ACK, don't re-deliver), `< rx_counter`
 //! is a replay (drop silently, replay state untouched). There is no in-RAM acceptance window
-//! below last-seen; the "replay window ≤ P across a reboot" (docs/firmware/storage.md) is purely the
+//! below the RX counter; the "replay window ≤ P across a reboot" (docs/firmware/storage.md) is purely the
 //! persistence lag: after a reset a lane restored from EEPROM can be up to [`P`] accepts
 //! behind, so up to `P` already-seen counters are re-accepted once each. The **first** accept of
 //! every boot is persisted, which keeps that bound over any number of reboots: a receiver that
@@ -18,7 +17,7 @@
 //! replay state: it never reaches this kernel, because CCM rejects the frame before the network
 //! layer acts. Callers must preserve that order.
 
-/// Receiver last-seen lazy-persist period: the replay window across a reboot is
+/// Lazy-persist period of an RX counter: the replay window across a reboot is
 /// ≤ `P` transfers (docs/firmware/radio.md).
 pub const P: u32 = 32;
 
@@ -35,7 +34,7 @@ pub fn persist_period(period: u8) -> u8 {
 }
 
 /// Maximum transmissions of ONE counter by a legitimate sender: the confirmed-send repetition
-/// ceiling (`Net::send` / `afa_send` clamp `reps` to `1..=MAX_REPS`; `fhss_send` sends once).
+/// ceiling (`Net::send` clamps `reps` to `1..=MAX_REPS`; on the hop schedule it sends once).
 pub const MAX_REPS: u8 = 10;
 
 /// Re-ACK cap per `(src, counter)`: a legitimate sender transmits one counter at most
@@ -46,7 +45,7 @@ pub const MAX_REPS: u8 = 10;
 /// Why a cap at all: re-sending a peer's most recent confirmed frame needs **no key** (it is a
 /// byte-identical capture), and each copy used to cost the receiver a fresh ACK: a TX counter,
 /// EU duty budget (≈2250 ACKs drain the 36 s bucket → the gateway can neither ACK nor downlink
-/// for up to an hour) and, in AFA mode, un-metered airtime. Capped, a captured frame buys an
+/// for up to an hour). Capped, a captured frame buys an
 /// attacker at most `MAX_REACKS` ACKs until the peer's next fresh transfer resets the count.
 pub const MAX_REACKS: u8 = MAX_REPS - 1;
 
@@ -54,46 +53,46 @@ pub const MAX_REACKS: u8 = MAX_REPS - 1;
 /// semantics of each arm).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayVerdict {
-    /// `counter > last_seen`: fresh: deliver, advance the lane, ACK if requested.
+    /// `counter > rx_counter`: fresh: deliver, advance the lane, ACK if requested.
     Fresh,
-    /// `counter == last_seen`: benign retransmit of this peer's most-recently-accepted
+    /// `counter == rx_counter`: benign retransmit of this peer's most-recently-accepted
     /// counter (its ACK was lost); re-ACK deterministically, do NOT re-deliver.
     Retransmit,
-    /// `counter < last_seen`: replay: drop silently (replay state untouched).
+    /// `counter < rx_counter`: replay: drop silently (replay state untouched).
     Replay,
 }
 
-/// One sender's replay lane: last-seen counter + accepted-transfer count since the last
-/// persist + re-ACKs spent on the current last-seen. On key install last-seen starts at **0**
+/// One sender's replay lane: the RX counter + accepted-transfer count since the last
+/// persist + re-ACKs spent on the current RX counter. On key install the RX counter starts at **0**
 /// (the TX counter starts at 1; `0` = "never sent"); a re-key resets both ends (a new key is a
 /// disjoint nonce space, docs/firmware/radio.md).
 #[derive(Debug, Clone, Copy)]
 pub struct ReplayLane {
-    /// Replay last-seen: the highest counter accepted from this sender.
-    last_seen: u32,
+    /// The highest counter accepted from this sender.
+    rx_counter: u32,
     /// Accepted-transfer count on this lane, one behind (`u8::MAX` = none yet), so that the first
     /// accept persists; wrapping, only its residue mod [`P`] matters.
     accepts: u8,
-    /// Re-ACKs already sent for `last_seen` (reset on every fresh accept), capped at
+    /// Re-ACKs already sent for `rx_counter` (reset on every fresh accept), capped at
     /// [`MAX_REACKS`].
     reacks: u8,
 }
 
 impl ReplayLane {
-    /// A lane resuming at `last_seen` (0 for a fresh lane; the persisted value on restore).
+    /// A lane resuming at `rx_counter` (0 for a fresh lane; the persisted value on restore).
     #[must_use]
-    pub fn new(last_seen: u32) -> Self {
+    pub fn new(rx_counter: u32) -> Self {
         Self {
-            last_seen,
+            rx_counter,
             accepts: u8::MAX,
             reacks: 0,
         }
     }
 
-    /// The lane's last-seen counter (diagnostics / persistence).
+    /// The lane's RX counter (diagnostics / persistence).
     #[must_use]
-    pub fn last_seen(&self) -> u32 {
-        self.last_seen
+    pub fn rx_counter(&self) -> u32 {
+        self.rx_counter
     }
 
     /// Classify an **authenticated** frame's counter against this lane (CCM-verify first; see
@@ -101,15 +100,15 @@ impl ReplayLane {
     ///
     /// Counter `0` is unconditionally a [`Replay`](ReplayVerdict::Replay): `0` means "never
     /// sent" (TX counters start at 1), so no legitimate frame ever carries it. Without this
-    /// rule a zero-counter frame on a *fresh* lane (last-seen 0) would compare equal and be
+    /// rule a zero-counter frame on a *fresh* lane (its RX counter 0) would compare equal and be
     /// re-ACKed as a "retransmit" of a transfer that never happened.
     #[must_use]
     pub fn classify(&self, counter: u32) -> ReplayVerdict {
         if counter == 0 {
             ReplayVerdict::Replay
-        } else if counter > self.last_seen {
+        } else if counter > self.rx_counter {
             ReplayVerdict::Fresh
-        } else if counter == self.last_seen {
+        } else if counter == self.rx_counter {
             ReplayVerdict::Retransmit
         } else {
             ReplayVerdict::Replay
@@ -117,7 +116,7 @@ impl ReplayLane {
     }
 
     /// Record acceptance of `counter` (a [`Fresh`](ReplayVerdict::Fresh) frame): advance the
-    /// lane's last-seen. Returns whether the caller must lazy-persist the lane now: true on the
+    /// lane's RX counter. Returns whether the caller must lazy-persist the lane now: true on the
     /// first accept of a boot and every [`P`] accepts after it (replay window ≤ P across any number
     /// of reboots, docs/firmware/radio.md).
     #[must_use = "a true return means the lane must be persisted now"]
@@ -126,15 +125,15 @@ impl ReplayLane {
     }
 
     /// [`accept`](Self::accept) with a caller-chosen persist period: true on the first accept and
-    /// every `period` accepts after it. `period` is rounded to a power of two in `1..=P` (the cadence counter is a
-    /// wrapping `u8`, exact only for a divisor of 256); `1` persists on **every** accept, which
-    /// leaves no replay window across a reboot at the cost of one record per accepted frame:
-    /// right for a receiver that hears few frames (a sleeping node's downlinks), wrong for a
-    /// busy one (a gateway's uplinks, docs/firmware/storage.md).
+    /// every `period` accepts after it. `period` is rounded to a power of two in `1..=P` (the cadence
+    /// counter is a wrapping `u8`, exact only for a divisor of 256); `1` persists on **every** accept,
+    /// which leaves no replay window across a reboot at the cost of one record per accepted frame: right
+    /// for a receiver that hears few frames (a sleeping node's downlinks), wrong for a busy one (a
+    /// gateway's uplinks, docs/firmware/storage.md).
     #[must_use = "a true return means the lane must be persisted now"]
     pub fn accept_every(&mut self, counter: u32, period: u8) -> bool {
-        self.last_seen = counter;
-        self.reacks = 0; // a new last-seen: its retransmits get a fresh re-ACK allowance
+        self.rx_counter = counter;
+        self.reacks = 0; // a new RX counter: its retransmits get a fresh re-ACK allowance
         self.accepts = self.accepts.wrapping_add(1);
         self.accepts.is_multiple_of(persist_period(period))
     }
@@ -145,12 +144,12 @@ impl ReplayLane {
         self.accepts = u8::MAX;
     }
 
-    /// Raise the lane to `seen` (an imported last-seen, carried with a key moved from another
+    /// Raise the lane to `seen` (an imported RX counter, carried with a key moved from another
     /// device): nothing at or below it is fresh any more. Never lowers the lane. Returns whether
     /// it moved (the caller persists the lane then).
     #[must_use = "a true return means the lane must be persisted now"]
     pub fn raise(&mut self, seen: u32) -> bool {
-        if seen <= self.last_seen {
+        if seen <= self.rx_counter {
             return false;
         }
         *self = Self::new(seen);
@@ -158,7 +157,7 @@ impl ReplayLane {
     }
 
     /// A [`Retransmit`](ReplayVerdict::Retransmit) of a *confirmed* frame arrived: may it be
-    /// re-ACKed? Spends one of the [`MAX_REACKS`] re-ACKs allowed per last-seen counter and
+    /// re-ACKed? Spends one of the [`MAX_REACKS`] re-ACKs allowed per RX counter and
     /// returns `false` once they are exhausted (drop silently: a legitimate sender has given
     /// up by then; see [`MAX_REACKS`] for the DoS this bounds). Reset by the next
     /// [`accept`](Self::accept).
@@ -173,7 +172,7 @@ impl ReplayLane {
 }
 
 /// One persisted replay-lane record as read back from EEPROM: the peer `addr` it belongs to,
-/// its persisted last-seen `seen`, and the **key-check value** of the key that lane was tracked
+/// its persisted RX counter `seen`, and the **key-check value** of the key that lane was tracked
 /// under. A record of any other shape than this one (12 bytes on EEPROM) is invalid: the
 /// caller reads it as absent.
 ///
@@ -195,7 +194,7 @@ pub struct LaneRecord {
 pub struct LaneBinding {
     /// Index (`0..records.len()`) of the persisted lane local this peer's lane lives at.
     pub index: usize,
-    /// Restored last-seen (the persisted value on restore; `0` when the lane starts fresh).
+    /// The restored RX counter (the persisted value on restore; `0` when the lane starts fresh).
     pub seen: u32,
     /// `true` = the lane starts fresh at 0 (a newly claimed local, an evicted removed peer's
     /// local, or this addr's own record under a *different* key); `false` = restored.
@@ -220,12 +219,12 @@ pub struct LaneBinding {
 /// 1. **This addr's own record** at a free local. Restored when its KCV is one of `kcvs`: the key
 ///    the peer has or, while its key is being renewed ([`renewal`](crate::renewal)), either of its
 ///    two (the counter goes on across a renewal, and the power can go between the write of the
-///    lane and that of the key). If the addr's only record carries a *different* KCV, the peer was re-added under a **new key**: a new key is a disjoint nonce
-///    space and the peer may have restarted its counter (a factory-reset / re-paired node), so
-///    restoring the old high last-seen would classify all its fresh frames as replays and drop
-///    them silently. That local is reused, fresh at 0 (at most one record per addr). Among
-///    several acceptable own records (only possible after a failed claim write) the highest
-///    last-seen wins: the conservative choice for replay protection.
+///    lane and that of the key). If the addr's only record carries a *different* KCV, the peer was re-added
+///    under a **new key**: a new key is a disjoint nonce space and the peer may have restarted its counter
+///    (a factory-reset / re-paired node), so restoring the old high RX counter would classify all its fresh
+///    frames as replays and drop them silently. That local is reused, fresh at 0 (at most one record per
+///    addr). Among several acceptable own records (only possible after a failed claim write) the highest RX
+///    counter wins: the conservative choice for replay protection.
 /// 2. **A never-written** free local.
 /// 3. Only then **evict** a removed peer's record (the lowest such free local). Taking a
 ///    removed peer's local while never-written ones remain was a replay hole: remove A → add B
@@ -288,7 +287,7 @@ pub fn assign_lane(
 mod tests {
     use super::*;
 
-    /// First message on a fresh lane (last-seen 0, sender's counter starts at 1) is fresh.
+    /// First message on a fresh lane (its RX counter 0, sender's counter starts at 1) is fresh.
     #[test]
     fn first_message_accepted() {
         let lane = ReplayLane::new(0);
@@ -307,7 +306,7 @@ mod tests {
         assert_eq!(lane.classify(5), ReplayVerdict::Retransmit);
     }
 
-    /// The rule is strictly monotonic: ANY counter below last-seen is a replay; there is no
+    /// The rule is strictly monotonic: ANY counter below the RX counter is a replay; there is no
     /// in-RAM acceptance window for "slightly older" frames (out-of-order delivery below the
     /// high-water mark is rejected by design; docs/firmware/radio.md).
     #[test]
@@ -337,7 +336,7 @@ mod tests {
         let _ = lane.accept(3);
         assert_eq!(lane.classify(3 + 1024), ReplayVerdict::Fresh);
         let _ = lane.accept(3 + 1024);
-        assert_eq!(lane.last_seen(), 3 + 1024);
+        assert_eq!(lane.rx_counter(), 3 + 1024);
         assert_eq!(lane.classify(4), ReplayVerdict::Replay);
         assert_eq!(lane.classify(3 + 1024), ReplayVerdict::Retransmit);
         assert_eq!(lane.classify(3 + 1025), ReplayVerdict::Fresh);
@@ -365,11 +364,11 @@ mod tests {
         let mut lane = ReplayLane::new(0);
         let _ = lane.accept(7);
         let _ = lane.classify(u32::MAX);
-        assert_eq!(lane.last_seen(), 7);
+        assert_eq!(lane.rx_counter(), 7);
         assert_eq!(lane.classify(8), ReplayVerdict::Fresh); // lane unchanged by the probe
     }
 
-    /// Reboot-window semantics (docs/firmware/storage.md): the lane persisted its last-seen up to P
+    /// Reboot-window semantics (docs/firmware/storage.md): the lane persisted its RX counter up to P
     /// accepts ago, so a lane restored from that stale value re-accepts the last ≤ P counters
     /// once each, and each re-accept slides the lane so a *second* copy is rejected.
     #[test]
@@ -379,7 +378,7 @@ mod tests {
         let mut persisted = None;
         for c in 1..=40u32 {
             if live.accept(c) {
-                persisted = Some(live.last_seen());
+                persisted = Some(live.rx_counter());
             }
         }
         assert_eq!(persisted, Some(33));
@@ -446,8 +445,8 @@ mod tests {
         assert!(lane.accept(P + 2), "a period after the one that was stored");
     }
 
-    /// u32 ceiling: once last-seen sits at 2³²−1 nothing can ever be fresh again: the strict
-    /// `counter > last_seen` rule rejects every further frame, so the link fails **closed**
+    /// u32 ceiling: once the RX counter sits at 2³²−1 nothing can ever be fresh again: the strict
+    /// `counter > rx_counter` rule rejects every further frame, so the link fails **closed**
     /// (docs/firmware/radio.md: the TX side saturates at the same ceiling; re-key well before).
     #[test]
     fn u32_boundary_fails_closed() {
@@ -464,7 +463,7 @@ mod tests {
     }
 
     /// A restored lane (peer re-added, addr-matched record) resumes its window rather than
-    /// reopening it: nothing at or below the restored last-seen is accepted.
+    /// reopening it: nothing at or below the restored RX counter is accepted.
     #[test]
     fn restored_lane_resumes_window() {
         let lane = ReplayLane::new(500);
@@ -492,7 +491,7 @@ mod tests {
         assert_eq!(1 + MAX_REACKS as u32, MAX_REPS as u32);
     }
 
-    /// The allowance is per last-seen counter: the next fresh accept resets it.
+    /// The allowance is per RX counter: the next fresh accept resets it.
     #[test]
     fn reack_allowance_resets_on_fresh_accept() {
         let mut lane = ReplayLane::new(0);
@@ -535,7 +534,7 @@ mod tests {
         }
     }
 
-    /// An imported last-seen raises the lane (everything at or below it is dead) and never
+    /// An imported RX counter raises the lane (everything at or below it is dead) and never
     /// lowers it.
     #[test]
     fn raise_moves_the_lane_up_only() {
@@ -546,7 +545,7 @@ mod tests {
         assert_eq!(lane.classify(701), ReplayVerdict::Fresh);
         assert!(!lane.raise(700));
         assert!(!lane.raise(3));
-        assert_eq!(lane.last_seen(), 700);
+        assert_eq!(lane.rx_counter(), 700);
     }
 
     /// The u8 accept counter keeps the lazy-persist cadence exact across its wrap.
@@ -629,7 +628,7 @@ mod tests {
     /// otherwise A restarts at 0 and its captured frames replay as fresh.
     #[test]
     fn assign_lane_prefers_never_written_over_removed_peers_record() {
-        // A was at local 0 (last-seen 500), then removed: nothing live.
+        // A was at local 0 (its RX counter 500), then removed: nothing live.
         let mut records = [rec(0xA, 500, K1), None, None, None];
         let b = assign_lane(0xB, &[K2], &records, 0).unwrap();
         assert_eq!(
@@ -663,7 +662,7 @@ mod tests {
     }
 
     /// Finding #5(b): a peer re-added under a DIFFERENT key must not inherit the old key's
-    /// last-seen: its counter may have restarted (factory reset / re-pair), and restoring would
+    /// RX counter: its counter may have restarted (factory reset / re-pair), and restoring would
     /// drop every fresh frame as a replay. Its own local is reused, fresh at 0, persisted.
     #[test]
     fn assign_lane_takes_either_key_of_a_renewal() {
@@ -671,7 +670,7 @@ mod tests {
         assert_eq!(assign_lane(0xA, &[K1, K2], &records, 0), bind(1, 500, false));
         assert_eq!(assign_lane(0xA, &[K2, K1], &records, 0), bind(1, 500, false));
         assert_eq!(assign_lane(0xB, &[K1, K2], &records, 0), bind(2, 9, false));
-        // Both on record (a failed claim write): the higher last-seen, as for one key.
+        // Both on record (a failed claim write): the higher RX counter, as for one key.
         let records = [rec(0xA, 7, K2), rec(0xA, 500, K1)];
         assert_eq!(assign_lane(0xA, &[K1, K2], &records, 0), bind(1, 500, false));
     }
@@ -682,13 +681,13 @@ mod tests {
         assert_eq!(assign_lane(0xA, &[K2], &records, 0), bind(1, 0, true));
     }
 
-    /// Duplicate own records (only after a failed claim write): the highest acceptable last-seen
+    /// Duplicate own records (only after a failed claim write): the highest acceptable RX counter
     /// is restored; a mismatched-key duplicate is ignored when an acceptable one exists.
     #[test]
     fn assign_lane_duplicates_restore_highest_acceptable() {
         let records = [rec(0xA, 10, K1), rec(0xA, 9999, K2), rec(0xA, 50, K1), None];
         assert_eq!(assign_lane(0xA, &[K1], &records, 0), bind(2, 50, false));
-        // Equal last-seen: the lowest local, so the same peer binds the same local on every boot.
+        // Equal RX counters: the lowest local, so the same peer binds the same local on every boot.
         let records = [None, rec(0xA, 50, K1), rec(0xA, 50, K1)];
         assert_eq!(assign_lane(0xA, &[K1], &records, 0), bind(1, 50, false));
     }

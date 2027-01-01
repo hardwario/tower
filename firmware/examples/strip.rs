@@ -1,7 +1,7 @@
 //! strip: a tour of the LED strip effects (PA1).
 //!
 //! Demonstrates [`strip`](tower::strip) (the [`tower_strip`] effects core on the
-//! [`ws2812`](tower::ws2812) driver). Set up for the TOWER LED strip, 144 SK6812 RGBW
+//! [`ws2812`](tower::drivers::ws2812) driver). Set up for the TOWER LED strip, 144 SK6812 RGBW
 //! pixels; for another strip edit `NUM` and `KIND` (`LedKind::Rgb` for a WS2812B). Each
 //! effect runs for `EFFECT_MS` and its name is logged:
 //!
@@ -33,9 +33,9 @@ use tower::strip::{
     BLUE, Balls, CYAN, Fire, GREEN, LedKind, MAGENTA, ORANGE, PURPLE, RED, Rng, Segment, Strip, WARM_WHITE,
     WHITE, YELLOW,
 };
-use tower::{app, board, board::Board, ws2812};
+use tower::{app, board::Board, drivers::ws2812, rng};
 
-// The strip driver's refill interrupt (see `tower::ws2812::Refill`).
+// The strip driver's refill interrupt (see `tower::drivers::ws2812::Refill`).
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL2_3 => ws2812::Refill;
 });
@@ -75,16 +75,9 @@ const EFFECTS: [&str; 16] = [
 ];
 
 async fn run(b: Board) {
-    let mut strip = Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(
-        b.strip_tim,
-        b.strip_data,
-        b.strip_dma,
-        Irqs,
-        KIND,
-        BRIGHTNESS,
-    );
+    let mut strip = Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(b.strip, Irqs, KIND, BRIGHTNESS);
     strip.set_power_limit(POWER_LIMIT_MA);
-    let mut rng = Rng::new(board::rand_u32()); // TRNG seed: a different sparkle every boot
+    let mut rng = Rng::new(rng::rand_u32()); // TRNG seed: a different sparkle every boot
     let mut fire = Fire::<NUM>::new();
     let mut balls = Balls::new(NUM, 1400, [RED, YELLOW, CYAN, MAGENTA]);
     let kind = if KIND == LedKind::Rgbw { "RGBW" } else { "RGB" };

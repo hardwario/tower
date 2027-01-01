@@ -17,16 +17,16 @@ expression: frame
 │ 12:34:56 p│  The firmware starts from the beginning.             │           │
 ╰───────────│  Its settings and its pairing stay.                  │───────────╯
 ╭ 3 Shell ──│                                                      │───────────╮
-│ ❯ led on  │   Enter  Restart  Esc  Cancel                        │           │
-│ ✓ done    ╰──────────────────────────────────────────────────────╯           │
-│ ❯ nonsense                                                                   │
-│ ✖ result 1: not found                                                        │
-│ ❯ export                                                                     │
-│ system settings set heartbeat=900 report-period=60 report-delta=0.50 led=on  │
-│   hold-time=1000 accel=medium click-timeout=500                              │
-│ radio settings set band=eu868 channel=0                                      │
-│ ❯ system settings set report-period=30                                       │
-╰──────────────────────────────────────────────────────────────────── ↑ 4 more ╯
+│ ✖ not foun│   Enter  Restart  Esc  Cancel                        │           │
+│ ❯ export  ╰──────────────────────────────────────────────────────╯           │
+│ system settings set heartbeat=900                                            │
+│ system settings set sample-period=60                                         │
+│ ❯ system crash status                                                        │
+│ last crash: panic                                                            │
+│ message: src/main.rs:41:9: the sensor on I2C1 did not answer its address in  │
+│   5 tries, one second apart                                                  │
+│ ❯ system settings set sample-period=30                                       │
+╰──────────────────────────────────────────────────────────────────── ↑ 7 more ╯
 
 --- styles ---
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeecccccccccccccccc

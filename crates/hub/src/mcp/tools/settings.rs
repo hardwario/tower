@@ -36,6 +36,7 @@ pub(super) const SECRETS: &[&str] = &[
     "broker.password",
     "broker.tls_identity_password",
     "remote.password",
+    "remote.client_identity_password",
 ];
 
 /// What a hidden secret reads as.

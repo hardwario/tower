@@ -28,19 +28,20 @@
 //!
 //! ## Schema tags instead of versions
 //!
-//! postcard encodes structs by **field order** and enums by **variant index**; names
-//! never reach the wire, and nothing in the bytes says which schema produced them. Every
+//! postcard encodes structs by **field order** and enums by **variant index**, and nothing in the
+//! bytes says which schema produced them. Every
 //! end (the firmware, the CLI, the HIL harness) builds this one source tree by path, so a
 //! *build* can never mix schemas. What can still differ at run time is an installed
 //! artifact from another checkout: a board flashed earlier, a `tower` binary installed
 //! earlier. The schema tags catch that, with nothing to bump by hand:
 //!
 //! * [`CONSOLE_TAG`] rides in every console frame. It is derived at compile time from
-//!   [`fingerprint::CONSOLE_HASH`], the structural hash of every [`MsgType`] value with its
-//!   payload schema and the [`mgmt`] op and record schemas. Any field or variant order,
-//!   shape or width change moves it; a rename does not (names are not on the wire).
+//!   [`schema_tag::CONSOLE_HASH`], the hash of every [`MsgType`] value with its payload schema and
+//!   of the [`mgmt`] op and record schemas. Any change of the order, the shape, a width or a name of
+//!   their fields and variants moves it (the names, because they are what says that two neighbours of
+//!   one type have changed places).
 //! * [`radio::RADIO_TAG`] leads every radio application envelope, derived the same way from
-//!   the radio schema ([`fingerprint::RADIO_HASH`]).
+//!   the radio schema ([`schema_tag::RADIO_HASH`]).
 //!
 //! A CRC-valid frame whose tag is not ours is [`Error::SchemaMismatch`]: the peer was built
 //! from another checkout. The tag cannot say which side is older (it is a hash, not a
@@ -52,22 +53,22 @@
 #![no_std]
 
 pub mod crc;
-pub mod fingerprint;
 pub mod mgmt;
 pub mod msg;
 pub mod props;
 pub mod radio;
 pub mod ring;
+pub mod schema_tag;
 pub mod table;
 
 pub use msg::*;
 use serde::Serialize;
 
-/// The console schema tag carried in every frame header: [`fingerprint::CONSOLE_HASH`] folded
-/// to 16 bits ([`fingerprint::fold16`]). A receiver rejects a CRC-valid frame carrying any other
+/// The console schema tag carried in every frame header: [`schema_tag::CONSOLE_HASH`] folded
+/// to 16 bits ([`schema_tag::fold16`]). A receiver rejects a CRC-valid frame carrying any other
 /// value as [`Error::SchemaMismatch`]. Two different schemas share a tag with probability
 /// 2⁻¹⁶: an integrity check against a stale build, not a defence against forgery.
-pub const CONSOLE_TAG: u16 = fingerprint::fold16(fingerprint::CONSOLE_HASH);
+pub const CONSOLE_TAG: u16 = schema_tag::fold16(schema_tag::CONSOLE_HASH);
 
 /// Max inner frame (type + tag + seq + payload + crc), pre-COBS.
 pub const MAX_FRAME: usize = 256;
@@ -101,7 +102,7 @@ pub enum MsgType {
     Dropped = 6,
     MgmtResponse = 7,
     Uplink = 8,
-    RadioStat = 9,
+    GatewayEvent = 9,
     // host -> target
     ShellCommand = 16,
     ShellComplete = 17,
@@ -110,7 +111,7 @@ pub enum MsgType {
 
 impl MsgType {
     /// Every message type, in ascending discriminant order (the fixed order
-    /// [`fingerprint::CONSOLE_HASH`] hashes them in).
+    /// [`schema_tag::CONSOLE_HASH`] hashes them in).
     pub const ALL: [MsgType; 13] = [
         Self::Hello,
         Self::Log,
@@ -121,7 +122,7 @@ impl MsgType {
         Self::Dropped,
         Self::MgmtResponse,
         Self::Uplink,
-        Self::RadioStat,
+        Self::GatewayEvent,
         Self::ShellCommand,
         Self::ShellComplete,
         Self::MgmtRequest,
@@ -138,7 +139,7 @@ impl MsgType {
             6 => Self::Dropped,
             7 => Self::MgmtResponse,
             8 => Self::Uplink,
-            9 => Self::RadioStat,
+            9 => Self::GatewayEvent,
             16 => Self::ShellCommand,
             17 => Self::ShellComplete,
             18 => Self::MgmtRequest,
@@ -355,14 +356,14 @@ pub fn decode_foreign_hello(inner: &[u8]) -> Option<Hello<'_>> {
     if msg_type != MsgType::Hello {
         return None;
     }
-    from_bytes_exact(payload).ok()
+    decode_payload(payload).ok()
 }
 
 /// Deserialize exactly one `T` from `bytes`: a body that fails to parse, *or* leaves trailing
 /// bytes behind, is [`Error::Malformed`]. `postcard::from_bytes` silently ignores a tail, which
-/// would let a producer whose schema grew be half-read as ours, so every typed decode in this
-/// crate goes through here instead.
-pub(crate) fn from_bytes_exact<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Error> {
+/// would let a producer whose schema grew be half-read as ours, so every typed decode goes through
+/// here instead: in this crate, and at whoever takes a payload apart itself.
+pub fn decode_payload<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Error> {
     match postcard::take_from_bytes(bytes) {
         Ok((value, [])) => Ok(value),
         _ => Err(Error::Malformed),
@@ -371,7 +372,7 @@ pub(crate) fn from_bytes_exact<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -
 
 /// A decoded frame's payload, deserialized into its concrete type. The variant set mirrors
 /// [`MsgType`]; borrowed fields point into the buffer passed to [`decode_msg`].
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Msg<'a> {
     // target -> host
     Hello(Hello<'a>),
@@ -383,7 +384,7 @@ pub enum Msg<'a> {
     Dropped(Dropped),
     MgmtResponse(MgmtResponse<'a>),
     Uplink(Uplink<'a>),
-    RadioStat(RadioStat),
+    GatewayEvent(GatewayEvent),
     // host -> target
     ShellCommand(ShellCommand<'a>),
     ShellComplete(ShellComplete<'a>),
@@ -397,24 +398,20 @@ pub enum Msg<'a> {
 /// deserialize (or carry trailing bytes past the value) return [`Error::Malformed`].
 pub fn decode_msg(inner: &[u8]) -> Result<(u16, Msg<'_>), Error> {
     let (msg_type, seq, payload) = decode_frame(inner)?;
-    // Generic (not a closure): each arm deserializes into a different type.
-    fn de<'a, T: serde::Deserialize<'a>>(p: &'a [u8]) -> Result<T, Error> {
-        from_bytes_exact(p)
-    }
     let msg = match msg_type {
-        MsgType::Hello => Msg::Hello(de(payload)?),
-        MsgType::Log => Msg::Log(de(payload)?),
-        MsgType::Print => Msg::Print(de(payload)?),
-        MsgType::Event => Msg::Event(de(payload)?),
-        MsgType::ShellResponse => Msg::ShellResponse(de(payload)?),
-        MsgType::ShellCompletions => Msg::ShellCompletions(de(payload)?),
-        MsgType::Dropped => Msg::Dropped(de(payload)?),
-        MsgType::MgmtResponse => Msg::MgmtResponse(de(payload)?),
-        MsgType::Uplink => Msg::Uplink(de(payload)?),
-        MsgType::RadioStat => Msg::RadioStat(de(payload)?),
-        MsgType::ShellCommand => Msg::ShellCommand(de(payload)?),
-        MsgType::ShellComplete => Msg::ShellComplete(de(payload)?),
-        MsgType::MgmtRequest => Msg::MgmtRequest(de(payload)?),
+        MsgType::Hello => Msg::Hello(decode_payload(payload)?),
+        MsgType::Log => Msg::Log(decode_payload(payload)?),
+        MsgType::Print => Msg::Print(decode_payload(payload)?),
+        MsgType::Event => Msg::Event(decode_payload(payload)?),
+        MsgType::ShellResponse => Msg::ShellResponse(decode_payload(payload)?),
+        MsgType::ShellCompletions => Msg::ShellCompletions(decode_payload(payload)?),
+        MsgType::Dropped => Msg::Dropped(decode_payload(payload)?),
+        MsgType::MgmtResponse => Msg::MgmtResponse(decode_payload(payload)?),
+        MsgType::Uplink => Msg::Uplink(decode_payload(payload)?),
+        MsgType::GatewayEvent => Msg::GatewayEvent(decode_payload(payload)?),
+        MsgType::ShellCommand => Msg::ShellCommand(decode_payload(payload)?),
+        MsgType::ShellComplete => Msg::ShellComplete(decode_payload(payload)?),
+        MsgType::MgmtRequest => Msg::MgmtRequest(decode_payload(payload)?),
     };
     Ok((seq, msg))
 }

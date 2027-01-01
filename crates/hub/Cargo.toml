@@ -14,7 +14,7 @@ description = "The headless service of HARDWARIO TOWER's host side: the gateway 
 tower-host.workspace = true
 # The gateway it supervises, the MQTT API's topics and payloads, the broker's access policy. The
 # embedded broker is the app's default: a user with a dongle needs no other program.
-tower-mqtt = { workspace = true, features = ["embedded-broker"] }
+tower-mqtt.workspace = true
 # The Devices page: flashing over the STM32 ROM bootloader.
 tower-flasher.workspace = true
 # The property tables a set is checked against; the simulated dongle speaks the console's
@@ -50,6 +50,5 @@ unicode-normalization.workspace = true
 # Each test gets a data folder of its own.
 tempfile = "3"
 
-# Safe Rust only: the host libraries need no unsafe code of their own.
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

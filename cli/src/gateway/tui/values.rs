@@ -2,57 +2,35 @@
 //! which rows the Values pane has. The tables are the nodes' own (`tower_mqtt::tables`), so a
 //! property added there, or an app that is none of ours, shows here by itself.
 
-use std::time::Duration;
-
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
+use tower_mqtt::payload::Health;
 use tower_protocol::props::{Access, Prop, Type};
 
-use super::{App, Node};
-pub(super) use crate::props::{is_color, label, ordered, parse, plain, takes, text, typed, unit};
+use super::App;
+pub(super) use crate::props::{label, ordered, parse, plain, takes, text, unit};
 use crate::ui::theme;
 
 /// The `heartbeat` setting's default (`tower_protocol::props::COMMON`), in seconds.
 const HEARTBEAT_DEFAULT: u64 = 900;
 
-/// Whether a node reports as it should, by the same rule as TOWER Playground (`health` in
-/// `gui/src/lib/format.ts`): heard within two of its heartbeats, within four, longer ago, never.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Health {
-    Good,
-    Late,
-    Lost,
-    Unknown,
-}
-
-impl Health {
-    /// Its sign, so it can be told without the colour.
-    pub(super) fn mark(self) -> &'static str {
-        match self {
-            Health::Good => "●",
-            Health::Late => "◐",
-            Health::Lost => "○",
-            Health::Unknown => "·",
-        }
-    }
-
-    pub(super) fn color(self) -> Color {
-        let t = theme();
-        match self {
-            Health::Good => t.good,
-            Health::Late => t.warn,
-            Health::Lost => t.bad,
-            Health::Unknown => t.muted,
-        }
+/// The sign of a node's health, so it can be told without the colour.
+pub(super) fn health_mark(health: Health) -> &'static str {
+    match health {
+        Health::Good => "●",
+        Health::Late => "◐",
+        Health::Lost => "○",
+        Health::Unknown => "·",
     }
 }
 
-fn health_of(silent: Option<Duration>, heartbeat: u64) -> Health {
-    match silent.map(|s| s.as_secs()) {
-        None => Health::Unknown,
-        Some(s) if s <= 2 * heartbeat + 60 => Health::Good,
-        Some(s) if s <= 4 * heartbeat + 60 => Health::Late,
-        Some(_) => Health::Lost,
+pub(super) fn health_color(health: Health) -> Color {
+    let t = theme();
+    match health {
+        Health::Good => t.good,
+        Health::Late => t.warn,
+        Health::Lost => t.bad,
+        Health::Unknown => t.muted,
     }
 }
 
@@ -67,8 +45,7 @@ pub(super) struct Row {
 
 impl Row {
     fn is_setting(&self) -> bool {
-        self.prop
-            .is_some_and(|p| matches!(p.access, Access::Param | Access::LocalParam))
+        self.prop.is_some_and(|p| p.access.is_setting())
     }
 
     /// Whether it can be changed from here.
@@ -83,10 +60,6 @@ impl App {
             .and_then(|r| r.json.as_u64())
             .filter(|h| *h > 0)
             .unwrap_or(HEARTBEAT_DEFAULT)
-    }
-
-    pub(super) fn health(&self, node: &Node) -> Health {
-        health_of(node.heard.map(|h| h.elapsed()), self.heartbeat(node.addr()))
     }
 
     /// The selected node's rows, and how many of them come before the settings. What was never
@@ -144,14 +117,11 @@ pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<
             Span::styled("on", t.strong()),
         ],
         serde_json::Value::Bool(false) => vec![Span::styled("○ ", t.muted()), Span::styled("off", t.text())],
-        serde_json::Value::Number(n) if prop.is_some_and(is_color) => {
-            let rgb = n.as_u64().unwrap_or(0) as u32;
-            vec![
-                swatch(rgb),
-                Span::raw(" "),
-                Span::styled(format!("0x{rgb:06x}"), t.strong()),
-            ]
-        }
+        serde_json::Value::String(color) if color_of(prop, color).is_some() => vec![
+            swatch(color_of(prop, color).unwrap_or(0)),
+            Span::raw(" "),
+            Span::styled(color.clone(), t.strong()),
+        ],
         other => {
             let mut spans = vec![Span::styled(plain(other), t.strong())];
             let unit = unit(prop);
@@ -161,6 +131,12 @@ pub(super) fn value_spans(prop: Option<&Prop>, json: &serde_json::Value) -> Vec<
             spans
         }
     }
+}
+
+/// The colour `text` is, of a property that is one.
+pub(super) fn color_of(prop: Option<&Prop>, text: &str) -> Option<u32> {
+    let prop = prop.filter(|p| p.ty == Type::Color)?;
+    parse(prop, text).map(|rgb| rgb as u32)
 }
 
 /// A colour, shown.
@@ -203,8 +179,11 @@ mod tests {
         let climate = Table::standard_named("climate").unwrap();
         assert_eq!(text(climate.prop_named("co2"), 812.into()), "812 ppm");
         assert_eq!(text(climate.prop_named("led"), true.into()), "● on");
-        let control = Table::standard_named("control").unwrap();
-        assert_eq!(text(control.prop_named("color"), 0xff00.into()), "██ 0x00ff00");
+        let control = Table::standard_named("actuator").unwrap();
+        assert_eq!(
+            text(control.prop_named("strip-color"), "#00ff00".into()),
+            "██ #00ff00"
+        );
         assert_eq!(text(None, "click".into()), "click");
         assert_eq!(
             takes(climate.prop_named("humidity-delta").unwrap()),
@@ -214,16 +193,5 @@ mod tests {
             takes(climate.prop_named("heartbeat").unwrap()),
             "60 to 86400 s, whole"
         );
-    }
-
-    #[test]
-    fn health_follows_the_heartbeat() {
-        let h = |s: Option<u64>, hb| health_of(s.map(Duration::from_secs), hb);
-        assert_eq!(h(None, 900), Health::Unknown);
-        assert_eq!(h(Some(1860), 900), Health::Good);
-        assert_eq!(h(Some(1861), 900), Health::Late);
-        assert_eq!(h(Some(3660), 900), Health::Late);
-        assert_eq!(h(Some(3661), 900), Health::Lost);
-        assert_eq!(h(Some(200), 60), Health::Late, "a node with a shorter heartbeat");
     }
 }

@@ -42,7 +42,7 @@ pub(super) struct RadioChart {
     rx: VecDeque<(u64, f64)>,
     tx: VecDeque<(u64, f64)>,
     /// The last reading and its channel.
-    pub(super) last: Option<(i16, u8)>,
+    pub(super) last: Option<(i8, u8)>,
     /// Held: the deques ARE the chart's data, so a held chart takes nothing in.
     pub(super) held: bool,
 }
@@ -94,8 +94,8 @@ impl RadioChart {
             return;
         }
         match sample {
-            RadioSample::Ambient { dbm, channel } => {
-                self.last = Some((dbm, channel));
+            RadioSample::Ambient { rssi, channel } => {
+                self.last = Some((rssi, channel));
                 let now = Instant::now();
                 if let Some(previous) = self.previous {
                     let d = now.duration_since(previous).as_millis() as f64;
@@ -105,7 +105,7 @@ impl RadioChart {
                 }
                 self.previous = Some(now);
                 self.seq += 1;
-                push(&mut self.ambient, f64::from(dbm));
+                push(&mut self.ambient, f64::from(rssi));
             }
             RadioSample::Rx { rssi, .. } => push(&mut self.rx, (self.seq, f64::from(rssi))),
             // A transmission has no RSSI of its own: its marks sit on a fixed lane, so they read
@@ -126,7 +126,7 @@ impl RadioChart {
     pub(super) fn fill(&mut self, readings: impl Iterator<Item = f64>, rx: &[(u64, f64)], tx: &[(u64, f64)]) {
         self.ambient.extend(readings);
         self.seq = self.ambient.len() as u64;
-        self.last = self.ambient.back().map(|v| (*v as i16, 3));
+        self.last = self.ambient.back().map(|v| (*v as i8, 3));
         self.rx.extend(rx);
         self.tx.extend(tx);
     }
@@ -268,7 +268,10 @@ mod tests {
     fn bars_are_filled_and_evenly_spaced() {
         let mut chart = RadioChart::default();
         for _ in 0..80 {
-            chart.push(RadioSample::Ambient { dbm: -60, channel: 5 });
+            chart.push(RadioSample::Ambient {
+                rssi: -60,
+                channel: 5,
+            });
         }
         for width in 40..80 {
             let plot = plot(&chart, width, 12);
@@ -284,16 +287,25 @@ mod tests {
     #[test]
     fn a_held_chart_takes_nothing_in() {
         let mut chart = RadioChart::default();
-        chart.push(RadioSample::Ambient { dbm: -60, channel: 5 });
+        chart.push(RadioSample::Ambient {
+            rssi: -60,
+            channel: 5,
+        });
         chart.held = true;
-        chart.push(RadioSample::Ambient { dbm: -50, channel: 5 });
-        chart.push(RadioSample::Rx { src: 1, rssi: -60 });
+        chart.push(RadioSample::Ambient {
+            rssi: -50,
+            channel: 5,
+        });
+        chart.push(RadioSample::Rx { node: 1, rssi: -60 });
         assert_eq!(
             (chart.ambient.len(), chart.rx.len(), chart.last),
             (1, 0, Some((-60, 5)))
         );
         chart.held = false;
-        chart.push(RadioSample::Ambient { dbm: -50, channel: 5 });
+        chart.push(RadioSample::Ambient {
+            rssi: -50,
+            channel: 5,
+        });
         assert_eq!(chart.ambient.len(), 2);
         chart.clear();
         assert!(chart.ambient.is_empty());

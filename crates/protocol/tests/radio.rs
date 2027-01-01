@@ -5,8 +5,9 @@
 //! No byte goldens of the schema: it is identified by `RADIO_TAG`, which follows any change to
 //! it (only the node firmware and the host decode it; every end rebuilds from the same checkout).
 
-use tower_protocol::Error;
+use tower_protocol::props::Class;
 use tower_protocol::radio::*;
+use tower_protocol::{Error, ShellResponse, ShellResult};
 
 fn enc_msg(m: &NodeMsg) -> Vec<u8> {
     let mut buf = [0u8; MAX_RADIO_PAYLOAD];
@@ -24,7 +25,7 @@ fn enc_cmd(c: &NodeCmd) -> Vec<u8> {
 #[test]
 fn envelope_is_the_tag_then_the_postcard_body() {
     let m = NodeMsg::Event {
-        table: 0x5A17,
+        table_mark: 0x5A17,
         id: 16,
         value: 2,
         count: 42,
@@ -54,11 +55,10 @@ fn envelope_is_the_tag_then_the_postcard_body() {
 #[test]
 fn max_shell_chunk_fits_the_mtu() {
     let text: String = "x".repeat(RADIO_SHELL_CHUNK);
-    let m = NodeMsg::Shell(NodeShellChunk {
+    let m = NodeMsg::Shell(ShellResponse {
         cmd_id: u16::MAX,
-        result: u8::MAX,
         chunk: u16::MAX,
-        last: false,
+        end: Some(ShellResult::Failed),
         text: &text,
     });
     let mut buf = [0u8; MAX_RADIO_PAYLOAD];
@@ -87,7 +87,7 @@ fn max_node_info_fits_the_mtu() {
         firmware_name: &name,
         firmware_version: &ver,
         session_id: u32::MAX,
-        sleeping: true,
+        class: Class::Sleeping,
         wants_time: true,
         table: u32::MAX,
     });
@@ -118,14 +118,14 @@ fn max_report_and_commands_fit_the_mtu() {
     let mut buf = [0u8; MAX_RADIO_PAYLOAD];
     encode_node_msg(
         &NodeMsg::Report {
-            table: u16::MAX,
+            table_mark: u16::MAX,
             values: items,
         },
         &mut buf,
     )
     .expect("a full report must fit the radio MTU");
     let e = NodeMsg::Event {
-        table: u16::MAX,
+        table_mark: u16::MAX,
         id: u8::MAX,
         value: i32::MIN,
         count: u32::MAX,
@@ -133,7 +133,7 @@ fn max_report_and_commands_fit_the_mtu() {
     encode_node_msg(&e, &mut buf).expect("an event must fit");
     encode_node_cmd(
         &NodeCmd::Set {
-            table: u16::MAX,
+            table_mark: u16::MAX,
             id: u8::MAX,
             value: i32::MIN,
         },
@@ -154,7 +154,7 @@ fn max_report_and_commands_fit_the_mtu() {
 #[test]
 fn foreign_tag_is_rejected() {
     let mut bytes = enc_msg(&NodeMsg::Event {
-        table: 0x5A17,
+        table_mark: 0x5A17,
         id: 0,
         value: 1,
         count: 1,
@@ -181,7 +181,7 @@ fn foreign_tag_is_rejected() {
     assert_eq!(
         encode_node_msg(
             &NodeMsg::Report {
-                table: 0,
+                table_mark: 0,
                 values: heapless::Vec::new()
             },
             &mut tiny
@@ -205,7 +205,7 @@ fn a_version_byte_envelope_from_an_older_tree_is_refused() {
 #[test]
 fn trailing_bytes_are_malformed() {
     let mut msg = enc_msg(&NodeMsg::Event {
-        table: 0x5A17,
+        table_mark: 0x5A17,
         id: 16,
         value: 3,
         count: 7,
@@ -228,11 +228,10 @@ fn trailing_bytes_are_malformed() {
 #[test]
 fn over_mtu_encode_is_rejected() {
     let text: String = "z".repeat(MAX_RADIO_PAYLOAD); // envelope overhead pushes it past
-    let m = NodeMsg::Shell(NodeShellChunk {
+    let m = NodeMsg::Shell(ShellResponse {
         cmd_id: 0,
-        result: 0,
         chunk: 0,
-        last: true,
+        end: Some(ShellResult::Ok),
         text: &text,
     });
     let mut big = [0u8; 256];
@@ -249,11 +248,10 @@ fn an_envelope_of_exactly_the_mtu_is_accepted() {
     let mut longest = 0;
     for len in 0..=MAX_RADIO_PAYLOAD {
         let text = chunk(len);
-        let m = NodeMsg::Shell(NodeShellChunk {
+        let m = NodeMsg::Shell(ShellResponse {
             cmd_id: 1,
-            result: 0,
             chunk: 0,
-            last: true,
+            end: Some(ShellResult::Ok),
             text: &text,
         });
         match encode_node_msg(&m, &mut big) {
@@ -301,7 +299,7 @@ fn a_tag_only_envelope_is_checked_like_any_other() {
     assert_eq!(
         encode_node_msg(
             &NodeMsg::Report {
-                table: 0,
+                table_mark: 0,
                 values: heapless::Vec::new()
             },
             &mut room_for_the_tag
@@ -337,43 +335,42 @@ fn every_variant_roundtrips() {
             firmware_name: "radio_button",
             firmware_version: "v0.1.0",
             session_id: 3,
-            sleeping: true,
+            class: Class::Sleeping,
             wants_time: false,
             table: 0,
         }),
         NodeMsg::Info(NodeInfo {
-            firmware_name: "radio_control",
+            firmware_name: "radio_actuator",
             firmware_version: "v1.2.3",
             session_id: 77,
-            sleeping: false,
+            class: Class::Listening,
             wants_time: true,
             table: 0x1234_5678,
         }),
         NodeMsg::Report {
-            table: 0x5A17,
+            table_mark: 0x5A17,
             values: report,
         },
         NodeMsg::Report {
-            table: 0,
+            table_mark: 0,
             values: heapless::Vec::new(),
         },
         NodeMsg::Event {
-            table: 0x5A17,
+            table_mark: 0x5A17,
             id: 16,
             value: 2,
             count: 3,
         },
         NodeMsg::Event {
-            table: 0x5A17,
+            table_mark: 0x5A17,
             id: 17,
             value: -1,
             count: u32::MAX,
         },
-        NodeMsg::Shell(NodeShellChunk {
+        NodeMsg::Shell(ShellResponse {
             cmd_id: 300,
-            result: 4,
             chunk: 2,
-            last: false,
+            end: None,
             text: "hi",
         }),
         NodeMsg::Table {
@@ -399,12 +396,12 @@ fn every_variant_roundtrips() {
             line: "/led on",
         },
         NodeCmd::Set {
-            table: 0x5A17,
+            table_mark: 0x5A17,
             id: 16,
             value: 1,
         },
         NodeCmd::Set {
-            table: 0x5A17,
+            table_mark: 0x5A17,
             id: 3,
             value: -50,
         },

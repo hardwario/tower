@@ -19,7 +19,7 @@ gets inputs of its own, made so that the results fall next to the numbers where 
 through every word: random inputs would never find one that is lost there. How long it takes, and that
 every input takes the same time, only the real chip can tell: `crypto_x25519_kat`.
 
-Usage (standard library only, run from the repository root):
+Usage (Python >= 3.11, standard library only; run from the repository root):
 
     git clone https://github.com/pornin/x25519-cm0 /tmp/x25519-cm0
     python3 -I crates/net/tools/x25519_cm0.py convert /tmp/x25519-cm0/src/x25519-cm0.S

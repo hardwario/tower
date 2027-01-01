@@ -46,6 +46,10 @@ pub enum Error {
     #[error("serial port error: {0}")]
     Serial(#[from] serialport::Error),
 
+    /// The port did not open: busy, not there, not allowed.
+    #[error(transparent)]
+    Open(#[from] crate::port::OpenError),
+
     #[error("bootloader replied NACK (0x1F) to {context} ({stage} stage)")]
     Nack { context: String, stage: NackStage },
 
@@ -56,7 +60,7 @@ pub enum Error {
     UnexpectedByte { context: String, got: u8, expected: u8 },
 
     #[error(
-        "could not enter the bootloader after {attempts} attempt(s) (no ACK to 0x7F init); check the --device and the cable"
+        "could not enter the bootloader after {attempts} attempt(s) (no ACK to 0x7F init); check that it is the board's port, and the cable"
     )]
     BootloaderInit { attempts: u32 },
 
@@ -93,9 +97,6 @@ pub enum Error {
 
     #[error("firmware file {path} is empty")]
     FirmwareEmpty { path: PathBuf },
-
-    #[error("serial port disconnected while {context}")]
-    Disconnected { context: &'static str },
 
     /// A USB control transfer to the DFU bootloader ([`dfu`](crate::dfu)) failed below the
     /// protocol: the device went away, a timeout, an OS error (a Linux user without access to

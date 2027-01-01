@@ -7,25 +7,26 @@
 //! * **Per-node FIFO** ([`PER_NODE_CAP`] deep): commands to one node deliver in order,
 //!   one per uplink cycle (each delivery's ACK re-advertises the pending flag).
 //! * **TTL expiry**: an item that outlives its `ttl` is dropped and reported
-//!   (`TX_EXPIRED`), never delivered stale.
-//! * **Stable u16 ids** (monotonic from 1 per boot, 0 reserved = "not a queue item"
-//!   in `RadioStat::Tx`): the dequeue handle and the TX-report correlator.
-//! * **The node's class rides with its items** ([`Queue::set_listening`]): the gateway sends a
-//!   listening node's item at once, and asks which node that is on every turn of its loop
-//!   ([`Queue::listening_due`]). The class is a flag of the node's registry record, in EEPROM,
-//!   where reading it costs a few ms: too long for a hop master, which has about 40 ms between
-//!   two slots. So the gateway marks the items when it queues one and when the flag changes.
+//!   (`TxOutcome::Expired`), never delivered stale.
+//! * **Stable u16 ids** (monotonic from 1 per boot): the handle by which the host drops an item,
+//!   and by which it knows one in `GatewayEvent::Downlink`.
+//! * **The node's class rides with its items**: the gateway sends a listening node's item at once, and
+//!   asks which node that is on every turn of its loop ([`Queue::listening_due`]). The class is in the
+//!   node's registry record, in EEPROM, where reading it costs a few ms: too long for a hop master,
+//!   which has about 40 ms between two slots. So an item gets it when it is queued, and when it
+//!   changes ([`Queue::set_class`]).
 //!
 //! Time is the caller's (`now_ms` in every method): kernel style, host-testable.
 
+use tower_protocol::props::Class;
+use tower_protocol::radio::MAX_RADIO_PAYLOAD;
+
 /// Global item pool size. 4 × ~104 B ≈ 0.4 KB, sized against the 20 KB part's
 /// ~9 KB stack region (every byte of app statics is stack the part loses).
-/// A full pool answers `MGMT_FULL`; the host retries after deliveries drain it.
+/// A full pool answers `MgmtResult::Full`; the host retries after deliveries drain it.
 pub const QUEUE_CAP: usize = 4;
 /// Max queued items per node.
 pub const PER_NODE_CAP: usize = 2;
-/// Max payload bytes per item: the radio MTU.
-pub const MAX_ITEM: usize = 74;
 
 /// Why a push was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub enum PushError {
     Full,
     /// This node already holds [`PER_NODE_CAP`] items.
     PerNodeFull,
-    /// Payload over [`MAX_ITEM`] bytes (or empty).
+    /// Payload over [`MAX_RADIO_PAYLOAD`] bytes (or empty).
     BadPayload,
 }
 
@@ -44,13 +45,12 @@ pub struct Item {
     pub id: u16,
     pub node_addr: u32,
     pub enqueued_at_ms: u64,
-    pub ttl: u16,
+    pub ttl_s: u16,
     /// Pool-insertion order: the per-node FIFO key (ids alone would break on u16 wrap).
     order: u32,
     len: u8,
-    /// The item's node keeps its receiver on ([`Queue::set_listening`]).
-    listening: bool,
-    buf: [u8; MAX_ITEM],
+    class: Class,
+    buf: [u8; MAX_RADIO_PAYLOAD],
 }
 
 impl Item {
@@ -58,17 +58,12 @@ impl Item {
         &self.buf[..self.len as usize]
     }
 
-    /// Whether the item is for a listening node (it goes out at once, not after an uplink).
-    pub fn listening(&self) -> bool {
-        self.listening
-    }
-
-    pub fn age(&self, now_ms: u64) -> u16 {
+    pub fn age_s(&self, now_ms: u64) -> u16 {
         (now_ms.saturating_sub(self.enqueued_at_ms) / 1000).min(u16::MAX as u64) as u16
     }
 
     fn expired(&self, now_ms: u64) -> bool {
-        now_ms.saturating_sub(self.enqueued_at_ms) >= (self.ttl as u64) * 1000
+        now_ms.saturating_sub(self.enqueued_at_ms) >= (self.ttl_s as u64) * 1000
     }
 }
 
@@ -96,11 +91,16 @@ impl Queue {
         }
     }
 
-    /// Enqueue `data` for `node_addr`; returns the item id (the dequeue / TX-report handle). The
-    /// item waits for the node's uplink until [`set_listening`](Self::set_listening) says the
-    /// node listens.
-    pub fn push(&mut self, node_addr: u32, ttl: u16, data: &[u8], now_ms: u64) -> Result<u16, PushError> {
-        if data.is_empty() || data.len() > MAX_ITEM {
+    /// Enqueue `data` for the node `node_addr` of the class `class`; returns the item's id.
+    pub fn push(
+        &mut self,
+        node_addr: u32,
+        class: Class,
+        ttl_s: u16,
+        data: &[u8],
+        now_ms: u64,
+    ) -> Result<u16, PushError> {
+        if data.is_empty() || data.len() > MAX_RADIO_PAYLOAD {
             return Err(PushError::BadPayload);
         }
         if self.count_for(node_addr) >= PER_NODE_CAP {
@@ -113,45 +113,43 @@ impl Queue {
             .ok_or(PushError::Full)?;
         // The next id no queued item holds: after the u16 wraps, an item queued 65535 pushes ago
         // (a TTL of up to 18 h) may still hold one, and two items sharing an id would let a
-        // delivery or a `QueueDrop` pop the other node's command. At most `CAPACITY` ids can be
-        // taken, so this ends within `CAPACITY + 1` steps.
+        // delivery or a `QueueDrop` pop the other node's command. At most `QUEUE_CAP` ids can be
+        // taken, so this ends within `QUEUE_CAP + 1` steps.
         let mut id = self.next_id;
         while self.slots.iter().flatten().any(|it| it.id == id) {
             id = id.checked_add(1).filter(|&v| v != 0).unwrap_or(1);
         }
         self.next_id = id.checked_add(1).filter(|&v| v != 0).unwrap_or(1);
-        let mut buf = [0u8; MAX_ITEM];
+        let mut buf = [0u8; MAX_RADIO_PAYLOAD];
         buf[..data.len()].copy_from_slice(data);
         self.slots[slot] = Some(Item {
             id,
             node_addr,
             enqueued_at_ms: now_ms,
-            ttl,
+            ttl_s,
             order: self.next_order,
             len: data.len() as u8,
-            listening: false,
+            class,
             buf,
         });
         self.next_order = self.next_order.wrapping_add(1);
         Ok(id)
     }
 
-    /// Mark every item queued for `node_addr` with the node's class: `listening` (its registry
-    /// record is not flagged sleeping) or not. Call it after a push for the node and whenever
-    /// its flag changes, with the record at hand.
-    pub fn set_listening(&mut self, node_addr: u32, listening: bool) {
+    /// The node's class changed: what is queued for it follows.
+    pub fn set_class(&mut self, node_addr: u32, class: Class) {
         for it in self.slots.iter_mut().flatten() {
             if it.node_addr == node_addr {
-                it.listening = listening;
+                it.class = class;
             }
         }
     }
 
-    /// A listening node to send to now: the node of a queued item marked listening that `due`
+    /// A listening node to send to now: one with an item queued, that `due`
     /// admits (the pause after a miss is over, `listen::ListenBackoff::due`). No storage access.
     pub fn listening_due(&self, due: impl Fn(u32) -> bool) -> Option<u32> {
         self.iter()
-            .find(|it| it.listening && due(it.node_addr))
+            .find(|it| it.class == Class::Listening && due(it.node_addr))
             .map(|it| it.node_addr)
     }
 
@@ -187,7 +185,7 @@ impl Queue {
         n
     }
 
-    /// Drop expired items, reporting each as `(id, node_addr)` (→ a `TX_EXPIRED` stat).
+    /// Drop expired items, reporting each as `(id, node_addr)` (→ `TxOutcome::Expired`).
     pub fn expire(&mut self, now_ms: u64, mut on_expired: impl FnMut(u16, u32)) {
         for s in self.slots.iter_mut() {
             if matches!(s, Some(it) if it.expired(now_ms)) {
@@ -231,55 +229,49 @@ mod tests {
     #[test]
     fn ids_stay_unique_across_the_wrap() {
         let mut q = Queue::new();
-        let old = q.push(NODE_A, 60, b"old", 0).unwrap();
+        let old = q.push(NODE_A, Class::Sleeping, 60, b"old", 0).unwrap();
         assert_eq!(old, 1);
         q.next_id = u16::MAX;
-        assert_eq!(q.push(NODE_B, 60, b"b1", 0).unwrap(), u16::MAX);
-        let wrapped = q.push(NODE_B, 60, b"b2", 0).unwrap();
+        assert_eq!(q.push(NODE_B, Class::Sleeping, 60, b"b1", 0).unwrap(), u16::MAX);
+        let wrapped = q.push(NODE_B, Class::Sleeping, 60, b"b2", 0).unwrap();
         assert_ne!(wrapped, old, "an id still in use is skipped");
         assert_eq!(q.pop(wrapped).unwrap().node_addr, NODE_B);
         assert_eq!(q.pop(old).unwrap().node_addr, NODE_A);
     }
 
-    /// A node's class marks all of its items, the ones queued before the mark too, and follows
-    /// the node's flag when it changes; only a marked item whose node is due is sent at once.
+    /// Only what is for a listening node that is due is sent at once, and all of it follows the node's
+    /// class when that changes.
     #[test]
-    fn a_listening_nodes_items_are_marked_and_found_when_due() {
+    fn a_listening_nodes_items_are_found_when_due() {
         let mut q = Queue::new();
-        q.push(NODE_A, 60, b"a1", 0).unwrap();
-        q.push(NODE_B, 60, b"b1", 0).unwrap();
-        assert_eq!(
-            q.listening_due(|_| true),
-            None,
-            "an item waits for an uplink by default"
-        );
-        q.push(NODE_B, 60, b"b2", 0).unwrap();
-        q.set_listening(NODE_B, true);
-        assert!(q.iter().filter(|it| it.node_addr == NODE_B).all(Item::listening));
-        assert!(!q.peek_for(NODE_A, 1).unwrap().listening());
+        q.push(NODE_A, Class::Sleeping, 60, b"a1", 0).unwrap();
+        q.push(NODE_B, Class::Sleeping, 60, b"b1", 0).unwrap();
+        assert_eq!(q.listening_due(|_| true), None, "both sleep");
+        q.push(NODE_B, Class::Sleeping, 60, b"b2", 0).unwrap();
+        q.set_class(NODE_B, Class::Listening);
         assert_eq!(q.listening_due(|_| true), Some(NODE_B));
         assert_eq!(
             q.listening_due(|addr| addr != NODE_B),
             None,
             "pausing after a miss"
         );
-        // The host flagged the node sleeping after all: its items wait for an uplink again.
-        q.set_listening(NODE_B, false);
+        // The node sleeps after all: its items wait for an uplink again.
+        q.set_class(NODE_B, Class::Sleeping);
         assert_eq!(q.listening_due(|_| true), None);
         // Several listening nodes: the first one that is due.
-        q.set_listening(NODE_A, true);
-        q.set_listening(NODE_B, true);
+        q.set_class(NODE_A, Class::Listening);
+        q.set_class(NODE_B, Class::Listening);
         assert_eq!(q.listening_due(|addr| addr != NODE_A), Some(NODE_B));
-        // The flag costs a pool slot no room (104 B without it; the pool is RAM-resident).
+        // The class costs a pool slot no room (104 B without it; the pool is RAM-resident).
         assert!(core::mem::size_of::<Option<Item>>() <= 104);
     }
 
     #[test]
     fn fifo_per_node_and_isolation() {
         let mut q = Queue::new();
-        let a1 = q.push(NODE_A, 60, b"a1", 0).unwrap();
-        let b1 = q.push(NODE_B, 60, b"b1", 1).unwrap();
-        let a2 = q.push(NODE_A, 60, b"a2", 2).unwrap();
+        let a1 = q.push(NODE_A, Class::Sleeping, 60, b"a1", 0).unwrap();
+        let b1 = q.push(NODE_B, Class::Sleeping, 60, b"b1", 1).unwrap();
+        let a2 = q.push(NODE_A, Class::Sleeping, 60, b"a2", 2).unwrap();
         assert_eq!(q.peek_for(NODE_A, 10).unwrap().id, a1);
         assert_eq!(q.peek_for(NODE_B, 10).unwrap().id, b1);
         assert!(q.pop(a1).is_some());
@@ -291,22 +283,25 @@ mod tests {
     fn per_node_cap_then_global_cap() {
         let mut q = Queue::new();
         for i in 0..PER_NODE_CAP {
-            q.push(NODE_A, 60, &[i as u8], 0).unwrap();
+            q.push(NODE_A, Class::Sleeping, 60, &[i as u8], 0).unwrap();
         }
-        assert_eq!(q.push(NODE_A, 60, b"x", 0), Err(PushError::PerNodeFull));
+        assert_eq!(
+            q.push(NODE_A, Class::Sleeping, 60, b"x", 0),
+            Err(PushError::PerNodeFull)
+        );
         // Fill the rest of the pool with distinct nodes.
         for i in 0..(QUEUE_CAP - PER_NODE_CAP) {
-            q.push(1000 + i as u32, 60, b"y", 0).unwrap();
+            q.push(1000 + i as u32, Class::Sleeping, 60, b"y", 0).unwrap();
         }
-        assert_eq!(q.push(NODE_B, 60, b"z", 0), Err(PushError::Full));
+        assert_eq!(q.push(NODE_B, Class::Sleeping, 60, b"z", 0), Err(PushError::Full));
         assert_eq!(q.len(), QUEUE_CAP);
     }
 
     #[test]
     fn ttl_expiry_reports_and_drops() {
         let mut q = Queue::new();
-        let e1 = q.push(NODE_A, 1, b"soon", 0).unwrap(); // expires at 1000 ms
-        let keep = q.push(NODE_A, 600, b"later", 0).unwrap();
+        let e1 = q.push(NODE_A, Class::Sleeping, 1, b"soon", 0).unwrap(); // expires at 1000 ms
+        let keep = q.push(NODE_A, Class::Sleeping, 600, b"later", 0).unwrap();
         // Not yet expired at 999 ms.
         let mut expired = heapless::Vec::<(u16, u32), 4>::new();
         q.expire(999, |id, node| expired.push((id, node)).unwrap());
@@ -323,19 +318,19 @@ mod tests {
     fn ids_monotonic_skip_zero_on_wrap() {
         let mut q = Queue::new();
         q.next_id = u16::MAX;
-        let last = q.push(NODE_A, 60, b"x", 0).unwrap();
+        let last = q.push(NODE_A, Class::Sleeping, 60, b"x", 0).unwrap();
         assert_eq!(last, u16::MAX);
         q.pop(last).unwrap();
-        let wrapped = q.push(NODE_A, 60, b"y", 0).unwrap();
-        assert_eq!(wrapped, 1, "id 0 is reserved (RadioStat::Tx 'not a queue item')");
+        let wrapped = q.push(NODE_A, Class::Sleeping, 60, b"y", 0).unwrap();
+        assert_eq!(wrapped, 1, "ids begin at 1");
     }
 
     #[test]
     fn fifo_survives_id_wrap() {
         let mut q = Queue::new();
         q.next_id = u16::MAX;
-        let first = q.push(NODE_A, 60, b"first", 0).unwrap(); // id 65535
-        let second = q.push(NODE_A, 60, b"second", 1).unwrap(); // id 1 (wrapped)
+        let first = q.push(NODE_A, Class::Sleeping, 60, b"first", 0).unwrap(); // id 65535
+        let second = q.push(NODE_A, Class::Sleeping, 60, b"second", 1).unwrap(); // id 1 (wrapped)
         assert!(second < first, "ids wrapped");
         assert_eq!(
             q.peek_for(NODE_A, 2).unwrap().data(),
@@ -347,20 +342,24 @@ mod tests {
     #[test]
     fn drop_node_and_payload_validation() {
         let mut q = Queue::new();
-        q.push(NODE_A, 60, b"1", 0).unwrap();
-        q.push(NODE_A, 60, b"2", 0).unwrap();
-        q.push(NODE_B, 60, b"3", 0).unwrap();
+        q.push(NODE_A, Class::Sleeping, 60, b"1", 0).unwrap();
+        q.push(NODE_A, Class::Sleeping, 60, b"2", 0).unwrap();
+        q.push(NODE_B, Class::Sleeping, 60, b"3", 0).unwrap();
         assert_eq!(q.drop_node(NODE_A), 2);
         assert_eq!(q.len(), 1);
         assert_eq!(q.count_for(NODE_A), 0);
 
-        assert_eq!(q.push(NODE_A, 60, &[], 0), Err(PushError::BadPayload));
         assert_eq!(
-            q.push(NODE_A, 60, &[0u8; MAX_ITEM + 1], 0),
+            q.push(NODE_A, Class::Sleeping, 60, &[], 0),
+            Err(PushError::BadPayload)
+        );
+        assert_eq!(
+            q.push(NODE_A, Class::Sleeping, 60, &[0u8; MAX_RADIO_PAYLOAD + 1], 0),
             Err(PushError::BadPayload)
         );
         assert!(
-            q.push(NODE_A, 60, &[0u8; MAX_ITEM], 0).is_ok(),
+            q.push(NODE_A, Class::Sleeping, 60, &[0u8; MAX_RADIO_PAYLOAD], 0)
+                .is_ok(),
             "exactly MTU is fine"
         );
     }
@@ -368,19 +367,19 @@ mod tests {
     #[test]
     fn age_reporting() {
         let mut q = Queue::new();
-        let id = q.push(NODE_A, 600, b"x", 5_000).unwrap();
+        let id = q.push(NODE_A, Class::Sleeping, 600, b"x", 5_000).unwrap();
         let it = q.iter().find(|it| it.id == id).unwrap();
-        assert_eq!(it.age(65_000), 60);
-        assert_eq!(it.age(4_000), 0, "clock skew clamps to 0, not underflow");
+        assert_eq!(it.age_s(65_000), 60);
+        assert_eq!(it.age_s(4_000), 0, "clock skew clamps to 0, not underflow");
     }
 
     /// `age` saturates at u16::MAX rather than wrapping for an item older than ~18 h.
     #[test]
     fn age_saturates() {
         let mut q = Queue::new();
-        let id = q.push(NODE_A, u16::MAX, b"x", 0).unwrap();
+        let id = q.push(NODE_A, Class::Sleeping, u16::MAX, b"x", 0).unwrap();
         let it = q.iter().find(|it| it.id == id).unwrap();
-        assert_eq!(it.age(100_000_000), u16::MAX, "age clamps, not wraps");
+        assert_eq!(it.age_s(100_000_000), u16::MAX, "age clamps, not wraps");
     }
 
     /// After the u16 id wraps, the next id may still be held by an item queued long ago: the
@@ -390,26 +389,30 @@ mod tests {
     fn an_id_still_in_use_is_skipped() {
         let mut q = Queue::new();
         assert!(q.is_empty());
-        let a = q.push(NODE_A, 60, b"a", 0).unwrap();
+        let a = q.push(NODE_A, Class::Sleeping, 60, b"a", 0).unwrap();
         assert!(!q.is_empty());
-        let b = q.push(NODE_A, 60, b"b", 0).unwrap();
+        let b = q.push(NODE_A, Class::Sleeping, 60, b"b", 0).unwrap();
         // The counter comes round to the first item's id (both are still queued).
         q.next_id = a;
-        let c = q.push(NODE_B, 60, b"c", 0).unwrap();
+        let c = q.push(NODE_B, Class::Sleeping, 60, b"c", 0).unwrap();
         assert!(c != a && c != b, "ids {a}, {b}, then {c}");
         assert_eq!(c, b + 1, "the first free id after the ones in use");
         // An id that left the queue is not handed out again at once: the host tracks items by
         // id, and a late report of the old item must not name the new one. Ids go on counting.
         assert!(q.pop(a).is_some());
-        let d = q.push(NODE_A, 60, b"d", 0).unwrap();
+        let d = q.push(NODE_A, Class::Sleeping, 60, b"d", 0).unwrap();
         assert_eq!(d, c + 1, "not {a} again");
         // And past the top of the range it starts again at 1, never 0 (0 is no item).
         let mut q = Queue::new();
         q.next_id = u16::MAX;
-        assert_eq!(q.push(NODE_A, 60, b"a", 0).unwrap(), u16::MAX);
-        assert_eq!(q.push(NODE_A, 60, b"b", 0).unwrap(), 1);
+        assert_eq!(q.push(NODE_A, Class::Sleeping, 60, b"a", 0).unwrap(), u16::MAX);
+        assert_eq!(q.push(NODE_A, Class::Sleeping, 60, b"b", 0).unwrap(), 1);
         q.next_id = u16::MAX;
-        assert_eq!(q.push(NODE_B, 60, b"c", 0).unwrap(), 2, "65535 and 1 are held");
+        assert_eq!(
+            q.push(NODE_B, Class::Sleeping, 60, b"c", 0).unwrap(),
+            2,
+            "65535 and 1 are held"
+        );
     }
 
     /// A `ttl == 0` item is expired the instant it is queued (`0 >= 0`): peek skips it and
@@ -417,7 +420,7 @@ mod tests {
     #[test]
     fn zero_ttl_expires_immediately() {
         let mut q = Queue::new();
-        let id = q.push(NODE_A, 0, b"x", 1_000).unwrap();
+        let id = q.push(NODE_A, Class::Sleeping, 0, b"x", 1_000).unwrap();
         assert!(
             q.peek_for(NODE_A, 1_000).is_none(),
             "zero-TTL item is never deliverable"
@@ -435,10 +438,17 @@ mod tests {
         let mut q = Queue::new();
         let mut ids = heapless::Vec::<u16, 4>::new();
         for i in 0..PER_NODE_CAP {
-            ids.push(q.push(NODE_A, 60, &[i as u8], 0).unwrap()).unwrap();
+            ids.push(q.push(NODE_A, Class::Sleeping, 60, &[i as u8], 0).unwrap())
+                .unwrap();
         }
-        assert_eq!(q.push(NODE_A, 60, b"x", 0), Err(PushError::PerNodeFull));
+        assert_eq!(
+            q.push(NODE_A, Class::Sleeping, 60, b"x", 0),
+            Err(PushError::PerNodeFull)
+        );
         q.pop(ids[0]).unwrap();
-        assert!(q.push(NODE_A, 60, b"reused", 0).is_ok(), "freed slot is reusable");
+        assert!(
+            q.push(NODE_A, Class::Sleeping, 60, b"reused", 0).is_ok(),
+            "freed slot is reusable"
+        );
     }
 }

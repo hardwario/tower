@@ -24,12 +24,12 @@ use serde::{Deserialize, Serialize};
 /// The first id of an app's own properties; [`COMMON`] uses the ids below.
 pub const APP_BASE: u8 = 16;
 
-/// The shell settings key of a [`Access::Param`] / [`Access::LocalParam`] property (the shell
+/// The store key of a [`Access::Setting`] / [`Access::LocalSetting`] property (the shell
 /// reserves `0x00..=0x0F`; `0x10..=0x1F` stay free for non-taf apps): `0x20 + id` for a common one,
 /// and for an app's own one of the 16 keys of its kind, from `0x20 + 16 * kind.id` on. Derived, so
 /// two properties can never alias one stored setting. That holds between kinds, too: the store
 /// outlives a reflash, and a board flashed with another app must not take the old one's
-/// `sensitivity` for its `relay-boot`.
+/// `motion-sensitivity` for its `relay-boot`.
 pub const fn setting_key(kind: &Kind, id: u8) -> u8 {
     if id < APP_BASE {
         return 0x20 + id;
@@ -51,8 +51,8 @@ pub const fn setting_id(key: u8) -> u8 {
     }
 }
 
-/// What a property's `i32` value means. Variant and field order are a table's bytes
-/// ([`table`](crate::table)), here and in [`Access`], [`Prop`] and [`Class`].
+/// What a property's `i32` value means. (This, [`Access`], [`Prop`] and [`Class`] are the form of a
+/// table's bytes, [`table`](crate::table).)
 #[derive(Serialize, Schema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     /// `0` or `1`.
@@ -67,6 +67,8 @@ pub enum Type {
     },
     /// An index into `names`.
     Enum(&'static [&'static str]),
+    /// A colour, `0xRRGGBB`; its text form is `#rrggbb`.
+    Color,
 }
 
 /// Who writes a property and where it lives.
@@ -79,11 +81,12 @@ pub enum Access {
     Control,
     /// Something that happened; the value is its detail. Not retained.
     Event,
-    /// A setting kept in the node's EEPROM; settable over the radio and the console.
-    Param,
-    /// A setting kept in the node's EEPROM; settable over the USB console only (changing it over
-    /// the radio could cut the link, like the band).
-    LocalParam,
+    /// Kept in the node's EEPROM; settable over the radio and the console. `default` is its value
+    /// until one is stored.
+    Setting { default: i32 },
+    /// Kept in the node's EEPROM; settable over the USB console only (changing it over the radio
+    /// could cut the link, like the band).
+    LocalSetting { default: i32 },
 }
 
 impl Access {
@@ -91,7 +94,20 @@ impl Access {
     /// or a setting can; a console-only setting, a measurement and an event cannot. The one rule,
     /// for the bridge that takes a set and for the host that offers one.
     pub fn settable_over_radio(self) -> bool {
-        matches!(self, Access::Control | Access::Param)
+        matches!(self, Access::Control | Access::Setting { .. })
+    }
+
+    /// Whether the value is kept in the node's EEPROM as a setting.
+    pub const fn is_setting(self) -> bool {
+        self.default().is_some()
+    }
+
+    /// A setting's value until one is stored; `None` of everything else.
+    pub const fn default(self) -> Option<i32> {
+        match self {
+            Access::Setting { default } | Access::LocalSetting { default } => Some(default),
+            Access::State | Access::Control | Access::Event => None,
+        }
     }
 }
 
@@ -109,8 +125,64 @@ pub struct Prop {
     pub name: &'static str,
     pub ty: Type,
     pub access: Access,
-    /// A setting's value until one is stored, as the shell parses it (`""` for non-settings).
-    pub default: &'static str,
+}
+
+impl Prop {
+    /// A measured value.
+    pub const fn state(id: u8, name: &'static str, ty: Type) -> Self {
+        Self::new(id, name, ty, Access::State)
+    }
+
+    /// A state that the host may set.
+    pub const fn control(id: u8, name: &'static str, ty: Type) -> Self {
+        Self::new(id, name, ty, Access::Control)
+    }
+
+    /// Something that happens.
+    pub const fn event(id: u8, name: &'static str, ty: Type) -> Self {
+        Self::new(id, name, ty, Access::Event)
+    }
+
+    /// A setting, with its default as a wire value (an [`index`] of an enumeration).
+    pub const fn setting(id: u8, name: &'static str, ty: Type, default: i32) -> Self {
+        Self::new(id, name, ty, Access::Setting { default })
+    }
+
+    /// A setting that only the cable may change.
+    pub const fn local_setting(id: u8, name: &'static str, ty: Type, default: i32) -> Self {
+        Self::new(id, name, ty, Access::LocalSetting { default })
+    }
+
+    const fn new(id: u8, name: &'static str, ty: Type, access: Access) -> Self {
+        Self { id, name, ty, access }
+    }
+}
+
+/// The value of the [`Type::Enum`] name `name` of `names`, for a default. A name that is not there does
+/// not compile.
+pub const fn index(names: &[&str], name: &str) -> i32 {
+    let mut i = 0;
+    while i < names.len() {
+        if same(names[i].as_bytes(), name.as_bytes()) {
+            return i as i32;
+        }
+        i += 1;
+    }
+    panic!("the enumeration has no such name")
+}
+
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// How a node uses the radio.
@@ -120,6 +192,15 @@ pub enum Class {
     Sleeping,
     /// Keeps its receiver on (mains powered): a downlink is sent at once.
     Listening,
+}
+
+impl Class {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Class::Sleeping => "sleeping",
+            Class::Listening => "listening",
+        }
+    }
 }
 
 /// What a TOWER app is: its firmware is built from it.
@@ -155,59 +236,39 @@ impl Kind {
     }
 }
 
-const fn bool_prop(id: u8, name: &'static str, access: Access, default: &'static str) -> Prop {
-    Prop {
-        id,
-        name,
-        ty: Type::Bool,
-        access,
-        default,
-    }
-}
-
-const fn number(min: i32, max: i32, decimals: u8, unit: &'static str) -> Type {
-    Type::Number {
-        min,
-        max,
-        decimals,
-        unit,
-    }
-}
+/// `on`, a flag's value.
+const ON: i32 = 1;
+/// `off`.
+const OFF: i32 = 0;
 
 /// One of a node's thermometers, a member of the group `temperature/`: hundredths of a degree,
 /// the TMP112's range.
 const fn thermometer(id: u8, name: &'static str) -> Prop {
-    Prop {
-        id,
-        name,
-        ty: number(-4000, 12500, 2, "°C"),
-        access: Access::State,
-        default: "",
-    }
+    Prop::state(id, name, Type::number(-4000, 12500, 2, "°C"))
 }
 
 /// Common property ids.
 pub mod common {
     pub const TEMPERATURE_SYSTEM: u8 = 0;
     pub const HEARTBEAT: u8 = 1;
-    pub const REPORT_PERIOD: u8 = 2;
-    pub const REPORT_DELTA: u8 = 3;
+    pub const SAMPLE_PERIOD: u8 = 2;
+    pub const TEMPERATURE_DELTA: u8 = 3;
     pub const LED: u8 = 4;
     pub const BAND: u8 = 5;
     pub const HOLD_TIME: u8 = 6;
     pub const TILT: u8 = 7;
-    pub const ACCEL: u8 = 8;
+    pub const TILT_SENSITIVITY: u8 = 8;
     pub const BUTTON: u8 = 9;
-    pub const PRESS: u8 = 10;
-    pub const RELEASE: u8 = 11;
-    pub const CLICK: u8 = 12;
-    pub const HOLD: u8 = 13;
+    pub const REPORT_PRESS: u8 = 10;
+    pub const REPORT_RELEASE: u8 = 11;
+    pub const REPORT_CLICK: u8 = 12;
+    pub const REPORT_HOLD: u8 = 13;
     pub const CLICK_TIMEOUT: u8 = 14;
 }
 
-/// The radio bands, by [`common::BAND`] index.
+/// The radio bands, by [`common::BAND`] value; as a type, [`Band`](crate::mgmt::Band).
 pub const BANDS: &[&str] = &["eu868", "us915"];
-/// [`common::ACCEL`] (tilt sensitivity) values; `off` powers the accelerometer down.
+/// [`common::TILT_SENSITIVITY`] values; `off` powers the accelerometer down.
 pub const SENSITIVITY: &[&str] = &["off", "low", "medium", "high"];
 /// [`common::BUTTON`] event values: the Core button's gestures, in this order.
 pub const BUTTON_EVENTS: &[&str] = &["press", "release", "click", "hold"];
@@ -218,77 +279,56 @@ pub const COMMON: &[Prop] = &[
     // thermometer of a node is: a node has no plain `temperature`, since which sensor that
     // meant would change with the modules fitted.
     thermometer(common::TEMPERATURE_SYSTEM, "temperature/system"),
-    Prop {
-        id: common::HEARTBEAT,
-        name: "heartbeat",
-        ty: number(60, 86400, 0, "s"),
-        access: Access::Param,
-        default: "900",
-    },
-    Prop {
-        id: common::REPORT_PERIOD,
-        name: "report-period",
-        ty: number(5, 86400, 0, "s"),
-        access: Access::Param,
-        default: "60",
-    },
-    Prop {
-        id: common::REPORT_DELTA,
-        name: "report-delta",
-        ty: number(0, 1000, 2, "°C"),
-        access: Access::Param,
-        default: "0.50",
-    },
-    bool_prop(common::LED, "led", Access::Param, "on"),
-    Prop {
-        id: common::BAND,
-        name: "band",
-        ty: Type::Enum(BANDS),
-        access: Access::LocalParam,
-        default: "eu868",
-    },
-    Prop {
-        id: common::HOLD_TIME,
-        name: "hold-time",
-        ty: number(100, 10000, 0, "ms"),
-        access: Access::Param,
-        default: "1000",
-    },
+    // The longest silence: every state and setting is reported this often, news or not.
+    Prop::setting(
+        common::HEARTBEAT,
+        "heartbeat",
+        Type::number(60, 86400, 0, "s"),
+        900,
+    ),
+    // How often the sensors are read; what is news then is reported.
+    Prop::setting(
+        common::SAMPLE_PERIOD,
+        "sample-period",
+        Type::number(5, 86400, 0, "s"),
+        60,
+    ),
+    // The change of a thermometer that is news.
+    Prop::setting(
+        common::TEMPERATURE_DELTA,
+        "temperature-delta",
+        Type::number(0, 1000, 2, "°C"),
+        50,
+    ),
+    Prop::setting(common::LED, "led", Type::Bool, ON),
+    Prop::local_setting(common::BAND, "band", Type::Enum(BANDS), index(BANDS, "eu868")),
+    Prop::setting(
+        common::HOLD_TIME,
+        "hold-time",
+        Type::number(100, 10000, 0, "ms"),
+        1000,
+    ),
     // The accelerometer: the face up (1..=6, 0 while moving) after the board moved.
-    Prop {
-        id: common::TILT,
-        name: "tilt",
-        ty: number(0, 6, 0, ""),
-        access: Access::Event,
-        default: "",
-    },
-    Prop {
-        id: common::ACCEL,
-        name: "accel",
-        ty: Type::Enum(SENSITIVITY),
-        access: Access::Param,
-        default: "medium",
-    },
+    Prop::event(common::TILT, "tilt", Type::number(0, 6, 0, "")),
+    Prop::setting(
+        common::TILT_SENSITIVITY,
+        "tilt-sensitivity",
+        Type::Enum(SENSITIVITY),
+        index(SENSITIVITY, "medium"),
+    ),
     // The Core button: each gesture is reported when its setting is on (press and release off,
     // click and hold on: the gesture scheme).
-    Prop {
-        id: common::BUTTON,
-        name: "button",
-        ty: Type::Enum(BUTTON_EVENTS),
-        access: Access::Event,
-        default: "",
-    },
-    bool_prop(common::PRESS, "press", Access::Param, "off"),
-    bool_prop(common::RELEASE, "release", Access::Param, "off"),
-    bool_prop(common::CLICK, "click", Access::Param, "on"),
-    bool_prop(common::HOLD, "hold", Access::Param, "on"),
-    Prop {
-        id: common::CLICK_TIMEOUT,
-        name: "click-timeout",
-        ty: number(50, 5000, 0, "ms"),
-        access: Access::Param,
-        default: "500",
-    },
+    Prop::event(common::BUTTON, "button", Type::Enum(BUTTON_EVENTS)),
+    Prop::setting(common::REPORT_PRESS, "report-press", Type::Bool, OFF),
+    Prop::setting(common::REPORT_RELEASE, "report-release", Type::Bool, OFF),
+    Prop::setting(common::REPORT_CLICK, "report-click", Type::Bool, ON),
+    Prop::setting(common::REPORT_HOLD, "report-hold", Type::Bool, ON),
+    Prop::setting(
+        common::CLICK_TIMEOUT,
+        "click-timeout",
+        Type::number(50, 5000, 0, "ms"),
+        500,
+    ),
 ];
 
 /// `radio_button`: a battery push button: the common properties only (the Core button's gestures,
@@ -332,79 +372,35 @@ pub mod climate {
         time: false,
         props: &[
             // Relative humidity.
-            Prop {
-                id: HUMIDITY,
-                name: "humidity",
-                ty: number(0, 1000, 1, "%"),
-                access: Access::State,
-                default: "",
-            },
+            Prop::state(HUMIDITY, "humidity", Type::number(0, 1000, 1, "%")),
             // The OPT3001's range: 0.01 to 83865.6 lux.
-            Prop {
-                id: ILLUMINANCE,
-                name: "illuminance",
-                ty: number(0, 838_656, 1, "lx"),
-                access: Access::State,
-                default: "",
-            },
+            Prop::state(ILLUMINANCE, "illuminance", Type::number(0, 838_656, 1, "lx")),
             // The MPL3115A2's range: 200 to 1100 hPa (not reduced to sea level).
-            Prop {
-                id: PRESSURE,
-                name: "pressure",
-                ty: number(2000, 11000, 1, "hPa"),
-                access: Access::State,
-                default: "",
-            },
+            Prop::state(PRESSURE, "pressure", Type::number(2000, 11000, 1, "hPa")),
             // The LP8's range.
-            Prop {
-                id: CO2,
-                name: "co2",
-                ty: number(0, 10000, 0, "ppm"),
-                access: Access::State,
-                default: "",
-            },
-            // The change that is news, per value (the temperature's is `report-delta`). The
+            Prop::state(CO2, "co2", Type::number(0, 10000, 0, "ppm")),
+            // The change that is news, per value (the temperatures' is a common setting). The
             // illuminance spans five decades, so its delta is a share of the reading.
-            Prop {
-                id: HUMIDITY_DELTA,
-                name: "humidity-delta",
-                ty: number(1, 500, 1, "%"),
-                access: Access::Param,
-                default: "2.0",
-            },
-            Prop {
-                id: ILLUMINANCE_DELTA,
-                name: "illuminance-delta",
-                ty: number(1, 100, 0, "%"),
-                access: Access::Param,
-                default: "20",
-            },
-            Prop {
-                id: PRESSURE_DELTA,
-                name: "pressure-delta",
-                ty: number(1, 1000, 1, "hPa"),
-                access: Access::Param,
-                default: "1.0",
-            },
-            Prop {
-                id: CO2_DELTA,
-                name: "co2-delta",
-                ty: number(1, 2000, 0, "ppm"),
-                access: Access::Param,
-                default: "50",
-            },
+            Prop::setting(HUMIDITY_DELTA, "humidity-delta", Type::number(1, 500, 1, "%"), 20),
+            Prop::setting(
+                ILLUMINANCE_DELTA,
+                "illuminance-delta",
+                Type::number(1, 100, 0, "%"),
+                20,
+            ),
+            Prop::setting(
+                PRESSURE_DELTA,
+                "pressure-delta",
+                Type::number(1, 1000, 1, "hPa"),
+                10,
+            ),
+            Prop::setting(CO2_DELTA, "co2-delta", Type::number(1, 2000, 0, "ppm"), 50),
             // The least time between two CO2 measurements (each costs the sensor's lamp pulse);
             // 16 s is the LP8's own minimum.
-            Prop {
-                id: CO2_PERIOD,
-                name: "co2-period",
-                ty: number(16, 86400, 0, "s"),
-                access: Access::Param,
-                default: "300",
-            },
+            Prop::setting(CO2_PERIOD, "co2-period", Type::number(16, 86400, 0, "s"), 300),
             // The Climate Module's thermometer, the room's temperature: it sits away from the
             // Core Module's own heat (`temperature/system`). Its TMP112 on the first revision,
-            // the SHT30 on the second. Held to `report-delta`, as every thermometer is.
+            // the SHT30 on the second. Held to `temperature-delta`, as every thermometer is.
             thermometer(TEMPERATURE_CLIMATE, "temperature/climate"),
             // The other sensors' own thermometers, there to compare and to diagnose. The
             // humidity sensor's (an SHT20's; an SHT30's when the module has a TMP112 too) ...
@@ -434,36 +430,23 @@ pub mod motion {
         class: Class::Sleeping,
         time: false,
         props: &[
-            // The value is how many detections the event stands for (several within `holdoff`
-            // travel as one uplink).
-            Prop {
-                id: MOTION,
-                name: "motion",
-                ty: number(1, 65535, 0, ""),
-                access: Access::Event,
-                default: "",
-            },
-            Prop {
-                id: SENSITIVITY,
-                name: "sensitivity",
-                ty: Type::Enum(LEVELS),
-                access: Access::Param,
-                default: "high",
-            },
-            Prop {
-                id: HOLDOFF,
-                name: "holdoff",
-                ty: number(1, 3600, 0, "s"),
-                access: Access::Param,
-                default: "10",
-            },
+            // The value is how many detections the event stands for (several within
+            // `motion-holdoff` travel as one uplink).
+            Prop::event(MOTION, "motion", Type::number(1, 65535, 0, "")),
+            Prop::setting(
+                SENSITIVITY,
+                "motion-sensitivity",
+                Type::Enum(LEVELS),
+                index(LEVELS, "high"),
+            ),
+            Prop::setting(HOLDOFF, "motion-holdoff", Type::number(1, 3600, 0, "s"), 10),
         ],
     };
 }
 
-/// `radio_control`: the Power Module's relay (`power-relay`) and LED strip and the Relay
+/// `radio_actuator`: the Power Module's relay (`power-relay`) and LED strip and the Relay
 /// Module's relay (`signal-relay`), a listening node.
-pub mod control {
+pub mod actuator {
     use super::*;
 
     pub const POWER_RELAY: u8 = APP_BASE;
@@ -486,51 +469,25 @@ pub mod control {
 
     pub const KIND: Kind = Kind {
         id: 4,
-        name: "control",
+        name: "actuator",
         class: Class::Listening,
         time: true,
         props: &[
             // The Power Module's relay (mains).
-            bool_prop(POWER_RELAY, "power-relay", Access::Control, ""),
-            Prop {
-                id: RELAY_BOOT,
-                name: "relay-boot",
-                ty: Type::Enum(RELAY_BOOT_STATES),
-                access: Access::Param,
-                default: "off",
-            },
-            bool_prop(STRIP, "strip", Access::Control, ""),
-            Prop {
-                id: EFFECT,
-                name: "effect",
-                ty: Type::Enum(EFFECTS),
-                access: Access::Control,
-                default: "",
-            },
-            Prop {
-                id: BRIGHTNESS,
-                name: "brightness",
-                ty: number(0, 100, 0, "%"),
-                access: Access::Control,
-                default: "",
-            },
-            // 0xRRGGBB.
-            Prop {
-                id: COLOR,
-                name: "color",
-                ty: number(0, 0xFF_FFFF, 0, ""),
-                access: Access::Control,
-                default: "",
-            },
-            Prop {
-                id: SPEED,
-                name: "speed",
-                ty: number(10, 1000, 0, "%"),
-                access: Access::Control,
-                default: "",
-            },
+            Prop::control(POWER_RELAY, "power-relay", Type::Bool),
+            Prop::setting(
+                RELAY_BOOT,
+                "relay-boot",
+                Type::Enum(RELAY_BOOT_STATES),
+                index(RELAY_BOOT_STATES, "off"),
+            ),
+            Prop::control(STRIP, "strip", Type::Bool),
+            Prop::control(EFFECT, "strip-effect", Type::Enum(EFFECTS)),
+            Prop::control(BRIGHTNESS, "strip-brightness", Type::number(0, 100, 0, "%")),
+            Prop::control(COLOR, "strip-color", Type::Color),
+            Prop::control(SPEED, "strip-speed", Type::number(10, 1000, 0, "%")),
             // The Relay Module's latching relay; reported only while the module is fitted.
-            bool_prop(SIGNAL_RELAY, "signal-relay", Access::Control, ""),
+            Prop::control(SIGNAL_RELAY, "signal-relay", Type::Bool),
         ],
     };
 }
@@ -547,59 +504,63 @@ pub mod thermostat {
     /// [`MODE`] values.
     pub const MODES: &[&str] = &["auto", "manual", "off"];
 
+    /// The range of [`SETPOINT`], in tenths of a degree.
+    pub const SETPOINT_MIN: i32 = 50;
+    pub const SETPOINT_MAX: i32 = 300;
+
     pub const KIND: Kind = Kind {
         id: 5,
         name: "thermostat",
         class: Class::Sleeping,
         time: true,
         props: &[
-            Prop {
-                id: SETPOINT,
-                name: "setpoint",
-                ty: number(50, 300, 1, "°C"),
-                access: Access::Control,
-                default: "",
-            },
-            Prop {
-                id: MODE,
-                name: "mode",
-                ty: Type::Enum(MODES),
-                access: Access::Control,
-                default: "",
-            },
-            bool_prop(DEMAND, "demand", Access::State, ""),
-            Prop {
-                id: HYSTERESIS,
-                name: "hysteresis",
-                ty: number(1, 50, 1, "°C"),
-                access: Access::Param,
-                default: "0.3",
-            },
+            Prop::control(
+                SETPOINT,
+                "setpoint",
+                Type::number(SETPOINT_MIN, SETPOINT_MAX, 1, "°C"),
+            ),
+            Prop::control(MODE, "mode", Type::Enum(MODES)),
+            Prop::state(DEMAND, "demand", Type::Bool),
+            Prop::setting(HYSTERESIS, "hysteresis", Type::number(1, 50, 1, "°C"), 3),
         ],
     };
 }
 
 /// Every standard app.
 pub const KINDS: &[Kind] = &[
+    actuator::KIND,
     button::KIND,
     climate::KIND,
-    control::KIND,
     motion::KIND,
     thermostat::KIND,
 ];
 
+/// The largest [`Type::Color`].
+pub(crate) const MAX_COLOR: i32 = 0xFF_FFFF;
+
 impl Type {
+    /// A quantity of `min..=max` in units of 10^-`decimals` `unit`.
+    pub const fn number(min: i32, max: i32, decimals: u8, unit: &'static str) -> Self {
+        Type::Number {
+            min,
+            max,
+            decimals,
+            unit,
+        }
+    }
+
     /// Whether `value` is valid for this type.
     pub fn accepts(&self, value: i32) -> bool {
         match *self {
             Type::Bool => value == 0 || value == 1,
             Type::Number { min, max, .. } => (min..=max).contains(&value),
             Type::Enum(names) => usize::try_from(value).is_ok_and(|i| i < names.len()),
+            Type::Color => (0..=MAX_COLOR).contains(&value),
         }
     }
 
-    /// Parse the text form (`on`/`off`/`true`/`false`/`1`/`0`, a decimal like `21.5`, a whole
-    /// number in hex like `0x00ff00`, an enum name) into a wire value; `None` when it is not valid
+    /// Parse the text form (`on`/`off`/`true`/`false`/`1`/`0`, a decimal like `21.5`, an enum name, a
+    /// colour like `#00ff00`, with or without the `#`) into a wire value; `None` when it is not valid
     /// for the type.
     pub fn parse(&self, text: &str) -> Option<i32> {
         let value = match *self {
@@ -608,18 +569,22 @@ impl Type {
                 "off" | "false" | "0" => 0,
                 _ => return None,
             },
-            // A whole number may also be hex (`0x00ff00`: a colour reads best that way).
-            Type::Number { decimals: 0, .. } if text.starts_with("0x") || text.starts_with("0X") => {
-                i32::try_from(u32::from_str_radix(&text[2..], 16).ok()?).ok()?
-            }
             Type::Number { decimals, .. } => parse_fixed(text, decimals)?,
             Type::Enum(names) => names.iter().position(|n| *n == text)? as i32,
+            Type::Color => {
+                let digits = text.strip_prefix('#').unwrap_or(text);
+                // (`from_str_radix` takes a sign.)
+                if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                i32::from_str_radix(digits, 16).ok()?
+            }
         };
         self.accepts(value).then_some(value)
     }
 
     /// The text form of a wire value: `on`/`off`, `21.5`, an enum name (an out-of-range enum
-    /// index prints as the number).
+    /// index prints as the number), `#00ff00`.
     pub fn display(&self, value: i32) -> Display {
         Display { ty: *self, value }
     }
@@ -635,11 +600,12 @@ impl fmt::Display for Display {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.ty {
             Type::Bool => f.write_str(if self.value != 0 { "on" } else { "off" }),
-            Type::Number { decimals, .. } => write_fixed(f, self.value, decimals),
+            Type::Number { decimals, .. } => Fixed(self.value, decimals).fmt(f),
             Type::Enum(names) => match usize::try_from(self.value).ok().and_then(|i| names.get(i)) {
                 Some(name) => f.write_str(name),
                 None => write!(f, "{}", self.value),
             },
+            Type::Color => write!(f, "#{:06x}", self.value),
         }
     }
 }
@@ -672,20 +638,26 @@ pub fn parse_fixed(text: &str, decimals: u8) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
-/// Write `value / 10^decimals` with exactly `decimals` fraction digits.
-pub fn write_fixed(f: &mut impl fmt::Write, value: i32, decimals: u8) -> fmt::Result {
-    if decimals == 0 {
-        return write!(f, "{value}");
+/// Shows `value / 10^decimals` with exactly `decimals` fraction digits: `Fixed(-25, 2)` is `-0.25`.
+#[derive(Clone, Copy, Debug)]
+pub struct Fixed(pub i32, pub u8);
+
+impl fmt::Display for Fixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(value, decimals) = *self;
+        if decimals == 0 {
+            return write!(f, "{value}");
+        }
+        let scale = 10i64.pow(u32::from(decimals));
+        let v = i64::from(value);
+        let sign = if v < 0 { "-" } else { "" };
+        let a = v.abs();
+        write!(
+            f,
+            "{sign}{}.{:0width$}",
+            a / scale,
+            a % scale,
+            width = decimals as usize
+        )
     }
-    let scale = 10i64.pow(u32::from(decimals));
-    let v = i64::from(value);
-    let sign = if v < 0 { "-" } else { "" };
-    let a = v.abs();
-    write!(
-        f,
-        "{sign}{}.{:0width$}",
-        a / scale,
-        a % scale,
-        width = decimals as usize
-    )
 }

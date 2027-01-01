@@ -4,7 +4,7 @@
 //! field tables, its JSON examples, its RPC and error tables and its property tables are parsed
 //! out of the Markdown and compared with what the engine subscribes to, publishes, accepts and
 //! answers in a scripted session (no broker, no dongle: the engine is a pure state machine). A
-//! topic, a key, a type, a retain flag, an op, a parameter, a default, an error text or a property
+//! topic, a key, a type, a retain flag, an op, a parameter, a default, an error code or a property
 //! changed on one side only fails a test here, so the page and the code cannot drift apart
 //! silently. A change a subscriber would notice also needs `payload::SCHEMA` bumped: the page
 //! says which.
@@ -15,9 +15,15 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
+use crate::api::request::{OPS, PAIRING_WINDOW_S, RSSI_PERIOD_MAX_MS};
+use crate::api::{Error, ErrorCode};
+use crate::engine::queue::WAITING_SETS;
+use crate::payload::RpcRequest;
+use tower_protocol::mgmt;
+use tower_protocol::table::{Description, PropDescription, TypeDescription};
 
 /// The page under test.
 const DOC: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli/mqtt-api.md"));
@@ -142,7 +148,7 @@ fn unwrapped(text: &str) -> String {
 }
 
 /// Whether the JSON value `v` is of the type a field table's `Type` cell names (`string`,
-/// `number or \`null\``, `bool, number or string`, `any`).
+/// `number or \`null\``, `bool, number or string`, `object`, `any`).
 fn type_allows(cell: &str, v: &Value) -> bool {
     if cell.contains("any") {
         return true;
@@ -162,15 +168,6 @@ fn keys(v: &Value) -> BTreeSet<String> {
         .unwrap_or_else(|| panic!("not an object: {v}"))
         .keys()
         .cloned()
-        .collect()
-}
-
-/// The keys of a shape written as `{a, b: null, c}`.
-fn shape_keys(shape: &str) -> BTreeSet<String> {
-    shape
-        .trim_matches(|c| c == '{' || c == '}')
-        .split(',')
-        .map(|k| k.split(':').next().unwrap_or("").trim().to_string())
         .collect()
 }
 
@@ -281,8 +278,8 @@ impl Bridge {
         let out = b.note(out);
         let out = b.answer(
             &out,
-            MGMT_OK,
-            &node_entry_record(A, "kitchen", NODE_FLAG_SLEEPING),
+            MgmtResult::Ok,
+            &node_entry_record(A, "kitchen", Class::Sleeping),
         );
         b.settle(out);
         b
@@ -314,7 +311,7 @@ impl Bridge {
 
     /// One request on `gateway/cmd`.
     fn rpc(&mut self, id: &str, op: &str, params: &Value) -> Vec<Output> {
-        let req = serde_json::json!({ "id": id, "op": op, "params": params });
+        let req = json!({ "id": id, "op": op, "params": params });
         self.mqtt(&topics::gateway_cmd(P), req.to_string().as_bytes())
     }
 
@@ -326,7 +323,7 @@ impl Bridge {
     }
 
     /// Answer the request `out` sent to the dongle.
-    fn answer(&mut self, out: &[Output], result: u8, data: &[u8]) -> Vec<Output> {
+    fn answer(&mut self, out: &[Output], result: MgmtResult, data: &[u8]) -> Vec<Output> {
         let (req_id, _) = out
             .iter()
             .find_map(sent_op)
@@ -339,24 +336,20 @@ impl Bridge {
     /// registry as mirrored, so the dongle's one request slot is free again.
     fn settle(&mut self, mut out: Vec<Output>) {
         for _ in 0..16 {
-            let sent: Vec<(u16, String)> = out.iter().filter_map(sent_op).collect();
+            let sent: Vec<(u16, MgmtOp<'static>)> = out.iter().filter_map(sent_op).collect();
             if sent.is_empty() {
                 return;
             }
             out = Vec::new();
             for (id, op) in sent {
-                let data: Vec<u8> = if op.contains("NodeList") {
-                    self.e
-                        .nodes
-                        .iter()
-                        .flat_map(|n| {
-                            stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.table)
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
+                let records = match op {
+                    MgmtOp::NodeList => registry_of(&self.e),
+                    MgmtOp::QueuePush { .. } => {
+                        vec![postcard::to_stdvec(&QueueId { item: 1000 + id }).unwrap()]
+                    }
+                    _ => Vec::new(),
                 };
-                let answered = reply(&mut self.e, id, MGMT_OK, &data);
+                let answered = reply_all(&mut self.e, id, &records);
                 out.extend(self.note(answered));
             }
         }
@@ -365,9 +358,13 @@ impl Bridge {
 
     /// A remote shell line for node `A`, accepted and queued on the dongle as `item`.
     fn queue_line(&mut self, id: &str, item: u16, ttl: u16) {
-        let req = serde_json::json!({ "id": id, "line": "led on", "ttl": ttl });
+        let req = json!({ "id": id, "line": "led on", "ttl": ttl });
         let out = self.mqtt(&topics::node_shell_req(P, A), req.to_string().as_bytes());
-        let out = self.answer(&out, MGMT_OK, &postcard::to_stdvec(&QueueId { item }).unwrap());
+        let out = self.answer(
+            &out,
+            MgmtResult::Ok,
+            &postcard::to_stdvec(&QueueId { item }).unwrap(),
+        );
         self.settle(out);
     }
 
@@ -388,26 +385,55 @@ impl Bridge {
     }
 }
 
-/// Whether the bridge took a `set` of `prop` (checked it and queued it for the node) or refused
-/// it; it says which in its log, and only a set it took goes to the dongle.
-fn set_queued(out: &[Output], prop: &str) -> bool {
-    let lines = logs(out);
-    let taken = lines.iter().any(|l| l.starts_with(&format!("set {prop} = ")));
-    let refused = lines
-        .iter()
-        .any(|l| l.starts_with(&format!("refusing set {prop} on ")));
-    assert_ne!(taken, refused, "a set is taken or refused: {lines:?}");
-    let pushed = out
-        .iter()
-        .find_map(sent_op)
-        .is_some_and(|(_, op)| op.contains("QueuePush"));
-    assert_eq!(taken, pushed, "{lines:?}");
-    taken
+/// Whether the bridge took a `set` of `prop` (checked it and sent it to the gateway's queue), or
+/// rejected it, on that property's `rejected` topic.
+fn set_taken(out: &[Output], prop: &str) -> bool {
+    let rejected = publishes(out, &topics::node_rejected(P, A, prop));
+    let pushed = asks(out).is_some_and(|op| matches!(op, MgmtOp::QueuePush { .. }));
+    assert_eq!(pushed, rejected.is_empty(), "a set is taken or rejected: {out:?}");
+    pushed
 }
 
-fn tx_stat(item: u16, outcome: u8, ack_rssi: Option<i8>) -> Input {
-    Input::SerialFrame(SerialMsg::Stat(RadioStat::Tx {
-        dest: A,
+/// What `out` asks of the dongle.
+fn asks(out: &[Output]) -> Option<MgmtOp<'static>> {
+    out.iter().find_map(sent_op).map(|(_, op)| op)
+}
+
+/// Whether `out` puts something into the gateway's queue.
+fn queues(out: &[Output]) -> bool {
+    asks(out).is_some_and(|op| matches!(op, MgmtOp::QueuePush { .. }))
+}
+
+/// The code of an `error` object.
+fn code_of(error: &Value) -> ErrorCode {
+    serde_json::from_value::<Error>(error.clone())
+        .unwrap_or_else(|e| panic!("not an error ({e}): {error}"))
+        .code
+}
+
+/// The codes that section 4.2 gives to `column` (`RPC`, `Shell`, `Set`).
+fn documented_codes(column: &str) -> BTreeSet<String> {
+    let t = table(section("4.2 Errors"), "Code");
+    let at = t.header.iter().position(|h| h == column).expect("the column");
+    t.rows
+        .iter()
+        .filter(|r| match r[at].as_str() {
+            "yes" => true,
+            "" => false,
+            other => panic!("{column}: unreadable cell {other}"),
+        })
+        .map(|r| code_spans(&r[0])[0].to_string())
+        .collect()
+}
+
+/// An error code as the page writes it.
+fn word(code: ErrorCode) -> String {
+    serde_json::to_value(code).unwrap().as_str().unwrap().to_string()
+}
+
+fn tx_stat(item: u16, outcome: TxOutcome, ack_rssi: Option<i8>) -> Input {
+    Input::SerialFrame(SerialMsg::Gateway(GatewayEvent::Downlink {
+        node_addr: A,
         item,
         outcome,
         ack_rssi,
@@ -417,7 +443,7 @@ fn tx_stat(item: u16, outcome: u8, ack_rssi: Option<i8>) -> Input {
 fn hello(session_id: u32) -> Input {
     Input::SerialFrame(SerialMsg::Hello {
         firmware_name: "radio_gateway".into(),
-        firmware_version: "v0.1.0".into(),
+        firmware_version: "1.2.0".into(),
         session_id,
     })
 }
@@ -431,10 +457,12 @@ fn session() -> Bridge {
     b.settle(out);
     let out = b.handle(hello(7));
     b.settle(out);
-    b.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::Channel {
-        channel: 3,
-        rssi: -98,
-    })));
+    b.handle(Input::SerialFrame(SerialMsg::Gateway(
+        GatewayEvent::ChannelRssi {
+            channel: 3,
+            rssi: -98,
+        },
+    )));
     b.ticks(STATS_EVERY_TICKS);
 
     // Node A is a thermostat: its heartbeat names the kind, then a report and an event.
@@ -447,11 +475,12 @@ fn session() -> Bridge {
             (props::thermostat::SETPOINT, 215),
             (props::thermostat::MODE, 0),
             (props::thermostat::DEMAND, 1),
+            (props::common::HEARTBEAT, 600),
         ])
         .unwrap();
     b.handle(msg_uplink(A, 2, &report(mark_of("thermostat"), items)));
     let click = NodeMsg::Event {
-        table: mark_of("thermostat"),
+        table_mark: mark_of("thermostat"),
         id: props::common::BUTTON,
         value: 2,
         count: 7,
@@ -460,13 +489,12 @@ fn session() -> Bridge {
 
     // A remote shell dialog: queued, delivered, answered. A refused one ends with `error`.
     b.queue_line("sh-1", 9, 0);
-    b.handle(tx_stat(9, mgmt::TX_DELIVERED, Some(-42)));
-    b.handle(tx_stat(0, mgmt::TX_NOT_DELIVERED, None));
-    let chunk = NodeMsg::Shell(radio::NodeShellChunk {
+    b.handle(tx_stat(9, TxOutcome::Delivered, Some(-42)));
+    b.handle(tx_stat(0, TxOutcome::NotDelivered, None));
+    let chunk = NodeMsg::Shell(ShellResponse {
         cmd_id: 1,
-        result: 0,
         chunk: 0,
-        last: true,
+        end: Some(ShellResult::Ok),
         text: "ok",
     });
     let out = b.handle(msg_uplink(A, 4, &chunk));
@@ -476,39 +504,40 @@ fn session() -> Bridge {
         br#"{"id":"sh-2","line":"led on"}"#,
     );
 
-    // A set, queued for the node's next uplink.
-    let out = b.mqtt(&format!("{}/setpoint", sample_of("nodes/{addr}/set")), b"21.5");
+    // A set that is rejected, and one queued for the node's next uplink.
+    b.mqtt(&topics::node_set(P, A, "setpoint"), b"99");
+    let out = b.mqtt(&topics::node_set(P, A, "setpoint"), b"21.5");
     let out = b.answer(
         &out,
-        MGMT_OK,
+        MgmtResult::Ok,
         &postcard::to_stdvec(&QueueId { item: 10 }).unwrap(),
     );
     b.settle(out);
 
     // A key renewal, asked for and finished.
-    let out = b.rpc("r-key", "renew_key", &serde_json::json!({ "addr": "kitchen" }));
-    let out = b.answer(&out, MGMT_OK, &[]);
+    let out = b.rpc("r-key", "node_key_renew", &json!({ "addr": "kitchen" }));
+    let out = b.answer(&out, MgmtResult::Ok, &[]);
     b.settle(out);
-    b.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::KeyRenewed {
-        node: A,
+    b.handle(Input::SerialFrame(SerialMsg::Gateway(GatewayEvent::KeyRenewed {
+        node_addr: A,
     })));
 
     // An OTA pairing window: open, counting down, node A refused in it, closed by node B's join.
-    let out = b.rpc("r-ota", "node_add_ota", &serde_json::json!({ "window": 30 }));
+    let out = b.rpc("r-ota", "pairing_open", &json!({ "window": 30 }));
     let (ota, _) = out.iter().find_map(sent_op).expect("PairingOpen goes out");
     b.handle(Input::Tick);
-    b.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::JoinRefused {
-        node: A,
-    })));
+    b.handle(Input::SerialFrame(SerialMsg::Gateway(
+        GatewayEvent::JoinRefused { node_addr: A },
+    )));
     let joined = postcard::to_stdvec(&Paired { addr: B }).unwrap();
-    let out = reply(&mut b.e, ota, MGMT_OK, &joined);
+    let out = reply(&mut b.e, ota, MgmtResult::Ok, &joined);
     let out = b.note(out);
     b.settle(out);
 
     // A refused request, and node A removed: its retained topics are cleared.
     b.rpc("r-bad", "frobnicate", &Value::Null);
-    let out = b.rpc("r-rm", "node_remove", &serde_json::json!({ "addr": "kitchen" }));
-    let out = b.answer(&out, MGMT_OK, &[]);
+    let out = b.rpc("r-rm", "node_remove", &json!({ "addr": "kitchen" }));
+    let out = b.answer(&out, MgmtResult::Ok, &[]);
     b.settle(out);
     b
 }
@@ -580,16 +609,17 @@ fn every_documented_topic_is_classified() {
             Published::Rsp(_) => "gateway/rsp/{id}",
             Published::Node(_) => "nodes/{addr}",
             Published::State(..) => "nodes/{addr}/state/{prop}",
+            Published::Setting(..) => "nodes/{addr}/setting/{prop}",
             Published::Event(..) => "nodes/{addr}/event/{prop}",
             Published::Set(..) => "nodes/{addr}/set/{prop}",
+            Published::Rejected(..) => "nodes/{addr}/rejected/{prop}",
             Published::Uplink(_) => "nodes/{addr}/uplink",
             Published::KeyRenewed(_) => "nodes/{addr}/key-renewed",
             Published::ShellReq(_) => "nodes/{addr}/shell/req",
             Published::ShellRsp(_) => "nodes/{addr}/shell/rsp",
-            Published::ShellPending(_) => "nodes/{addr}/shell/pending",
+            Published::Queue(_) => "nodes/{addr}/queue",
             Published::Table(_) => "tables/{fingerprint}",
             Published::Radio(Radio::Rssi) => "radio/rssi",
-            Published::Radio(Radio::Rx) => "radio/rx",
             Published::Radio(Radio::Tx) => "radio/tx",
             Published::Other => "(not of the tree)",
         }
@@ -672,12 +702,7 @@ fn a_request_topic_takes_either_case_and_is_answered_in_lower_case() {
     let mut b = Bridge::with_kitchen();
     let line = br#"{"id":"case","line":"led on"}"#;
     let out = b.mqtt("tower/nodes/0X0000AB12/shell/req", line);
-    assert!(
-        out.iter()
-            .find_map(sent_op)
-            .is_some_and(|(_, op)| op.contains("QueuePush")),
-        "the upper-case address names node A"
-    );
+    assert!(queues(&out), "the upper-case address names node A");
     let mark = b.pubs.len();
     b.mqtt(
         "tower/nodes/0X0000FFFF/shell/req",
@@ -714,14 +739,14 @@ fn every_payload_has_the_documented_fields() {
                 continue;
             }
             let value: Value = serde_json::from_slice(payload).expect("JSON");
-            // `shell/pending` is an array of entries; everything else is one object.
+            // The `queue` is an array of entries; everything else is one object.
             let objects: Vec<&Value> = match &value {
                 Value::Array(entries) => entries.iter().collect(),
                 other => vec![other],
             };
             assert_eq!(
                 value.is_array(),
-                row.pattern.ends_with("shell/pending"),
+                row.pattern.ends_with("/queue"),
                 "{topic}: {value}"
             );
             for object in objects {
@@ -763,7 +788,10 @@ fn the_payload_examples_are_real() {
     assert_eq!(status[0]["schema"], payload::SCHEMA);
     assert_eq!(status[1], payload::Status::offline());
     let read: payload::Status = serde_json::from_value(status[1].clone()).expect("the will parses");
-    assert_eq!((read.state.as_str(), read.schema), ("offline", payload::SCHEMA));
+    assert_eq!(
+        (read.state, read.schema),
+        (payload::GatewayState::Offline, payload::SCHEMA)
+    );
 
     examples("gateway/stats")
         .iter()
@@ -781,18 +809,24 @@ fn the_payload_examples_are_real() {
     examples("nodes/{addr}/state/{prop}")
         .iter()
         .for_each(round_trips::<payload::State>);
+    examples("nodes/{addr}/setting/{prop}")
+        .iter()
+        .for_each(round_trips::<payload::State>);
     examples("nodes/{addr}/event/{prop}")
         .iter()
         .for_each(round_trips::<payload::PropEvent>);
+    examples("nodes/{addr}/rejected/{prop}")
+        .iter()
+        .for_each(round_trips::<payload::Rejected>);
     examples("nodes/{addr}/uplink")
         .iter()
-        .for_each(round_trips::<payload::UplinkDebug>);
+        .for_each(round_trips::<payload::Uplink>);
     examples("nodes/{addr}/key-renewed")
         .iter()
         .for_each(round_trips::<payload::KeyRenewed>);
-    examples("nodes/{addr}/shell/pending")
+    examples("nodes/{addr}/queue")
         .iter()
-        .for_each(round_trips::<Vec<PendingEntry>>);
+        .for_each(round_trips::<Vec<Queued>>);
     // The table of somebody's own app: one a bridge can take, under the fingerprint the page gives it.
     let own = examples("tables/{fingerprint}");
     assert_eq!(own.len(), 1);
@@ -827,9 +861,6 @@ fn the_payload_examples_are_real() {
     examples("radio/rssi")
         .iter()
         .for_each(round_trips::<payload::RadioRssi>);
-    examples("radio/rx")
-        .iter()
-        .for_each(round_trips::<payload::RadioRx>);
     examples("radio/tx")
         .iter()
         .for_each(round_trips::<payload::RadioTx>);
@@ -842,7 +873,7 @@ fn the_payload_examples_are_real() {
             assert!(payload::valid_request_id(&req.id));
             requests += 1;
         } else {
-            round_trips::<RpcResponse>(&example);
+            round_trips::<Response>(&example);
         }
     }
     assert_eq!(requests, 1);
@@ -877,7 +908,7 @@ fn the_request_tables_are_what_the_bridge_reads() {
             &serde_json::to_value(RpcRequest {
                 id: "u1".into(),
                 op: "describe".into(),
-                params: Value::Null,
+                params: json!({}),
             })
             .unwrap()
         )
@@ -911,100 +942,89 @@ fn the_request_tables_are_what_the_bridge_reads() {
 
 // ---- RPC ----------------------------------------------------------------------------------------
 
-/// The `op` names the engine's `on_rpc` matches on, read from its source: the one way to see an
-/// op that was added to the code and not to the page.
-fn ops_in_the_code() -> BTreeSet<String> {
-    // (A Windows checkout may hold the file with CRLF line ends.)
-    let source = include_str!("../../engine.rs").replace("\r\n", "\n");
-    let body = source
-        .split_once("fn on_rpc(")
-        .expect("engine.rs has on_rpc")
-        .1
-        .split_once("\n    }\n")
-        .expect("on_rpc ends")
-        .0;
-    let arms: BTreeSet<String> = body
-        .lines()
-        .filter_map(|l| l.strip_prefix("            \"")?.split_once("\" =>"))
-        .map(|(op, _)| op.to_string())
-        .collect();
-    assert!(arms.len() >= 12, "the scan found only {arms:?}");
-    arms
-}
-
-/// One row of the operations table (4.2).
+/// One row of the operations table (4.3).
 struct OpRow {
     op: String,
-    /// The parameter names (their `?` dropped).
     params: BTreeSet<String>,
-    /// The `data` cell: `none`, `{a, b}`, `array of ...`.
-    data: String,
+    /// Those of them that may be left out (marked `?`).
+    optional: BTreeSet<String>,
+    /// The `result` cell: `none`, `{a, b}`, `array of ...`.
+    result: String,
 }
 
 fn op_rows() -> Vec<OpRow> {
-    let t = table(section("4.2 Operations"), "`op`");
-    assert_eq!(t.header, ["`op`", "`params`", "`data` on success"]);
+    let t = table(section("4.3 Operations"), "`op`");
+    assert_eq!(t.header, ["`op`", "`params`", "`result`"]);
     t.rows
         .iter()
         .map(|r| OpRow {
             op: code_spans(&r[0])[0].to_string(),
             params: code_spans(&r[1]).iter().map(|p| p.to_string()).collect(),
-            data: r[2].clone(),
+            optional: r[1]
+                .split(", ")
+                .filter(|p| p.ends_with('?'))
+                .map(|p| code_spans(p)[0].to_string())
+                .collect(),
+            result: r[2].clone(),
         })
         .collect()
 }
 
-/// A request using every documented parameter of `op`, what the dongle must then be asked
-/// (pieces of the management op), and the dongle's answer.
-fn op_case(op: &str) -> (Value, &'static [&'static str], Vec<u8>) {
+/// A request using every documented parameter of `op`, what the dongle must then be asked, and the
+/// dongle's answer.
+fn op_case(op: &str) -> (Value, Option<MgmtOp<'static>>, Vec<u8>) {
     let addr = topics::node_hex(A);
+    let named = json!({ "addr": addr });
     match op {
-        "describe" => (Value::Null, &["Describe"], Vec::new()),
+        "describe" => (Value::Null, Some(MgmtOp::Describe), Vec::new()),
+        // No management request: the bridge pulses the reset line itself.
+        "reboot" => (Value::Null, None, Vec::new()),
+        "rssi_config" => (
+            json!({ "period_ms": 5000 }),
+            Some(MgmtOp::RssiConfig { period_ms: 5000 }),
+            Vec::new(),
+        ),
         "node_list" => (
             Value::Null,
-            &["NodeList"],
-            node_entry_record(A, "kitchen", NODE_FLAG_SLEEPING),
+            Some(MgmtOp::NodeList),
+            node_entry_record(A, "kitchen", Class::Sleeping),
         ),
         "node_add" => (
-            serde_json::json!({
+            json!({
                 "addr": topics::node_hex(B),
                 "key": "0123456789abcdef0001020304050607",
                 "name": "pantry",
-                "sleeping": false,
+                "class": "listening",
                 "tx_floor": 7,
                 "rx_floor": 9,
             }),
-            &[
-                "NodeAdd",
-                "addr: 52532",
-                "key: [1, 35, 69, 103, 137, 171, 205, 239, 0, 1, 2, 3, 4, 5, 6, 7]",
-                "name: \"pantry\"",
-                "flags: 0",
-                "tx_floor: 7",
-                "rx_floor: 9",
-            ],
+            Some(MgmtOp::NodeAdd {
+                addr: B,
+                key: [
+                    0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0, 1, 2, 3, 4, 5, 6, 7,
+                ],
+                name: "pantry",
+                class: Class::Listening,
+                tx_floor: 7,
+                rx_floor: 9,
+            }),
             Vec::new(),
         ),
-        "node_add_ota" => (
-            serde_json::json!({ "window": 30 }),
-            &["PairingOpen", "window: 30"],
-            postcard::to_stdvec(&Paired { addr: B }).unwrap(),
-        ),
-        "pairing_cancel" => (Value::Null, &["PairingCancel"], Vec::new()),
         "node_rename" => (
-            serde_json::json!({ "addr": addr, "name": "hall" }),
-            &["NodeUpdate", "addr: 43794", "name: Some(\"hall\")"],
+            json!({ "addr": addr, "name": "hall" }),
+            Some(MgmtOp::NodeUpdate {
+                addr: A,
+                name: Some("hall"),
+                class: None,
+                table: None,
+            }),
             Vec::new(),
         ),
-        "node_remove" => (
-            serde_json::json!({ "addr": addr }),
-            &["NodeRemove", "addr: 43794"],
-            Vec::new(),
-        ),
-        "reveal_key" => (
-            serde_json::json!({ "addr": addr }),
-            &["NodeRevealKey", "addr: 43794"],
-            postcard::to_stdvec(&NodeKey {
+        "node_remove" => (named, Some(MgmtOp::NodeRemove { addr: A }), Vec::new()),
+        "node_key_reveal" => (
+            named,
+            Some(MgmtOp::NodeKeyReveal { addr: A }),
+            postcard::to_stdvec(&mgmt::NodeKey {
                 addr: A,
                 key: [0xA5; 16],
                 tx_floor: 3073,
@@ -1012,88 +1032,81 @@ fn op_case(op: &str) -> (Value, &'static [&'static str], Vec<u8>) {
             })
             .unwrap(),
         ),
-        "renew_key" => (
-            serde_json::json!({ "addr": addr }),
-            &["NodeRenewKey", "addr: 43794"],
-            Vec::new(),
+        "node_key_renew" => (named, Some(MgmtOp::NodeKeyRenew { addr: A }), Vec::new()),
+        "pairing_open" => (
+            json!({ "window": 30 }),
+            Some(MgmtOp::PairingOpen { window_s: 30 }),
+            postcard::to_stdvec(&Paired { addr: B }).unwrap(),
         ),
+        "pairing_cancel" => (Value::Null, Some(MgmtOp::PairingCancel), Vec::new()),
         "queue_list" => (
-            serde_json::json!({ "addr": addr }),
-            &["QueueList", "node_addr: 43794"],
+            named,
+            Some(MgmtOp::QueueList { node_addr: Some(A) }),
             postcard::to_stdvec(&QueueEntry {
                 node_addr: A,
                 item: 9,
-                age: 12,
-                ttl: 3600,
+                age_s: 12,
+                ttl_s: 3600,
                 data: &[],
             })
             .unwrap(),
         ),
         "queue_drop" => (
-            serde_json::json!({ "addr": addr, "ref": 9 }),
-            &["QueueDrop", "node_addr: 43794", "item: Some(9)"],
+            json!({ "addr": addr, "ref": 9 }),
+            Some(MgmtOp::QueueDrop {
+                node_addr: A,
+                item: Some(9),
+            }),
             Vec::new(),
         ),
-        "stats_config" => (
-            serde_json::json!({ "period_ms": 5000 }),
-            &["StatsConfig", "channel_period_ms: 5000"],
-            Vec::new(),
-        ),
-        // No management request: the bridge pulses the reset line itself.
-        "reboot" => (Value::Null, &[], Vec::new()),
         other => panic!("the operations table has an op this test has no case for: {other}"),
     }
 }
 
-/// `data` of a successful response has the shape the operations table gives.
-fn assert_data_shape(row: &OpRow, response: &Value) {
-    let data = response.get("data");
-    if row.data == "none" {
-        assert!(data.is_none(), "{}: no data, got {response}", row.op);
+/// The `result` of a successful response has the shape the operations table gives.
+fn assert_result_shape(row: &OpRow, response: &Value) {
+    let result = response.get("result");
+    if row.result == "none" {
+        assert!(result.is_none(), "{}: no result, got {response}", row.op);
         return;
     }
-    let data = data.unwrap_or_else(|| panic!("{}: data missing in {response}", row.op));
-    let items: Vec<&Value> = if row.data.starts_with("array of") {
-        let items: Vec<&Value> = data.as_array().expect("an array").iter().collect();
+    let result = result.unwrap_or_else(|| panic!("{}: result missing in {response}", row.op));
+    let items: Vec<&Value> = if row.result.starts_with("array of") {
+        let items: Vec<&Value> = result.as_array().expect("an array").iter().collect();
         assert!(!items.is_empty(), "{}: the case answers with an element", row.op);
         items
     } else {
-        vec![data]
+        vec![result]
     };
-    let shapes: Vec<BTreeSet<String>> = if row.data.contains("[Node]") {
-        vec![
-            fields_of("nodes/{addr}")
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect(),
-        ]
+    let shape: BTreeSet<String> = if row.result.contains("[Node]") {
+        fields_of("nodes/{addr}")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
     } else {
-        code_spans(&row.data).into_iter().map(shape_keys).collect()
+        let spans = code_spans(&row.result);
+        let shape = spans
+            .first()
+            .unwrap_or_else(|| panic!("{}: unreadable {}", row.op, row.result));
+        shape
+            .trim_matches(|c| c == '{' || c == '}')
+            .split(", ")
+            .map(String::from)
+            .collect()
     };
-    assert!(
-        !shapes.is_empty(),
-        "{}: unreadable data cell {}",
-        row.op,
-        row.data
-    );
     for item in items {
-        assert!(
-            shapes.contains(&keys(item)),
-            "{}: data {item} is not {}",
-            row.op,
-            row.data
-        );
+        assert_eq!(keys(item), shape, "{}: {item}", row.op);
     }
 }
 
 /// The operations table against the engine: the same ops, each reading the parameters the table
-/// lists, asking the dongle what it should, and answering with the `data` the table gives.
+/// lists, asking the dongle what it should, and answering with the `result` the table gives.
 #[test]
 fn the_operations_are_the_documented_ones() {
     let rows = op_rows();
     let documented: BTreeSet<String> = rows.iter().map(|r| r.op.clone()).collect();
     assert_eq!(documented.len(), rows.len(), "an op listed twice");
-    assert_eq!(ops_in_the_code(), documented);
+    assert_eq!(documented, OPS.map(String::from).into_iter().collect());
 
     for row in &rows {
         let (params, asked, answer) = op_case(&row.op);
@@ -1106,35 +1119,51 @@ fn the_operations_are_the_documented_ones() {
             "{}: the case uses every documented parameter",
             row.op
         );
+        // Without one that is required the request is refused, without an optional one it is not.
+        for left_out in &row.params {
+            let mut fewer = params.clone();
+            fewer.as_object_mut().unwrap().remove(left_out);
+            let mut b = Bridge::with_kitchen();
+            let out = b.rpc("fewer", &row.op, &fewer);
+            assert_eq!(
+                asks(&out).is_some(),
+                row.optional.contains(left_out),
+                "{} without {left_out}",
+                row.op
+            );
+            if !row.optional.contains(left_out) {
+                assert_eq!(code_of(&b.response("fewer")["error"]), ErrorCode::BadArgument);
+            }
+        }
 
         let mut b = Bridge::with_kitchen();
         let id = format!("c-{}", row.op);
         let out = b.rpc(&id, &row.op, &params);
-        if asked.is_empty() {
-            assert!(out.contains(&Output::SerialReset), "{}", row.op);
-            assert!(out.iter().find_map(sent_op).is_none(), "{}", row.op);
-        } else {
-            let (_, op) = out
-                .iter()
-                .find_map(sent_op)
-                .unwrap_or_else(|| panic!("{}: nothing asked of the dongle", row.op));
-            for piece in asked {
-                assert!(op.contains(piece), "{}: {piece} not in {op}", row.op);
-            }
-            let out = b.answer(&out, MGMT_OK, &answer);
+        assert_eq!(asks(&out), asked, "{}", row.op);
+        if asked.is_some() {
+            let out = b.answer(&out, MgmtResult::Ok, &answer);
             b.settle(out);
+        } else {
+            assert!(out.contains(&Output::SerialReset), "{}", row.op);
         }
         let response = b.response(&id);
         assert_eq!(response["id"], id.as_str());
         assert_eq!(response["ok"], true, "{}: {response}", row.op);
         assert!(response.get("error").is_none(), "{}: {response}", row.op);
-        assert_data_shape(row, &response);
+        assert_result_shape(row, &response);
 
         // The op's own section repeats its parameters: the same names.
         let own = section(&format!("`{}`", row.op));
         if let Some(t) = tables(own).into_iter().find(|t| t.header[0] == "Param") {
+            assert_eq!(t.header, ["Param", "Type", "Default", "Meaning"], "{}", row.op);
             let names: BTreeSet<String> = t.rows.iter().map(|r| code_spans(&r[0])[0].to_string()).collect();
             assert_eq!(names, row.params, "{}: its parameter table", row.op);
+            for r in &t.rows {
+                let required = !row.optional.contains(code_spans(&r[0])[0]);
+                assert_eq!(r[2] == "required", required, "{}: {}", row.op, r[0]);
+            }
+        } else {
+            assert!(row.params.is_empty(), "{} has no parameter table", row.op);
         }
         // Its examples: a request for this op with documented parameters only, and a successful
         // response of the documented shape.
@@ -1157,9 +1186,9 @@ fn the_operations_are_the_documented_ones() {
                     );
                 }
             } else {
-                round_trips::<RpcResponse>(&example);
+                round_trips::<Response>(&example);
                 assert_eq!(example["ok"], true);
-                assert_data_shape(row, &example);
+                assert_result_shape(row, &example);
             }
         }
     }
@@ -1168,13 +1197,12 @@ fn the_operations_are_the_documented_ones() {
 /// The defaults and limits the parameter tables give are the ones the engine applies.
 #[test]
 fn the_parameter_defaults_and_limits_are_the_documented_ones() {
-    /// What the dongle is asked for `op` with `params`.
-    fn asked(op: &str, params: Value) -> String {
+    /// What the dongle is asked for `op` with `params`; the code of the refusal if nothing.
+    fn asked(op: &str, params: Value) -> Result<MgmtOp<'static>, ErrorCode> {
         let mut b = Bridge::with_kitchen();
         let out = b.rpc("d1", op, &params);
-        out.iter().find_map(sent_op).expect("a request to the dongle").1
+        asks(&out).ok_or_else(|| code_of(&b.response("d1")["error"]))
     }
-    /// The first number in a table cell's first code span, and the `a..=b` range in the cell.
     fn row_of(op: &str, param: &str) -> Vec<String> {
         let t = table(section(&format!("`{op}`")), "Param");
         t.rows
@@ -1182,147 +1210,132 @@ fn the_parameter_defaults_and_limits_are_the_documented_ones() {
             .find(|r| code_spans(&r[0])[0] == param)
             .unwrap_or_else(|| panic!("{op} has no parameter {param}"))
     }
-    let number = |cell: &str| -> u64 { code_spans(cell)[0].parse().expect("a number") };
+    const REFUSED: Result<MgmtOp<'static>, ErrorCode> = Err(ErrorCode::BadArgument);
 
-    // `node_add_ota`: the window's default and its clamp.
-    let window = row_of("node_add_ota", "window");
-    let default = number(&window[2]);
-    let range = code_spans(&window[3])
-        .into_iter()
-        .find_map(|s| s.split_once("..="))
-        .expect("the clamp range");
-    let (low, high): (u64, u64) = (range.0.parse().unwrap(), range.1.parse().unwrap());
-    assert!(asked("node_add_ota", Value::Null).contains(&format!("window: {default} ")));
-    for (given, sent) in [
-        (0, low),
-        (low, low),
-        (high, high),
-        (high + 1, high),
-        (99_999, high),
+    // `pairing_open`: the window's default and its range.
+    let window = row_of("pairing_open", "window");
+    let default: u16 = code_spans(&window[2])[0].parse().expect("a number");
+    let range = format!("`{}..={}`", PAIRING_WINDOW_S.start(), PAIRING_WINDOW_S.end());
+    assert!(window[3].contains(&range), "{}", window[3]);
+    let open = |window_s: u16| Ok(MgmtOp::PairingOpen { window_s });
+    assert_eq!(asked("pairing_open", Value::Null), open(default));
+    for given in [*PAIRING_WINDOW_S.start(), *PAIRING_WINDOW_S.end()] {
+        assert_eq!(asked("pairing_open", json!({ "window": given })), open(given));
+    }
+    for wrong in [
+        json!(PAIRING_WINDOW_S.start() - 1),
+        json!(PAIRING_WINDOW_S.end() + 1),
+        json!(-5),
+        json!("60"),
+        json!(1.5),
     ] {
-        let op = asked("node_add_ota", serde_json::json!({ "window": given }));
-        assert!(op.contains(&format!("window: {sent} ")), "window {given}: {op}");
-    }
-    // A value that is not a non-negative integer means the default.
-    for odd in [
-        serde_json::json!(-5),
-        serde_json::json!("60"),
-        serde_json::json!(1.5),
-    ] {
-        let op = asked("node_add_ota", serde_json::json!({ "window": odd }));
-        assert!(op.contains(&format!("window: {default} ")), "{op}");
+        assert_eq!(asked("pairing_open", json!({ "window": wrong })), REFUSED);
     }
 
-    // `stats_config`: the period's default and its cap.
-    let period = row_of("stats_config", "period_ms");
-    let default = number(&period[2]);
-    let cap: u64 = code_spans(&period[3])
-        .into_iter()
-        .find_map(|s| s.parse().ok())
-        .expect("the cap");
-    assert!(asked("stats_config", Value::Null).contains(&format!("channel_period_ms: {default} ")));
-    for (given, sent) in [(0, 0), (cap, cap), (cap + 1, cap)] {
-        let op = asked("stats_config", serde_json::json!({ "period_ms": given }));
-        assert!(op.contains(&format!("channel_period_ms: {sent} ")), "{op}");
+    // `rssi_config`: the longest period.
+    let period = row_of("rssi_config", "period_ms");
+    assert!(
+        period[3].contains(&format!("at most `{RSSI_PERIOD_MAX_MS}`")),
+        "{}",
+        period[3]
+    );
+    for given in [0, RSSI_PERIOD_MAX_MS] {
+        assert_eq!(
+            asked("rssi_config", json!({ "period_ms": given })),
+            Ok(MgmtOp::RssiConfig { period_ms: given })
+        );
     }
+    let longer = json!({ "period_ms": RSSI_PERIOD_MAX_MS + 1 });
+    assert_eq!(asked("rssi_config", longer), REFUSED);
 
-    // `node_add`: only `addr` and `key` are required; the rest default as its table says
-    // (unnamed, sleeping, both floors 0).
-    let defaults: Vec<(String, String)> = ["name", "sleeping", "tx_floor", "rx_floor"]
-        .iter()
-        .map(|p| {
-            (
-                p.to_string(),
-                code_spans(&row_of("node_add", p)[2])[0].to_string(),
-            )
+    // `node_add`: no name and sleeping, unless said otherwise.
+    assert_eq!(row_of("node_add", "class")[2], "`\"sleeping\"`");
+    let params = json!({
+        "addr": topics::node_hex(B),
+        "key": "0123456789abcdef0001020304050607",
+        "tx_floor": 0,
+        "rx_floor": 0,
+    });
+    assert!(matches!(
+        asked("node_add", params),
+        Ok(MgmtOp::NodeAdd {
+            name: "",
+            class: Class::Sleeping,
+            tx_floor: 0,
+            rx_floor: 0,
+            ..
         })
-        .collect();
-    assert_eq!(
-        defaults,
-        [
-            ("name".to_string(), "\"\"".to_string()),
-            ("sleeping".to_string(), "true".to_string()),
-            ("tx_floor".to_string(), "0".to_string()),
-            ("rx_floor".to_string(), "0".to_string()),
-        ]
-    );
-    let op = asked(
-        "node_add",
-        serde_json::json!({ "addr": topics::node_hex(B), "key": "0123456789abcdef0001020304050607" }),
-    );
-    let flags = NODE_FLAG_SLEEPING | NODE_FLAG_UNNAMED;
-    for piece in [
-        "name: \"\"".to_string(),
-        format!("flags: {flags},"),
-        "tx_floor: 0,".to_string(),
-        "rx_floor: 0 ".to_string(),
-    ] {
-        assert!(op.contains(&piece), "{piece} not in {op}");
-    }
-    for required in ["addr", "key"] {
-        assert_eq!(row_of("node_add", required)[2], "required");
-    }
+    ));
 
     // `queue_drop` without `ref` drops the node's whole queue; `queue_list` without `addr` lists
     // every node's.
-    let op = asked("queue_drop", serde_json::json!({ "addr": topics::node_hex(A) }));
-    assert!(op.contains("item: None"), "{op}");
-    assert!(asked("queue_list", Value::Null).contains("node_addr: 0 "));
+    assert_eq!(
+        asked("queue_drop", json!({ "addr": topics::node_hex(A) })),
+        Ok(MgmtOp::QueueDrop {
+            node_addr: A,
+            item: None
+        })
+    );
+    assert_eq!(
+        asked("queue_list", Value::Null),
+        Ok(MgmtOp::QueueList { node_addr: None })
+    );
 }
 
-/// The outcomes of `node_add_ota` other than a join, as its section gives them.
+/// The outcomes of `pairing_open` other than a join, as its section gives them.
 #[test]
 fn a_pairing_window_without_a_join_answers_joined_null() {
-    let row = op_rows().into_iter().find(|r| r.op == "node_add_ota").unwrap();
     // Expired on the dongle: not an error.
     let mut b = Bridge::with_kitchen();
-    let out = b.rpc("p1", "node_add_ota", &Value::Null);
-    let out = b.answer(&out, mgmt::MGMT_TIMEOUT, &[]);
+    let out = b.rpc("p1", "pairing_open", &Value::Null);
+    let out = b.answer(&out, MgmtResult::Timeout, &[]);
     b.settle(out);
-    let response = b.response("p1");
     assert_eq!(
-        response,
-        serde_json::json!({ "id": "p1", "ok": true, "data": { "joined": null } })
+        b.response("p1"),
+        json!({ "id": "p1", "ok": true, "result": { "joined": null } })
     );
-    assert_data_shape(&row, &response);
     // The last `gateway/pairing` is idle again, without a join.
     let pairing = b.json_since(0, &topics::gateway_pairing(P));
-    assert_eq!(pairing.last(), Some(&serde_json::json!({ "state": "idle" })));
+    assert_eq!(pairing.last(), Some(&json!({ "state": "idle" })));
 
-    // A second window while one is open, as the section's error list words it.
-    let own = unwrapped(section("`node_add_ota`"));
+    // `busy`: a second window while one is open, and after a cancel until the dongle has answered
+    // the cancelled one.
     let mut b = Bridge::with_kitchen();
-    b.rpc("p2", "node_add_ota", &Value::Null);
-    b.rpc("p3", "node_add_ota", &Value::Null);
-    let error = b.response("p3")["error"].as_str().expect("an error").to_string();
-    assert!(
-        own.contains(&format!("`{error}`")),
-        "{error} is not in the section"
-    );
-    // After a cancel, until the dongle answered the cancelled window.
+    b.rpc("p2", "pairing_open", &Value::Null);
+    b.rpc("p3", "pairing_open", &Value::Null);
+    assert_eq!(code_of(&b.response("p3")["error"]), ErrorCode::Busy);
     b.rpc("p4", "pairing_cancel", &Value::Null);
-    b.rpc("p5", "node_add_ota", &Value::Null);
-    let other = b.response("p5")["error"].as_str().expect("an error").to_string();
-    assert_ne!(other, error);
-    assert!(
-        own.contains(&format!("`{other}`")),
-        "{other} is not in the section"
-    );
+    b.rpc("p5", "pairing_open", &Value::Null);
+    assert_eq!(code_of(&b.response("p5")["error"]), ErrorCode::Busy);
 }
 
-/// The table of errors common to the ops is exactly what the bridge answers: the serial link
-/// down, a silent dongle, each refusal code of the dongle, an unknown op.
+/// The table of errors (4.2): every code of the API, once.
 #[test]
-fn the_common_errors_are_the_documented_ones() {
-    let t = table(section("4.1 Protocol"), "`error`");
-    let documented: BTreeSet<String> = t.rows.iter().map(|r| code_spans(&r[0])[0].to_string()).collect();
-    assert_eq!(documented.len(), t.rows.len());
+fn every_error_code_is_documented() {
+    let t = table(section("4.2 Errors"), "Code");
+    assert_eq!(t.header, ["Code", "RPC", "Shell", "Set", "Meaning"]);
+    let documented: Vec<&str> = t.rows.iter().map(|r| code_spans(&r[0])[0]).collect();
+    let all: Vec<String> = ErrorCode::ALL.into_iter().map(word).collect();
+    assert_eq!(documented, all);
+    // The keys of the object.
+    let object = table(section("4.2 Errors"), "Key");
+    let names: BTreeSet<String> = object
+        .rows
+        .iter()
+        .map(|r| code_spans(&r[0])[0].to_string())
+        .collect();
+    let error = serde_json::to_value(Error::from(ErrorCode::Full)).unwrap();
+    assert_eq!(names, keys(&error));
+}
 
-    let error_of = |b: &Bridge, id: &str| -> String {
+/// The codes the table gives to an RPC response are exactly those the bridge answers with.
+#[test]
+fn the_rpc_errors_are_the_documented_ones() {
+    let code = |b: &Bridge, id: &str| -> ErrorCode {
         let response = b.response(id);
         assert_eq!(response["ok"], false, "{response}");
-        assert!(response.get("data").is_none(), "{response}");
-        response["error"].as_str().expect("an error text").to_string()
+        assert!(response.get("result").is_none(), "{response}");
+        code_of(&response["error"])
     };
     let mut answered = BTreeSet::new();
 
@@ -1332,7 +1345,7 @@ fn the_common_errors_are_the_documented_ones() {
         error: "unplugged".into(),
     });
     b.rpc("e-down", "describe", &Value::Null);
-    answered.insert(error_of(&b, "e-down"));
+    answered.insert(word(code(&b, "e-down")));
 
     // The dongle stays silent: failed after the management timeout, not before.
     let mut b = Bridge::with_kitchen();
@@ -1342,40 +1355,150 @@ fn the_common_errors_are_the_documented_ones() {
     }
     assert!(b.json_since(0, &topics::gateway_rsp(P, "e-silent")).is_empty());
     b.handle(Input::Tick);
-    answered.insert(error_of(&b, "e-silent"));
+    answered.insert(word(code(&b, "e-silent")));
 
     // The dongle restarts with the request in it: answered at once.
     let mut b = Bridge::with_kitchen();
     b.rpc("e-reboot", "describe", &Value::Null);
     b.handle(hello(8));
-    answered.insert(error_of(&b, "e-reboot"));
+    answered.insert(word(code(&b, "e-reboot")));
 
-    // Each refusal of the dongle.
-    for code in [
-        mgmt::MGMT_UNSUPPORTED,
-        mgmt::MGMT_BAD_ARG,
-        mgmt::MGMT_NOT_FOUND,
-        mgmt::MGMT_FULL,
-        mgmt::MGMT_BUSY,
-        mgmt::MGMT_STORAGE,
+    // Each refusal of the dongle. What it did not find is a node, where the request names one.
+    for (op, result) in [
+        ("describe", MgmtResult::Unsupported),
+        ("describe", MgmtResult::BadArgument),
+        ("describe", MgmtResult::Full),
+        ("describe", MgmtResult::Busy),
+        ("describe", MgmtResult::Storage),
+        ("node_remove", MgmtResult::NotFound),
+        ("queue_drop", MgmtResult::NotFound),
     ] {
         let mut b = Bridge::with_kitchen();
-        let id = format!("e-{code}");
-        let out = b.rpc(&id, "stats_config", &Value::Null);
-        let out = b.answer(&out, code, &[]);
+        let id = format!("e-{result:?}");
+        let out = b.rpc(&id, op, &op_case(op).0);
+        let out = b.answer(&out, result, &[]);
         b.settle(out);
-        let error = error_of(&b, &id);
-        assert_eq!(Some(error.as_str()), payload::mgmt_error_str(code));
-        answered.insert(error);
+        answered.insert(word(code(&b, &id)));
     }
+
+    // A listing with a hole in it.
+    let mut b = Bridge::with_kitchen();
+    let out = b.rpc("e-hole", "node_list", &Value::Null);
+    let (req_id, _) = out.iter().find_map(sent_op).unwrap();
+    let out = b.handle(Input::SerialFrame(SerialMsg::Mgmt {
+        req_id,
+        chunk: 1,
+        end: Some(MgmtResult::Ok),
+        data: node_entry_record(A, "kitchen", Class::Sleeping),
+    }));
+    b.settle(out);
+    answered.insert(word(code(&b, "e-hole")));
 
     // An op the bridge does not have.
     let mut b = Bridge::with_kitchen();
     b.rpc("e-op", "frobnicate", &Value::Null);
-    assert_eq!(error_of(&b, "e-op"), "unknown op \"frobnicate\"");
-    answered.insert("unknown op \"<op>\"".to_string());
+    answered.insert(word(code(&b, "e-op")));
 
-    assert_eq!(answered, documented);
+    assert_eq!(answered, documented_codes("RPC"));
+}
+
+/// The codes the table gives to a rejected set are exactly those the bridge rejects with.
+#[test]
+fn the_set_errors_are_the_documented_ones() {
+    /// The codes on the `rejected` topics of node `A` (of any node: `other`).
+    fn rejected(b: &Bridge, node: u32, prop: &str) -> Vec<String> {
+        b.json_since(0, &topics::node_rejected(P, node, prop))
+            .iter()
+            .map(|r| word(code_of(&r["error"])))
+            .collect()
+    }
+    let actuator = || {
+        let mut b = Bridge::with_kitchen();
+        let out = b.handle(info_uplink(A, 1, "radio_actuator"));
+        b.settle(out);
+        b
+    };
+    let set =
+        |b: &mut Bridge, prop: &str, value: &str| b.mqtt(&topics::node_set(P, A, prop), value.as_bytes());
+    let queued = |b: &mut Bridge, prop: &str, value: &str, item: u16| {
+        let out = set(b, prop, value);
+        let item = postcard::to_stdvec(&QueueId { item }).unwrap();
+        let out = b.answer(&out, MgmtResult::Ok, &item);
+        b.settle(out);
+    };
+    let mut codes = BTreeSet::new();
+
+    // Refused at once.
+    let mut b = actuator();
+    b.mqtt(&topics::node_set(P, 0xFFFF, "strip"), b"on");
+    codes.extend(rejected(&b, 0xFFFF, "strip"));
+    for (prop, value) in [
+        ("volume", "1"),
+        ("button", "click"),
+        ("band", "us915"),
+        ("strip-speed", "fast"),
+    ] {
+        set(&mut b, prop, value);
+        let code = rejected(&b, A, prop);
+        assert_eq!(code.len(), 1, "{prop}");
+        codes.extend(code);
+    }
+    let mut b = Bridge::with_kitchen();
+    set(&mut b, "strip", "on");
+    codes.extend(rejected(&b, A, "strip"));
+    let mut b = actuator();
+    b.handle(Input::SerialDown {
+        error: "unplugged".into(),
+    });
+    set(&mut b, "strip", "on");
+    codes.extend(rejected(&b, A, "strip"));
+
+    // Given up later: its time was up, it was taken out, the node was removed.
+    let mut b = actuator();
+    queued(&mut b, "strip", "on", 9);
+    assert!(rejected(&b, A, "strip").is_empty());
+    b.e.set_time(Now {
+        unix: NOW.unix + 7 * 24 * 3600, // the node is lost
+        ..NOW
+    });
+    b.handle(tx_stat(9, TxOutcome::Expired, None));
+    codes.extend(rejected(&b, A, "strip"));
+    for op in ["queue_drop", "node_remove"] {
+        let mut b = actuator();
+        queued(&mut b, "strip", "on", 9);
+        let out = b.rpc("end", op, &json!({ "addr": topics::node_hex(A) }));
+        b.settle(out);
+        codes.extend(rejected(&b, A, "strip"));
+    }
+
+    // More sets than may wait (of an app with more settings than the standard ones have).
+    let many = Description {
+        name: "many".into(),
+        class: Class::Sleeping,
+        time: false,
+        props: (0..WAITING_SETS as u8 + 1)
+            .map(|n| PropDescription {
+                id: props::APP_BASE + n,
+                name: format!("option-{n}"),
+                ty: TypeDescription::Bool,
+                access: props::Access::Setting { default: 0 },
+            })
+            .collect(),
+    };
+    let many = tables::learn(&many.encode().unwrap()).unwrap();
+    let mut b = Bridge::with_kitchen();
+    let out = b.handle(info_naming(A, 1, "radio_many", many.fingerprint));
+    b.settle(out);
+    let out = set(&mut b, "option-0", "on");
+    let out = b.answer(&out, MgmtResult::Full, &[]);
+    b.settle(out);
+    for n in 1..=WAITING_SETS {
+        assert!(rejected(&b, A, &format!("option-{n}")).is_empty());
+        set(&mut b, &format!("option-{n}"), "on");
+    }
+    codes.extend(rejected(&b, A, &format!("option-{WAITING_SETS}")));
+
+    assert_eq!(codes, documented_codes("Set"));
 }
 
 /// A request that breaks the rules of 4.1 is dropped without a response: a bad or repeated id, an
@@ -1407,7 +1530,7 @@ fn a_request_that_breaks_the_rules_gets_no_response() {
     // The longest valid id is answered; its repeat (a QoS 1 redelivery) is not run again.
     let id = "x".repeat(payload::MAX_REQUEST_ID);
     let out = b.rpc(&id, "describe", &Value::Null);
-    let out = b.answer(&out, MGMT_OK, &[]);
+    let out = b.answer(&out, MgmtResult::Ok, &[]);
     b.settle(out);
     let out = b.rpc(&id, "describe", &Value::Null);
     assert!(out.iter().find_map(sent_op).is_none());
@@ -1431,95 +1554,75 @@ fn a_request_that_breaks_the_rules_gets_no_response() {
 
 // ---- remote shell -------------------------------------------------------------------------------
 
-/// The table of terminal errors (section 5) is exactly the set of ways the bridge ends a dialog
-/// itself; each is one message with `done`, result 1 and no text.
+/// The codes the table gives to a shell dialog (4.2) are exactly those it can end with: a command's own
+/// on the node, and the ways the bridge ends one, which are the table in section 5. Each of these is one
+/// message with `done` and no text.
 #[test]
 fn the_shell_dialog_ends_with_the_documented_errors() {
-    let t = table(section("5. Remote shell"), "`error`");
-    let documented: BTreeSet<String> = t
-        .rows
-        .iter()
-        .flat_map(|r| code_spans(&r[0]))
-        .map(str::to_string)
-        .collect();
-    let rsp_topic = topics::node_shell_rsp(P, A);
-
-    /// The one terminal error published since `mark`.
-    fn ended(b: &Bridge, mark: usize, topic: &str, id: &str) -> String {
-        let found = b.json_since(mark, topic);
+    /// How the dialog `id` ended, in its one message since `mark`.
+    fn ended(b: &Bridge, topic: &str, id: &str) -> String {
+        let found = b.json_since(0, topic);
         assert_eq!(found.len(), 1, "one terminal message for {id}: {found:?}");
         let rsp = &found[0];
-        assert_eq!(
-            (
-                &rsp["id"],
-                &rsp["done"],
-                &rsp["result"],
-                &rsp["text"],
-                &rsp["chunk"]
-            ),
-            (
-                &Value::from(id),
-                &Value::from(true),
-                &Value::from(1),
-                &Value::from(""),
-                &Value::from(0)
-            ),
-            "{rsp}"
-        );
-        rsp["error"].as_str().expect("an error text").to_string()
+        let want = json!({
+            "id": id,
+            "chunk": 0,
+            "text": "",
+            "truncated": false,
+            "done": true,
+            "ok": false,
+            "error": rsp["error"],
+        });
+        assert_eq!(rsp, &want);
+        word(code_of(&rsp["error"]))
     }
+    let rsp_topic = topics::node_shell_rsp(P, A);
+    let ask = |b: &mut Bridge, id: &str, line: &str| {
+        let req = json!({ "id": id, "line": line });
+        b.mqtt(&topics::node_shell_req(P, A), req.to_string().as_bytes())
+    };
     let mut ends = BTreeSet::new();
 
     // The node is not registered.
     let mut b = Bridge::with_kitchen();
-    let other = topics::node_shell_rsp(P, 0xFFFF);
     b.mqtt(
         &topics::node_shell_req(P, 0xFFFF),
         br#"{"id":"s1","line":"led on"}"#,
     );
-    ends.insert(ended(&b, 0, &other, "s1"));
+    ends.insert(ended(&b, &topics::node_shell_rsp(P, 0xFFFF), "s1"));
 
     // The line does not fit the radio MTU; one that just fits is queued.
     let fits = "x".repeat(radio::RADIO_SHELL_CHUNK);
-    let out = b.mqtt(
-        &topics::node_shell_req(P, A),
-        format!(r#"{{"id":"s2","line":"{fits}"}}"#).as_bytes(),
-    );
-    assert!(
-        out.iter().find_map(sent_op).is_some(),
-        "a full-length line is queued"
-    );
+    let out = ask(&mut b, "s2", &fits);
+    assert!(queues(&out), "a full-length line is queued");
     let mut b = Bridge::with_kitchen();
-    b.mqtt(
-        &topics::node_shell_req(P, A),
-        format!(r#"{{"id":"s3","line":"{fits}x"}}"#).as_bytes(),
-    );
-    ends.insert(ended(&b, 0, &rsp_topic, "s3"));
+    ask(&mut b, "s3", &format!("{fits}x"));
+    ends.insert(ended(&b, &rsp_topic, "s3"));
 
     // The dongle refuses the enqueue (its queue is full).
     let mut b = Bridge::with_kitchen();
-    let out = b.mqtt(&topics::node_shell_req(P, A), br#"{"id":"s4","line":"led on"}"#);
-    let out = b.answer(&out, mgmt::MGMT_FULL, &[]);
+    let out = ask(&mut b, "s4", "led on");
+    let out = b.answer(&out, MgmtResult::Full, &[]);
     b.settle(out);
-    ends.insert(ended(&b, 0, &rsp_topic, "s4"));
+    ends.insert(ended(&b, &rsp_topic, "s4"));
 
     // The enqueue never reached the dongle, or was not answered.
     let mut b = Bridge::with_kitchen();
     b.handle(Input::SerialDown {
         error: "unplugged".into(),
     });
-    b.mqtt(&topics::node_shell_req(P, A), br#"{"id":"s5","line":"led on"}"#);
-    ends.insert(ended(&b, 0, &rsp_topic, "s5"));
+    ask(&mut b, "s5", "led on");
+    ends.insert(ended(&b, &rsp_topic, "s5"));
     let mut b = Bridge::with_kitchen();
-    b.mqtt(&topics::node_shell_req(P, A), br#"{"id":"s6","line":"led on"}"#);
+    ask(&mut b, "s6", "led on");
     b.ticks(MGMT_TIMEOUT_TICKS);
-    ends.insert(ended(&b, 0, &rsp_topic, "s6"));
+    let silent = ended(&b, &rsp_topic, "s6");
 
     // The dongle reports the item expired.
     let mut b = Bridge::with_kitchen();
     b.queue_line("s7", 9, 0);
-    b.handle(tx_stat(9, mgmt::TX_EXPIRED, None));
-    ends.insert(ended(&b, 0, &rsp_topic, "s7"));
+    b.handle(tx_stat(9, TxOutcome::Expired, None));
+    let expired = ended(&b, &rsp_topic, "s7");
 
     // No report at all: the backstop, the TTL plus the grace.
     let mut b = Bridge::with_kitchen();
@@ -1530,26 +1633,28 @@ fn the_shell_dialog_ends_with_the_documented_errors() {
         "not before the TTL plus the grace"
     );
     b.ticks(1);
-    ends.insert(ended(&b, 0, &rsp_topic, "s8"));
+    assert_eq!(ended(&b, &rsp_topic, "s8"), expired);
+    ends.insert(expired);
 
     // Delivered, then silence.
     let mut b = Bridge::with_kitchen();
     b.queue_line("s9", 9, 0);
-    b.handle(tx_stat(9, mgmt::TX_DELIVERED, Some(-50)));
+    b.handle(tx_stat(9, TxOutcome::Delivered, Some(-50)));
     b.ticks(SHELL_REPLY_TIMEOUT_TICKS - 1);
     assert!(
         b.json_since(0, &rsp_topic).is_empty(),
         "not before the reply timeout"
     );
     b.ticks(1);
-    ends.insert(ended(&b, 0, &rsp_topic, "s9"));
+    assert_eq!(ended(&b, &rsp_topic, "s9"), silent);
+    ends.insert(silent);
 
     // The dongle rebooted: its RAM queue is gone.
     let mut b = Bridge::with_kitchen();
     b.queue_line("s10", 9, 0);
     let out = b.handle(hello(8));
     b.settle(out);
-    ends.insert(ended(&b, 0, &rsp_topic, "s10"));
+    ends.insert(ended(&b, &rsp_topic, "s10"));
 
     // The serial link dropped and came back; the item is no longer on the dongle.
     let mut b = Bridge::with_kitchen();
@@ -1559,54 +1664,87 @@ fn the_shell_dialog_ends_with_the_documented_errors() {
     });
     let out = b.handle(Input::SerialUp);
     b.settle(out);
-    ends.insert(ended(&b, 0, &rsp_topic, "s11"));
+    ends.insert(ended(&b, &rsp_topic, "s11"));
 
-    // Dropped with `queue_drop`.
-    let mut b = Bridge::with_kitchen();
-    b.queue_line("s12", 9, 0);
-    let params = serde_json::json!({ "addr": topics::node_hex(A), "ref": 9 });
-    let out = b.rpc("drop", "queue_drop", &params);
-    b.settle(out);
-    ends.insert(ended(&b, 0, &rsp_topic, "s12"));
+    // Dropped with `queue_drop`, or the node was removed.
+    for (id, op, params) in [
+        (
+            "s12",
+            "queue_drop",
+            json!({ "addr": topics::node_hex(A), "ref": 9 }),
+        ),
+        ("s13", "node_remove", json!({ "addr": topics::node_hex(A) })),
+    ] {
+        let mut b = Bridge::with_kitchen();
+        b.queue_line(id, 9, 0);
+        let out = b.rpc("end", op, &params);
+        b.settle(out);
+        ends.insert(ended(&b, &rsp_topic, id));
+    }
+    let t = table(section("5. Remote shell"), "`code`");
+    let documented: BTreeSet<String> = t
+        .rows
+        .iter()
+        .flat_map(|r| code_spans(&r[0]))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(ends, documented, "the ends the bridge writes");
 
-    // The node was removed.
-    let mut b = Bridge::with_kitchen();
-    b.queue_line("s13", 9, 0);
-    let out = b.rpc(
-        "rm",
-        "node_remove",
-        &serde_json::json!({ "addr": topics::node_hex(A) }),
-    );
-    b.settle(out);
-    ends.insert(ended(&b, 0, &rsp_topic, "s13"));
-
-    assert_eq!(ends, documented);
+    // The node ran the line, and it failed there.
+    for result in [
+        ShellResult::NotFound,
+        ShellResult::BadArgument,
+        ShellResult::Storage,
+        ShellResult::Denied,
+        ShellResult::Busy,
+        ShellResult::Failed,
+    ] {
+        let mut b = Bridge::with_kitchen();
+        b.queue_line("s14", 9, 0);
+        let reply = NodeMsg::Shell(ShellResponse {
+            cmd_id: 1,
+            chunk: 0,
+            end: Some(result),
+            text: "what the node says\n",
+        });
+        b.handle(msg_uplink(A, 10, &reply));
+        let rsp = b.json_since(0, &rsp_topic).remove(0);
+        assert_eq!(
+            (&rsp["ok"], &rsp["text"]),
+            (&json!(false), &json!("what the node says\n"))
+        );
+        let code = word(code_of(&rsp["error"]));
+        assert!(!documented.contains(&code), "{code} is the node's own");
+        ends.insert(code);
+    }
+    assert_eq!(ends, documented_codes("Shell"));
 }
 
-/// A dialog as section 5 walks through it: queued (the pending mirror and the node's `queued`),
+/// A dialog as section 5 walks through it: queued (an entry of the node's `queue`, and its `queued`),
 /// delivered, answered in chunks, a lost chunk flagged `truncated` for the rest of the dialog.
 #[test]
 fn a_shell_dialog_runs_as_documented() {
     let mut b = Bridge::with_kitchen();
-    let pending = topics::node_shell_pending(P, A);
+    let queue = topics::node_queue(P, A);
     b.queue_line("d1", 9, 0);
-    assert_eq!(
-        b.json_since(0, &pending).last(),
-        Some(&serde_json::json!([{ "ref": 9, "id": "d1", "line": "led on" }]))
-    );
+    let entry = |state: QueueState| json!([{ "ref": 9, "state": state, "kind": "shell", "id": "d1", "line": "led on" }]);
+    assert_eq!(b.json_since(0, &queue).last(), Some(&entry(QueueState::Queued)));
     assert!(
         b.json_since(0, &topics::node_shell_rsp(P, A)).is_empty(),
         "success: no response"
     );
-    b.handle(tx_stat(9, mgmt::TX_DELIVERED, Some(-50)));
+    b.handle(tx_stat(9, TxOutcome::Delivered, Some(-50)));
+    assert_eq!(
+        b.json_since(0, &queue).last(),
+        Some(&entry(QueueState::Delivered))
+    );
     // Chunks 0 and 2: chunk 1 was lost on the air.
     let mark = b.pubs.len();
     for (counter, chunk, last, text) in [(10, 0, false, "one "), (11, 2, true, "three")] {
-        let msg = NodeMsg::Shell(radio::NodeShellChunk {
+        let msg = NodeMsg::Shell(ShellResponse {
             cmd_id: 1,
-            result: 0,
             chunk,
-            last,
+            end: last.then_some(ShellResult::Ok),
             text,
         });
         let out = b.handle(msg_uplink(A, counter, &msg));
@@ -1616,11 +1754,11 @@ fn a_shell_dialog_runs_as_documented() {
     assert_eq!(
         chunks,
         [
-            serde_json::json!({ "id": "d1", "chunk": 0, "text": "one ", "done": false, "result": 0, "truncated": false }),
-            serde_json::json!({ "id": "d1", "chunk": 2, "text": "three", "done": true, "result": 0, "truncated": true }),
+            json!({ "id": "d1", "chunk": 0, "text": "one ", "truncated": false, "done": false }),
+            json!({ "id": "d1", "chunk": 2, "text": "three", "truncated": true, "done": true, "ok": true }),
         ]
     );
-    assert_eq!(b.json_since(mark, &pending).last(), Some(&serde_json::json!([])));
+    assert_eq!(b.json_since(mark, &queue).last(), Some(&json!([])));
 }
 
 // ---- properties ---------------------------------------------------------------------------------
@@ -1632,12 +1770,13 @@ fn assert_prop_documented(prop: &props::Prop, ty: &str, access: &str, default: &
         props::Access::State => "state",
         props::Access::Control => "control",
         props::Access::Event => "event",
-        props::Access::Param => "setting",
-        props::Access::LocalParam => "local setting",
+        props::Access::Setting { .. } => "setting",
+        props::Access::LocalSetting { .. } => "local_setting",
     };
     assert_eq!(access, want_access, "{name}: access");
     match prop.ty {
         props::Type::Bool => assert_eq!(ty, "bool", "{name}: type"),
+        props::Type::Color => assert_eq!(ty, "color", "{name}: type"),
         props::Type::Enum(names) => assert_eq!(code_spans(ty), names, "{name}: the enumeration"),
         props::Type::Number {
             min,
@@ -1676,19 +1815,11 @@ fn assert_prop_documented(prop: &props::Prop, ty: &str, access: &str, default: &
         }
     }
     // A setting's default, as JSON shows the value; nothing else has one.
-    match prop.ty {
-        _ if prop.default.is_empty() => assert_eq!(default, "", "{name}: no default"),
-        props::Type::Bool => assert_eq!(
-            default,
-            if prop.default == "on" { "true" } else { "false" },
-            "{name}: default"
-        ),
-        props::Type::Enum(_) => assert_eq!(default, prop.default, "{name}: default"),
-        props::Type::Number { .. } => assert_eq!(
-            default.parse::<f64>().ok(),
-            prop.default.parse::<f64>().ok(),
-            "{name}: default"
-        ),
+    match prop.access.default().map(|v| payload::prop_value(&prop.ty, v)) {
+        None => assert_eq!(default, "", "{name}: no default"),
+        Some(Value::String(s)) => assert_eq!(default, s, "{name}: default"),
+        Some(Value::Number(n)) => assert_eq!(default.parse::<f64>().ok(), n.as_f64(), "{name}: default"),
+        Some(value) => assert_eq!(default, value.to_string(), "{name}: default"),
     }
 }
 
@@ -1706,7 +1837,7 @@ fn the_property_tables_are_the_protocols() {
     );
     let mut documented = BTreeSet::new();
     for row in &common.rows {
-        // A row may hold several properties of one type (`press`, `release`, ...), with a
+        // A row may hold several properties of one type (`report-press`, `report-release`, ...), with a
         // default each.
         let names = code_spans(&row[0]);
         let defaults = code_spans(&row[3]);
@@ -1786,7 +1917,7 @@ fn the_access_table_is_what_the_bridge_does() {
         t.header,
         ["Access", "Published on", "Settable with `set`", "Meaning"]
     );
-    // One property of each access, all of the `control` kind but the state and the event.
+    // One property of each access, of a `radio_actuator`.
     let cases = [
         (
             "state",
@@ -1795,22 +1926,22 @@ fn the_access_table_is_what_the_bridge_does() {
             2150,
             "21.5",
         ),
-        ("control", "power-relay", props::control::POWER_RELAY, 1, "true"),
+        ("control", "power-relay", props::actuator::POWER_RELAY, 1, "true"),
         ("event", "button", props::common::BUTTON, 2, "\"click\""),
         ("setting", "heartbeat", props::common::HEARTBEAT, 600, "600"),
-        ("local setting", "band", props::common::BAND, 1, "\"us915\""),
+        ("local_setting", "band", props::common::BAND, 1, "\"us915\""),
     ];
-    let listed: Vec<&str> = t.rows.iter().map(|r| r[0].as_str()).collect();
+    let listed: Vec<&str> = t.rows.iter().map(|r| code_spans(&r[0])[0]).collect();
     assert_eq!(listed, cases.map(|c| c.0), "the accesses, in the table's order");
 
     for (row, (access, name, id, value, json)) in t.rows.iter().zip(cases) {
         let mut b = Bridge::with_kitchen();
-        let out = b.handle(info_uplink(A, 1, "radio_control"));
+        let out = b.handle(info_uplink(A, 1, "radio_actuator"));
         b.settle(out);
         let mark = b.pubs.len();
         let msg = if access == "event" {
             NodeMsg::Event {
-                table: mark_of("control"),
+                table_mark: mark_of("actuator"),
                 id,
                 value,
                 count: 1,
@@ -1818,7 +1949,7 @@ fn the_access_table_is_what_the_bridge_does() {
         } else {
             let mut items = heapless::Vec::new();
             items.push((id, value)).unwrap();
-            report(mark_of("control"), items)
+            report(mark_of("actuator"), items)
         };
         b.handle(msg_uplink(A, 2, &msg));
         // Published on the topic the row names, retained as it says, with the JSON value.
@@ -1831,7 +1962,7 @@ fn the_access_table_is_what_the_bridge_does() {
         };
         let found: Vec<&(String, Vec<u8>, bool)> = b.pubs[mark..]
             .iter()
-            .filter(|(t, _, _)| t.contains("/state/") || t.contains("/event/"))
+            .filter(|(t, _, _)| ["/state/", "/setting/", "/event/"].iter().any(|l| t.contains(l)))
             .collect();
         assert_eq!(found.len(), 1, "{access}: {found:?}");
         assert_eq!(
@@ -1848,13 +1979,13 @@ fn the_access_table_is_what_the_bridge_does() {
             cell if cell.starts_with("no") => false,
             other => panic!("{access}: unreadable settable cell {other}"),
         };
-        let out = b.mqtt(&format!("{}/set/{name}", topics::node(P, A)), json.as_bytes());
+        let out = b.mqtt(&topics::node_set(P, A, name), json.as_bytes());
         if name.contains('/') {
             // A grouped state: a `set` topic is one level deep (the bridge subscribes to
             // `set/+`), so there is none for it, and a deeper one is not a set at all.
             assert!(!settable && out.is_empty(), "{access}: set/{name}: {out:?}");
         } else {
-            assert_eq!(set_queued(&out, name), settable, "{access}: set/{name}");
+            assert_eq!(set_taken(&out, name), settable, "{access}: set/{name}");
         }
     }
 }
@@ -1863,18 +1994,14 @@ fn the_access_table_is_what_the_bridge_does() {
 #[test]
 fn a_set_takes_the_documented_payload_forms() {
     let own = section("`nodes/{addr}/set/{prop}`");
-    let queued = |prop: &str, payload: &[u8]| -> bool {
+    let taken = |prop: &str, payload: &[u8]| -> bool {
         let mut b = Bridge::with_kitchen();
-        let out = b.handle(info_uplink(A, 1, "radio_control"));
+        let out = b.handle(info_uplink(A, 1, "radio_actuator"));
         b.settle(out);
-        let out = b.mqtt(&format!("{}/set/{prop}", topics::node(P, A)), payload);
-        assert!(
-            !out.iter().any(|o| matches!(o, Output::Publish { .. })),
-            "a set has no response topic"
-        );
-        set_queued(&out, prop)
+        let out = b.mqtt(&topics::node_set(P, A, prop), payload);
+        set_taken(&out, prop)
     };
-    // The page's own spellings: JSON values, an object, plain text, a hex number.
+    // The page's own spellings: JSON values, an object, plain text.
     for form in [
         "`true`",
         "`21.5`",
@@ -1882,53 +2009,51 @@ fn a_set_takes_the_documented_payload_forms() {
         "`{\"value\": ...}`",
         "`on`",
         "`auto`",
-        "`0xff8000`",
+        "`\"#ff8000\"`",
+        "`#ff8000`",
     ] {
         assert!(own.contains(form), "the section no longer shows {form}");
     }
-    assert!(queued("power-relay", b"true"));
-    assert!(queued("power-relay", b"on"));
-    assert!(queued("power-relay", br#"{"value": false}"#));
-    assert!(queued("brightness", b"50"));
-    assert!(queued("effect", b"fire"));
-    assert!(queued("effect", br#""fire""#));
-    assert!(queued("color", b"0xff8000"));
+    assert!(taken("power-relay", b"true"));
+    assert!(taken("power-relay", b"on"));
+    assert!(taken("power-relay", br#"{"value": false}"#));
+    assert!(taken("strip-brightness", b"50"));
+    assert!(taken("strip-effect", b"fire"));
+    assert!(taken("strip-effect", br#""fire""#));
+    assert!(taken("strip-color", b"#ff8000"));
+    assert!(taken("strip-color", br##""#ff8000""##));
     // Refused: out of range, an unknown property, one that is not settable, not a value.
-    assert!(!queued("brightness", b"101"));
-    assert!(!queued("volume", b"1"));
-    assert!(!queued("tilt", b"1"));
-    assert!(!queued("effect", b"disco"));
-    assert!(!queued("power-relay", b"[true]"));
+    assert!(!taken("strip-brightness", b"101"));
+    assert!(!taken("volume", b"1"));
+    assert!(!taken("tilt", b"1"));
+    assert!(!taken("strip-effect", b"disco"));
+    assert!(!taken("power-relay", b"[true]"));
 
     // A front end's set (the gateway's own screen) is the same one, checks included.
     let mut b = Bridge::with_kitchen();
-    let out = b.handle(info_uplink(A, 1, "radio_control"));
+    let out = b.handle(info_uplink(A, 1, "radio_actuator"));
     b.settle(out);
     let mut front = |value: &[u8]| {
         let cmd = FrontendCmd::Set {
             node: A,
-            prop: "brightness".into(),
+            prop: "strip-brightness".into(),
             value: value.to_vec(),
         };
         let out = b.handle(Input::Frontend(cmd));
-        let queued = set_queued(&out, "brightness");
+        let taken = set_taken(&out, "strip-brightness");
         b.settle(out);
-        queued
+        taken
     };
     assert!(front(b"50"));
     assert!(!front(b"101"));
 
-    // Until the bridge has the node's table, it cannot check a set and refuses it (and asks
-    // the node to describe itself, which is the one request that goes out).
+    // Until the bridge has the node's table, it cannot check a set and rejects it (and asks the node to
+    // describe itself, which is the one request that goes out).
     let mut b = Bridge::with_kitchen();
-    let out = b.mqtt(&format!("{}/set/power-relay", topics::node(P, A)), b"true");
-    let lines = logs(&out);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].starts_with("refusing set power-relay")
-            && lines[0].contains("its properties are not known yet"),
-        "{lines:?}"
-    );
+    b.mqtt(&topics::node_set(P, A, "power-relay"), b"true");
+    let rejected = b.json_since(0, &topics::node_rejected(P, A, "power-relay"));
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(code_of(&rejected[0]["error"]), ErrorCode::NotReady);
     // The examples of the section name real properties of real kinds.
     for line in own.lines().filter(|l| l.starts_with("mosquitto_pub")) {
         let prop = line
@@ -1952,15 +2077,22 @@ fn a_set_takes_the_documented_payload_forms() {
 /// needs the page updated.
 #[test]
 fn the_numbers_in_the_prose_are_the_constants() {
+    use crate::broker::front::MAX_CONNECTIONS;
+    use crate::broker::server::{MAX_RETAINED, MAX_SESSIONS, MAX_WAITING};
     let page = unwrapped(DOC);
     let target = crate::tls::Target {
         host: "localhost".into(),
         port: 1883,
         tls: None,
     };
-    let keep_alive = crate::mqtt::options("contract".into(), &target, None)
+    let keep_alive = crate::link::options("contract".into(), &target, None)
         .keep_alive()
         .as_secs();
+    let heartbeat = props::COMMON
+        .iter()
+        .find(|p| p.id == props::common::HEARTBEAT)
+        .and_then(|p| p.access.default())
+        .expect("the heartbeat is a setting");
     let facts = [
         format!("currently **{}**", payload::SCHEMA),
         format!("Version of this API (section 1), currently `{}`", payload::SCHEMA),
@@ -1968,25 +2100,24 @@ fn the_numbers_in_the_prose_are_the_constants() {
         format!("remembers the last {RECENT_IDS} ids"),
         format!("Payloads over {MAX_COMMAND_PAYLOAD} bytes"),
         format!("at most {} bytes (the radio MTU)", radio::RADIO_SHELL_CHUNK),
-        format!(
-            "`line too long for the radio MTU (max {} bytes)`",
-            radio::RADIO_SHELL_CHUNK
-        ),
+        format!("`line` over {} bytes", radio::RADIO_SHELL_CHUNK),
         format!("`0` or absent = {DEFAULT_QUEUE_TTL}"),
         format!("refreshed every {STATS_EVERY_TICKS} s"),
         format!("unanswered after about {MGMT_TIMEOUT_TICKS} s"),
-        format!("no reply chunk for {SHELL_REPLY_TIMEOUT_TICKS} s"),
-        format!("`ttl` plus {SHELL_TTL_GRACE_TICKS} s without any report"),
+        format!("no reply came for {SHELL_REPLY_TIMEOUT_TICKS} s"),
+        format!("without any report of the dongle, `ttl` plus {SHELL_TTL_GRACE_TICKS} s"),
         format!("the bridge waits the window plus {PAIRING_SLACK_S} s"),
         format!("No answer within the window plus {PAIRING_SLACK_S} s"),
         format!("The answer lapses after {TIME_TTL_S} s"),
-        format!("Friendly name, at most {} bytes", mgmt::MAX_NODE_NAME),
-        format!("1 to {} bytes of UTF-8", mgmt::MAX_NODE_NAME),
+        format!("Friendly name, at most {MAX_NODE_NAME} bytes"),
+        format!("1 to {MAX_NODE_NAME} bytes of UTF-8"),
+        format!("it takes the default, {heartbeat} s"),
+        format!("At most {MAX_WAITING} messages wait for one client"),
         format!(
-            "at most {} (a letter such as č or ů takes 2)`",
-            mgmt::MAX_NODE_NAME
+            "packets of up to {} KiB, {MAX_CONNECTIONS} connections, {MAX_SESSIONS} sessions",
+            crate::link::MAX_PAYLOAD / 1024
         ),
-        format!("caps packets at {} KiB", crate::mqtt::MAX_PAYLOAD / 1024),
+        format!("and {},000 retained messages", MAX_RETAINED / 1000),
         format!("one and a half keep-alive periods; the bridge uses {keep_alive} s"),
     ];
     for fact in facts {
@@ -1998,18 +2129,13 @@ fn the_numbers_in_the_prose_are_the_constants() {
 /// retained, QoS 1, the offline payload.
 #[test]
 fn the_last_will_is_the_documented_one() {
-    use crate::{mqtt, tls};
-    let params = mqtt::MqttParams {
-        target: tls::Target {
-            host: "localhost".into(),
-            port: 1883,
-            tls: None,
-        },
-        credentials: None,
-        client_id: "tower-gateway-0x00000001".into(),
+    let target = crate::tls::Target {
+        host: "localhost".into(),
+        port: 1883,
+        tls: None,
     };
     // Built, never polled: nothing is dialed.
-    let (_client, connection) = mqtt::client(&params, P);
+    let (_client, connection) = crate::link::client(&target, None, "tower-gateway-0x00000001".into(), P);
     let will = connection
         .eventloop
         .mqtt_options
@@ -2049,64 +2175,36 @@ fn the_last_will_is_the_documented_one() {
     assert_eq!(row[2], "yes");
 }
 
-/// The name rules of `node_rename` (also `node_add`'s): each refusal is worded as its section
-/// quotes it.
+/// The name rules of `node_rename` (also `node_add`'s): what its section refuses is refused, and the
+/// longest name it allows is taken.
 #[test]
-fn the_name_rules_are_worded_as_documented() {
-    let own = unwrapped(section("`node_rename`"));
-    let refused = |name: &str| -> String {
+fn the_name_rules_are_the_documented_ones() {
+    let rename = |name: &str| -> Option<ErrorCode> {
         let mut b = Bridge::with_kitchen();
         // A second node, so a name can be taken.
-        let mut listing = node_entry_record(A, "kitchen", NODE_FLAG_SLEEPING);
-        listing.extend(node_entry_record(B, "hall", 0));
-        let mut out = Vec::new();
-        b.e.issue(&mut out, OpKind::NodeList, MgmtOp::NodeList, None);
-        let out = b.answer(&out, MGMT_OK, &listing);
+        let listing = [
+            node_entry_record(A, "kitchen", Class::Sleeping),
+            node_entry_record(B, "hall", Class::Listening),
+        ];
+        let out = b.rpc("list", "node_list", &Value::Null);
+        let (req_id, _) = out.iter().find_map(sent_op).unwrap();
+        let out = reply_all(&mut b.e, req_id, &listing);
         b.settle(out);
-        let params = serde_json::json!({ "addr": topics::node_hex(A), "name": name });
-        b.rpc("n1", "node_rename", &params);
-        b.response("n1")["error"].as_str().expect("refused").to_string()
+        let params = json!({ "addr": topics::node_hex(A), "name": name });
+        let out = b.rpc("n1", "node_rename", &params);
+        match asks(&out) {
+            Some(MgmtOp::NodeUpdate { addr: A, .. }) => None,
+            other => {
+                assert_eq!(other, None);
+                Some(code_of(&b.response("n1")["error"]))
+            }
+        }
     };
-    for name in ["", "seventeen-bytes-x", "bell\u{7}", "0x0000ab12", "hall", "Hall"] {
-        let error = refused(name);
-        let quoted = match name {
-            "hall" => error
-                .replace("hall", "<name>")
-                .replace(&topics::node_hex(B), "<addr>"),
-            "Hall" => error
-                .replace("Hall", "<name>")
-                .replace("hall", "<other>")
-                .replace(&topics::node_hex(B), "<addr>"),
-            _ => error.replace(&format!("is {} bytes", name.len()), "is <n> bytes"),
-        };
-        assert!(
-            own.contains(&format!("`{quoted}`")),
-            "{name:?}: {error} is not in the section"
-        );
+    let longer = "x".repeat(MAX_NODE_NAME + 1);
+    for name in ["", "  ", &longer, "bell\u{7}", "0x0000ab12", "hall", "Hall"] {
+        assert_eq!(rename(name), Some(ErrorCode::BadArgument), "{name:?}");
     }
-    // The longest name is taken.
-    let mut b = Bridge::with_kitchen();
-    let longest = "x".repeat(mgmt::MAX_NODE_NAME);
-    let params = serde_json::json!({ "addr": topics::node_hex(A), "name": longest });
-    let out = b.rpc("n2", "node_rename", &params);
-    assert!(out.iter().find_map(sent_op).is_some());
-    // And the other errors the section lists.
-    let mut b = Bridge::with_kitchen();
-    b.rpc(
-        "n3",
-        "node_rename",
-        &serde_json::json!({ "addr": "nobody", "name": "x" }),
-    );
-    b.rpc(
-        "n4",
-        "node_rename",
-        &serde_json::json!({ "addr": topics::node_hex(A) }),
-    );
-    for id in ["n3", "n4"] {
-        let error = b.response(id)["error"].as_str().expect("refused").to_string();
-        assert!(
-            own.contains(&format!("`{error}`")),
-            "{error} is not in the section"
-        );
+    for name in ["pantry", "  pantry ", "kitchen", &longer[1..]] {
+        assert_eq!(rename(name), None, "{name:?}");
     }
 }

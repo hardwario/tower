@@ -6,11 +6,11 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
-│    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
-│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
+│    NAME                     KIND       READING  ADDR       SIGNAL    HEARD   │
+│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  12 s    │
 │  ○ greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
 │  · 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
-│  ● lights                   control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
+│  ● lights                   actuator   25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ 2 ╭ Stop the gateway? ───────────────────────────────────────────────────╮12 ╮
 │ ● │                                                                      │67 │
@@ -23,7 +23,7 @@ expression: frame
 │  Button                click  ×42                                        now │
 │ Settings ──────────────────────────────────────────────────────────────────  │
 │  Heartbeat             900 s                                             now │
-│  Report period         60 s                                              now │
+│  Sample period         60 s                                              now │
 │  LED                   ● on                                              now │
 │  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯

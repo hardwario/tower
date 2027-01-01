@@ -462,7 +462,11 @@ impl Harness {
         );
         assert_eq!(kv::dead_half_blank(&self.ram, self.cap), Ok(s.dead_blank));
         if self.strict {
-            assert!(s.tags <= MAX_KEYS, "{} distinct keys: no flip can track them", s.tags);
+            assert!(
+                s.tags <= MAX_KEYS,
+                "{} distinct keys: no flip can track them",
+                s.tags
+            );
             let g = s.active.map_or(0, |a| a.1);
             assert!(g >= self.max_gen, "the generation went backwards");
             self.max_gen = g;

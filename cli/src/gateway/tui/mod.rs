@@ -15,7 +15,7 @@
 //! All actions ride the engine's own surfaces ([`FrontendCmd`]: the code paths the MQTT clients
 //! hit), so the TUI is a *view* over the bridge, never a second implementation, and what it knows
 //! of a node's values it reads from the messages the bridge publishes. The cable pairing runs
-//! `tower_mqtt::pair` on a worker thread (the same five steps as `tower nodes add --port`).
+//! `tower_mqtt::pair` on a worker thread (the same steps as `tower nodes add --cable`).
 //!
 //! `mod.rs` holds the state, what the bridge's events do to it and the loop; `keys.rs` the
 //! keyboard and the mouse; `draw.rs` the panes, `dialogs.rs` the dialogs, `chart.rs` the radio
@@ -39,22 +39,22 @@ use anyhow::{Context as _, Result, bail};
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyEventKind};
 use ratatui::layout::Rect;
 
-use crate::EXIT_OK;
 use crate::history::History;
 use crate::ui::{self, Buttons, Feed, Field, Notice, Prompt, Seen, ShellLine, Tone};
 use tower_host::port::Port;
-use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView};
-use tower_mqtt::pair::{self, CableMsg, GwParams};
-use tower_mqtt::payload::Pairing;
+use tower_mqtt::api::answer::RevealedKey;
+use tower_mqtt::api::{Error, Request, Response};
+use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView, SetFate, SetNews};
+use tower_mqtt::pair::{self, InProcess, Progress};
+use tower_mqtt::payload::{self, Command, Pairing, QueueState, ShellRsp};
 use tower_mqtt::topics::{self, Published};
+use tower_protocol::msg::ShellResult;
 use tower_protocol::props::Prop;
 
 const LOG_CAP: usize = 2000;
 const DIALOG_CAP: usize = 1000;
 /// The messages kept, both directions. The filter is a view of them: it never drops one.
 const MQTT_CAP: usize = 1000;
-/// How long an over-the-air pairing window stays open, in seconds.
-const PAIRING_WINDOW: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
@@ -177,11 +177,11 @@ enum Modal {
 }
 
 /// Something that waits for a node.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Waits {
     /// A value set, by its property.
-    Set(&'static str),
-    /// A command, by its item in the dongle's queue.
+    Set(String),
+    /// A command, by its place in the gateway's queue.
     Command(u16),
 }
 
@@ -202,11 +202,9 @@ impl Modal {
     }
 }
 
-/// A node of the registry, with the moment it was last heard (the registry gives an age, which
-/// goes stale between its refreshes).
+/// A node of the registry.
 struct Node {
     view: NodeView,
-    heard: Option<Instant>,
 }
 
 impl Node {
@@ -223,15 +221,16 @@ impl Node {
         }
     }
 
-    /// The commands and the values set that it has not taken yet.
-    fn waiting(&self) -> usize {
-        self.view.pending.len().max(usize::from(self.view.queued))
+    /// For how many seconds it has been silent at the Unix time `now`; `None`: always, since the
+    /// gateway started.
+    fn silent(&self, now: u64) -> Option<u64> {
+        self.view.last_seen.map(|ts| now.saturating_sub(ts))
     }
 }
 
 /// A value set here that the node has not reported back yet.
 struct Wanted {
-    /// As it is sent: `on`, `21.5`, `0x00ff00`.
+    /// As it is sent: `on`, `21.5`, `#00ff00`.
     value: String,
     since: Instant,
     /// The node has reported the old value since: that report was on its way already. The next one
@@ -259,11 +258,11 @@ struct Reading {
     course: course::Course,
 }
 
-/// A live cable-pairing worker: its progress feed, and the return path for the engine RPC
-/// responses it is waiting on (`tui-cbl-*` ids are forwarded here).
+/// A live cable-pairing worker: its progress feed, and the return path for the bridge's answers it is
+/// waiting for (those to an id that begins with [`pair::RPC_ID`]).
 struct CableSession {
-    rx: Receiver<CableMsg>,
-    rpc_tx: Sender<tower_mqtt::payload::RpcResponse>,
+    progress: Receiver<Progress>,
+    answers: Sender<Response>,
     port: String,
     /// What it said so far, for its dialog when that is opened again.
     steps: Vec<String>,
@@ -273,8 +272,17 @@ struct CableSession {
 struct Asked {
     /// `Renaming kitchen`, named when it fails.
     what: String,
-    /// `Renamed to pantry`, said when it is done; nothing for what shows by itself.
-    done: Option<String>,
+    done: Done,
+}
+
+/// What an answer that says yes is for.
+enum Done {
+    /// To be told: `Renamed to pantry`.
+    Say(String),
+    /// It shows by itself.
+    Shows,
+    /// A node's key, for its dialog.
+    Key(u32),
 }
 
 /// What the frame drew where, for the mouse.
@@ -341,8 +349,6 @@ struct App {
     notice: Option<Notice>,
     next_req: u64,
     asked: HashMap<String, Asked>,
-    /// This gateway's network parameters (for the cable-pairing worker).
-    gw: GwParams,
     cable: Option<CableSession>,
     /// Last serial-port enumeration (the pairing dialogs poll at 1 Hz).
     last_port_poll: Instant,
@@ -351,6 +357,8 @@ struct App {
     tick: u64,
     /// The time of day for a feed's line (the tests hold it still).
     clock: fn() -> String,
+    /// And Unix time.
+    now: fn() -> u64,
 }
 
 /// What the TUI is told about the bridge it fronts.
@@ -361,11 +369,10 @@ pub(crate) struct Bridge {
     pub port: String,
     pub broker: String,
     pub simulated: bool,
-    pub gw: GwParams,
 }
 
 /// Whether the Messages pane shows `m` with that filter ([`App::message_filter`]): a node's own
-/// messages, and what the radio says about it (`radio/rx`, `radio/tx`).
+/// messages, and what the radio says about it (`radio/tx`).
 fn shows(prefix: &str, filter: Option<Option<u32>>, m: &MqttMsg) -> bool {
     let Some(node) = filter else { return true };
     if topics::node_of(prefix, &m.topic) == node {
@@ -419,12 +426,12 @@ impl App {
             notice: None,
             next_req: 0,
             asked: HashMap::new(),
-            gw: bridge.gw,
             cable: None,
             last_port_poll: Instant::now(),
             places: Places::default(),
             tick: 0,
             clock: ui::clock,
+            now: ui::unix_now,
         }
     }
 
@@ -446,22 +453,44 @@ impl App {
         self.readings.get(&addr)?.get(prop)
     }
 
-    /// What waits for a node, in words: the values set that it has not reported yet, then the
-    /// commands.
+    /// What waits for a node, in words: the values that it has not taken, or not reported yet, then
+    /// the commands.
     fn waits_of(&self, addr: u32) -> Vec<(Waits, String)> {
         let of_node = self.wanted.iter().filter(|((a, _), _)| *a == addr);
-        let mut all: Vec<_> = of_node
-            .map(|((_, prop), w)| (Waits::Set(prop), format!("{} → {}", values::label(prop), w.value)))
+        let mut sets: Vec<(&str, String)> = of_node.map(|((_, prop), w)| (*prop, w.value.clone())).collect();
+        let mut commands = Vec::new();
+        for entry in self.node(addr).iter().flat_map(|n| &n.view.queue) {
+            let text = match &entry.what {
+                // Set by another client: of two values of one property the one set here counts, as
+                // it takes the other's place or is replaced by it.
+                Command::Set { prop, value } => {
+                    if !sets.iter().any(|(set, _)| set == prop) {
+                        sets.push((prop, values::plain(value)));
+                    }
+                    continue;
+                }
+                // The node has it, and only its answer is missing.
+                Command::Shell { .. } if entry.state == QueueState::Delivered => continue,
+                Command::Shell { line, .. } => line.clone(),
+                Command::Time => "the time, which it asked for".into(),
+                Command::Describe => "the question what it can do".into(),
+            };
+            commands.extend(entry.r#ref.map(|at| (Waits::Command(at), text)));
+        }
+        let mut all: Vec<_> = sets
+            .into_iter()
+            .map(|(prop, value)| {
+                let text = format!("{} → {value}", values::label(prop));
+                (Waits::Set(prop.to_string()), text)
+            })
             .collect();
         all.sort_by(|a, b| a.1.cmp(&b.1));
-        let pending = self.node(addr).map(|n| n.view.pending.as_slice());
-        let commands = pending.unwrap_or_default().iter();
-        all.extend(commands.map(|p| (Waits::Command(p.r#ref), p.line.clone())));
+        all.extend(commands);
         all
     }
 
     fn pairing_open(&self) -> bool {
-        self.pairing.as_ref().is_some_and(|p| p.state == "open")
+        self.pairing.as_ref().is_some_and(Pairing::is_open)
     }
 
     fn set_focus(&mut self, pane: Pane) {
@@ -520,17 +549,11 @@ impl App {
     }
 
     /// Ask the bridge; its answer becomes a notice.
-    fn rpc(&mut self, op: &str, params: serde_json::Value, asked: Asked) {
+    fn rpc(&mut self, request: Request, what: String, done: Done) {
         self.next_req += 1;
         let id = format!("tui-{}", self.next_req);
-        self.asked.insert(id.clone(), asked);
-        let _ = self.input.send(Input::Frontend(FrontendCmd::Rpc(
-            tower_mqtt::payload::RpcRequest {
-                id,
-                op: op.into(),
-                params,
-            },
-        )));
+        self.asked.insert(id.clone(), Asked { what, done });
+        let _ = self.input.send(Input::Frontend(FrontendCmd::Rpc { id, request }));
     }
 
     /// The node whose messages the Messages pane shows; `None`: every message.
@@ -549,10 +572,8 @@ impl App {
 
     fn on_event(&mut self, ev: Event) {
         match ev {
-            Event::Log(l) => {
-                self.on_refused_set(&l);
-                self.push_log(l);
-            }
+            Event::Log(l) => self.push_log(l),
+            Event::Set(news) => self.on_set_news(&news),
             Event::Link { serial_up, mqtt_up } => {
                 if self.serial_up && !serial_up {
                     self.say(Tone::Bad, "The dongle is gone; waiting for it to come back");
@@ -573,36 +594,36 @@ impl App {
         }
     }
 
-    /// A set has no answer of its own: the node's report confirms it, and a refusal is a line of
-    /// the log. The bridge checks what this screen has checked already, so it is rare (its queue
-    /// for the node is full), but the arrow to the new value must not stay.
-    fn on_refused_set(&mut self, line: &str) {
-        let parts = line
-            .strip_prefix("refusing set ")
-            .and_then(|rest| rest.split_once(": "))
-            .and_then(|(what, why)| Some((what.split_once(" on ")?, why)));
-        let Some(((prop, addr), why)) = parts else { return };
-        let addr = topics::parse_node_hex(addr);
-        let before = self.wanted.len();
-        self.wanted.retain(|(a, p), _| (Some(*a), *p) != (addr, prop));
-        if self.wanted.len() < before {
-            self.say(Tone::Bad, format!("{} is not set: {why}", values::label(prop)));
+    /// The node's report confirms a set. One that will not reach the node has none, and the arrow to
+    /// the new value must not stay. The bridge checks what this screen has checked already, so it is
+    /// rare: the value waited too long, or another program took it back.
+    fn on_set_news(&mut self, news: &SetNews) {
+        self.push_log(news.to_string());
+        let SetFate::Rejected(why) = &news.fate else {
+            return;
+        };
+        let table = self.node(news.node).and_then(|n| n.view.table);
+        let Some(prop) = table.and_then(|t| t.prop_named(&news.prop)) else {
+            return;
+        };
+        let key = (news.node, prop.name);
+        let value = prop.ty.parse(&values::plain(&news.value));
+        // Another client's set of the property is not this one.
+        if self
+            .wanted
+            .get(&key)
+            .is_some_and(|w| prop.ty.parse(&w.value) == value)
+        {
+            self.wanted.remove(&key);
+            self.say(
+                Tone::Bad,
+                format!("{} is not set: {why}", values::label(prop.name)),
+            );
         }
     }
 
     fn on_registry(&mut self, nodes: Vec<NodeView>) {
-        let now = Instant::now();
-        let mut nodes: Vec<Node> = nodes
-            .into_iter()
-            .map(|view| {
-                let seen = view
-                    .last_seen
-                    .and_then(|s| now.checked_sub(Duration::from_secs(s.into())));
-                // What was heard since is newer than the registry's count.
-                let heard = seen.max(self.node(view.addr).and_then(|n| n.heard));
-                Node { view, heard }
-            })
-            .collect();
+        let mut nodes: Vec<Node> = nodes.into_iter().map(|view| Node { view }).collect();
         nodes.sort_by_key(Node::addr);
         // What the selected node is called, if it was there until now.
         let was = self.selected_node().map(Node::title);
@@ -656,10 +677,11 @@ impl App {
         }
     }
 
-    fn on_shell(&mut self, node: u32, rsp: tower_mqtt::payload::ShellRsp) {
-        if let Some(err) = rsp.error {
+    fn on_shell(&mut self, node: u32, rsp: ShellRsp) {
+        // It did not run, or nobody can tell: what came of the reply stands as it is.
+        if let Some(error) = rsp.lost() {
             self.shell_flush(node);
-            self.dialog_push(node, ShellLine::Trouble(crate::client::shell_error(&err).into()));
+            self.dialog_push(node, ShellLine::Trouble(error.to_string()));
             return;
         }
         // Chunks split at BYTE offsets (the 56 B radio payload), not at line breaks: a line can
@@ -687,8 +709,10 @@ impl App {
                 self.dialog_push(node, ShellLine::Text(buf));
             }
             // What it printed tells that it worked; a command that prints nothing says so.
-            if rsp.result != 0 || (rsp.chunk == 0 && rsp.text.is_empty()) {
-                self.dialog_push(node, ShellLine::Done(rsp.result));
+            if let Some(error) = rsp.nodes_error() {
+                self.dialog_push(node, ShellLine::Trouble(error.to_string()));
+            } else if rsp.chunk == 0 && rsp.text.is_empty() {
+                self.dialog_push(node, ShellLine::Done(ShellResult::Ok));
             }
         } else {
             self.shell_partial.insert(node, (rsp.id, buf));
@@ -701,9 +725,10 @@ impl App {
         let published = topics::classify_published(&self.prefix, &m.topic);
         if m.dir == MqttDir::Out {
             match &published {
-                Published::State(addr, prop) => self.on_state(*addr, prop, &m.payload),
+                Published::State(addr, prop) | Published::Setting(addr, prop) => {
+                    self.on_state(*addr, prop, &m.payload);
+                }
                 Published::Event(addr, prop) => self.on_prop_event(*addr, prop, &m.payload),
-                Published::Uplink(addr) => self.heard(*addr),
                 _ => {}
             }
         }
@@ -715,16 +740,10 @@ impl App {
         self.messages.push(((self.clock)(), m), shown);
     }
 
-    fn heard(&mut self, addr: u32) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.addr() == addr) {
-            n.heard = Some(Instant::now());
-        }
-    }
-
     fn on_state(&mut self, addr: u32, prop: &str, payload: &[u8]) {
         let known = self.readings.entry(addr).or_default();
         // An empty payload clears the topic: the node runs another app now, or is removed.
-        let Ok(state) = serde_json::from_slice::<tower_mqtt::payload::State>(payload) else {
+        let Ok(state) = serde_json::from_slice::<payload::State>(payload) else {
             known.remove(prop);
             return;
         };
@@ -768,7 +787,7 @@ impl App {
     }
 
     fn on_prop_event(&mut self, addr: u32, prop: &str, payload: &[u8]) {
-        if let Ok(ev) = serde_json::from_slice::<tower_mqtt::payload::PropEvent>(payload) {
+        if let Ok(ev) = serde_json::from_slice::<payload::PropEvent>(payload) {
             let reading = Reading {
                 json: ev.value,
                 at: Instant::now(),
@@ -779,14 +798,13 @@ impl App {
                 .entry(addr)
                 .or_default()
                 .insert(prop.to_string(), reading);
-            self.heard(addr);
         }
     }
 
     fn on_pairing(&mut self, p: Pairing) {
         let was_open = self.pairing_open();
         let joined = p.joined.as_deref().and_then(topics::parse_node_hex);
-        let idle = p.state == "idle";
+        let idle = !p.is_open();
         let refused = self.pairing.as_ref().and_then(Pairing::refused_node);
         self.pairing = Some(p);
         if !idle || !(was_open || joined.is_some()) {
@@ -832,52 +850,53 @@ impl App {
         }
     }
 
-    fn on_rpc(&mut self, rsp: tower_mqtt::payload::RpcResponse) {
-        // Only this process's own RPCs arrive here: the engine routes responses by the origin of
-        // the request, so an MQTT client can't inject one (not even by minting a `tui-…` id).
+    fn on_rpc(&mut self, rsp: Response) {
+        // Only this process's own requests are answered here: the engine routes responses by the origin
+        // of the request, so an MQTT client can't inject one (not even by minting a `tui-…` id).
         // Among ours, the prefix picks the consumer: a cable-pairing worker's is handed through.
-        if rsp.id.starts_with("tui-cbl-") {
+        if rsp.id.starts_with(pair::RPC_ID) {
             if let Some(c) = &self.cable {
-                let _ = c.rpc_tx.send(rsp);
+                let _ = c.answers.send(rsp);
             }
             return;
         }
-        let asked = self.asked.remove(&rsp.id);
-        if !rsp.ok {
-            let why = rsp.error.unwrap_or_else(|| "the gateway refused".into());
-            let what = asked.map_or_else(|| "The request".into(), |a| a.what);
-            // Of a request it is the registry that is full, of a shell line the queue.
-            let why = crate::client::registry_error(&why);
-            self.push_log(format!("{what} failed: {why}"));
-            // An opening pairing dialog has nothing to wait for.
-            if matches!(self.modal, Some(Modal::PairOta { seen_open: false, .. })) {
-                self.modal = None;
-            }
-            self.say(Tone::Bad, format!("{what} failed: {why}"));
-        } else if let Some(key) = rsp.data.get("key").and_then(|v| v.as_str()) {
-            let node = rsp
-                .data
-                .get("addr")
-                .and_then(|v| v.as_str())
-                .and_then(topics::parse_node_hex)
-                .unwrap_or(0);
-            self.modal = Some(Modal::Key {
-                node,
-                key: key.to_string(),
-                shown: Instant::now(),
-            });
-        } else if let Some(done) = asked.and_then(|a| a.done) {
-            self.say(Tone::Good, done);
+        let Some(Asked { what, done }) = self.asked.remove(&rsp.id) else {
+            return;
+        };
+        let end = match done {
+            Done::Key(node) => rsp.into_result::<RevealedKey>().map(|revealed| {
+                self.modal = Some(Modal::Key {
+                    node,
+                    key: revealed.key.reveal(),
+                    shown: Instant::now(),
+                });
+            }),
+            Done::Say(text) => rsp
+                .into_result::<serde_json::Value>()
+                .map(|_| self.say(Tone::Good, text)),
+            Done::Shows => rsp.into_result::<serde_json::Value>().map(drop),
+        };
+        if let Err(why) = end {
+            self.on_refused(&what, &why);
         }
+    }
+
+    fn on_refused(&mut self, what: &str, why: &Error) {
+        // An opening pairing dialog has nothing to wait for.
+        if matches!(self.modal, Some(Modal::PairOta { seen_open: false, .. })) {
+            self.modal = None;
+        }
+        self.push_log(format!("{what} failed: {why}"));
+        self.say(Tone::Bad, format!("{what} failed: {why}"));
     }
 }
 
-pub(crate) fn run(bridge: Bridge) -> Result<u8> {
+pub(crate) fn run(bridge: Bridge) -> Result<()> {
     let mut app = App::new(bridge, History::load());
     let mut terminal = ui::enter().context("`--service` runs the gateway without its screen")?;
     let res = run_loop(&mut terminal, &mut app);
     ui::leave();
-    res.map(|()| EXIT_OK)
+    res
 }
 
 /// How long the loop waits for a key between looks at the bridge's events.
@@ -936,7 +955,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
 
 /// USB serial ports minus the gateway's own (a node can't be on OUR port).
 fn poll_ports(own: &str) -> Vec<Port> {
-    tower_host::port::usb_port_list()
+    tower_host::port::usb_ports()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.name != own)
@@ -945,12 +964,18 @@ fn poll_ports(own: &str) -> Vec<Port> {
 
 /// Launch the cable-pairing worker against `port` and switch to the progress view.
 fn start_cable(app: &mut App, port: String) {
-    let (ptx, prx) = std::sync::mpsc::channel();
-    let (rtx, rrx) = std::sync::mpsc::channel();
-    pair::spawn(port.clone(), app.gw, app.input.clone(), rrx, ptx);
+    let (reports, progress) = std::sync::mpsc::channel();
+    let (answers, receiver) = std::sync::mpsc::channel();
+    let bridge = InProcess {
+        frontend: app.input.clone(),
+        answers: receiver,
+    };
+    if let Err(e) = pair::in_background(port.clone(), bridge, reports) {
+        return app.say(Tone::Bad, format!("Pairing over the cable did not start: {e}"));
+    }
     app.cable = Some(CableSession {
-        rx: prx,
-        rpc_tx: rtx,
+        progress,
+        answers,
         port: port.clone(),
         steps: Vec::new(),
     });
@@ -966,7 +991,7 @@ fn start_cable(app: &mut App, port: String) {
 fn tick_pairing(app: &mut App) {
     let mut msgs = Vec::new();
     if let Some(c) = &app.cable {
-        while let Ok(m) = c.rx.try_recv() {
+        while let Ok(m) = c.progress.try_recv() {
             msgs.push(m);
         }
     }
@@ -975,7 +1000,7 @@ fn tick_pairing(app: &mut App) {
     }
     // The window did not open: the request was refused or lost.
     if let Some(Modal::PairOta { opened_at, seen_open }) = &mut app.modal {
-        let open = app.pairing.as_ref().is_some_and(|p| p.state == "open");
+        let open = app.pairing.as_ref().is_some_and(Pairing::is_open);
         *seen_open |= open;
         if !*seen_open && opened_at.elapsed().as_secs() >= 5 {
             app.modal = None;
@@ -1017,9 +1042,10 @@ fn update_ports(ports: &mut Vec<Port>, selected: &mut Option<usize>, current: Ve
     };
 }
 
-fn on_cable(app: &mut App, m: CableMsg) {
+fn on_cable(app: &mut App, m: Progress) {
     match m {
-        CableMsg::Progress(s) => {
+        Progress::Step(step) => {
+            let s = step.to_string();
             if let Some(c) = &mut app.cable {
                 c.steps.push(s.clone());
             }
@@ -1027,12 +1053,13 @@ fn on_cable(app: &mut App, m: CableMsg) {
                 steps.push(s);
             }
         }
-        CableMsg::Done { addr } => {
+        Progress::Ended(Ok(paired)) => {
             app.cable = None;
             let ask = matches!(app.modal, Some(Modal::PairRun { .. }));
-            app.on_paired(addr, ask);
+            app.on_paired(paired.addr, ask);
         }
-        CableMsg::Failed(e) => {
+        Progress::Ended(Err(e)) => {
+            let e = e.to_string();
             app.cable = None;
             app.push_log(format!("cable pairing failed: {e}"));
             if let Some(Modal::PairRun { failed, .. }) = &mut app.modal {

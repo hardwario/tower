@@ -1,58 +1,59 @@
 //! The taf runtime: one loop that owns the radio for a standard TOWER app.
 //!
-//! Ported from the `radio_push_button` product app (2026-11-09), whose design notes it keeps: the
-//! provisional pairing key and its commit round, the shell-epoch dedup of remote commands, the
-//! uplink backoff, the US 915 hop-schedule handling. What was the button app's own (its events,
-//! its sensors) is the app's task now; everything else is here, the same for every app.
+//! Everything that is the same for every app is here: the pairing with its provisional key and commit
+//! round, the uplinks and their backoff, the downlinks, the de-duplication of remote commands by their
+//! shell epoch, the US 915 hop schedule, the key renewal. What the app measures and does is its own
+//! task's.
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use critical_section::Mutex;
 use embassy_futures::select::{Either4, select4};
-use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
+use postcard_schema::Schema;
 use tower_net::handshake::{PUBLIC_LEN, Purpose, Role};
 use tower_net::renewal::{self, Message};
-use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, Joined, MgmtOp, ProvisionAck};
-use tower_protocol::msg::MgmtRequest;
+use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, Joined, MgmtOp, MgmtResult, Provisioned};
+use tower_protocol::msg::{ShellResponse, ShellResult};
 use tower_protocol::props::{self, Access, Class, Kind};
 use tower_protocol::radio::{
-    MAX_RADIO_PAYLOAD, MAX_REPORT, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk, RADIO_SHELL_CHUNK,
-    RADIO_TABLE_CHUNK, RADIO_TAG, decode_node_cmd, encode_node_msg,
+    MAX_RADIO_PAYLOAD, MAX_REPORT, NodeCmd, NodeInfo, NodeMsg, RADIO_SHELL_CHUNK, RADIO_TABLE_CHUNK,
+    RADIO_TAG, decode_node_cmd, encode_node_msg,
 };
-use tower_protocol::table::{fingerprint, mark};
-use tower_protocol::{MsgType, decode_frame};
+use tower_protocol::table::{fingerprint, table_mark};
+use tower_taf::uplink::{repeat_after_ms, uplink_backoff_s};
 
-use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, SET_OPEN, WAKE};
+use super::{App, Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, SET_OPEN, WAKE};
 use crate::board::UniqueId;
-use crate::outlined::Outlined;
 use crate::radio::Spirit1;
 use crate::radio::config::{self, Band};
 use crate::radio::frame::flags;
 use crate::radio::net::{
-    Access as NetAccess, COMMIT_SETTLE_MS, CommitStep, FhssConfig, FhssRole, FhssState, Net, NetConfig,
-    PAIRING_WINDOW, PairedPeer, Received, RetrySpread, SendResult, commit_step, gateway_network_key,
-    is_reserved_addr, key_agreement, peer_addr_valid, trng_ephemeral,
+    COMMIT_SETTLE_MS, CommitStep, FhssConfig, FhssRole, FhssState, Net, NetConfig, PAIRING_WINDOW,
+    PairedPeer, Received, RetrySpread, SendResult, commit_step, gateway_network_key, is_reserved_addr,
+    key_agreement, peer_addr_valid, trng_ephemeral,
 };
-use crate::shell::{self, Setting};
-use crate::storage::{self, APP_NODE_PROVISION, NS_APP, NS_SHELL, Nv};
+use crate::rt::outlined::Outlined;
+use crate::settings;
+use crate::shell;
+use crate::storage::{self, NODE_PAIRING, NS_NODE, Nv};
 use crate::{button, console, led, watchdog};
 
-/// The provision record in `NS_APP` (postcard): the gateway, its link key, band and channel. The
-/// node's own address is the shell's `addr` setting.
-const KEY_PROVISION: u8 = APP_NODE_PROVISION;
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-struct Provisioned {
+/// The node's pairing, as the store holds it ([`NS_NODE`]): the gateway, its link key, band and channel.
+/// The node's own address is the `addr` setting.
+#[derive(serde::Serialize, serde::Deserialize, Schema, Clone, Copy)]
+struct Paired {
     gw_addr: u32,
     key: [u8; 16],
-    band: u8,
+    band: Band,
     channel: u8,
 }
 
 /// The pairing in the store.
-fn stored_pairing(kv: Nv) -> Option<Provisioned> {
-    kv.scope(NS_APP).get::<Provisioned>(KEY_PROVISION).ok().flatten()
+fn stored_pairing(kv: Nv) -> Option<Paired> {
+    kv.scope(NS_NODE).get::<Paired>(NODE_PAIRING).ok().flatten()
 }
 
 /// The gateway of the pairing in the store, for a `node status` that comes before [`start`].
@@ -60,10 +61,8 @@ pub(super) fn stored_gateway(kv: Nv) -> Option<u32> {
     stored_pairing(kv).map(|p| p.gw_addr)
 }
 
-static LED_CH: led::LedChannel = led::LedChannel::new();
-static BTN_CH: button::ButtonChannel = button::ButtonChannel::new();
 /// Double-blink background: not paired with any gateway yet.
-static UNPROVISIONED: led::Pattern = &[
+static UNPAIRED: led::Pattern = &[
     led::Step::on(60),
     led::Step::off(120),
     led::Step::on(60),
@@ -93,7 +92,7 @@ const RENEWAL_DONE_WAIT: Duration = Duration::from_secs(3);
 /// Reps of an event or report uplink (the gesture events of the button app used 5; 3 is enough
 /// for the rest, and costs less airtime).
 const UPLINK_REPS: u8 = 3;
-/// The pairing hold (docs/firmware/taf.md, D35): on a node that is not paired, or whose gateway did
+/// The pairing hold (docs/firmware/taf.md): on a node that is not paired, or whose gateway did
 /// not answer its last uplink, a press held this long starts OTA pairing, at any time and whenever
 /// it is released. (A node whose gateway answers ignores it: the button is the app's.)
 const PAIR_HOLD: Duration = Duration::from_secs(5);
@@ -114,7 +113,7 @@ static GESTURE_RESET: led::Pattern = &[led::Step::on(50), led::Step::off(50)];
 /// A listening node begins its first round after a start (the `Info`, everything it reports) at a
 /// random moment within this time, on US 915 after it found the hop schedule: when the mains comes
 /// back, every one of them is ready at the same moment, and on US 915 they all send right after the
-/// same beacon. What is lost all the same goes again ([`tower_radio::repeat_after_ms`]).
+/// same beacon. What is lost all the same goes again ([`tower_taf::uplink::repeat_after_ms`]).
 const ROUND_SPREAD_MS: u32 = 3_000;
 /// Unacknowledged uplinks in a row after which the node hints that its gateway may have forgotten
 /// it (once per streak).
@@ -188,13 +187,13 @@ struct Node {
     addr: u32,
     band: Band,
     channel: u8,
-    provision: Option<Provisioned>,
+    paired: Option<Paired>,
     /// Consecutive undelivered uplinks: the heartbeat backs off on them.
     misses: u8,
     /// How often the round (the `Info`, everything the node reports) was put on again since the
     /// last one that arrived whole ([`repeat_round`](Self::repeat_round)).
     repeats: u8,
-    /// After an undelivered uplink, periodic reports wait until then: `report-period` doubled per
+    /// After an undelivered uplink, periodic reports wait until then: `sample-period` doubled per
     /// miss in a row, at most the heartbeat (an undelivered value stays due, so without this every
     /// new sample would retry it, a confirmed uplink a period forever for a gateway that is gone).
     reports_after: Instant,
@@ -241,17 +240,17 @@ struct Node {
 
 /// Run the node: never returns. Call it last from the app's `run`, after spawning the app's own
 /// task(s); see the module docs.
-pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting], table: &'static [u8]) -> ! {
+pub async fn run(base: Base, app: &'static App) -> ! {
     // Built in its own future: a local `Net` moved into the `Node` here would keep its storage for
     // the life of the loop below (measured: 1 KB of this app's RAM twice).
     // Polled in a stack frame of its own, too: what the start needs on the stack (the radio's
     // bring-up, the store's reads) would otherwise be room the loop's frame keeps for good, under
-    // everything the node ever does (measured in `radio_control`: 3.5 KB, not 2.1 KB).
+    // everything the node ever does (measured in `radio_actuator`: 3.5 KB, not 2.1 KB).
     // And written where it stays, as a returned `Node` would pass through this frame.
     let mut place = None;
-    Outlined(start(&mut place, base, kind, settings, table)).await;
+    Outlined(start(&mut place, base, app)).await;
     let Some(node) = &mut place else { unreachable!() };
-    if kind.class == Class::Listening {
+    if app.kind.class == Class::Listening {
         node.listen().await
     } else {
         node.sleep_loop().await
@@ -259,66 +258,36 @@ pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting], 
 }
 
 /// Bring the node up: watchdog, LED, button, radio, the provisioned gateway.
-async fn start(
-    place: &mut Option<Node>,
-    base: Base,
-    kind: &'static Kind,
-    settings: &'static [Setting],
-    table: &'static [u8],
-) {
+async fn start(place: &mut Option<Node>, base: Base, app: &'static App) {
+    let App { kind, table, .. } = *app;
     // A wedged unit resets itself instead of dying in the field (26 s: the longest nominal
     // timeout, so the feeder's wakes stay rare on a battery node).
     watchdog::enable(base.iwdg, base.spawner, Duration::from_secs(26));
-    let led = led::init(
-        base.spawner,
-        Output::new(base.led, Level::Low, Speed::Low),
-        &LED_CH,
-        led::Polarity::ActiveHigh,
-    );
+    let led = led::init(base.spawner, base.led);
     let kv = base.kv;
-    let addr = shell::radio_addr(kv);
-    super::init_shared(kind, settings, kv, led, addr);
+    let addr = settings::radio_addr();
+    super::init_shared(app, kv, led, addr);
     base.spawner
         .spawn(super::sensors::task(base.accel_int, base.i2c).unwrap());
     super::NO_BUTTON.store(base.button.is_none(), Ordering::Relaxed);
     let btn = base.button.map(|pin| {
-        let hold = super::param(props::common::HOLD_TIME).clamp(100, 10_000) as u64;
-        let click = super::param(props::common::CLICK_TIMEOUT).clamp(50, 5000) as u64;
+        let (click_timeout, hold_time) = super::button_times();
         let config = button::Config {
-            hold_time: Duration::from_millis(hold),
-            click_timeout: Duration::from_millis(click),
+            click_timeout,
+            hold_time,
             debounce_press: Duration::from_millis(30),
             debounce_release: Duration::from_millis(30),
             ..button::Config::default()
         };
-        button::init_exti(base.spawner, pin, button::Polarity::ActiveHigh, config, &BTN_CH)
+        button::init(base.spawner, pin, config)
     });
 
     let mut provision = stored_pairing(kv);
     // Before the radio starts, which takes a moment: a `node status` right after the boot asks.
     super::GATEWAY.store(provision.map_or(0, |p| p.gw_addr), Ordering::Relaxed);
-    let (band, channel) = match provision {
-        Some(p) => (
-            if p.band == mgmt::BAND_US915 {
-                Band::Us915
-            } else {
-                Band::Eu868
-            },
-            p.channel,
-        ),
-        None => (
-            if super::param(props::common::BAND) == 1 {
-                Band::Us915
-            } else {
-                Band::Eu868
-            },
-            0,
-        ),
-    };
-    let r = base.radio;
-    let radio = Spirit1::new(r.spi, r.sck, r.mosi, r.miso, r.cs, r.sdn, r.irq);
+    let (band, channel) = provision.map_or_else(|| (band_setting(), 0), |p| (p.band, p.channel));
     let net = Net::<NODE_PEERS>::with_peers(
-        radio,
+        Spirit1::new(base.radio),
         kv,
         NetConfig {
             addr,
@@ -374,7 +343,7 @@ async fn start(
     if let Some(p) = provision
         && band == Band::Us915
     {
-        start_hopping(&mut net, p.gw_addr).await;
+        start_hopping(&mut net, p.gw_addr);
     }
     if !listening {
         let _ = net.sleep().await;
@@ -387,12 +356,12 @@ async fn start(
         kind,
         table,
         fingerprint: fingerprint(table),
-        mark: mark(fingerprint(table)),
+        mark: table_mark(fingerprint(table)),
         kv,
         addr,
         band,
         channel,
-        provision,
+        paired: provision,
         misses: 0,
         repeats: 0,
         reports_after: Instant::MIN,
@@ -414,7 +383,7 @@ async fn start(
         pair_due: None,
     });
     node.paired_changed();
-    match node.provision {
+    match node.paired {
         Some(p) => info!(target: "node", "0x{:08x} paired with gateway 0x{:08x}", addr, p.gw_addr),
         None => {
             info!(target: "node", "0x{:08x} not paired: hold the button 5 s (or `node pair`)", addr);
@@ -432,7 +401,7 @@ async fn start(
 
 impl Node {
     fn gw(&self) -> Option<u32> {
-        self.provision.map(|p| p.gw_addr)
+        self.paired.map(|p| p.gw_addr)
     }
 
     fn paired_changed(&mut self) {
@@ -440,12 +409,12 @@ impl Node {
     }
 
     fn show_unpaired(&mut self) {
-        self.led.set_background(Some(UNPROVISIONED));
+        self.led.set_background(Some(UNPAIRED));
         self.cue_until = Some(Instant::now() + UNPAIRED_CUE);
     }
 
     fn heartbeat_period(&self) -> Duration {
-        Duration::from_secs(super::param(props::common::HEARTBEAT).clamp(60, 86_400) as u64)
+        Duration::from_secs(super::setting(props::common::HEARTBEAT) as u64)
     }
 
     /// The sleeping node's loop: the button, the timers, the app's reports and events, the cable.
@@ -455,7 +424,7 @@ impl Node {
             let resync_due = self
                 .net
                 .fhss_since_beacon()
-                .filter(|_| self.net.access() == NetAccess::Fhss)
+                .filter(|_| self.net.hopping())
                 .map(|since| {
                     let rest = FHSS_RESYNC.checked_sub(since).unwrap_or(Duration::from_ticks(0));
                     (Instant::now() + rest).max(self.resync_after)
@@ -511,7 +480,7 @@ impl Node {
                 // `on_downlink` await. Kept in scope there (even after a `drop`: a future keeps a
                 // local's bytes until its scope ends), it would sit in this future's state for as
                 // long as the downlink takes (a remote shell command streams its output), and that
-                // path sizes `run`'s future, the main task of every taf app (T32: 92 B).
+                // path sizes `run`'s future, the main task of every taf app: 92 B.
                 let mut n = match self.listen_slice().await {
                     Some(rx) if Some(rx.src) == self.gw() && rx.renewal => {
                         self.on_renewal(rx.data());
@@ -570,12 +539,12 @@ impl Node {
     /// there, once, and the next uplink would hop away). An uplink sent instead, such as the full
     /// report right after the `Info` of a start, met the downlink on the air: both were lost, neither
     /// end hears anything while it waits to repeat, and the gateway then paused for 2 s and more
-    /// (T70: a command after a start took 5 to 8 s).
+    /// (a command after a start took 5 to 8 s).
     async fn listen_slice(&mut self) -> Option<Received> {
         // Taken on either band: the flag also holds the loop's senders back, and must not outlive
         // the slice that serves it.
         let hold = core::mem::take(&mut self.downlink_due);
-        if self.net.access() != NetAccess::Fhss {
+        if !self.net.hopping() {
             let until = Instant::now() + if hold { DOWNLINK_WINDOW } else { LISTEN_SLICE };
             loop {
                 let rx = self
@@ -619,7 +588,7 @@ impl Node {
     /// hop cycle. What is due stays due and goes up once the node locked.
     fn radio_ready(&self) -> bool {
         self.kind.class != Class::Listening
-            || self.net.access() != NetAccess::Fhss
+            || !self.net.hopping()
             || self.net.fhss_state() == FhssState::Synced
     }
 
@@ -646,7 +615,7 @@ impl Node {
             // Let go before the pairing hold was over.
             self.gesture = None;
         }
-        if self.provision.is_none() {
+        if self.paired.is_none() {
             // Someone is at the node: show the unpaired cue again.
             self.show_unpaired();
         } else {
@@ -667,7 +636,7 @@ impl Node {
     /// otherwise (whether the node may pair is asked when the hold is over).
     fn on_press(&mut self) {
         let now = Instant::now();
-        if self.provision.is_some() && now < self.gesture_open {
+        if self.paired.is_some() && now < self.gesture_open {
             self.gesture = Some((now, Held::PowerUp(0)));
             self.cue_until = None;
             self.led.set_background(None);
@@ -684,7 +653,7 @@ impl Node {
     /// US 915, a listening node finds no hop schedule. The pairing in force stays unless a new one
     /// commits, so a gateway that was only out of reach for a moment costs nothing.
     fn may_pair(&self) -> bool {
-        self.provision.is_none() || UNACKED.load(Ordering::Relaxed) > 0 || !self.radio_ready()
+        self.paired.is_none() || UNACKED.load(Ordering::Relaxed) > 0 || !self.radio_ready()
     }
 
     /// The gesture's stage: whole `GESTURE_STAGE`s held so far.
@@ -761,7 +730,7 @@ impl Node {
 
     /// Back from the gesture: the unpaired cue again when unpaired.
     fn restore_cue(&mut self) {
-        if self.provision.is_none() {
+        if self.paired.is_none() {
             self.show_unpaired();
         }
     }
@@ -780,9 +749,9 @@ impl Node {
         if now >= self.next_heartbeat && self.radio_ready() && self.pair_due.is_none() {
             // The period, doubled per undelivered uplink in a row, capped at a day.
             let period = self.heartbeat_period().as_secs();
-            let wait = tower_radio::uplink_backoff_s(period, 86_400, self.misses);
+            let wait = uplink_backoff_s(period, 86_400, self.misses);
             self.next_heartbeat = now + Duration::from_secs(wait);
-            if self.provision.is_some() {
+            if self.paired.is_some() {
                 let ok = self.send_info().await;
                 self.note(ok);
                 if ok {
@@ -803,7 +772,7 @@ impl Node {
             // Reports and events wait for the hop schedule; `listen_slice` wakes this again.
             return;
         }
-        if self.describe_due && self.provision.is_some() {
+        if self.describe_due && self.paired.is_some() {
             self.describe_due = false;
             // Its full report stands for a pending one too (one full report per wake).
             self.report_due = false;
@@ -811,7 +780,7 @@ impl Node {
                 self.full_report_after_info().await;
             }
         }
-        if self.report_due && !self.downlink_due && self.provision.is_some() {
+        if self.report_due && !self.downlink_due && self.paired.is_some() {
             self.report_due = false;
             self.send_reports(true).await;
         }
@@ -819,11 +788,11 @@ impl Node {
             && let Ok((id, value)) = super::EVENTS.try_receive()
         {
             let count = self.count(id);
-            if self.provision.is_none() {
+            if self.paired.is_none() {
                 continue;
             }
             let event = NodeMsg::Event {
-                table: self.mark,
+                table_mark: self.mark,
                 id,
                 value,
                 count,
@@ -837,10 +806,10 @@ impl Node {
                 return;
             }
         }
-        if self.provision.is_some() && !self.downlink_due {
+        if self.paired.is_some() && !self.downlink_due {
             self.send_reports(false).await;
         }
-        if self.provision.is_some() && !self.downlink_due {
+        if self.paired.is_some() && !self.downlink_due {
             self.send_table().await;
         }
         if self.downlink_due {
@@ -891,31 +860,28 @@ impl Node {
             // An ACK announced a downlink: the settings go after it (a full report's states went,
             // or are no news to the policy and wait for the next heartbeat).
             if full {
-                super::PARAMS_DUE.store(true, Ordering::Relaxed);
+                super::SETTINGS_DUE.store(true, Ordering::Relaxed);
             }
             WAKE.signal(());
             return;
         }
         // One writer clears it (this loop): a load and a store are enough on the M0+. A setting
         // report that fails is not retried by itself: the next round carries them all.
-        if !(full || super::PARAMS_DUE.load(Ordering::Relaxed)) {
+        if !(full || super::SETTINGS_DUE.load(Ordering::Relaxed)) {
             return;
         }
-        super::PARAMS_DUE.store(false, Ordering::Relaxed);
+        super::SETTINGS_DUE.store(false, Ordering::Relaxed);
         if self.misses == 0 {
             // A shorter `heartbeat` holds from now on, not once the old one is over. (Uplinks were
             // lost: the backoff decides, and ends within a heartbeat.) Here, where the change is
             // taken off the list: it may have come while an uplink was on its way.
             self.next_heartbeat = self.next_heartbeat.min(Instant::now() + self.heartbeat_period());
         }
-        let mut props = self
-            .kind
-            .all()
-            .filter(|p| matches!(p.access, Access::Param | Access::LocalParam));
+        let mut props = self.kind.all().filter(|p| p.access.is_setting());
         loop {
             let mut chunk = heapless::Vec::new();
             for p in props.by_ref() {
-                let _ = chunk.push((p.id, super::param(p.id)));
+                let _ = chunk.push((p.id, super::setting(p.id)));
                 if chunk.is_full() {
                     break;
                 }
@@ -929,7 +895,7 @@ impl Node {
             }
             if self.downlink_due {
                 // The rest after the downlink: all the settings again (a chunk or two).
-                super::PARAMS_DUE.store(true, Ordering::Relaxed);
+                super::SETTINGS_DUE.store(true, Ordering::Relaxed);
                 WAKE.signal(());
                 return;
             }
@@ -939,7 +905,7 @@ impl Node {
     /// One `Report` uplink; on delivery, its values count as sent.
     async fn send_report(&mut self, values: heapless::Vec<(u8, i32), MAX_REPORT>, now_s: u64) -> bool {
         let msg = NodeMsg::Report {
-            table: self.mark,
+            table_mark: self.mark,
             values,
         };
         let ok = self.uplink(&msg, UPLINK_REPS).await;
@@ -985,9 +951,9 @@ impl Node {
             self.end_backoff();
         } else {
             self.misses = self.misses.saturating_add(1);
-            let period = super::param(props::common::REPORT_PERIOD).clamp(5, 86_400) as u64;
+            let period = super::setting(props::common::SAMPLE_PERIOD) as u64;
             let cap = self.heartbeat_period().as_secs();
-            let wait = tower_radio::uplink_backoff_s(period, cap, self.misses);
+            let wait = uplink_backoff_s(period, cap, self.misses);
             self.reports_after = Instant::now() + Duration::from_secs(wait);
         }
     }
@@ -999,7 +965,7 @@ impl Node {
             firmware_name: "",
             firmware_version: console::firmware_version(),
             session_id: console::session_id(),
-            sleeping: self.kind.class == Class::Sleeping,
+            class: self.kind.class,
             wants_time: super::wants_time(self.kind),
             table: self.fingerprint,
         }
@@ -1020,7 +986,7 @@ impl Node {
     /// For a lost event too: the event is gone, but what it did, such as a relay that a click
     /// switched, is a report that waits behind it ([`note`](Self::note) puts the reports off).
     fn repeat_round(&mut self) {
-        let wait = tower_radio::repeat_after_ms(self.repeats, self.net.rand_u32());
+        let wait = repeat_after_ms(self.repeats, self.net.rand_u32());
         self.repeats = self.repeats.saturating_add(1);
         self.next_heartbeat = self
             .next_heartbeat
@@ -1145,7 +1111,7 @@ impl Node {
     /// Hold RX open for one queued downlink and handle it; whether one arrived.
     async fn downlink_window(&mut self, gw: u32) -> bool {
         let deadline = Instant::now()
-            + if self.net.access() == NetAccess::Fhss {
+            + if self.net.hopping() {
                 self.net.fhss_slot_left()
             } else {
                 DOWNLINK_WINDOW
@@ -1156,7 +1122,7 @@ impl Node {
                 return false;
             }
             let mut data = [0u8; MAX_RADIO_PAYLOAD];
-            // The frame's scope ends before the `on_downlink` await, as in `listen` (T32).
+            // The frame's scope ends before the `on_downlink` await, as in `listen` (the size of the future).
             let n = {
                 // `None` is a timeout, or a frame that is not ours: neither ends the window early.
                 let Some(rx) = self.net.recv(remaining).await else {
@@ -1189,8 +1155,12 @@ impl Node {
                 remote_shell(&mut self.net, gw, epoch, cmd_id, line).await;
                 true
             }
-            Ok(NodeCmd::Set { table, id, value }) => {
-                if table == self.mark {
+            Ok(NodeCmd::Set {
+                table_mark,
+                id,
+                value,
+            }) => {
+                if table_mark == self.mark {
                     self.on_set(id, value);
                 } else {
                     // It was made for the app this board had before: the host has not heard yet.
@@ -1245,7 +1215,7 @@ impl Node {
     /// property is reported back (the confirmation the host waits for) by the loop, after the
     /// downlink chain: an uplink from inside the window that received the command would open a
     /// window of its own. A control's report is made due here and goes up once the app applied it
-    /// (its own report of a change, or its next [`next_set`](super::next_set) for no change).
+    /// (its own report of a change, or its next [`next_change`](super::next_change) for no change).
     fn on_set(&mut self, id: u8, value: i32) {
         let Some(prop) = self.kind.prop(id) else {
             warn!(target: "node", "set of unknown property {}", id);
@@ -1256,15 +1226,13 @@ impl Node {
             return;
         }
         match prop.access {
-            Access::Param => {
-                if super::set_param(id, value) {
-                    info!(target: "node", "set {} = {}", prop.name, prop.ty.display(value));
-                    // Confirmed by the settings report (all of them, after the downlinks), not
-                    // through a report slot: a setting in a slot would be resent from there,
-                    // stale, once the console changed it, and would take a slot a state needs.
-                    super::setting_changed(props::setting_key(self.kind, id));
-                } else {
-                    warn!(target: "node", "set {} not stored", prop.name);
+            Access::Setting { .. } => {
+                // Confirmed by the settings report (all of them, after the downlinks), not through a
+                // report slot: a setting in a slot would be resent from there, stale, once the console
+                // changed it, and would take a slot a state needs.
+                match settings::set(props::setting_key(self.kind, id), value) {
+                    Ok(()) => info!(target: "node", "set {} = {}", prop.name, prop.ty.display(value)),
+                    Err(_) => warn!(target: "node", "set {} not stored", prop.name),
                 }
             }
             Access::Control => {
@@ -1303,7 +1271,7 @@ impl Node {
     /// `downlink`: the node has acknowledged it, so it has to act on it.
     async fn run_renewal(&mut self, downlink: &mut [u8; MAX_RADIO_PAYLOAD]) -> Option<usize> {
         let e_gw = self.renewal_due.take()?;
-        let old = self.provision?;
+        let old = self.paired?;
         let key = match self.agree_key(&old, &e_gw, downlink).await {
             Agreed::Key(key) => key,
             Agreed::Downlink(n) => return Some(n),
@@ -1314,12 +1282,12 @@ impl Node {
                 return None;
             }
         };
-        let rec = Provisioned { key, ..old };
+        let rec = Paired { key, ..old };
         // What reads back decides, not what the write reported: the key in RAM has to be the one the
         // next boot finds. A write to a worn cell can report success and leave the old record the
         // newest; one that reports an error can have landed, and with the old key in use here the
         // gateway would replace the new one, the only key this node has after its next reset.
-        let _ = self.kv.scope(NS_APP).set(KEY_PROVISION, &rec);
+        let _ = self.kv.scope(NS_NODE).set(NODE_PAIRING, &rec);
         if stored_pairing(self.kv).is_none_or(|p| p.key != key) {
             warn!(target: "node", "key renewal: new key not saved (EEPROM), the old one stays");
             if self.kind.class == Class::Sleeping {
@@ -1327,7 +1295,7 @@ impl Node {
             }
             return None;
         }
-        self.provision = Some(rec);
+        self.paired = Some(rec);
         self.net.renew_peer_key(rec.gw_addr, &key);
         self.kv.erase_old_link_keys();
         info!(target: "node", "link key renewed");
@@ -1340,7 +1308,7 @@ impl Node {
     /// The node's half of the exchange: the new key, once the gateway has it saved.
     async fn agree_key(
         &mut self,
-        old: &Provisioned,
+        old: &Paired,
         e_gw: &[u8; PUBLIC_LEN],
         downlink: &mut [u8; MAX_RADIO_PAYLOAD],
     ) -> Agreed {
@@ -1373,7 +1341,7 @@ impl Node {
         }
         let deadline = Instant::now() + RENEWAL_DONE_WAIT;
         while Instant::now() < deadline {
-            let rx = if self.net.access() == NetAccess::Fhss {
+            let rx = if self.net.hopping() {
                 self.net.fhss_node_listen(true).await
             } else {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -1416,30 +1384,45 @@ impl Node {
     /// OTA pairing: the handshake for `window`, then the commit round; the credentials persist
     /// only once the gateway acknowledged an uplink under the new key. The pairing in force before
     /// stays unless the new one commits. The error is what a cable request is answered with.
-    async fn pair(&mut self, window: Duration) -> Result<Provisioned, u8> {
-        let current = self.provision;
+    async fn pair(&mut self, window: Duration) -> Result<Paired, MgmtResult> {
+        let current = self.paired;
+        let before = (self.band, self.channel);
+        // The gateway to come is on the band of the setting: a pairing over the cable sets that too, so
+        // the two differ only once somebody changed it.
+        let band = band_setting();
+        if band != self.band {
+            (self.band, self.channel) = (band, 0);
+        }
+        // Off the hop schedule, if the node is on one.
+        let hopping = self.net.hopping();
+        if hopping {
+            let _ = self.net.fhss_suspend().await;
+        }
         // US 915: pairing is a fixed-channel exchange on the rendezvous carrier at FCC §15.249
-        // power, off the hop schedule; the gateway parks there for its window.
+        // power; the gateway parks there for its window.
         let us915 = self.band == Band::Us915;
         if us915 {
-            let _ = self.net.fhss_suspend(Band::Us915).await;
-            let _ = self.net.set_band(Band::Us915, 0).await;
             let _ = self.net.set_tx_power(config::PA_INDEX_LOW).await;
         }
         let outcome = self.pair_on_air(window, current).await;
         if us915 {
             let _ = self.net.set_tx_power(config::PA_INDEX_FULL).await;
-            match outcome {
-                Ok(rec) => start_hopping(&mut self.net, rec.gw_addr).await,
-                Err(_) if current.is_some() => self.net.fhss_resume(),
-                Err(_) => {}
+        }
+        match outcome {
+            Ok(rec) => {
+                self.channel = rec.channel;
+                if us915 {
+                    start_hopping(&mut self.net, rec.gw_addr);
+                } else if hopping {
+                    self.net.disable_fhss();
+                }
             }
-        } else {
-            match outcome {
-                Ok(rec) => self.channel = rec.channel,
-                Err(_) => {
-                    // Back from the channels it looked on.
-                    let _ = self.net.set_channel(self.band, self.channel).await;
+            Err(_) => {
+                // Back to where the node was: on its channel, and on the hop schedule.
+                (self.band, self.channel) = before;
+                let _ = self.net.tune(self.band, self.channel).await;
+                if hopping {
+                    self.net.fhss_resume();
                 }
             }
         }
@@ -1447,7 +1430,7 @@ impl Node {
             let _ = self.net.sleep().await;
         }
         if let Ok(rec) = outcome {
-            self.provision = Some(rec);
+            self.paired = Some(rec);
             self.paired_changed();
             self.end_backoff();
             self.cue_until = None;
@@ -1457,7 +1440,7 @@ impl Node {
             // The new gateway has seen nothing: the full picture, now.
             self.next_heartbeat = Instant::now();
             self.repeats = 0;
-        } else if self.provision.is_none() {
+        } else if self.paired.is_none() {
             self.show_unpaired();
         }
         outcome
@@ -1474,7 +1457,7 @@ impl Node {
         let mut channel = if us915 { 0 } else { self.channel };
         loop {
             // (It wakes the radio, too.)
-            let _ = self.net.set_channel(self.band, channel).await;
+            let _ = self.net.tune(self.band, channel).await;
             let left = deadline.saturating_duration_since(Instant::now());
             let slice = if us915 { left } else { left.min(JOIN_SLICE) };
             let slice_end = Instant::now() + slice;
@@ -1491,11 +1474,7 @@ impl Node {
         }
     }
 
-    async fn pair_on_air(
-        &mut self,
-        window: Duration,
-        current: Option<Provisioned>,
-    ) -> Result<Provisioned, u8> {
+    async fn pair_on_air(&mut self, window: Duration, current: Option<Paired>) -> Result<Paired, MgmtResult> {
         info!(target: "node", "pairing: looking for a gateway window, {} s", window.as_secs());
         self.led.set_background(Some(JOINING));
         let listening = self.kind.class == Class::Listening;
@@ -1503,24 +1482,16 @@ impl Node {
         if !listening {
             let _ = self.net.sleep().await;
         }
-        let idle_led = if current.is_some() {
-            None
-        } else {
-            Some(UNPROVISIONED)
-        };
+        let idle_led = if current.is_some() { None } else { Some(UNPAIRED) };
         let Some(peer) = joined else {
             warn!(target: "node", "pairing failed: no gateway window in range");
             self.led.set_background(idle_led);
-            return Err(mgmt::MGMT_TIMEOUT);
+            return Err(MgmtResult::Timeout);
         };
-        let rec = Provisioned {
+        let rec = Paired {
             gw_addr: peer.addr,
             key: peer.key,
-            band: if self.band == Band::Us915 {
-                mgmt::BAND_US915
-            } else {
-                mgmt::BAND_EU868
-            },
+            band: self.band,
             channel,
         };
         // On trial until an uplink under it is acknowledged: nothing of it in the EEPROM, so a
@@ -1529,7 +1500,7 @@ impl Node {
         let Some(trial) = self.net.try_peer_key(rec.gw_addr, &rec.key) else {
             warn!(target: "node", "pairing: gateway 0x{:08x} is not a valid peer, discarded", rec.gw_addr);
             self.led.set_background(idle_led);
-            return Err(mgmt::MGMT_TIMEOUT);
+            return Err(MgmtResult::Timeout);
         };
         Timer::after_millis(COMMIT_SETTLE_MS as u64).await;
         let mut attempt = 0u8;
@@ -1547,14 +1518,14 @@ impl Node {
                         if current.is_some() { ", the previous pairing stays" } else { ", try again" }
                     );
                     self.led.set_background(idle_led);
-                    return Err(mgmt::MGMT_TIMEOUT);
+                    return Err(MgmtResult::Timeout);
                 }
             }
         }
         // Saved, or it did not happen: a pairing that works until the next reboot is found out
         // when nobody remembers it, and the frames accepted under it would by then have written
         // over the replay lane of the pairing that comes back.
-        if self.kv.scope(NS_APP).set(KEY_PROVISION, &rec).is_err() {
+        if self.kv.scope(NS_NODE).set(NODE_PAIRING, &rec).is_err() {
             self.net.end_key_trial(trial);
             warn!(
                 target: "node",
@@ -1562,7 +1533,7 @@ impl Node {
                 rec.gw_addr
             );
             self.led.set_background(idle_led);
-            return Err(mgmt::MGMT_STORAGE);
+            return Err(MgmtResult::Storage);
         }
         if let Some(c) = current
             && c.gw_addr != rec.gw_addr
@@ -1622,8 +1593,8 @@ impl Node {
         });
         if let Some(req_id) = req {
             match outcome {
-                Ok(rec) => respond_record(req_id, &Joined { gw_addr: rec.gw_addr }).await,
-                Err(why) => respond_empty(req_id, why).await,
+                Ok(rec) => console::mgmt_record(req_id, &Joined { gw_addr: rec.gw_addr }).await,
+                Err(why) => console::mgmt_result(req_id, why).await,
             }
         }
     }
@@ -1632,7 +1603,7 @@ impl Node {
         let Some(cable) = cable else { return };
         self.handle_mgmt(cable).await;
         self.end_backoff();
-        if self.provision.is_some() {
+        if self.paired.is_some() {
             self.led.set_background(None);
             self.cue_until = None;
         } else {
@@ -1644,20 +1615,13 @@ impl Node {
         match cable {
             Cable::Describe(req_id) => {
                 let name = console::firmware_name();
-                respond_record(
+                console::mgmt_record(
                     req_id,
                     &DeviceInfo {
-                        role: DeviceRole::Node,
+                        role: DeviceRole::Node { gw_addr: self.gw() },
                         addr: self.addr,
-                        band: match self.band {
-                            Band::Eu868 => mgmt::BAND_EU868,
-                            Band::Us915 => mgmt::BAND_US915,
-                        },
+                        band: self.band,
                         channel: self.channel,
-                        node_capacity: 0,
-                        node_count: 0,
-                        provisioned: self.provision.is_some(),
-                        gw_addr: self.gw().unwrap_or(0),
                         firmware_name: name.as_str(),
                         firmware_version: console::firmware_version(),
                     },
@@ -1667,51 +1631,46 @@ impl Node {
             Cable::Provision(req_id, p) => {
                 let override_addr = p.addr.filter(|&a| a != 0);
                 let effective_addr = override_addr.unwrap_or(self.addr);
-                if p.band > mgmt::BAND_US915
-                    || p.channel > mgmt::MAX_CHANNEL
+                if p.channel > mgmt::MAX_CHANNEL
                     || is_reserved_addr(effective_addr)
                     || !peer_addr_valid(p.gw_addr, effective_addr)
                 {
-                    respond_empty(req_id, mgmt::MGMT_BAD_ARG).await;
+                    console::mgmt_result(req_id, MgmtResult::BadArgument).await;
                     return;
                 }
                 // The key is minted for this provision (it rides this board's TX counter from
                 // wherever it stands; see docs/security-model.md, 4.1).
-                let rec = Provisioned {
+                let rec = Paired {
                     gw_addr: p.gw_addr,
                     key: p.key,
                     band: p.band,
                     channel: p.channel,
                 };
-                // The address pin first: the provision record below is the single commit point.
-                if let Some(override_addr) = override_addr
-                    && self
-                        .kv
-                        .scope(NS_SHELL)
-                        .set_bytes(shell::ADDR_KEY, &override_addr.to_le_bytes())
-                        .is_err()
-                {
-                    respond_empty(req_id, mgmt::MGMT_STORAGE).await;
+                // The address pin and the band first (the setting, for a pairing over the air later on:
+                // it looks for its gateway there): the record is the single commit point.
+                let band = props::setting_key(self.kind, props::common::BAND);
+                let stored = override_addr
+                    .is_none_or(|a| settings::set(settings::ADDR_KEY, a as i32).is_ok())
+                    && settings::set(band, p.band as i32).is_ok()
+                    && self.kv.scope(NS_NODE).set(NODE_PAIRING, &rec).is_ok();
+                if !stored {
+                    console::mgmt_result(req_id, MgmtResult::Storage).await;
                     return;
                 }
-                if self.kv.scope(NS_APP).set(KEY_PROVISION, &rec).is_err() {
-                    respond_empty(req_id, mgmt::MGMT_STORAGE).await;
-                    return;
-                }
-                respond_record(req_id, &ProvisionAck { addr: effective_addr }).await;
+                console::mgmt_record(req_id, &Provisioned { addr: effective_addr }).await;
                 info!(target: "node", "provisioned for gateway 0x{:08x}, rebooting", p.gw_addr);
                 console::flush().await;
                 cortex_m::peripheral::SCB::sys_reset();
             }
             Cable::JoinOpen(req_id, window) => {
                 if window == 0 {
-                    respond_empty(req_id, mgmt::MGMT_BAD_ARG).await;
+                    console::mgmt_result(req_id, MgmtResult::BadArgument).await;
                     return;
                 }
                 // The same pairing as the button's, commit round included; answered when it ends.
                 self.pair_due = Some((Duration::from_secs(window as u64), Some(req_id)));
             }
-            Cable::Other(req_id) => respond_empty(req_id, mgmt::MGMT_UNSUPPORTED).await,
+            Cable::Other(req_id) => console::mgmt_result(req_id, MgmtResult::Unsupported).await,
         }
     }
 }
@@ -1726,47 +1685,32 @@ enum Cable {
 }
 
 impl Cable {
-    fn parse(frame: &[u8]) -> Option<Self> {
-        let Ok((MsgType::MgmtRequest, _seq, payload)) = decode_frame(frame) else {
-            return None;
-        };
-        let req = postcard::from_bytes::<MgmtRequest>(payload).ok()?;
+    fn parse(frame: &console::MgmtFrame) -> Option<Self> {
+        let req = frame.request()?;
         Some(match req.op {
             MgmtOp::Describe => Cable::Describe(req.req_id),
             MgmtOp::Provision(p) => Cable::Provision(req.req_id, p),
-            MgmtOp::JoinOpen { window } => Cable::JoinOpen(req.req_id, window),
+            MgmtOp::JoinOpen { window_s } => Cable::JoinOpen(req.req_id, window_s),
             _ => Cable::Other(req.req_id),
         })
     }
 }
 
-async fn respond_empty(req_id: u16, result: u8) {
-    console::mgmt_chunk(req_id, result, 0, true, &[]).await;
-}
-
-async fn respond_record<T: serde::Serialize>(req_id: u16, record: &T) {
-    let mut buf = [0u8; 192];
-    match postcard::to_slice(record, &mut buf) {
-        Ok(bytes) => {
-            let n = bytes.len();
-            console::mgmt_chunk(req_id, mgmt::MGMT_OK, 0, true, &buf[..n]).await;
-        }
-        Err(_) => respond_empty(req_id, mgmt::MGMT_STORAGE).await,
-    }
+/// The band the node looks for a gateway on, when it pairs over the air.
+fn band_setting() -> Band {
+    Band::from_index(super::setting(props::common::BAND)).unwrap_or_default()
 }
 
 // ---- US 915 hop schedule ----------------------------------------------------------------------
 
 /// US 915: follow gateway `gw_addr`'s hop schedule (FCC §15.247). Its beacons are sealed under its
 /// address-derived network key, which also seeds the schedule; the first send scans for it.
-async fn start_hopping(net: &mut Net<NODE_PEERS>, gw_addr: u32) {
+fn start_hopping(net: &mut Net<NODE_PEERS>, gw_addr: u32) {
     let cfg = FhssConfig {
         network_key: Some(gateway_network_key(gw_addr)),
         ..FhssConfig::default()
     };
-    if let Err(e) = net.enable_fhss(FhssRole::Node, cfg).await {
-        warn!(target: "node", "hopping not started ({e})");
-    }
+    net.enable_fhss(FhssRole::Node, cfg);
 }
 
 /// A confirmed send to the gateway (`flags` say so: `radio::frame::flags`), `reps` tries: on a hop
@@ -1780,7 +1724,7 @@ async fn radio_send(
     flags: u8,
     reps: u8,
 ) -> SendResult {
-    if net.access() != NetAccess::Fhss {
+    if !net.hopping() {
         return net.send_frame(dest, data, flags, reps).await;
     }
     let (mut tries, mut scans, mut missed) = (0u8, 0u16, 0u8);
@@ -1818,9 +1762,9 @@ async fn radio_send(
             }
             FhssState::Synced => {}
         }
-        match net.fhss_send_frame(dest, data, flags).await {
+        match net.send_frame(dest, data, flags, 1).await {
             SendResult::Delivered => return SendResult::Delivered,
-            SendResult::DutyLimited => {}
+            SendResult::SlotOver => {}
             SendResult::NotDelivered => {
                 tries += 1;
                 if tries >= reps.max(1) {
@@ -1853,13 +1797,19 @@ async fn fhss_resync(net: &mut Net<NODE_PEERS>) -> bool {
 
 // ---- the remote shell -------------------------------------------------------------------------
 
-/// The last remote command run, for at-least-once dedup: bit 24 = valid, bits 23..16 = result,
-/// bits 15..0 = cmd_id. RAM only (the delivery retries that matter are within a boot).
-static LAST_REMOTE_CMD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-/// The host-process `epoch` of the last remote command; the dedup keys on `(epoch, cmd_id)`.
-static LAST_REMOTE_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-/// 0 if the last command's reply all went up, else its first undelivered chunk + 1.
-static LAST_REMOTE_LOST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The last remote command that ran, for at-least-once dedup. RAM only (the delivery retries that
+/// matter are within a boot).
+#[derive(Clone, Copy)]
+struct RemoteCommand {
+    /// The host process's epoch: the dedup keys on `(epoch, cmd_id)`.
+    epoch: u32,
+    cmd_id: u16,
+    result: ShellResult,
+    /// The first chunk of its reply that was not delivered.
+    lost: Option<u16>,
+}
+
+static LAST_REMOTE: Mutex<Cell<Option<RemoteCommand>>> = Mutex::new(Cell::new(None));
 
 /// The text of a remote reply that one run of its handler gives ([`shell::remote_page`]): whole radio
 /// chunks, so that none goes up part full, and enough of them for a status to come from one run.
@@ -1868,7 +1818,6 @@ const REPLY_PAGE: usize = 4 * RADIO_SHELL_CHUNK;
 /// Run one remote-shell line (de-duplicated against the gateway's re-deliveries) and stream its
 /// reply.
 async fn remote_shell(net: &mut Net<NODE_PEERS>, gw: u32, epoch: u32, cmd_id: u16, line: &str) {
-    use core::sync::atomic::Ordering::Relaxed;
     let mut reply = Reply {
         net,
         gw,
@@ -1876,25 +1825,19 @@ async fn remote_shell(net: &mut Net<NODE_PEERS>, gw: u32, epoch: u32, cmd_id: u1
         chunk: 0,
         lost: None,
     };
-    let last = LAST_REMOTE_CMD.load(Relaxed);
-    if last & (1 << 24) != 0 && (last & 0xFFFF) as u16 == cmd_id && LAST_REMOTE_EPOCH.load(Relaxed) == epoch {
-        let result = ((last >> 16) & 0xFF) as u8;
-        let lost = LAST_REMOTE_LOST.load(Relaxed);
-        if lost == 0 {
+    let last = critical_section::with(|cs| LAST_REMOTE.borrow(cs).get());
+    if let Some(last) = last.filter(|l| l.epoch == epoch && l.cmd_id == cmd_id) {
+        let Some(lost) = last.lost else {
             info!(target: "node", "remote shell: command {} repeated, not run again", cmd_id);
-            reply.send("", Some(result)).await;
+            reply.send("", Some(last.result)).await;
             return;
-        }
+        };
         // The first run's reply never all went up: number the repeat past the lost chunk (and the
         // one after it), so the host sees a gap and reports the reply truncated.
         warn!(target: "node", "remote shell: command {} repeated, its reply was lost", cmd_id);
-        reply.chunk = (lost as u16).wrapping_add(1);
-        reply
-            .send(
-                "(reply lost on the air: ran once, not run again)\r\n",
-                Some(result),
-            )
-            .await;
+        reply.chunk = lost.wrapping_add(2);
+        let note = "(reply lost on the air: ran once, not run again)\n";
+        reply.send(note, Some(last.result)).await;
         return;
     }
     info!(target: "node", "remote shell: {}", line);
@@ -1909,15 +1852,19 @@ async fn remote_shell(net: &mut Net<NODE_PEERS>, gw: u32, epoch: u32, cmd_id: u1
             _ => break (page.result, page.reboot),
         }
     };
-    LAST_REMOTE_EPOCH.store(epoch, Relaxed);
-    LAST_REMOTE_LOST.store(reply.lost.map_or(0, |c| u32::from(c) + 1), Relaxed);
-    LAST_REMOTE_CMD.store((1 << 24) | ((result as u32) << 16) | cmd_id as u32, Relaxed);
+    let ran = RemoteCommand {
+        epoch,
+        cmd_id,
+        result,
+        lost: reply.lost,
+    };
+    critical_section::with(|cs| LAST_REMOTE.borrow(cs).set(Some(ran)));
     if reboot {
         cortex_m::peripheral::SCB::sys_reset();
     }
 }
 
-/// A remote-shell reply on its way up, as `NodeShellChunk` uplinks (at most [`RADIO_SHELL_CHUNK`]
+/// A remote-shell reply on its way up, as [`NodeMsg::Shell`] uplinks (at most [`RADIO_SHELL_CHUNK`]
 /// bytes each, confirmed), numbered on from one [`send`](Reply::send) to the next.
 struct Reply<'a> {
     net: &'a mut Net<NODE_PEERS>,
@@ -1932,7 +1879,7 @@ struct Reply<'a> {
 impl Reply<'_> {
     /// Send `text`; `end` is the command's result, with the reply's last text (which may be empty).
     /// `false` once a chunk is not delivered: the rest is not sent, and the reply is over.
-    async fn send(&mut self, text: &str, end: Option<u8>) -> bool {
+    async fn send(&mut self, text: &str, end: Option<ShellResult>) -> bool {
         let mut rest = text;
         loop {
             let head = console::clip_str(rest, RADIO_SHELL_CHUNK);
@@ -1942,11 +1889,10 @@ impl Reply<'_> {
                 return true;
             }
             let mut wire = [0u8; MAX_RADIO_PAYLOAD];
-            let msg = NodeMsg::Shell(NodeShellChunk {
+            let msg = NodeMsg::Shell(ShellResponse {
                 cmd_id: self.cmd_id,
-                result: result.unwrap_or(0),
                 chunk: self.chunk,
-                last: result.is_some(),
+                end: result,
                 text: head,
             });
             let delivered = match encode_node_msg(&msg, &mut wire) {

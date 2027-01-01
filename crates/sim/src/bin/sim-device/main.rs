@@ -17,18 +17,13 @@ use embassy_executor::Spawner;
 use tower_sim::device;
 use tower_sim::link::App;
 
+mod actuator;
 mod board;
-mod bootguard;
-mod clock;
-mod control;
-mod crashlog;
+mod drivers;
 #[allow(dead_code, unused_imports)]
 mod radio;
-mod stack;
-mod ws2812;
-
-#[path = "../../../../../firmware/src/outlined.rs"]
-mod outlined;
+mod rng;
+mod rt;
 
 #[path = "../../../../../firmware/src/button.rs"]
 #[allow(dead_code, unused_imports)]
@@ -45,9 +40,9 @@ mod i2c;
 #[path = "../../../../../firmware/src/led.rs"]
 #[allow(dead_code, unused_imports)]
 mod led;
-#[path = "../../../../../firmware/src/lis2dh12.rs"]
+#[path = "../../../../../firmware/src/settings.rs"]
 #[allow(dead_code, unused_imports)]
-mod lis2dh12;
+mod settings;
 #[path = "../../../../../firmware/src/shell.rs"]
 #[allow(dead_code, unused_imports)]
 mod shell;
@@ -57,9 +52,6 @@ mod storage;
 #[path = "../../../../../firmware/src/taf/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod taf;
-#[path = "../../../../../firmware/src/tmp112.rs"]
-#[allow(dead_code, unused_imports)]
-mod tmp112;
 #[path = "../../../../../firmware/src/watchdog.rs"]
 #[allow(dead_code, unused_imports)]
 mod watchdog;
@@ -71,19 +63,12 @@ mod radio_button;
 #[allow(unused_attributes)]
 mod radio_gateway;
 
-/// The SDK's `app!`: the program's entry, `main`, which does in the same order what the module's does.
+/// The SDK's `app!`, whose entry is a function here: a program holds every app.
 #[macro_export]
 macro_rules! app {
     ($run:path, commands: $commands:expr, settings: $settings:expr) => {
-        pub async fn main(spawner: embassy_executor::Spawner, name: &str) {
-            let mut board = $crate::board::Board::take(spawner);
-            $crate::storage::spawn_maintenance(spawner, board.kv);
-            $crate::console::init_session(board.kv, spawner);
-            $crate::console::boot_banner(name);
-            $crate::console::emit_crash_report();
-            $crate::shell::serve_ext(board.spawner, board.kv, $commands, $settings);
-            $crate::board::Board::boot_indicator(&mut board).await;
-            $run(board).await
+        pub async fn main(spawner: embassy_executor::Spawner, name: &'static str) {
+            $run($crate::rt::boot::start(spawner, name, Some($commands), $settings).await).await
         }
     };
 }
@@ -93,7 +78,7 @@ async fn program(spawner: Spawner, app: App) {
     match app {
         App::Gateway => radio_gateway::main(spawner, "radio_gateway").await,
         App::Button => radio_button::main(spawner, "radio_button").await,
-        App::Control => control::main(spawner, "radio_control").await,
+        App::Actuator => actuator::main(spawner, "radio_actuator").await,
     }
 }
 

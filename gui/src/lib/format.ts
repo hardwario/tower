@@ -1,7 +1,6 @@
 // Formatting shared by the pages: relative times, durations, node addresses.
 
 import { fill, plural, type Messages } from "./i18n/index.svelte";
-import type { Node } from "./types";
 import { errorCode, errorMessage } from "./api";
 
 /** "just now", "12 s ago", "3 min ago", ... for a Unix time in seconds; `null` is "never". */
@@ -48,26 +47,6 @@ export function explain(m: Messages, e: unknown): string {
   const code = errorCode(e);
   if (code && code in m.errors) return m.errors[code as keyof Messages["errors"]];
   return errorMessage(e);
-}
-
-/** The `heartbeat` setting's default (`tower_protocol::props::COMMON`). */
-const HEARTBEAT_DEFAULT_S = 900;
-
-/**
- * Whether a node reports as it should: `good` when heard within two heartbeats (its own setting,
- * else the default), `late` within four, `lost` after that, `unknown` when never heard since the
- * link came up.
- */
-export type Health = "good" | "late" | "lost" | "unknown";
-
-export function health(node: Node, nowS: number): Health {
-  if (node.heard_ts === null) return "unknown";
-  const hb = node.states.heartbeat?.value;
-  const period = typeof hb === "number" && hb > 0 ? hb : HEARTBEAT_DEFAULT_S;
-  const silent = nowS - node.heard_ts;
-  if (silent <= 2 * period + 60) return "good";
-  if (silent <= 4 * period + 60) return "late";
-  return "lost";
 }
 
 /** A message's time of day with milliseconds, `HH:MM:SS.mmm` (local time). */

@@ -3,7 +3,7 @@
   // address, class, when last heard, signal, queued downlinks; a new key; remove with an inline confirm.
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
-  import { NAME_MAX_BYTES, ago, explain, health, nameBytes, shortAddr } from "../../lib/format";
+  import { NAME_MAX_BYTES, ago, explain, nameBytes, shortAddr } from "../../lib/format";
   import { fill, plural, t, type Messages } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
   import type { Node } from "../../lib/types";
@@ -20,19 +20,20 @@
     return Date.now() / 1000;
   });
 
-  function kindName(m: Messages, kind: string): string {
-    return kind in m.kinds ? m.kinds[kind as keyof Messages["kinds"]] : kind || m.kinds.unknown;
+  function kindName(m: Messages, kind: string | null): string {
+    if (kind === null) return m.kinds.unknown;
+    return kind in m.kinds ? m.kinds[kind as keyof Messages["kinds"]] : kind;
   }
 
   function label(n: Node): string {
-    return n.name || t().nodes.unnamed;
+    return n.name ?? t().nodes.unnamed;
   }
 
   function edit(n: Node) {
     confirming = null;
     error = null;
     editing = n.addr;
-    draft = n.name;
+    draft = n.name ?? "";
   }
 
   function focus(el: HTMLInputElement) {
@@ -89,11 +90,10 @@
     </thead>
     <tbody>
       {#each live.nodes as n (n.addr)}
-        {const h = $derived(health(n, nowS))}
         {const tooLong = $derived(editing === n.addr && nameBytes(draft.trim()) > NAME_MAX_BYTES)}
         <tr data-addr={n.addr} class={{ dim: busy === n.addr }}>
           <td class="dot-col">
-            <span class="dot {h}" title={t().nodes[h]}></span>
+            <span class="dot {n.health}" title={t().nodes[n.health]}></span>
           </td>
           <td><div class="name">
             {#if editing === n.addr}
@@ -125,7 +125,7 @@
           </div></td>
           <td>{kindName(t(), n.kind)}</td>
           <td class="mono" title={n.addr}>{shortAddr(n.addr)}</td>
-          <td>{n.sleeping ? t().nodes.sleeping : t().nodes.listening}</td>
+          <td>{t().nodes[n.class]}</td>
           <td class="tabular">{ago(t(), n.heard_ts, nowS * 1000)}</td>
           <td class="num tabular">{n.rssi === null ? "" : `${n.rssi} dBm`}</td>
           <td class="actions">

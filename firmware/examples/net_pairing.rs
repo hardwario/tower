@@ -1,7 +1,7 @@
 //! net_pairing: OTA pairing by X25519 key agreement (pairing v4, docs/firmware/radio.md).
 //!
-//!   TOWER_FEATURES=role-gateway just flash example net_pairing   # host: opens a window
-//!   TOWER_FEATURES=role-node    just flash example net_pairing   # joiner: requests to join
+//!   just flash example net_pairing                            # host: opens a window
+//!   TOWER_FEATURES=role-node just flash example net_pairing   # joiner: requests to join
 //!
 //! The host precomputes its ephemeral key and opens a 1-minute pairing window
 //! ([`PAIRING_WINDOW`]); the joiner sends JOIN_REQ with its own ephemeral public key, the host
@@ -24,7 +24,7 @@ use tower::radio::Spirit1;
 use tower::radio::config::Band;
 use tower::radio::net::{Net, NetConfig, PAIRING_WINDOW};
 #[cfg(not(feature = "role-node"))]
-use tower::radio::net::{PairingHost, WindowHeard};
+use tower::radio::net::{PairingWindow, WindowHeard};
 use tower::{app, board::Board};
 
 #[cfg(not(feature = "role-node"))]
@@ -34,15 +34,7 @@ const HOST_ADDR: u32 = 0x2222_2222;
 const MY_ADDR: u32 = 0x0000_00BB;
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = MY_ADDR;
@@ -57,7 +49,7 @@ async fn run(b: Board) {
         NetConfig {
             addr,
             key: [0; 16],
-            band: Band::DEFAULT,
+            band: Band::Eu868,
             channel: 0,
             keys_stored: false,
         },
@@ -81,13 +73,13 @@ async fn run(b: Board) {
         );
         loop {
             // A fresh window, a fresh precomputed ephemeral (TRNG only; refused without it).
-            let Some(mut host) = PairingHost::prepare(PAIRING_WINDOW) else {
+            let Some(mut window) = PairingWindow::open(PAIRING_WINDOW) else {
                 error!(target: "pair", "pairing refused, TRNG unavailable");
                 Timer::after_secs(10).await;
                 continue;
             };
             let paired = loop {
-                match net.open_pairing(&mut host, PAIRING_WINDOW).await {
+                match net.listen_pairing(&mut window, PAIRING_WINDOW).await {
                     Some(WindowHeard::Paired(peer)) => break Some(peer),
                     // Anything else heard ends the call, not the window.
                     Some(_) => {}

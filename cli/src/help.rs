@@ -8,7 +8,7 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Command, CommandFactory, FromArgMatches};
 use clap_complete::Shell;
 
-use crate::Cli;
+use crate::args::Cli;
 
 /// Every command, under what it is for. A test holds this complete.
 const GROUPS: &[(&str, &[&str])] = &[
@@ -20,10 +20,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Its firmware",
         &["flash", "erase", "reset", "chip", "protect", "unprotect"],
     ),
-    (
-        "The radio network, through a Radio Dongle",
-        &["gateway", "nodes", "net"],
-    ),
+    ("The radio network, through a Radio Dongle", &["gateway", "nodes"]),
     ("Looking under the hood", &["monitor", "complete", "completion"]),
 ];
 
@@ -35,7 +32,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "tower gateway --simulate",
         "the same without any hardware, to look around",
     ),
-    ("tower nodes add --ota", "pair a node with the running gateway"),
+    ("tower nodes add", "pair a node with the running gateway"),
     ("tower nodes watch", "follow what the nodes report"),
 ];
 

@@ -1,4 +1,4 @@
-//! The gateway's persistent node registry: `(addr, key, key_day, flags, table, name)` records packed
+//! The gateway's persistent node registry: one [`NodeRecord`] per paired node, packed
 //! into buckets, one `tower-kv` value per bucket, accessed **bucket-at-a-time**
 //! through the [`BucketIo`] trait, never held resident.
 //!
@@ -7,19 +7,18 @@
 //!   alone holds 19, so the registry cannot spend one key per node; five records per
 //!   bucket × four buckets covers the 16-peer table in 4 keys.
 //! * The STM32L083 has 20 KB of RAM and only a ~9 KB stack region for a `Net` app
-//!   (bench-measured gateway high-water 7360 B; see the firmware's stack-overflow history): a resident registry copy
-//!   (~1.7 KB inside the app's statically-allocated task future) is RAM the stack
-//!   cannot afford. Every operation here loads ONE bucket into a ~270 B stack local,
-//!   mutates, writes back, and returns owned/loaned data no larger than one record.
-//!   All functions are synchronous: their locals live on the stack during the call,
-//!   not in the app future.
+//!   (bench-measured gateway high-water 7360 B; see the firmware's stack-overflow history): a resident
+//!   registry copy (~1.7 KB inside the app's statically-allocated task future) is RAM the stack cannot
+//!   afford. Every operation here loads ONE bucket into a ~270 B stack local, mutates, writes back, and
+//!   returns owned/loaned data no larger than one record. All functions are synchronous: their locals live
+//!   on the stack during the call, not in the app future.
 //!
 //! Registry churn (add / remove / rename) is operator-rate, so a bucket rewrite per
 //! change is wear-trivial next to the net layer's counter traffic. The encoded worst
 //! case is pinned by test against [`MAX_BUCKET_BYTES`] ≤ tower-kv's 256-byte value
-//! cap. The record layout is **persisted**: field order is load-bearing, and any layout
-//! change moves [`FORMAT`] (the app stores it at its own key and refuses buckets stamped
-//! with another marker; nothing is migrated).
+//! cap. The layout of the records is **persisted**: [`FORMAT`] is made from it, so any change of it
+//! moves the marker, which the app stores at a key of its own. Buckets stamped with another one are
+//! refused; nothing is migrated.
 //!
 //! **A second key for a node whose key is being renewed** (`tower_net::renewal`): from the moment the
 //! gateway saves the new key until the node proves that it has it, too, the gateway needs both, for
@@ -29,12 +28,16 @@
 //! of the two. `tests/renewal.rs` walks every order of cuts, lost frames and reboots to show it.
 
 use heapless::{String, Vec};
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use tower_protocol::mgmt::MAX_NODE_NAME;
+use tower_protocol::props::Class;
+use tower_protocol::schema_tag::{fold16, schema_hash};
 
-/// Persisted-format marker (the app stores it next to the buckets). Not a version: nothing
-/// negotiates or migrates it. A registry stamped with another marker was written with another
-/// record layout and is refused, never decoded.
-pub const FORMAT: u8 = 4;
+/// Persisted-format marker (the app stores it next to the buckets): the hash of the records' schema, as
+/// the schema tags of the wire are. Nothing negotiates or migrates it. A registry stamped with another
+/// marker was written with another record layout and is refused, never decoded.
+pub const FORMAT: u16 = fold16(schema_hash::<(NodeRecord, NextKey)>());
 /// Records per bucket. 5 × 45 B encoded at most, 226 B: one tower-kv value.
 pub const PER_BUCKET: usize = 5;
 /// Bucket count. 4 × [`PER_BUCKET`] = 20 slots ≥ the 16-peer capacity.
@@ -42,8 +45,6 @@ pub const BUCKETS: usize = 4;
 /// Usable node capacity; matches the net layer's `MAX_PEERS` (the registry must
 /// never hold more nodes than the RAM peer table can serve).
 pub const CAPACITY: usize = 16;
-/// Longest node name, bytes (UTF-8); mirrors `tower_protocol::mgmt::MAX_NODE_NAME`.
-pub const MAX_NAME: usize = 16;
 /// Encoded-bucket ceiling, pinned by test. tower-kv's `MAX_VALUE` is 256.
 pub const MAX_BUCKET_BYTES: usize = 256;
 
@@ -56,26 +57,26 @@ pub const ALL_BUCKETS: usize = BUCKETS + NEXT_BUCKETS;
 const _: () = assert!(NEXT_BUCKETS * NEXT_PER_BUCKET >= CAPACITY);
 
 /// One registered node, as persisted.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub struct NodeRecord {
     pub addr: u32,
     pub key: [u8; 16],
     /// The day this gateway took the key ([`crate::renewals::RunHours::day`]).
     pub key_day: u8,
-    /// `tower_protocol::mgmt::NODE_FLAG_*` bits.
-    pub flags: u8,
+    /// Whether a downlink waits for the node's next uplink or goes out at once.
+    pub class: Class,
     /// The node's property table as the host stored it (its `tower_protocol::table::fingerprint`, `0` =
     /// unknown): opaque here, kept so a host that restarts knows it before the node's next `NodeInfo`.
     pub table: u32,
-    /// Empty while unnamed (the UNNAMED flag is what the host keys auto-naming on).
-    pub name: String<MAX_NAME>,
+    /// Empty until the operator or the host names it.
+    pub name: String<MAX_NODE_NAME>,
 }
 
 /// One bucket of records (a transient stack local, never resident).
 pub type Bucket = Vec<NodeRecord, PER_BUCKET>;
 
 /// The new key of a renewal its node has not proved yet, as persisted.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Schema)]
 struct NextKey {
     addr: u32,
     key: [u8; 16],
@@ -90,7 +91,7 @@ pub enum RegistryError {
     Full,
     /// No node with that addr.
     NotFound,
-    /// Name over [`MAX_NAME`] bytes.
+    /// Name over [`MAX_NODE_NAME`] bytes.
     BadName,
     /// [`add_new`] refused: that addr is already registered (an OTA pairing may never
     /// overwrite an existing node; the operator removes it first).
@@ -247,19 +248,19 @@ pub fn update(
     io: &mut impl BucketIo,
     addr: u32,
     name: Option<&str>,
-    flags: Option<u8>,
+    class: Option<Class>,
     table: Option<u32>,
 ) -> Result<(), RegistryError> {
     for i in 0..BUCKETS {
         let mut bucket = load(io, i);
         if let Some(slot) = bucket.iter().position(|r| r.addr == addr) {
             if let Some(n) = name {
-                let mut s: String<MAX_NAME> = String::new();
+                let mut s: String<MAX_NODE_NAME> = String::new();
                 s.push_str(n).map_err(|_| RegistryError::BadName)?;
                 bucket[slot].name = s;
             }
-            if let Some(f) = flags {
-                bucket[slot].flags = f;
+            if let Some(c) = class {
+                bucket[slot].class = c;
             }
             if let Some(t) = table {
                 bucket[slot].table = t;
@@ -417,29 +418,23 @@ mod tests {
     }
 
     fn rec(addr: u32, name: &str) -> NodeRecord {
-        let mut s: String<MAX_NAME> = String::new();
+        let mut s: String<MAX_NODE_NAME> = String::new();
         s.push_str(name).unwrap();
         NodeRecord {
             addr,
             key: [addr as u8; 16],
             key_day: 3,
-            flags: 0,
+            class: Class::Sleeping,
             table: 0,
             name: s,
         }
     }
 
     /// The persisted `NodeRecord` postcard layout IS the on-EEPROM format: a serde field
-    /// reorder or a postcard bump would silently mis-decode every stored bucket on upgrade
-    /// (the same silent-drift class the protocol's schema tags guard on the wire). Pin the exact bytes
-    /// AND the format marker, so a layout change is a conscious decision that moves the marker.
+    /// reorder moves [`FORMAT`], a postcard that encodes another way would not. Pin the exact bytes.
     #[test]
     fn node_record_golden_bytes() {
-        assert_eq!(
-            FORMAT, 4,
-            "if the record layout changes, change FORMAT deliberately"
-        );
-        let mut name: String<MAX_NAME> = String::new();
+        let mut name: String<MAX_NODE_NAME> = String::new();
         name.push_str("kitchen").unwrap();
         let r = NodeRecord {
             addr: 0x0102_0304,
@@ -448,7 +443,7 @@ mod tests {
                 0x1f,
             ],
             key_day: 0xC8,
-            flags: 0x05,
+            class: Class::Listening,
             table: 0x0A0B_0C0D,
             name,
         };
@@ -458,7 +453,7 @@ mod tests {
             &out[..n],
             &[
                 0x84, 0x86, 0x88, 0x08, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a,
-                0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0xc8, 0x05, 0x8d, 0x98, 0xac, 0x50, 0x07, 0x6b, 0x69, 0x74,
+                0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0xc8, 0x01, 0x8d, 0x98, 0xac, 0x50, 0x07, 0x6b, 0x69, 0x74,
                 0x63, 0x68, 0x65, 0x6e
             ]
         );
@@ -466,8 +461,8 @@ mod tests {
         let back: NodeRecord = postcard::from_bytes(&out[..n]).unwrap();
         assert_eq!(back.addr, 0x0102_0304);
         assert_eq!(
-            (back.key[0], back.key[15], back.key_day, back.flags, back.table),
-            (0x10, 0x1f, 0xc8, 0x05, 0x0A0B_0C0D)
+            (back.key[0], back.key[15], back.key_day, back.class, back.table),
+            (0x10, 0x1f, 0xc8, Class::Listening, 0x0A0B_0C0D)
         );
         assert_eq!(back.name.as_str(), "kitchen");
     }
@@ -478,7 +473,7 @@ mod tests {
         let mut io = Mem::default();
         for i in 0..PER_BUCKET as u32 {
             let mut r = rec(0x1000_0000 + i, "sixteen-byte-nam");
-            (r.key_day, r.flags, r.table) = (u8::MAX, u8::MAX, u32::MAX);
+            (r.key_day, r.class, r.table) = (u8::MAX, Class::Listening, u32::MAX);
             add(&mut io, &r).unwrap();
         }
         let n = io.buckets[0].as_ref().expect("bucket 0 written").len();
@@ -604,26 +599,26 @@ mod tests {
     }
 
     #[test]
-    fn update_name_flags_and_table() {
+    fn update_name_class_and_table() {
         let mut io = Mem::default();
         add(&mut io, &rec(5, "")).unwrap();
-        update(&mut io, 5, Some("garage-door"), Some(0b11), None).unwrap();
+        update(&mut io, 5, Some("garage-door"), Some(Class::Listening), None).unwrap();
         let n = find(&io, 5).unwrap();
         assert_eq!(n.name.as_str(), "garage-door");
-        assert_eq!((n.flags, n.table), (0b11, 0));
-        // The table alone: the name and flags stay.
+        assert_eq!((n.class, n.table), (Class::Listening, 0));
+        // The table alone: the name and the class stay.
         update(&mut io, 5, None, None, Some(0x1234_5678)).unwrap();
         let n = find(&io, 5).unwrap();
         assert_eq!(
-            (n.name.as_str(), n.flags, n.table),
-            ("garage-door", 0b11, 0x1234_5678)
+            (n.name.as_str(), n.class, n.table),
+            ("garage-door", Class::Listening, 0x1234_5678)
         );
         // None keeps current values.
         update(&mut io, 5, None, None, None).unwrap();
         let n = find(&io, 5).unwrap();
         assert_eq!(
-            (n.name.as_str(), n.flags, n.table),
-            ("garage-door", 0b11, 0x1234_5678)
+            (n.name.as_str(), n.class, n.table),
+            ("garage-door", Class::Listening, 0x1234_5678)
         );
         // Over-long name refused, nothing changed.
         assert_eq!(
@@ -678,22 +673,25 @@ mod tests {
         assert!(!load(&io, 2).is_empty(), "node spilled into bucket 2");
         let spilled = PER_BUCKET as u32 * 2 + 1;
         assert_eq!(find(&io, spilled).unwrap().addr, spilled);
-        update(&mut io, spilled, Some("attic"), Some(0b10), Some(2)).unwrap();
+        update(&mut io, spilled, Some("attic"), Some(Class::Listening), Some(2)).unwrap();
         let n = find(&io, spilled).unwrap();
-        assert_eq!((n.name.as_str(), n.flags, n.table), ("attic", 0b10, 2));
+        assert_eq!(
+            (n.name.as_str(), n.class, n.table),
+            ("attic", Class::Listening, 2)
+        );
         remove(&mut io, spilled).unwrap();
         assert!(find(&io, spilled).is_none());
         assert_eq!(count(&io), PER_BUCKET * 2);
     }
 
-    /// A name of exactly `MAX_NAME` bytes is accepted and its *content* survives the store
+    /// A name of exactly `MAX_NODE_NAME` bytes is accepted and its *content* survives the store
     /// (existing tests check only the over-long reject side and the encoded *size*).
     #[test]
     fn name_exactly_max_len_roundtrips() {
         let mut io = Mem::default();
         add(&mut io, &rec(1, "")).unwrap();
-        let max_name = "sixteen-byte-nam"; // exactly MAX_NAME bytes
-        assert_eq!(max_name.len(), MAX_NAME);
+        let max_name = "sixteen-byte-nam"; // exactly MAX_NODE_NAME bytes
+        assert_eq!(max_name.len(), MAX_NODE_NAME);
         update(&mut io, 1, Some(max_name), None, None).unwrap();
         assert_eq!(find(&io, 1).unwrap().name.as_str(), max_name);
     }

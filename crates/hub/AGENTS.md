@@ -12,8 +12,8 @@ The headless service of the host side: what TOWER Playground runs behind its win
   call there, never a second way in (no public function beside it that needs the service, no
   `Deref` on `Service`). Every call that needs the hub thread goes through the handle's one
   private `ask`: don't build a reply channel anywhere else. The gateway is asked only with a
-  `GatewayOp`: a new request is a new variant with its name, its params and its answer time
-  (`params()` is the one place a request takes its wire form), never an op name as a string.
+  `tower_mqtt::api::Request`, the typed request of every client, which holds its name, its params
+  and its answer time; never with an op name as a string.
 - **One error.** Every call of the handle answers `Result<_, tower_hub::Error>`; a new failure
   is a variant with its `code()`, never a `String` or an error type of its own. The codes are
   the window's (`errors.<code>`): don't rename one. A stopped service answers `Error::Stopped`

@@ -1,12 +1,8 @@
 //! tower-shell (`crates/shell`): hardware-free, `no_std` pure kernels behind the firmware SDK's
 //! device shell: the `addr` setting's value parser and `addr random` PRNG, the
-//! response-pagination [`Window`], and the TAB-completion helpers ([`common_prefix`],
-//! [`CompletionBudget`]). It is not the shell itself: that is the SDK's `tower::shell`, which
-//! keeps the console I/O and delegates the pure logic here.
-//!
-//! Extracted from the no_std firmware `src/` (which can't `cargo test`) so they get host
-//! coverage, the same split as `tower-net` / `tower-gateway`. The firmware keeps the
-//! EEPROM I/O, the hardware TRNG and the wire encoding; the pure logic lives here.
+//! response-pagination [`Window`], and TAB completion's [`common_prefix`]. It is not the shell
+//! itself: that is the SDK's `tower::shell`, which keeps the console I/O, the EEPROM, the hardware
+//! TRNG and the wire encoding and delegates the pure logic here, where the host tests it.
 
 #![no_std]
 
@@ -186,77 +182,6 @@ pub fn common_prefix<'a>(mut texts: impl Iterator<Item = &'a str>) -> &'a str {
         len -= 1;
     }
     first.get(..len).unwrap_or("")
-}
-
-/// postcard's varint (LEB128) length of `n`: the length prefix of every `&str`/`Vec` and
-/// the encoding of every `u16`/`u32` field.
-#[must_use]
-pub const fn varint_len(mut n: usize) -> usize {
-    let mut l = 1;
-    while n >= 0x80 {
-        n >>= 7;
-        l += 1;
-    }
-    l
-}
-
-/// Byte budget for one `ShellCompletions` reply, so it always fits **one** wire frame.
-///
-/// The reply is a single frame (the host matches it by `req_id`); 16 candidates averaging
-/// more than ~12 bytes overflow the 247-byte payload, the encode fails, the reply is
-/// dropped and the host's TAB just times out. The completer therefore admits candidates
-/// only while this budget holds, and flags `more` when it stops early.
-///
-/// Accounting mirrors postcard exactly, with worst cases for the values only known after
-/// the candidate list is final: `req_id` + `token_start` (u16 varints, ≤ 3 bytes each),
-/// the candidates' `Vec` length (1 byte, ≤ 16 items), `more` (1 byte), each candidate as
-/// `str` (varint length + bytes) + `kind` (a 1-byte unit-variant index), and the
-/// `common_prefix` reserved at the **first** candidate's full length (the prefix can't be
-/// longer than any candidate).
-#[derive(Debug, Clone, Copy)]
-pub struct CompletionBudget {
-    used: usize,
-    cap: usize,
-    any: bool,
-}
-
-impl CompletionBudget {
-    /// Fixed overhead of an empty reply: `req_id` (≤3) + `token_start` (≤3) + the empty
-    /// `common_prefix` (1) + the `Vec` length (1) + `more` (1).
-    const BASE: usize = 3 + 3 + 1 + 1 + 1;
-
-    /// A budget for a payload of at most `cap` bytes (`tower_protocol::MAX_PAYLOAD`).
-    #[must_use]
-    pub const fn new(cap: usize) -> Self {
-        Self {
-            used: Self::BASE,
-            cap,
-            any: false,
-        }
-    }
-
-    /// Account one candidate of `text_len` bytes; `false` (nothing accounted) if the reply
-    /// would no longer fit; the caller stops adding and sets `more`.
-    pub fn try_add(&mut self, text_len: usize) -> bool {
-        let mut cost = varint_len(text_len) + text_len + 1;
-        if !self.any {
-            // The common prefix, worst case = this first candidate (its empty-prefix byte is
-            // already in BASE, so add the difference).
-            cost += varint_len(text_len) - 1 + text_len;
-        }
-        if self.used + cost > self.cap {
-            return false;
-        }
-        self.used += cost;
-        self.any = true;
-        true
-    }
-
-    /// Worst-case encoded payload size of the candidates admitted so far.
-    #[must_use]
-    pub fn used(&self) -> usize {
-        self.used
-    }
 }
 
 /// Drive a [`Window`] over deterministic `pieces` (a test helper): returns each
@@ -505,83 +430,5 @@ mod tests {
         assert_eq!(common_prefix(["é", "è"].into_iter()), "");
         assert_eq!(common_prefix(["xé1", "xè2"].into_iter()), "x");
         assert_eq!(common_prefix(["✓a", "✗b"].into_iter()), ""); // E2 9C 93 vs E2 9C 97
-    }
-
-    #[test]
-    fn varint_len_matches_leb128() {
-        assert_eq!(varint_len(0), 1);
-        assert_eq!(varint_len(127), 1);
-        assert_eq!(varint_len(128), 2);
-        assert_eq!(varint_len(16_383), 2);
-        assert_eq!(varint_len(16_384), 3);
-        assert_eq!(varint_len(65_535), 3);
-    }
-
-    /// Exact postcard size of a `ShellCompletions` (worst-case u16 fields), computed
-    /// independently of `CompletionBudget`'s incremental bookkeeping.
-    fn encoded_size(cands: &[&str], prefix: &str) -> usize {
-        3 + 3
-            + varint_len(prefix.len())
-            + prefix.len()
-            + varint_len(cands.len())
-            + cands
-                .iter()
-                .map(|c| varint_len(c.len()) + c.len() + 1)
-                .sum::<usize>()
-            + 1
-    }
-
-    #[test]
-    fn completion_budget_keeps_every_reply_in_one_frame() {
-        const PAYLOAD: usize = 247; // tower_protocol::MAX_PAYLOAD (256 - 5 header - 4 CRC)
-        // 16 candidates of 20 chars (~22 B each): the case that used to overflow the frame.
-        let long: std::vec::Vec<std::string::String> = (0..16)
-            .map(|i| std::format!("very-long-setting-{i:02}"))
-            .collect();
-        let mut b = CompletionBudget::new(PAYLOAD);
-        let mut admitted: std::vec::Vec<&str> = std::vec::Vec::new();
-        for c in &long {
-            if !b.try_add(c.len()) {
-                break;
-            }
-            admitted.push(c);
-        }
-        assert!(admitted.len() < 16, "the budget must stop early (more = true)");
-        let prefix = common_prefix(admitted.iter().copied());
-        assert!(
-            encoded_size(&admitted, prefix) <= b.used(),
-            "accounting is worst-case"
-        );
-        assert!(b.used() <= PAYLOAD, "admitted set fits one frame");
-        // Maximal: one more candidate would not have fit even with the real (shorter) prefix
-        // reserved at its worst case.
-        let next = &long[admitted.len()];
-        assert!(b.used() + varint_len(next.len()) + next.len() + 1 > PAYLOAD);
-
-        // Short names (the SDK tree) all fit: 16 × "print"-sized candidates.
-        let mut b = CompletionBudget::new(PAYLOAD);
-        assert!((0..16).all(|_| b.try_add(8)));
-    }
-
-    /// The accounting to the byte. An empty reply is 9 bytes (`BASE`); the first candidate of
-    /// one character costs 4 more (its length byte, the character and its kind, and the same
-    /// character again as the worst-case common prefix, whose own length byte is in `BASE`); a
-    /// further one costs 3. A reply that fits exactly is taken, one byte less is not.
-    #[test]
-    fn completion_budget_counts_to_the_byte() {
-        let mut exact = CompletionBudget::new(9 + 4);
-        assert!(exact.try_add(1), "an exact fit is a fit");
-        assert_eq!(exact.used(), 13);
-        assert!(!exact.try_add(1), "full");
-        assert!(!CompletionBudget::new(9 + 4 - 1).try_add(1), "one byte short");
-        let mut two = CompletionBudget::new(9 + 4 + 3);
-        assert!(two.try_add(1) && two.try_add(1));
-        assert_eq!(two.used(), 16);
-        assert!(!two.try_add(1));
-        // A refused candidate is not accounted: a shorter one after it may still fit.
-        let mut b = CompletionBudget::new(9 + 4 + 3);
-        assert!(b.try_add(1));
-        assert!(!b.try_add(10));
-        assert!(b.try_add(1));
     }
 }

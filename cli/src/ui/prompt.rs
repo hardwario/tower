@@ -4,6 +4,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use tower_protocol::msg::ShellResult;
 
 use super::theme::theme;
 use crate::history::{History, Search, SearchStep};
@@ -259,10 +260,10 @@ pub(crate) enum ShellLine {
     /// The command, as it was sent.
     Sent(String),
     Text(String),
-    /// Something went wrong between here and the device: what, for a person.
+    /// It did not work, on the way to the device or on it: why, for a person.
     Trouble(String),
-    /// The command ended with this result; 0 is success.
-    Done(u8),
+    /// The command ended with this result.
+    Done(ShellResult),
 }
 
 impl ShellLine {
@@ -277,7 +278,7 @@ impl ShellLine {
             }
             ShellLine::Text(s) => crate::highlight::response(s),
             ShellLine::Trouble(s) => Line::from(Span::styled(format!("✖ {s}"), bad)),
-            ShellLine::Done(0) => Line::from(Span::styled("✓ done", Style::new().fg(t.good))),
+            ShellLine::Done(ShellResult::Ok) => Line::from(Span::styled("✓ done", Style::new().fg(t.good))),
             ShellLine::Done(r) => {
                 let tag = tower_host::session::result_tag(*r);
                 Line::from(Span::styled(format!("✖ {}", tag.trim_matches(['[', ']'])), bad))
@@ -364,10 +365,10 @@ mod tests {
     /// command by its words, → takes it into the line, Esc gives back the line from before.
     #[test]
     fn the_history_and_its_search() {
-        let mut p = prompt(&["export", "system resource print"]);
+        let mut p = prompt(&["export", "system status"]);
         type_in(&mut p, "/sy");
         press(&mut p, KeyCode::Up);
-        assert_eq!(p.line, "system resource print");
+        assert_eq!(p.line, "system status");
         press(&mut p, KeyCode::Down);
         assert_eq!((p.line.as_str(), p.cursor), ("/sy", 3), "the draft is back");
 
@@ -383,9 +384,9 @@ mod tests {
         assert_eq!((p.line.as_str(), p.cursor), ("/sy", 3));
 
         p.key(KeyCode::Char('r'), KeyModifiers::CONTROL);
-        type_in(&mut p, "PRINT");
+        type_in(&mut p, "STATUS");
         press(&mut p, KeyCode::Left);
-        assert_eq!(p.line, "system resource print", "taken into the line");
+        assert_eq!(p.line, "system status", "taken into the line");
         assert_eq!(p.cursor, p.line.len() - 1, "and the Left applied");
         assert!(p.search.is_none());
 
@@ -443,8 +444,11 @@ mod tests {
 
     #[test]
     fn a_result_is_told_by_name() {
-        assert_eq!(ShellLine::Done(0).draw().to_string(), "✓ done");
-        assert_eq!(ShellLine::Done(1).draw().to_string(), "✖ result 1: not found");
+        assert_eq!(ShellLine::Done(ShellResult::Ok).draw().to_string(), "✓ done");
+        assert_eq!(
+            ShellLine::Done(ShellResult::NotFound).draw().to_string(),
+            "✖ not found"
+        );
         assert_eq!(ShellLine::Sent("led on".into()).draw().to_string(), "❯ led on");
     }
 }

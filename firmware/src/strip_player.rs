@@ -1,22 +1,25 @@
-//! A player of the LED strip effects: the render loop, its settings and the `strip` shell
-//! commands, shared by the `led_strip` and `radio_control` apps (moved out of `led_strip`,
-//! 2026-11-09).
+//! A player of the LED strip effects: the render loop, its state and the `strip` shell commands, for
+//! the apps `led_strip` and `radio_actuator`.
 //!
 //! [`play`] renders the selected effect at 50 fps on a [`Strip`] (or idles at 10 Hz while the strip
-//! is off, to save power). Everything it renders comes from atomics the `strip` commands
-//! ([`MENU`]) and the setters below change while it runs; [`load`] and [`save`] keep them in
-//! EEPROM (`NS_APP` local 0x40, the `strip save` record).
+//! is off, to save power). What it renders is in atomics, which the `strip` commands ([`MENU`]) and an
+//! app change through the same setters while it runs. [`load`] and [`save`] keep that state in the
+//! EEPROM; [`changed`] says when there is something to save.
 
 use core::fmt::Write as _;
+use core::ops::RangeInclusive;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering::Relaxed};
 
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use log::{error, info};
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use tower_protocol::props::actuator;
 
-use crate::board;
-use crate::shell::{Args, Ctx, Entry, Outcome, R_BAD_ARG, R_STORAGE};
-use crate::storage::{NS_APP, Nv};
+use crate::shell::{Args, Ctx, Entry, ShellResult};
+use crate::storage::{NS_STRIP, Nv};
 use crate::strip::{
     Balls, CYAN, Fire, Gamma, MAGENTA, RED, Rgb, Rng, Strip, WARM_WHITE, YELLOW, palette, parse_color,
 };
@@ -26,17 +29,23 @@ const STEP_MS: u64 = 20;
 /// Frame period (50 fps; a 144-pixel RGBW frame renders well within it).
 const FRAME_MS: u64 = 20;
 
-/// The effects, by the names the shell takes.
-pub const EFFECTS: [&str; 18] = [
-    "rainbow", "palette", "fire", "twinkle", "candle", "plasma", "scanner", "balls", "meteor", "sparkle",
-    "running", "chase", "wipe", "curtain", "breathe", "solid", "sunrise", "clock",
-];
-/// The palettes, in the order of [`palette::ALL`].
-pub const PALETTES: [&str; 6] = ["lava", "ocean", "forest", "party", "heat", "sunrise"];
-pub const GAMMAS: [&str; 4] = ["linear", "2.0", "2.2", "2.8"];
+/// The effects, by the names the shell takes and a host sets.
+pub const EFFECTS: &[&str] = actuator::EFFECTS;
+/// The palettes' names, in the order of [`palette::ALL`].
+const PALETTES: [&str; palette::ALL.len()] = {
+    let mut names = [""; palette::ALL.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = palette::ALL[i].0;
+        i += 1;
+    }
+    names
+};
+/// In the order of [`Gamma::ALL`].
+const GAMMAS: [&str; Gamma::ALL.len()] = ["linear", "2.0", "2.2", "2.8"];
 const ON_OFF: [&str; 2] = ["on", "off"];
 
-// --- the live settings, shared by the shell commands and the render loop ----------------------
+// --- the state, shared by the setters and the render loop -------------------------------------
 
 static EFFECT: AtomicU8 = AtomicU8::new(0);
 static ON: AtomicBool = AtomicBool::new(true);
@@ -51,15 +60,17 @@ static LIMIT_MA: AtomicU32 = AtomicU32::new(1500);
 static SUNRISE_MIN: AtomicU16 = AtomicU16::new(30);
 /// Time of day minus uptime, in seconds (mod one day): the clock.
 static CLOCK_OFFSET: AtomicU32 = AtomicU32::new(0);
-/// Restart the current effect's time (a new sunrise).
+/// Start the effect from its beginning (a new sunrise).
 static RESTART: AtomicBool = AtomicBool::new(false);
+/// A setter was called ([`changed`]).
+static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 // What the render loop reports back.
 static CURRENT_MA: AtomicU32 = AtomicU32::new(0);
 static FRAME_US: AtomicU32 = AtomicU32::new(0);
 static EFFECT_US: AtomicU32 = AtomicU32::new(0);
 
-/// The settings `strip save` stores (postcard, `NS_APP` local [`KEY_STATE`]).
-#[derive(Serialize, Deserialize)]
+/// The state as [`save`] stores it, at [`KEY_STATE`].
+#[derive(Serialize, Deserialize, Schema, PartialEq)]
 struct Saved {
     effect: u8,
     on: bool,
@@ -74,9 +85,8 @@ struct Saved {
     sunrise_min: u16,
 }
 
-/// `NS_APP` local of the `strip save` record: clear of the taf runtime's keys (0x00, its pairing record)
-/// when a taf app (`radio_control`) plays the strip.
-const KEY_STATE: u8 = 0x40;
+/// The record's local in [`NS_STRIP`].
+const KEY_STATE: u8 = 0;
 
 impl Saved {
     fn capture() -> Self {
@@ -111,9 +121,9 @@ impl Saved {
     }
 }
 
-/// Load the settings `strip save` stored, if any.
+/// Take the stored state, if there is one. Before [`play`].
 pub fn load(kv: Nv) {
-    match kv.scope(NS_APP).get::<Saved>(KEY_STATE) {
+    match kv.scope(NS_STRIP).get::<Saved>(KEY_STATE) {
         Ok(Some(s)) => {
             s.apply();
             info!(target: "strip", "settings loaded");
@@ -123,222 +133,255 @@ pub fn load(kv: Nv) {
     }
 }
 
-// --- shell commands ------------------------------------------------------------------------
-
-fn usage(ctx: &mut Ctx<'_>, text: &str) -> Outcome {
-    let _ = write!(ctx, "usage: strip {text}");
-    Outcome::code(R_BAD_ARG)
+/// Store the state, if it is not what is stored already (`strip save`).
+pub fn save(kv: Nv) -> Result<(), crate::storage::Error> {
+    let (kv, now) = (kv.scope(NS_STRIP), Saved::capture());
+    if matches!(kv.get::<Saved>(KEY_STATE), Ok(Some(stored)) if stored == now) {
+        return Ok(());
+    }
+    kv.set(KEY_STATE, &now)
 }
 
-fn on_off(arg: Option<&&str>) -> Option<bool> {
-    match arg.copied() {
-        Some("on") => Some(true),
-        Some("off") => Some(false),
-        _ => None,
+/// Wait until something that [`save`] stores was set, by whomever, since the last call. One waiter.
+pub async fn changed() {
+    CHANGED.wait().await;
+}
+
+// --- the setters, for an app and the `strip` commands ------------------------------------------
+
+/// Whether the strip is on.
+pub fn is_on() -> bool {
+    ON.load(Relaxed)
+}
+
+/// Turn the strip on or off.
+pub fn set_on(on: bool) {
+    ON.store(on, Relaxed);
+    CHANGED.signal(());
+}
+
+/// The effect's index in [`EFFECTS`].
+pub fn effect() -> usize {
+    EFFECT.load(Relaxed) as usize % EFFECTS.len()
+}
+
+/// Start effect `index` of [`EFFECTS`] from its beginning, and turn the strip on.
+pub fn set_effect(index: usize) {
+    if index < EFFECTS.len() {
+        EFFECT.store(index as u8, Relaxed);
+        RESTART.store(true, Relaxed);
+        set_on(true);
     }
 }
 
-fn cmd_status(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    let yes_no = |b: bool| if b { "on" } else { "off" };
-    let effect = EFFECTS[EFFECT.load(Relaxed) as usize];
-    let limit = LIMIT_MA.load(Relaxed);
+/// Go on to the next effect; its index.
+pub fn next_effect() -> usize {
+    let next = (effect() + 1) % EFFECTS.len();
+    set_effect(next);
+    next
+}
+
+/// The brightness, 0 to 100 (perceptual %).
+pub fn brightness() -> u8 {
+    BRIGHTNESS.load(Relaxed)
+}
+
+pub fn set_brightness(percent: u8) {
+    BRIGHTNESS.store(percent.min(100), Relaxed);
+    CHANGED.signal(());
+}
+
+/// The colour of the one-colour effects, `0xRRGGBB`.
+pub fn color() -> u32 {
+    COLOR.load(Relaxed)
+}
+
+pub fn set_color(rgb: u32) {
+    COLOR.store(rgb & 0xFF_FFFF, Relaxed);
+    CHANGED.signal(());
+}
+
+/// The animation speed, % of normal.
+pub fn speed() -> u16 {
+    SPEED.load(Relaxed)
+}
+
+pub fn set_speed(percent: u16) {
+    SPEED.store(percent.clamp(10, 1000), Relaxed);
+    CHANGED.signal(());
+}
+
+// --- shell commands ------------------------------------------------------------------------
+
+/// The position of a command's argument among `names`.
+fn pick(names: &[&str], args: &[&str]) -> Option<usize> {
+    let arg = args.first()?;
+    names.iter().position(|name| name == arg)
+}
+
+/// A command's argument as a number, if it is in `range`.
+fn number(args: &[&str], range: RangeInclusive<u32>) -> Option<u32> {
+    args.first()?.parse().ok().filter(|n| range.contains(n))
+}
+
+fn cmd_status(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    let ms = |us: u32| (us / 1000, us % 1000 / 100);
     let tod = time_of_day();
-    let frame_us = FRAME_US.load(Relaxed);
-    let _ = writeln!(ctx, "effect {} ({})", effect, yes_no(ON.load(Relaxed)));
-    let _ = writeln!(
-        ctx,
-        "brightness {} %, gamma {}, dither {}, reverse {}",
-        BRIGHTNESS.load(Relaxed),
-        GAMMAS[GAMMA.load(Relaxed) as usize],
-        yes_no(DITHER.load(Relaxed)),
-        yes_no(REVERSED.load(Relaxed)),
-    );
-    let _ = writeln!(
-        ctx,
-        "color {:06x}, palette {}, speed {} %",
-        COLOR.load(Relaxed),
-        PALETTES[PALETTE.load(Relaxed) as usize],
-        SPEED.load(Relaxed),
-    );
-    let _ = write!(ctx, "current {} mA (limit ", CURRENT_MA.load(Relaxed));
-    let _ = if limit == 0 {
-        write!(ctx, "off")
-    } else {
-        write!(ctx, "{limit} mA")
+    let _ = writeln!(ctx, "strip: {}", on_off(ON.load(Relaxed)));
+    let _ = writeln!(ctx, "effect: {}", EFFECTS[effect()]);
+    let _ = writeln!(ctx, "brightness: {} %", BRIGHTNESS.load(Relaxed));
+    let _ = writeln!(ctx, "color: #{:06x}", COLOR.load(Relaxed));
+    let _ = writeln!(ctx, "palette: {}", PALETTES[PALETTE.load(Relaxed) as usize]);
+    let _ = writeln!(ctx, "speed: {} %", SPEED.load(Relaxed));
+    let _ = writeln!(ctx, "gamma: {}", GAMMAS[GAMMA.load(Relaxed) as usize]);
+    let _ = writeln!(ctx, "dither: {}", on_off(DITHER.load(Relaxed)));
+    let _ = writeln!(ctx, "reverse: {}", on_off(REVERSED.load(Relaxed)));
+    let _ = match LIMIT_MA.load(Relaxed) {
+        0 => writeln!(ctx, "limit: off"),
+        ma => writeln!(ctx, "limit: {ma} mA"),
     };
-    let effect_us = EFFECT_US.load(Relaxed);
+    let _ = writeln!(ctx, "current: {} mA", CURRENT_MA.load(Relaxed));
+    let (frame, effect) = (ms(FRAME_US.load(Relaxed)), ms(EFFECT_US.load(Relaxed)));
+    let _ = writeln!(ctx, "frame: {}.{} ms", frame.0, frame.1);
+    let _ = writeln!(ctx, "frame-effect: {}.{} ms", effect.0, effect.1);
+    let _ = writeln!(ctx, "underruns: {}", crate::drivers::ws2812::underruns());
+    let _ = writeln!(ctx, "cuts: {}", crate::drivers::ws2812::cuts());
+    let _ = writeln!(ctx, "sunrise: {} min", SUNRISE_MIN.load(Relaxed));
     let _ = writeln!(
         ctx,
-        "), frame {}.{} ms (effect {}.{} ms), underruns {}, cuts {}",
-        frame_us / 1000,
-        frame_us % 1000 / 100,
-        effect_us / 1000,
-        effect_us % 1000 / 100,
-        crate::ws2812::underruns(),
-        crate::ws2812::cuts()
-    );
-    let _ = write!(
-        ctx,
-        "sunrise {} min, clock {:02}:{:02}:{:02}",
-        SUNRISE_MIN.load(Relaxed),
+        "time: {:02}:{:02}:{:02}",
         tod / 3600,
         tod / 60 % 60,
         tod % 60
     );
-    Outcome::ok()
+    ShellResult::Ok
 }
 
-fn cmd_effect(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args.first().and_then(|a| EFFECTS.iter().position(|e| e == a)) {
+fn cmd_effect(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    match pick(EFFECTS, args) {
         Some(i) => {
-            EFFECT.store(i as u8, Relaxed);
-            ON.store(true, Relaxed);
-            let _ = write!(ctx, "effect {}", EFFECTS[i]);
-            Outcome::ok()
+            set_effect(i);
+            let _ = writeln!(ctx, "effect {}", EFFECTS[i]);
+            ShellResult::Ok
         }
         None => {
             let _ = write!(ctx, "usage: strip effect <");
             for (i, e) in EFFECTS.iter().enumerate() {
                 let _ = write!(ctx, "{}{}", if i > 0 { "|" } else { "" }, e);
             }
-            let _ = write!(ctx, ">");
-            Outcome::code(R_BAD_ARG)
+            let _ = writeln!(ctx, ">");
+            ShellResult::BadArgument
         }
     }
 }
 
-/// Step to the next effect (and turn the strip on); the new effect's index.
-pub fn next_effect() -> usize {
-    let i = (EFFECT.load(Relaxed) as usize + 1) % EFFECTS.len();
-    EFFECT.store(i as u8, Relaxed);
-    ON.store(true, Relaxed);
-    i
+fn cmd_next(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    let _ = writeln!(ctx, "effect {}", EFFECTS[next_effect()]);
+    ShellResult::Ok
 }
 
-fn cmd_next(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    let _ = write!(ctx, "effect {}", EFFECTS[next_effect()]);
-    Outcome::ok()
+fn cmd_on(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    set_on(true);
+    let _ = writeln!(ctx, "on");
+    ShellResult::Ok
 }
 
-fn cmd_on(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    ON.store(true, Relaxed);
-    let _ = write!(ctx, "on");
-    Outcome::ok()
+fn cmd_off(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    set_on(false);
+    let _ = writeln!(ctx, "off");
+    ShellResult::Ok
 }
 
-fn cmd_off(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    ON.store(false, Relaxed);
-    let _ = write!(ctx, "off");
-    Outcome::ok()
-}
-
-fn cmd_brightness(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args
-        .first()
-        .and_then(|a| a.parse::<u8>().ok())
-        .filter(|b| *b <= 100)
-    {
-        Some(b) => {
-            BRIGHTNESS.store(b, Relaxed);
-            let _ = write!(ctx, "brightness {b} %");
-            Outcome::ok()
-        }
-        None => usage(ctx, "brightness <0-100>"),
-    }
-}
-
-fn cmd_color(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args.first().and_then(|a| parse_color(a)) {
-        Some(c) => {
-            COLOR.store(c.to_hex(), Relaxed);
-            let _ = write!(ctx, "color {:06x}", c.to_hex());
-            Outcome::ok()
-        }
-        None => usage(ctx, "color <name|rrggbb> (red, green, blue, warm, white, ...)"),
-    }
-}
-
-fn cmd_palette(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args.first().and_then(|a| PALETTES.iter().position(|p| p == a)) {
-        Some(i) => {
-            PALETTE.store(i as u8, Relaxed);
-            let _ = write!(ctx, "palette {}", PALETTES[i]);
-            Outcome::ok()
-        }
-        None => usage(ctx, "palette <lava|ocean|forest|party|heat|sunrise>"),
-    }
-}
-
-fn cmd_speed(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args
-        .first()
-        .and_then(|a| a.parse::<u16>().ok())
-        .filter(|s| (10..=1000).contains(s))
-    {
-        Some(s) => {
-            SPEED.store(s, Relaxed);
-            let _ = write!(ctx, "speed {s} %");
-            Outcome::ok()
-        }
-        None => usage(ctx, "speed <10-1000> (% of normal)"),
-    }
-}
-
-fn cmd_gamma(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args.first().and_then(|a| GAMMAS.iter().position(|g| g == a)) {
-        Some(i) => {
-            GAMMA.store(i as u8, Relaxed);
-            let _ = write!(ctx, "gamma {}", GAMMAS[i]);
-            Outcome::ok()
-        }
-        None => usage(ctx, "gamma <linear|2.0|2.2|2.8>"),
-    }
-}
-
-fn cmd_dither(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match on_off(args.first()) {
-        Some(on) => {
-            DITHER.store(on, Relaxed);
-            let _ = write!(ctx, "dither {}", if on { "on" } else { "off" });
-            Outcome::ok()
-        }
-        None => usage(ctx, "dither <on|off>"),
-    }
-}
-
-fn cmd_reverse(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match on_off(args.first()) {
-        Some(on) => {
-            REVERSED.store(on, Relaxed);
-            let _ = write!(ctx, "reverse {}", if on { "on" } else { "off" });
-            Outcome::ok()
-        }
-        None => usage(ctx, "reverse <on|off>"),
-    }
-}
-
-fn cmd_limit(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    let ma = match args.first().copied() {
-        Some("off") => Some(0),
-        Some(a) => a.parse::<u32>().ok().filter(|ma| (100..=20_000).contains(ma)),
-        None => None,
+fn cmd_brightness(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(percent) = number(args, 0..=100) else {
+        return ctx.usage("strip brightness <0-100>");
     };
-    match ma {
-        Some(0) => {
-            LIMIT_MA.store(0, Relaxed);
-            let _ = write!(ctx, "limit off");
-            Outcome::ok()
-        }
-        Some(ma) => {
-            LIMIT_MA.store(ma, Relaxed);
-            let _ = write!(ctx, "limit {ma} mA");
-            Outcome::ok()
-        }
-        None => usage(ctx, "limit <100-20000 mA|off>"),
-    }
+    set_brightness(percent as u8);
+    let _ = writeln!(ctx, "brightness {percent} %");
+    ShellResult::Ok
 }
 
-fn cmd_time(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
+fn cmd_color(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(color) = args.first().and_then(|a| parse_color(a)) else {
+        return ctx.usage("strip color <name|#rrggbb> (red, green, blue, warm, white, ...)");
+    };
+    set_color(color.to_hex());
+    let _ = writeln!(ctx, "color #{:06x}", color.to_hex());
+    ShellResult::Ok
+}
+
+fn cmd_palette(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(i) = pick(&PALETTES, args) else {
+        return ctx.usage("strip palette <lava|ocean|forest|party|heat|sunrise>");
+    };
+    PALETTE.store(i as u8, Relaxed);
+    CHANGED.signal(());
+    let _ = writeln!(ctx, "palette {}", PALETTES[i]);
+    ShellResult::Ok
+}
+
+fn cmd_speed(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(percent) = number(args, 10..=1000) else {
+        return ctx.usage("strip speed <10-1000> (% of normal)");
+    };
+    set_speed(percent as u16);
+    let _ = writeln!(ctx, "speed {percent} %");
+    ShellResult::Ok
+}
+
+fn cmd_gamma(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(i) = pick(&GAMMAS, args) else {
+        return ctx.usage("strip gamma <linear|2.0|2.2|2.8>");
+    };
+    GAMMA.store(i as u8, Relaxed);
+    CHANGED.signal(());
+    let _ = writeln!(ctx, "gamma {}", GAMMAS[i]);
+    ShellResult::Ok
+}
+
+fn cmd_dither(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    set_switch(ctx, args, &DITHER, "dither")
+}
+
+fn cmd_reverse(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    set_switch(ctx, args, &REVERSED, "reverse")
+}
+
+fn set_switch(ctx: &mut Ctx<'_>, args: &[&str], switch: &AtomicBool, name: &str) -> ShellResult {
+    let Some(i) = pick(&ON_OFF, args) else {
+        let _ = writeln!(ctx, "usage: strip {name} <on|off>");
+        return ShellResult::BadArgument;
+    };
+    switch.store(ON_OFF[i] == "on", Relaxed);
+    CHANGED.signal(());
+    let _ = writeln!(ctx, "{name} {}", ON_OFF[i]);
+    ShellResult::Ok
+}
+
+fn cmd_limit(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let ma = match args {
+        ["off"] => 0,
+        _ => match number(args, 100..=20_000) {
+            Some(ma) => ma,
+            None => return ctx.usage("strip limit <100-20000 mA|off>"),
+        },
+    };
+    LIMIT_MA.store(ma, Relaxed);
+    CHANGED.signal(());
+    let _ = match ma {
+        0 => writeln!(ctx, "limit off"),
+        ma => writeln!(ctx, "limit {ma} mA"),
+    };
+    ShellResult::Ok
+}
+
+/// Only for a board that no host tells the time.
+fn cmd_time(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    if crate::taf::local_time().is_some() {
+        let _ = writeln!(ctx, "not set: the gateway's host sets this clock");
+        return ShellResult::Failed;
+    }
     let parsed = args.first().and_then(|a| {
         let mut parts = a.split(':').map(|p| p.parse::<u32>().ok());
         let (h, m) = (parts.next()??, parts.next()??);
@@ -352,59 +395,51 @@ fn cmd_time(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
         Some(tod) => {
             let up = (Instant::now().as_secs() % 86_400) as u32;
             CLOCK_OFFSET.store((tod + 86_400 - up) % 86_400, Relaxed);
-            let _ = write!(
+            let _ = writeln!(
                 ctx,
                 "clock {:02}:{:02}:{:02}",
                 tod / 3600,
                 tod / 60 % 60,
                 tod % 60
             );
-            Outcome::ok()
+            ShellResult::Ok
         }
-        None => usage(ctx, "time <hh:mm[:ss]>"),
+        None => ctx.usage("strip time <hh:mm[:ss]>"),
     }
 }
 
-fn cmd_sunrise(ctx: &mut Ctx<'_>, args: &[&str]) -> Outcome {
-    match args
-        .first()
-        .and_then(|a| a.parse::<u16>().ok())
-        .filter(|m| (1..=240).contains(m))
-    {
-        Some(m) => {
-            SUNRISE_MIN.store(m, Relaxed);
-            EFFECT.store(
-                EFFECTS.iter().position(|e| *e == "sunrise").unwrap_or(0) as u8,
-                Relaxed,
-            );
-            ON.store(true, Relaxed);
-            RESTART.store(true, Relaxed);
-            let _ = write!(ctx, "sunrise over {m} min");
-            Outcome::ok()
-        }
-        None => usage(ctx, "sunrise <1-240 minutes>"),
-    }
+fn cmd_sunrise(ctx: &mut Ctx<'_>, args: &[&str]) -> ShellResult {
+    let Some(minutes) = number(args, 1..=240) else {
+        return ctx.usage("strip sunrise <1-240 minutes>");
+    };
+    SUNRISE_MIN.store(minutes as u16, Relaxed);
+    set_effect(SUNRISE);
+    let _ = writeln!(ctx, "sunrise over {minutes} min");
+    ShellResult::Ok
 }
 
-fn cmd_save(ctx: &mut Ctx<'_>, _args: &[&str]) -> Outcome {
-    match ctx.kv.raw().scope(NS_APP).set(KEY_STATE, &Saved::capture()) {
+/// The sunrise's place in [`EFFECTS`].
+const SUNRISE: usize = tower_protocol::props::index(EFFECTS, "sunrise") as usize;
+
+fn cmd_save(ctx: &mut Ctx<'_>, _args: &[&str]) -> ShellResult {
+    match save(ctx.kv) {
         Ok(()) => {
-            let _ = write!(ctx, "saved");
-            Outcome::ok()
+            let _ = writeln!(ctx, "saved");
+            ShellResult::Ok
         }
         Err(e) => {
-            let _ = write!(ctx, "not saved: {e}");
-            Outcome::code(R_STORAGE)
+            let _ = writeln!(ctx, "not saved: {e}");
+            ShellResult::Storage
         }
     }
 }
 
-/// Over the radio (`radio_control`'s remote shell) anyone who can publish to the gateway's MQTT can
+/// Over the radio (`radio_actuator`'s remote shell) anyone who can publish to the gateway's MQTT can
 /// queue a line, so two commands are console-only: `limit` (raising or lifting the current limit
-/// can overload the supply) and `save` (EEPROM wear; `radio_control` stores changes by itself).
+/// can overload the supply) and `save` (EEPROM wear; `radio_actuator` stores changes by itself).
 static STRIP_COMMANDS: &[Entry] = &[
     Entry::cmd("status", Args::None, cmd_status),
-    Entry::cmd("effect", Args::Values(&EFFECTS), cmd_effect),
+    Entry::cmd("effect", Args::Values(EFFECTS), cmd_effect),
     Entry::cmd("next", Args::None, cmd_next),
     Entry::cmd("on", Args::None, cmd_on),
     Entry::cmd("off", Args::None, cmd_off),
@@ -433,64 +468,6 @@ fn time_of_day() -> u32 {
     ((Instant::now().as_secs() % 86_400) as u32 + CLOCK_OFFSET.load(Relaxed)) % 86_400
 }
 
-// --- the setters an app drives (the `strip` commands use the same atomics) ----------------------
-
-/// Whether the strip is on.
-pub fn is_on() -> bool {
-    ON.load(Relaxed)
-}
-
-/// Turn the strip on or off.
-pub fn set_on(on: bool) {
-    ON.store(on, Relaxed);
-}
-
-/// The effect's index in [`EFFECTS`].
-pub fn effect() -> usize {
-    EFFECT.load(Relaxed) as usize % EFFECTS.len()
-}
-
-/// Select effect `index` of [`EFFECTS`] (and turn the strip on), restarting it.
-pub fn set_effect(index: usize) {
-    if index < EFFECTS.len() {
-        EFFECT.store(index as u8, Relaxed);
-        ON.store(true, Relaxed);
-        RESTART.store(true, Relaxed);
-    }
-}
-
-/// The brightness, 0 to 100 (perceptual %).
-pub fn brightness() -> u8 {
-    BRIGHTNESS.load(Relaxed)
-}
-
-pub fn set_brightness(percent: u8) {
-    BRIGHTNESS.store(percent.min(100), Relaxed);
-}
-
-/// The colour of the one-colour effects, `0xRRGGBB`.
-pub fn color() -> u32 {
-    COLOR.load(Relaxed)
-}
-
-pub fn set_color(rgb: u32) {
-    COLOR.store(rgb & 0xFF_FFFF, Relaxed);
-}
-
-/// The animation speed, % of normal.
-pub fn speed() -> u16 {
-    SPEED.load(Relaxed)
-}
-
-pub fn set_speed(percent: u16) {
-    SPEED.store(percent.clamp(10, 1000), Relaxed);
-}
-
-/// Store the settings in EEPROM (what `strip save` does).
-pub fn save(kv: Nv) -> Result<(), crate::storage::Error> {
-    kv.scope(NS_APP).set(KEY_STATE, &Saved::capture())
-}
-
 // --- the render loop -----------------------------------------------------------------------
 
 /// The state of the effect that keeps one between frames.
@@ -501,8 +478,8 @@ enum EffectState<const N: usize> {
 }
 
 /// Render the strip forever (see the module docs).
-pub async fn play<const N: usize, const B: usize>(strip: &mut Strip<'_, N, B>) -> ! {
-    let mut rng = Rng::new(board::rand_u32());
+pub async fn play<const N: usize, const B: usize>(strip: &mut Strip<N, B>) -> ! {
+    let mut rng = Rng::new(crate::rng::rand_u32());
     // The two effects with state of their own share one slot (one runs at a time): RAM.
     let mut state = EffectState::None;
 

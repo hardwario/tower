@@ -7,7 +7,7 @@ expression: frame
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes╭ Keys ──────────────────────────────────────────────────────╮4 nodes ╮
 │    NAME│                                                            │HEARD   │
-│ ▌● kitc│  Everywhere                                                │now     │
+│ ▌● kitc│  Everywhere                                                │12 s    │
 │  ○ gree│  Tab, Shift-Tab  next, previous pane                       │2 h     │
 │  · 0x00│  1 to 6          go to that pane                           │not yet │
 │  ● ligh│  Esc             back to the nodes                         │now     │
@@ -23,7 +23,7 @@ expression: frame
 │  Button│  Enter           its shell                                 │    now │
 │ Setting│  R, F6           rename it                                 │──────  │
 │  Heartb│  X, Del          remove it (asks first)                    │    now │
-│  Report│  W               what waits for it; X takes back           │    now │
+│  Sample│  W               what waits for it; X takes back           │    now │
 │  LED   │                                                            │    now │
 │  Band  │   ↑ ↓  More  Esc  Close                                    │    now │
 ╰────────╰────────────────────────────────────────────────────────────╯ 1 more ╯

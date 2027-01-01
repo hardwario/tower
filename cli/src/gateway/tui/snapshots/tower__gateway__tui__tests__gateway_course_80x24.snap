@@ -6,7 +6,7 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
-│    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
+│    NAME                     KIND       READING  ADDR       SIGNAL    HEARD   │
 │ ▌●╭ Temperature, climate ────────────────────────────────────────────────╮   │
 │  ○│                                                                      │   │
 │  ·│  On kitchen:                                                         │et │
@@ -23,7 +23,7 @@ expression: frame
 │  B│        └───────────────────────────────────────────────────────────  │ow │
 │ Se│         89 min ago                                              now  │─  │
 │  H│                                                                      │ow │
-│  R│   Esc  Close  ↑ ↓  The other values                                  │ow │
+│  S│   Esc  Close  ↑ ↓  The other values                                  │ow │
 │  L╰──────────────────────────────────────────────────────────────────────╯ow │
 │  Band                  eu868  over USB only                              now │
 ╰──────────────────────────────────────────────────────────────────── ↓ 1 more ╯

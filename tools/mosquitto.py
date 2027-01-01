@@ -12,7 +12,7 @@ of TLS, and a broker that restarts with nothing kept.
 Needs `mosquitto` with its clients and `openssl` on PATH (`brew install mosquitto`, `apt install
 mosquitto mosquitto-clients openssl`). On Ubuntu 26.04 AppArmor keeps Mosquitto from the files of this
 test ("Unable to open config file"): `sudo apparmor_parser -R /etc/apparmor.d/mosquitto` lifts that
-until the next boot. Exit status 1 when a check fails. Standard library only.
+until the next boot. Exit status 1 when a check fails. Python >= 3.11, standard library only.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 from typing import Callable, Optional
 
 REPO = Path(__file__).resolve().parent.parent
@@ -44,8 +45,8 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def run(*cmd: object, **kw: object) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=60, **kw)  # type: ignore[call-overload]
+def run(*cmd: object, **kw: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=60, **kw)
 
 
 def must(*cmd: object) -> None:
@@ -196,18 +197,18 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
     def nodes() -> dict[str, str]:
         return broker.retained("tower/nodes/+")
 
-    def control_node() -> str:
+    def actuator_node() -> str:
         """The simulated node with a relay and an LED: its topic, once its kind is known."""
-        return next((t for t, p in nodes().items() if json.loads(p)["kind"] == "control"), "")
+        return next((t for t, p in nodes().items() if json.loads(p)["kind"] == "actuator"), "")
 
-    online = wait_for(lambda: state() == "online" and len(nodes()) == 5 and control_node() != "")
+    online = wait_for(lambda: state() == "online" and len(nodes()) == 5 and actuator_node() != "")
     checks.check("connects over TLS with a login, and publishes its five nodes", online, bridge.log())
-    control = control_node()
+    actuator = actuator_node()
 
     def led(on: bool) -> bool:
         value = json.dumps(on)
-        broker.publish(f"{control}/set/led", value)
-        topic = f"{control}/state/led"
+        broker.publish(f"{actuator}/set/led", value)
+        topic = f"{actuator}/setting/led"
         return wait_for(lambda: json.loads(broker.retained(topic).get(topic, "{}")).get("value") is on, 5)
 
     checks.check("a value set by another client comes back as the node's state", led(True) and led(False))
@@ -216,10 +217,10 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
                    *args, env={**os.environ, "TOWER_MQTT_PASSWORD": PASSWORD})
 
     listed = cli("list")
-    checks.check("`tower nodes list` over the same broker", listed.returncode == 0 and "control" in listed.stdout,
+    checks.check("`tower nodes list` over the same broker", listed.returncode == 0 and "actuator" in listed.stdout,
                  listed.stdout + listed.stderr)
     # A broker of another make hands out what it retains, and the receipts, in its own order.
-    node = control.rsplit("/", 1)[1]
+    node = actuator.rsplit("/", 1)[1]
     done = [cli("set", node, "led", "on"), cli("values", node, "led"), cli("set", node, "led", "off", "--no-wait")]
     told = "".join(r.stdout for r in done)
     sent = wait_for(lambda: cli("values", node, "led").stdout == "off\n", 5)
@@ -238,14 +239,14 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
         checks.check("a killed bridge leaves `offline` behind (its last will)",
                      wait_for(lambda: state() == "offline"), state())
         # A stored request would run again at every connect.
-        broker.publish(f"{control}/set/led", "true", "-r")
+        broker.publish(f"{actuator}/set/led", "true", "-r")
         mutual = Bridge(broker, "mutual", broker.mutual, *ca,
                         "--mqtt-client-identity", broker.tmp / "client.p12")
         bridges.append(mutual)
         checks.check("connects where the broker asks for a client certificate",
                      wait_for(lambda: state() == "online"), mutual.log())
         checks.check("a retained request is refused, and cleared from the broker",
-                     wait_for(lambda: not broker.retained(f"{control}/set/led"), 5)
+                     wait_for(lambda: not broker.retained(f"{actuator}/set/led"), 5)
                      and "ignoring a retained command" in mutual.log(), mutual.log())
         mutual.end()
         checks.check("a bridge that is stopped leaves `offline` behind",

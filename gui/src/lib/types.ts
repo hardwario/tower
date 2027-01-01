@@ -32,15 +32,16 @@ export type BrokerState =
 
 /** `gateway/status`. */
 export interface GatewayStatus {
-  state: "online" | "degraded" | "offline" | string;
+  /** `degraded`: the bridge runs without its dongle. */
+  state: "online" | "degraded" | "offline";
   schema: number;
-  gateway: string;
+  addr: string;
   firmware: string;
   firmware_version: string;
-  session_id: number;
+  /** `null` until the bridge has seen the dongle start. */
+  session_id: number | null;
   wire: string;
   serial_port: string;
-  serial_up: boolean;
 }
 
 /** `gateway/stats`. */
@@ -55,45 +56,58 @@ export interface GatewayStats {
 
 /** `gateway/pairing`. */
 export interface PairingState {
-  state: "idle" | "open" | string;
-  remaining?: number | null;
-  joined?: string | null;
+  state: "idle" | "open";
+  /** Seconds until the window closes. */
+  remaining?: number;
+  /** The node that joined. */
+  joined?: string;
+  /** A node that asked to join and is registered already: it has to be removed first. */
+  refused?: string;
 }
 
-/** A property's retained value (`nodes/{addr}/state/{prop}`); `ts` in Unix seconds. */
+/** A property's retained value (`nodes/{addr}/state/{prop}` or `setting/{prop}`); `ts` in Unix seconds. */
 export interface PropValue {
   value: unknown;
   ts: number;
 }
 
-/** One entry of a node's pending remote-shell queue. */
-export interface PendingEntry {
-  ref: number;
-  id: string;
-  line: string;
-}
+/** A command on its way to a node (`nodes/{addr}/queue`): `ref` is its place in the gateway's queue, `null` while it waits in the bridge. */
+export type Queued = { ref: number | null; state: "waiting" | "queued" | "delivered" } & (
+  | { kind: "set"; prop: string; value: unknown }
+  | { kind: "shell"; id: string; line: string }
+  | { kind: "time" }
+  | { kind: "describe" }
+);
+
+/** How a node uses the radio: a sleeping one takes a command after its next uplink, a listening one at once. */
+export type NodeClass = "sleeping" | "listening";
+
+/** Whether a node reports as it should, judged by the bridge: `late` after two heartbeats without a word, `lost` after four. */
+export type Health = "good" | "late" | "lost" | "unknown";
 
 /** One node: the registry row (`nodes/{addr}`) and what the service adds. */
 export interface Node {
   addr: string;
   addr_num: number;
-  name: string;
-  /** `""` until the bridge heard the node's `NodeInfo`. */
-  kind: string;
+  /** `null`: nobody has named it yet. */
+  name: string | null;
+  /** `null` until the bridge has heard the node's `NodeInfo`. */
+  kind: string | null;
   /** The fingerprint of its property table (`tables/{fingerprint}`), `null` until it is known. */
   table: string | null;
-  sleeping: boolean;
-  unnamed: boolean;
-  /** Not aged between registry refreshes: use `heard_ts` for liveness. */
+  class: NodeClass;
+  /** Unix seconds; `null`: not since the gateway started. */
   last_seen: number | null;
+  health: Health;
   rssi: number | null;
   uplinks: number;
   queued: number;
   /** Its key is being replaced. */
   renewing: boolean;
-  pending: PendingEntry[];
+  queue: Queued[];
+  /** The latest values of its states, controls and settings. */
   states: Record<string, PropValue>;
-  /** The newest `ts` of the node's states and events (Unix seconds). */
+  /** The newest of `last_seen` and the `ts` of its states and events (Unix seconds). */
   heard_ts: number | null;
 }
 
@@ -168,8 +182,8 @@ export interface Snapshot {
   nodes: Node[];
 }
 
-/** `node_add_ota`'s answer: the joined node, or `null`. */
-export interface PairingResult {
+/** What `pairing_open` ends with: the node that joined, or `null`. */
+export interface PairingEnd {
   joined: string | null;
 }
 
@@ -214,7 +228,7 @@ export interface Device {
 export type Described =
   | {
       state: "tower";
-      role: "node" | "gateway" | "other";
+      role: "node" | "gateway";
       firmware: string;
       version: string;
       addr: string;
@@ -223,7 +237,7 @@ export type Described =
     }
   | { state: "mismatch"; what: string }
   | { state: "silent" }
-  | { state: "refused"; code: number };
+  | { state: "refused"; reason: string };
 
 /** One image of the matched firmware set. */
 export interface FirmwareImage {

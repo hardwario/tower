@@ -11,11 +11,8 @@ use crate::target;
 ///
 /// [`load`] maps these onto [`Error`]: [`ImageError::Elf`] / [`ImageError::IntelHex`] become
 /// [`Error::FirmwareFormat`] (with the conversion hint); the vector-table checks become an
-/// [`Error::Io`] of kind [`io::ErrorKind::InvalidData`] whose message names the file. (Kept a
-/// separate, `#[non_exhaustive]` type so new checks can be added without a breaking change to
-/// [`Error`], which is exhaustive.)
+/// [`Error::Io`] of kind [`io::ErrorKind::InvalidData`] whose message names the file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum ImageError {
     /// Starts with the ELF magic (`\x7fELF`), e.g. a stripped or extensionless ELF.
     #[error("it is an ELF file (\\x7fELF magic), not a raw binary")]

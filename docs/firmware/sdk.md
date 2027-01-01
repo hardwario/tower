@@ -1,19 +1,19 @@
 # HARDWARIO TOWER Firmware SDK (Embassy)
 
-An [Embassy](https://embassy.dev) firmware SDK for the **HARDWARIO TOWER Core
-Module** (STM32L083CZ), the `firmware/` directory of the
-[hardwario/tower](https://github.com/hardwario/tower) monorepo. The package is `tower-sdk`; its
-library is the crate `tower` (`use tower::...`). The crate is a **library** of reusable blocks (LED,
-button, TMP112 thermometer, LIS2DH12 accelerometer, addressable-LED strip, PIR motion detector, a
-framed host↔target **console** (logs/events/shell), EEPROM storage, USB-gated low
-power) plus a **SPIRIT1 sub-GHz radio stack** (secured AES-128-CCM network layer:
-confirmed delivery, replay protection, bulk transfer, OTA pairing); flashable
-programs live in [`examples/`](../../firmware/examples) and are built/flashed by name with
-[`just`](https://just.systems). Apps link to the full 192 KB flash at `0x0800_0000`.
-Each subsystem has a guide: [`docs/firmware/console.md`](console.md),
-[`docs/firmware/radio.md`](radio.md), [`docs/firmware/storage.md`](storage.md),
-[`docs/firmware/gateway.md`](gateway.md) (the push-button + gateway product),
-[`docs/firmware/hmi.md`](hmi.md) (the LCD Module and the HMI framework),
+An [Embassy](https://embassy.dev) firmware SDK for the **HARDWARIO TOWER Core Module** (STM32L083CZ),
+the `firmware/` directory of the [hardwario/tower](https://github.com/hardwario/tower) monorepo. The
+package is `tower-sdk`; its library is the crate `tower` (`use tower::...`). The crate is a **library**
+of reusable blocks (LED, button, TMP112 thermometer, LIS2DH12 accelerometer, the TOWER modules,
+addressable-LED strip, a framed host↔target **console** (logs/events/shell), EEPROM storage, sleep in
+STOP) plus a **SPIRIT1 sub-GHz radio stack** (secured AES-128-CCM network layer: confirmed delivery,
+replay protection, bulk transfer, OTA pairing); flashable programs live in
+[`examples/`](../../firmware/examples), [`bench/`](../../firmware/bench) and
+[`apps/`](../../firmware/apps) and are built and flashed by name with [`just`](https://just.systems).
+Apps link to the full 192 KB flash at `0x0800_0000`. Each subsystem has a guide:
+[`docs/firmware/console.md`](console.md), [`docs/firmware/radio.md`](radio.md),
+[`docs/firmware/storage.md`](storage.md), [`docs/firmware/gateway.md`](gateway.md) (the push-button +
+gateway product), [`docs/firmware/hmi.md`](hmi.md) (the LCD Module and the HMI framework),
+[`docs/firmware/modules.md`](modules.md) (the Climate, CO2 and Relay Modules),
 [`docs/firmware/strip.md`](strip.md) (the LED strip: driver, effects, the `led_strip` app),
 [`docs/firmware/pir.md`](pir.md) (the PIR Module: the DigiPyro detector, its timing, tuning), and
 [`docs/firmware/taf.md`](taf.md) (taf, the application framework the radio apps are built on).
@@ -52,52 +52,45 @@ tower logs                      # re-attach to a running MCU's framed console (n
 
 ## Module layout
 
-The library (`src/lib.rs`) exposes these reusable blocks:
+What an app uses is at the top of `src/`; what it uses through a module of the kit, and what it runs on,
+in the directories:
 
 | Module | Responsibility |
 |---|---|
-| `src/button.rs` | Debounced button driver (click/hold) over any GPIO; `init_exti` (low-power, sleeps when idle) or `init_polled` (when the EXTI line is taken) |
-| `src/console.rs` | Framed host↔target console (`tower-protocol`): `log` backend, `print!`/`println!`, structured `event`s, and chunked shell responses over an interrupt-driven UART, paired with the `tower` host CLI; see [`docs/firmware/console.md`](console.md) |
-| `src/shell.rs` | RouterOS-style shell with target-authoritative TAB completion and a declarative, EEPROM-backed settings framework (`Str`/`Uint`/`Int`/`Bool`/`Enum`/`Addr`); apps deep-merge their own commands + settings via `serve_ext`; see [`docs/firmware/console.md`](console.md) |
-| `src/lcd.rs` | The TOWER LCD Module: Sharp memory LCD (dirty-row flushes over SPI2 + DMA, software VCOM), buttons (PA8-gated), RGB LED patterns, backlight, APDS-9960 swipes, menu runner, `lcd` shell commands; with the `tower-hmi` framework (`tower::hmi`), see [`docs/firmware/hmi.md`](hmi.md) |
-| `src/i2c.rs` | The board's I2C2 bus as a `Copy` handle shared by several drivers, with an async ATSHA204A re-sleep for bursts; a transfer ends after 25 ms at the latest, and a bus a chip holds low is clocked free |
-| `src/tca9534a.rs`, `src/apds9960.rs` | TCA9534A I/O expander and APDS-9960 gesture sensor drivers (HAL-independent) |
-| `src/led.rs` | Non-blocking LED blink dispatcher (background pattern + priority instant sequences) |
-| `src/lis2dh12.rs` | LIS2DH12 accelerometer (HAL-independent): 10 Hz/normal mode, `dice()` orientation (1-6), and a hardware tilt/movement interrupt with selectable sensitivity + report `min_interval` |
-| `src/pir.rs` | The TOWER PIR Module (Excelitas DigiPyro PYQ 1648 / 1548): writes the detection criteria over SERIN and reads them back over DIRECT LINK (bit-banged within the detector's timing), motion events that wake the MCU from STOP, or the raw band-pass / low-pass / temperature signal; see [`docs/firmware/pir.md`](pir.md) |
-| `src/taf/` | **taf**, the TOWER Application Framework's runtime: radio, pairing, settings from the property tables, reports and heartbeat, downlinks (sets, time, remote shell), the two node classes; see [`docs/firmware/taf.md`](taf.md) |
-| `src/power_module.rs` | The Power Module's relay (P0) |
-| `src/climate_module.rs`, `src/co2_module.rs`, `src/relay_module.rs` | The Climate Module (humidity, illuminance, pressure), the CO2 Module (a Senseair LP8, powered per measurement) and the Relay Module (a latching relay pulsed through an I/O expander): everything off or asleep between uses, none of them has to be fitted; see [`docs/firmware/modules.md`](modules.md) |
-| `src/sht20.rs`, `src/sht30.rs`, `src/opt3001.rs`, `src/mpl3115a2.rs`, `src/sc16is740.rs` | The parts under those modules, each HAL-independent over `embedded_hal::i2c::I2c`: humidity sensors, the light sensor, the barometer, the I2C UART bridge; their arithmetic and frames are host-tested in [`tower-modules`](../../crates/modules) |
-| `src/strip_player.rs` | The LED strip player shared by `led_strip` and `radio_control`: the effects, their settings, the `strip` shell commands |
-| `src/executor.rs`, `src/timebase.rs`, `src/clock.rs` | The main loop with the sleep in STOP, embassy's time on the LSE crystal through it, and the crystal's own clock (`now_ms`); see *Low power* |
-| `src/power.rs` | The SDK's low-power (STOP) policy: what keeps the MCU out of STOP, the `Awake` guard, the bench's `system unplug`; the USB-presence gating itself lives in `console::manager` (see [`docs/firmware/console.md`](console.md)) |
-| `src/storage.rs` | Non-volatile storage in the data EEPROM: a raw byte area (`read`/`write` at offset) and a key-value store (`Kv`); values are raw scalars or postcard structs, CRC-framed, updated in place |
-| `src/strip.rs` | The LED strip: the `tower-strip` effects core (re-exported) on the `ws2812` driver; `Strip` = a frame of effects + the render settings (brightness, gamma, RGBW white, dithering, orientation, current limit), see [`docs/firmware/strip.md`](strip.md) |
-| `src/tmp112.rs` | TMP112 driver, generic over `embedded_hal::i2c::I2c` (HAL-independent) |
-| `src/ws2812.rs` | WS2812B/SK6812 strip driver (PA1): TIM2 PWM fed by DMA from a 256 B ring the highest-priority interrupt refills just in time (a 144-pixel RGBW frame costs 576 B of levels), RGB & RGBW, arbitrary length, cancel-safe, EEPROM writes cut a frame cleanly |
-| `src/radio/` | SPIRIT1 sub-GHz radio stack: chip driver (SPI/state machine/CSMA/sleep), RF config, hardware AES-128-CCM, frame codec, EU duty governor, and a secured network layer (`net`) with per-peer keys, confirmed delivery, replay protection, bulk transfer and OTA pairing; see [`docs/firmware/radio.md`](radio.md) |
-| `src/board.rs` | `Board::take()` + `app!`, the common entry: clock, console, TMP112→one-shot, EXTI, radio pins, and USB-aware low power (auto-spawns the USB-gated `console::manager`); logs a uniform `Example booted: <name>` banner and hands the app ready resources |
+| `src/lib.rs` | `app!`, the entry of every program: it starts the executor and the board, and hands the app its resources |
+| `src/board.rs` | `Board`, those resources (pins, buses, the store, the radio's pins), the clocks, the chip's identity |
+| `src/rng.rs` | Random numbers: the hardware generator, for keys without a fallback |
+| `src/led.rs`, `src/button.rs` | The LED's patterns (a looping background, a sequence that goes before it); the debounced button (press, release, click, hold), which sleeps while nobody presses it |
+| `src/console.rs` | The framed host↔target console (`tower-protocol`): `log` backend, `print!` / `println!`, `event`s, the shell's and the management channel's frames, over DMA; the cable brings it up and takes it down; see [`console.md`](console.md) |
+| `src/shell.rs`, `src/settings.rs` | The RouterOS-style command line with TAB completion answered by the device, which an app extends with its own command tree; named values in the EEPROM, of the property tables' types; see [`console.md`](console.md) |
+| `src/storage.rs` | The data EEPROM: the key-value store (`Kv`: an append-only log with a CRC on every record, typed records tagged with their schema), a namespace per user, and a raw byte area; see [`storage.md`](storage.md) |
+| `src/i2c.rs` | The board's I2C2 bus as a `Copy` handle that every driver takes; a transfer ends after 25 ms at the latest, and a bus that a chip holds low is clocked free |
+| `src/radio/` | The SPIRIT1 sub-GHz stack: chip driver (SPI, state machine, CSMA, sleep), RF configuration, hardware AES-128-CCM, duty governor, and the secured network layer (`net`) with per-peer keys, confirmed delivery, replay protection, bulk transfer, OTA pairing and frequency hopping; see [`radio.md`](radio.md) |
+| `src/taf/` | **taf**, the TOWER Application Framework's runtime: radio, pairing, settings from the property tables, reports and heartbeat, downlinks (sets, time, remote shell), the two node classes; see [`taf.md`](taf.md) |
+| `src/modules/` | The TOWER modules: `climate`, `co2`, `relay` ([`modules.md`](modules.md)), `power` (the Power Module's relay), `pir` ([`pir.md`](pir.md)), `lcd` (flushes over SPI2 and DMA, buttons, RGB LED, backlight, swipes, menus, the `lcd` commands; with `tower::hmi`, [`hmi.md`](hmi.md)) |
+| `src/drivers/` | The chips on those modules and on the Core Module, each over any `embedded_hal::i2c::I2c` and with one interface (`present`, `trigger`, `ready`, `read`, `shutdown`; values in the property tables' units): `tmp112`, `lis2dh12`, `atsha204a`, `sht20`, `sht30`, `opt3001`, `mpl3115a2`, `sc16is740`, `tca9534a`, `apds9960`; and `ws2812`, the strip's (TIM2 PWM fed by DMA from a 256 B ring: 576 B of levels for 144 RGBW pixels, cancel-safe, cut cleanly by an EEPROM write) |
+| `src/strip.rs`, `src/strip_player.rs` | The LED strip: the `tower-strip` effects on the `ws2812` driver, with the render settings; the player that `led_strip` and `radio_actuator` share, with its settings and `strip` commands; see [`strip.md`](strip.md) |
+| `src/watchdog.rs` | The independent watchdog and its feeder |
+| `src/rt/` | What an app runs on and does not see: `boot` (the start), `executor` (the main loop with the sleep in STOP), `timebase` (embassy's time on the LSE crystal), `clock`, `power` (what keeps the MCU out of STOP), `stack`, `crashlog`, `bootguard`, `sysboot`; see *Low power* |
 
 The SDK builds on the monorepo's shared `no_std` crates, all **path dependencies** in
-[`Cargo.toml`](../../firmware/Cargo.toml): [`tower-protocol`](../../crates/protocol) (the console wire format:
-COBS + CRC + postcard), [`tower-kv`](../../crates/kv) (the EEPROM key-value codec behind
+[`Cargo.toml`](../../firmware/Cargo.toml): [`tower-protocol`](../../crates/protocol) (the console wire
+format: COBS + CRC + postcard), [`tower-kv`](../../crates/kv) (the EEPROM key-value codec behind
 `storage::Kv`), [`tower-net`](../../crates/net) (the network layer's security decision kernels),
 [`tower-radio`](../../crates/radio) (hardware-free radio timing / CCM / compliance arithmetic; the
-SPIRIT1 driver itself is `src/radio/`), [`tower-gateway`](../../crates/gateway) (the gateway app's
-node registry + downlink queue core), [`tower-shell`](../../crates/shell) (the shell's parser,
-PRNG, pagination and completion kernels) and [`tower-modules`](../../crates/modules) (the module
-drivers' conversions, the LP8's frames, the relay's bridge patterns). Their host tests run with `just test` (here) or from
-the repo root. Because the [`tower`](../../cli) CLI and the [HIL harness](../../hil) build the very
-same `crates/protocol` source, the two ends of the console link cannot drift at build time
-(postcard is not self-describing, so that matters); after a wire change, reflash the board and
+SPIRIT1 driver itself is `src/radio/`), [`tower-gateway`](../../crates/gateway) (the gateway app's node
+registry + downlink queue core), [`tower-shell`](../../crates/shell) (the shell's parser, PRNG,
+pagination and completion kernels) and [`tower-modules`](../../crates/modules) (the module drivers'
+conversions, the LP8's frames, the relay's bridge patterns). Their host tests run with `just test`
+(here) or from the repo root. Because the [`tower`](../../cli) CLI and the [HIL harness](../../hil)
+build the very same `crates/protocol` source, the two ends of the console link cannot drift at build
+time (postcard is not self-describing, so that matters); after a wire change, reflash the board and
 reinstall the CLI.
 
 ### LED indication
 
-[`led`](../../firmware/src/led.rs) runs a dispatcher task that owns the pin (any GPIO via
-embassy's type-erased `Output`, with an `active_high` polarity flag). The app
-holds a cheap, copyable [`Led`] handle:
+[`led`](../../firmware/src/led.rs) runs a dispatcher task that owns the pin (`led::init`). The app
+holds a cheap, copyable `Led` handle:
 
 - `set_background(Some(pattern))`: a looping status pattern (`None` clears it).
 - `play(sequence)`: a one-shot sequence that **preempts** the background, plays
@@ -113,22 +106,22 @@ minimizing STOP power.
 
 ## Low power
 
-The firmware runs on the SDK's own executor ([`executor`](../../firmware/src/executor.rs)) and
-`embassy-time` driver ([`timebase`](../../firmware/src/timebase.rs)), not on those of embassy-stm32
+The firmware runs on the SDK's own executor ([`executor`](../../firmware/src/rt/executor.rs)) and
+`embassy-time` driver ([`timebase`](../../firmware/src/rt/timebase.rs)), not on those of embassy-stm32
 (0.6.0): its low-power support for the STM32L0 lost the interrupt of a pin that ended a STOP, ran on
 at an eighth of the speed after it, and cost 12 KB of flash. `app!` sets both up; an app writes plain
 `async` code and awaits.
 
 Whenever every task is idle, the executor puts the core into STOP, on the low-power regulator, with
-VREFINT off (the rev 1.3 board keeps it on for its USB clock). `embassy-time` counts the LSE crystal (32.768 kHz) all the time: with TIM22 while the
-core runs, with the **RTC** in a STOP, whose wake-up timer ends the STOP when the next timer is due.
-So during an idle gap the MCU draws ~µA rather than ~hundreds of µA, a wait of any length is safe, and
-the time is the crystal's (±20 ppm) however often the board sleeps. (One thing disturbs this crystal: ST's
-errata ES0292, 2.1.11, asks not to toggle PC13, the TOWER header's `INT` line. The LCD Module's gesture
-sensor pulls it a few times per swipe; a module that signals there all the time would cost accuracy.) A gap under 2 ms is slept in WFI.
-The TMP112 is independently low-power: one-shot + shutdown keeps it at ~1 µA between conversions. An app
-on batteries that shares the I2C bus reads it with `tmp112::oneshot(bus, address)`, which sleeps through
-the waits that `Tmp112::oneshot` on the guarded bus spends awake (11 ms a reading).
+VREFINT off (the rev 1.3 board keeps it on for its USB clock). `embassy-time` counts the LSE crystal
+(32.768 kHz) all the time: with TIM22 while the core runs, with the **RTC** in a STOP, whose wake-up
+timer ends the STOP when the next timer is due. So during an idle gap the MCU draws ~µA rather than
+~hundreds of µA, a wait of any length is safe, and the time is the crystal's (±20 ppm) however often the
+board sleeps. (One thing disturbs this crystal: ST's errata ES0292, 2.1.11, asks not to toggle PC13, the
+TOWER header's `INT` line. The LCD Module's gesture sensor pulls it a few times per swipe; a module that
+signals there all the time would cost accuracy.) A gap under 2 ms is slept in WFI. The TMP112 is
+independently low-power: it is off but for a conversion, which keeps it at ~1 µA, and `Tmp112::measure`
+sleeps through that conversion (26 ms) and the wake of the crypto chip on the same bus.
 
 **What keeps the core out of STOP** is a peripheral that works on a clock, for as long as its clock is
 enabled (`power::clock_needed` reads the RCC): the console's USART, the USB of the rev 1.3 board, the
@@ -149,10 +142,11 @@ manager's look at it every 3 s) brings the console back on plug-in. Every app ge
 - `just run example stop_wake`: with the cable in, it takes the console down by itself, sleeps, is
   woken by timers and by the radio's interrupt, and checks that the CPU's clock stood still meanwhile,
   that every wake kept its event and ran at full speed, and that the time is right.
-- The feature `bench-unplug` (r2 board) adds the shell command `system unplug <seconds>` to any app:
-  the board behaves as if the cable were out for that long, then says how long it was awake, how many
-  STOPs there were and how far its time is off the crystal. What it was awake for is what the battery
-  pays for, next to the radio (without a power profiler, the figure to compare two versions by). `TOWER_FEATURES=bench-unplug just flash app radio_climate`.
+- The feature `bench-unplug` (r2 board) adds the shell command `system unplug <seconds>` to any app: the
+  board behaves as if the cable were out for that long, then says how long it was awake, how many STOPs
+  there were and how far its time is off the crystal. What it was awake for is what the battery pays
+  for, next to the radio (without a power profiler, the figure to compare two versions by).
+  `TOWER_FEATURES=bench-unplug just flash app radio_climate`.
 
 `config.enable_debug_during_sleep` in [`board::init`](../../firmware/src/board.rs) is `false`: gating
 the debug clock domain is what actually lowers STOP current. Set it to `true` if you need SWD/RTT to
@@ -161,85 +155,129 @@ debug probe loses the core during STOP; measure real current standalone.
 
 ## Examples and applications
 
-Flashable programs come in two kinds:
+Flashable programs are of three kinds:
 
-- **Examples**: each file in [`examples/`](../../firmware/examples) is a complete program that demonstrates
-  one block. Add your own by dropping a `.rs` there. Cargo picks it up automatically
-  (`just build example <name>`); also add an `@echo <name>` line to the `examples` recipe in the
-  [`justfile`](../../firmware/justfile) so `just examples` lists it (that list is hand-maintained to keep the
-  recipe OS-independent; `just lists`, run by CI, fails if it drifts from `examples/*.rs`).
-- **Applications**: TOWER IoT Kit **products** in [`apps/`](../../firmware/apps). The radio nodes are
-  built on **taf**, the TOWER Application Framework ([`docs/firmware/taf.md`](taf.md)), and behave
-  alike (pairing, settings, reports, MQTT properties, and the temperature and tilt events every
-  one of them has): `radio_button` (button gestures), `radio_climate` (the Climate Module's
-  humidity, illuminance and pressure, the CO2 Module's CO2), `radio_motion` (PIR Module),
-  `radio_control` (Power Module relay and LED strip, the Relay Module's relay; a listening node) and `radio_thermostat` (setpoint, weekly program,
-  heating demand). `radio_gateway` is the radio↔serial bridge and node coordinator
-  they talk to. `lcd_games` is five
-  small games on the LCD Module (buttons, swipes and tilt as controls; see
-  [`docs/firmware/hmi.md`](hmi.md)). `led_strip` is an LED strip controller: every effect, live
-  control over the shell (`strip effect fire`, `strip brightness 40`, ...), settings in EEPROM (see
-  [`docs/firmware/strip.md`](strip.md)). They're Cargo binaries:
-  list them with `just apps`, build with `just build app <name>`. Add one by dropping
-  `apps/<name>.rs` and a matching `[[bin]]` in `Cargo.toml`.
+- **Examples** in [`examples/`](../../firmware/examples): complete programs, each of which shows one
+  block. Start here. Add your own by dropping a `.rs` there; cargo picks it up by itself.
+- **Bench programs** in [`bench/`](../../firmware/bench): known-answer checks, stress tests and
+  instruments for the HIL bench and for bringing up a board. Cargo builds them as examples, too, so
+  `just build example <name>` takes either; each has its `[[example]]` in `Cargo.toml`.
+- **Applications** in [`apps/`](../../firmware/apps): the TOWER IoT Kit **products**. The radio nodes are
+  built on **taf**, the TOWER Application Framework, and [`docs/firmware/taf.md`](taf.md) lists and
+  describes them; `radio_gateway` is the gateway they talk to ([`gateway.md`](gateway.md)). `lcd_games`
+  is five small games on the LCD Module (buttons, swipes and tilt as controls; [`hmi.md`](hmi.md)), and
+  `led_strip` an LED strip controller: every effect, live control over the shell (`strip effect fire`,
+  `strip brightness 40`), settings in EEPROM ([`strip.md`](strip.md)). They are Cargo binaries:
+  `just build app <name>`. Add one by dropping `apps/<name>.rs` and a `[[bin]]` in `Cargo.toml`.
 
-| Example | Demonstrates |
+`just examples`, `just bench` and `just apps` list the names. Those lists in the
+[`justfile`](../../firmware/justfile) are kept by hand, so that its recipes run on every system;
+`just lists`, run by CI, fails when they, or the two tables below, differ from the files.
+
+The two-board programs are one file built twice: the node with the feature `role-node`, the gateway
+without one (`TOWER_FEATURES=role-node just flash example net_confirmed`). Every program also builds
+for the first Core Module (rev 1.3: native USB, no USB-UART bridge) with
+`TOWER_FEATURES=core-module-r1`; its console is then a USB CDC-ACM port, and `tower flash` programs it
+over the ROM bootloader's USB DFU ([`console.md`](console.md), "Core Module rev 1.3").
+
+| Example | Shows |
 |---|---|
-| `blinky` | The `led` block: background heartbeat + priority instant blink |
-| `button` | The `button` block: log press/release/click/hold, flash the LED |
+| `blinky` | The `led` block: a background heartbeat and a blink that goes before it |
+| `button` | The `button` block: log press, release, click and hold, flash the LED |
 | `thermometer` | `tmp112`: log the temperature every 2 s |
-| `accelerometer` | `lis2dh12`: report die face 1-6 as you turn the board; opt-in tilt alert |
-| `strip` | `strip`: a tour of every effect on the 144-pixel RGBW TOWER LED strip (PA1), starting with a channel-order test, under a current limit |
-| `strip_thermometer` | `strip` + `tmp112`: the temperature as a gliding bar, blue to red |
-| `strip_tilt` | `strip` + `lis2dh12`: tilt the board for a spirit level or a rolling ball (click switches) |
-| `pir` | `pir`: motion events from the PIR Module, logged and flashed on the LED; a click steps the sensitivity |
-| `pir_signal` | `pir`: the detector's raw signal (band-pass peaks every 0.5 s, or low pass, temperature) for choosing a threshold |
+| `accelerometer` | `lis2dh12`: the die face 1 to 6 as you turn the board; the tilt alert, if switched on |
+| `storage` | `storage`: a key-value store in EEPROM (a raw boot counter, a postcard struct), which survives a reset |
+| `watchdog` | The independent watchdog (IWDG) and its feeder |
+| `i2c_scan` | Probe the I2C2 bus and log the addresses that answer, with the TOWER part each one usually is |
+| `console_full` | The whole console: logs of every level, events and the shell together (`tower console`) |
+| `events_demo` | Structured events between the logs (`tower events`) |
+| `shell_demo` | The shell: its own commands, settings of every kind, an app's command and nested menu |
 | `taf_tally` | `taf`: a radio app of one's own, with its own properties, on a bare Core Module; the host learns them from the node ([`taf.md`](taf.md), *Writing an app*) |
-| `storage` | `storage`: a key-value store in EEPROM (a raw boot counter + a postcard settings struct), surviving reset |
-| `i2cscan` | Probe the I2C2 bus and log responding addresses, with the TOWER part each one usually is (diagnostic) |
-| `lowpower` | Measure the SDK's STOP-mode idle floor: VBUS-gated STOP, parked forever; flash over SWD + measure VDD (probe detached) |
-| `stop_wake` | The sleep in STOP, checked with the cable in: every wake kept its event and ran at full speed, and the time is the crystal's (see *Low power*) |
-| `watchdog` | The independent watchdog (IWDG): periodic pet, and a deliberate stall to show the reset |
+| `pir` | `pir`: motion events from the PIR Module, logged and flashed on the LED; a click steps the sensitivity |
+| `strip` | `strip`: every effect on the 144-pixel RGBW TOWER LED strip (PA1), a channel-order test first, under a current limit |
+| `strip_thermometer` | `strip` and `tmp112`: the temperature as a gliding bar, blue to red |
+| `strip_tilt` | `strip` and `lis2dh12`: tilt the board for a spirit level or a rolling ball (a click switches) |
+| `lcd_hello` | `lcd`: first light on the LCD Module, and the partial refresh ([`hmi.md`](hmi.md)) |
+| `lcd_gallery` | The drawing API: fonts, primitives, images, text; it turns with the board |
+| `lcd_input` | Every input of the LCD Module, with the LED's answer |
+| `lcd_menu` | A declarative settings menu, its values in EEPROM |
+| `lcd_thermometer` | A battery-friendly readout in big digits |
+| `net_confirmed` | Node and gateway: confirmed delivery with ACK and retransmit ([`radio.md`](radio.md)) |
+| `net_p2p` | Two equal peers (`role-peer-b` is the second): a confirmed exchange in both directions |
+| `net_pairing` | Node and gateway: OTA pairing, where an X25519 key agreement gives both ends the node's key |
+| `net_keyed_join` | Node and gateway: the keyed join (E4) under a per-node key that both ends hold |
+| `net_bulk` | Node and gateway: a bulk transfer the receiver pulls chunk by chunk |
+| `net_bulk_stream` | Node and gateway: the same from a source to a sink, 4 to 64 KB in constant RAM |
+| `radio_fhss` | Node and gateway: the US 915 hopping link (FCC §15.247), found and followed |
 
-The radio stack adds the rest (`radio_*`, `net_*`, `crypto_*`, `edge_*`, `fhss_*`); `edge_i2c_stuck`
-is the I²C bus's: a chip that holds it low, and the recovery. The
-reference apps `radio_gateway`/`radio_node` are the happy path; see the full table
-and protocol guide in [`docs/firmware/radio.md`](radio.md). Two-board examples are one
-file built twice with a role feature, e.g. `TOWER_FEATURES=role-gateway just flash
-example net_confirmed`. Every target also builds for the first Core Module (rev 1.3, native USB,
-no USB-UART bridge) with `TOWER_FEATURES=core-module-r1`; its console is then a USB CDC-ACM port
-and `tower flash` programs it over the ROM bootloader's USB DFU (see
-[`docs/firmware/console.md`](console.md), "Core Module rev 1.3"). The console examples (`console_demo`, `console_full`,
-`console_panic`, `events_demo`, `shell_demo`) exercise the framed console / shell (see
-[`docs/firmware/console.md`](console.md)), and three are bench/diagnostic tools: `kv_wipe`
-(factory-reset the EEPROM key-value store), `led_on` (a deliberately high-current anchor for
-power measurements) and `lse_probe` (per-boot reset-cause / RTC-domain forensics).
-`just examples` lists them all.
+| Bench program | Checks or measures |
+|---|---|
+| `crypto_aes_kat` | AES-128 ECB against FIPS-197 |
+| `crypto_ccm_kat` | AES-128-CCM against an RFC 3610 vector, and a tampered frame |
+| `crypto_frame_loopback` | The frame codec, the nonce and the CCM, there and back |
+| `crypto_x25519_kat` | The pairing's crypto: X25519 against RFC 7748, the same cycles for every input, the handshake golden (key, tags), timing, stack high-water |
+| `fhss_sweep` | The 80-channel plan: the synthesizer's lock on each, and the guard time it takes |
+| `fhss_compliance` | The evidence for §15.247: the channel count, the airtime of each channel |
+| `edge_recovery` | The radio out of an RX timeout, a stuck state, a full FIFO |
+| `edge_rapid` | Node and gateway: confirmed sends back to back, counters that only rise |
+| `edge_i2c_stuck` | The I²C bus freed from a chip that holds it low |
+| `net_secure_ping` | Node and gateway: one sealed DATA frame end to end, below `Net` |
+| `net_persist` | The TX counter's reserve after a reboot |
+| `net_star` | A gateway and two nodes (the second with `role-node,node-2`): a key and a replay lane each |
+| `net_collide` | The same three boards: two nodes send in the same millisecond; how many frames get through with each retry spread |
+| `net_bulk_stress` | Node and gateway: several KB with a CRC-32, and the throughput |
+| `net_rogue` | A hostile board without a key: it records, replays, forges, makes noise, asks to pair in a node's name, makes up acknowledgements and a hop beacon (`hil/tests/rogue.rs` runs it against the product apps) |
+| `radio_id` | The SPIRIT1's device ID: SPI, CS and SDN work |
+| `radio_state` | The READY and STANDBY transitions, and nIRQ |
+| `radio_regdump` | The RF registers, read back after the configuration |
+| `radio_cw` | Two boards: a bare carrier, seen in the other's RSSI |
+| `radio_beacon` | Two boards: the raw link, with RSSI, LQI, SQI and AFC of each packet |
+| `radio_linkdiag` | Two boards: the events and the FIFO of a transfer, traced |
+| `radio_csma` | Two boards: CSMA holds a send while the other jams the channel |
+| `radio_sleep` | Node and gateway: how long the radio takes back from SLEEP and from SHUTDOWN |
+| `radio_band` | Node and gateway: 868 to 915 MHz and back while running |
+| `radio_interop` | Node and gateway: random traffic for hours, with rules each frame must keep |
+| `stop_wake` | The sleep in STOP with the cable in: every wake kept its event and ran at full speed, and the time is the crystal's (*Low power* above) |
+| `lowpower` | The idle floor in STOP: parked for ever; flash over SWD, measure VDD with the probe off |
+| `led_on` | A high current on purpose: the anchor of a power measurement |
+| `lse_probe` | What each boot inherited: the reset's cause, the state of the RTC domain |
+| `pir_signal` | The PIR detector's raw signal (peaks every 0.5 s, or the low pass, the temperature), to choose a threshold by |
+| `lcd_swipe` | Every activation of the LCD Module's gesture sensor, to tune it by |
+| `console_burst` | The console queue's limits: a line too long, a burst that overflows the queue |
+| `console_panic` | The panic path: the last record, the reset, the breadcrumb after it |
+| `kv_wipe` | Empty the EEPROM store of a board whose shell cannot be reached |
 
 ### Writing an app
 
-The `app!` macro supplies the entry point and the always-on board setup:
-clock, the serial console, the TMP112 put into one-shot (shutdown) mode, and
-USB-aware low power (see above). It logs a uniform `Example booted: <name>` line,
-then hands you a [`Board`](../../firmware/src/board.rs) of ready resources. A whole app is just:
+The `app!` macro supplies the entry point and the setup of the board: the clocks, the serial console, the
+store, the settings and the shell, the sensors put to sleep, and the sleep in STOP (see above). It logs a
+uniform `booted: <name>` line, then hands you a [`Board`](../../firmware/src/board.rs) of ready
+resources. A whole app is just:
 
 ```rust
 #![no_std]
 #![no_main]
+use embassy_time::Timer;
+use tower::drivers::tmp112::{self, Tmp112};
 use tower::{app, board::Board};
+use tower_protocol::props::Fixed;
 
-async fn run(mut b: Board) {
-    // b.spawner, b.tmp112 (shut down), b.led, b.button, b.accel_int, b.kv (EEPROM), b.strip_* …
+async fn run(b: Board) {
+    // b.spawner, b.led, b.button, b.i2c, b.accel_int, b.kv (EEPROM), b.radio, b.strip, b.header_spi ...
+    let mut thermometer = Tmp112::new(b.i2c, tmp112::ADDR_VPLUS);
     loop {
-        if let Ok(raw) = b.tmp112.oneshot().await {
-            log::info!("{} raw", raw);
+        if let Ok(centi) = thermometer.measure().await {
+            log::info!("{} °C", Fixed(centi.into(), 2));
         }
+        Timer::after_secs(2).await;
     }
 }
 app!(run);
 ```
 
-See `thermometer.rs` (≈12 lines of logic) for the minimal real example.
+`app!(run, commands: COMMANDS, settings: SETTINGS)` adds the app's own shell commands and settings
+(`shell_demo.rs`). A radio app is built on taf instead, which brings the pairing, the reports and the
+settings over the radio ([`taf.md`](taf.md), *Writing an app*).
 
 ## Build / flash / logs
 
@@ -257,8 +295,8 @@ toolchain itself (1.101.0, the `thumbv6m-none-eabi` target, `rustfmt`/`clippy`/`
 pinned in the repo-root [`rust-toolchain.toml`](../../rust-toolchain.toml) and installed by rustup.
 Add `probe-rs-tools` only for SWD flashing (`cargo run`). `just check` compile-checks the
 library, every app and every example for the MCU; `just ci` runs every hardware-free firmware
-gate (fmt, that build, the RAM budget, clippy + the role-feature variants, rustdoc, the example
-list check), exactly what CI's `firmware` job runs.
+gate (fmt, that build, the RAM budget, clippy, the two-board examples' other roles, rustdoc, the check
+of the lists), exactly what CI's `firmware` job runs.
 
 `firmware/` is its own Cargo workspace (the repo root's host workspace excludes it), so run
 cargo **inside `firmware/`**: `.cargo/config.toml` (thumbv6m target, flip-link linker) is read
@@ -279,7 +317,7 @@ once it is stable.
 `build`/`flash`/`run`/`size` take a kind (`example` or `app`) then the name:
 
 ```sh
-just examples                        # list example names      (just apps → product names)
+just examples                        # list example names (just bench: the tests, just apps: the products)
 just build example blinky            # → target/firmware.bin (+ size)
 just flash example blinky            # build + flash over the UART bootloader (tower)
 just flash app radio_button     # same, for a ready-made TOWER IoT Kit product (apps/)
@@ -307,22 +345,19 @@ live in each `examples/*.rs` and are meant to be edited or copied. Common knobs:
 
 - **TMP112 address**: `Tmp112::new(i2c, tmp112::ADDR_VPLUS)` (`0x49`, this board
   straps ADD0 → V+); also `ADDR_GND` (`0x48`), `ADDR_SDA`, `ADDR_SCL`.
-- **LED / button polarity**: `led::Polarity::ActiveHigh` / `ActiveLow` (same for
-  `button::Polarity`).
-- **Accelerometer**: `Lis2dh12::new(i2c, lis2dh12::ADDR_DEFAULT)` (`0x19`);
+- **Accelerometer**: `Lis2dh12::new(i2c, lis2dh12::ADDR)` (`0x19`);
   `Accel::dice()` → face 1-6; tilt is opt-in via the example's `TILT` const
   (`TiltConfig { sensitivity: Sensitivity::{Low,Medium,High,Ultra}, min_interval }`).
-  The accelerometer shares the I2C bus with the TMP112; reclaim it with
-  `b.tmp112.release()`.
 - **Strip**: `Strip::new(.., LedKind::Rgb | Rgbw, brightness)`; effects take a
   frame counter you advance.
+- **Settings**: a value that people change belongs into the app's `SETTINGS`
+  (`Setting::new(id, name, type, default)`): kept in the EEPROM, printed and set by
+  `system settings`. See `examples/shell_demo.rs`.
 - **Storage**: `b.kv` is a shared `Nv` handle over the EEPROM; take your app's own
   namespaced view with `let kv = b.kv.scope(NS_APP);` (a `Scoped`, keyed by a `u8`
   local so it can't collide with the SDK's namespaces). Then `kv.set_bytes(local,
   &x.to_le_bytes())` / `kv.get_bytes` for scalars, or `kv.set(local, &value)` /
-  `kv.get::<T>(local)` (postcard) for structs. Add a new `u8` local to persist new
+  `kv.get::<T>(local)` for structs. Add a new `u8` local to persist new
   data without disturbing existing keys. See `examples/storage.rs`.
-- **I2C speed / pull-ups**: `i2c_config.frequency`, `scl_pullup`/`sda_pullup`.
 - **Clock & low power**: all in [`board::init`](../../firmware/src/board.rs): sysclk, RTC
   source, debug-during-sleep.
-- **TMP112 conversion-wait**: `POLL_MS` × `POLL_TRIES` in `src/tmp112.rs`.

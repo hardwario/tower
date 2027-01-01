@@ -1,6 +1,6 @@
 //! The Core Module's sensors, the same in every taf node app: the TMP112's temperature (the
-//! common `temperature/system` state, sampled every `report-period`) and the LIS2DH12's tilt interrupt
-//! (the common `tilt` event, armed per the `accel` setting). The runtime spawns [`task`]; an app
+//! common `temperature/system` state, sampled every `sample-period`) and the LIS2DH12's tilt interrupt
+//! (the common `tilt` event, armed per the `tilt-sensitivity` setting). The runtime spawns [`task`]; an app
 //! that works with the temperature reads it with [`temperature`](super::temperature) or waits for
 //! the next sample with [`temperature_sampled`](super::temperature_sampled).
 //!
@@ -16,11 +16,11 @@ use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 use tower_protocol::props::{self, common};
 
+use crate::drivers::lis2dh12::{self, Lis2dh12, Sensitivity, TiltConfig};
+use crate::drivers::tmp112::{self, Tmp112};
 use crate::i2c::I2cBus;
-use crate::lis2dh12::{self, Lis2dh12, Sensitivity, TiltConfig};
-use crate::tmp112;
 
-/// A setting changed: the task looks at `accel` again (raised by
+/// A setting changed: the task looks at `tilt-sensitivity` again (raised by
 /// [`setting_changed`](super::setting_changed)).
 pub(super) static SETTINGS_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -42,7 +42,7 @@ const UPLINK_MIN: Duration = Duration::from_secs(10);
 /// ([`temperature_lost`](super::temperature_lost)), so a thermostat does not go on heating by the
 /// last temperature it had.
 const THERMOMETER_GONE: u8 = 3;
-/// Until then a failed read is repeated after this long, not after `report-period`, which may be
+/// Until then a failed read is repeated after this long, not after `sample-period`, which may be
 /// hours.
 const THERMOMETER_RETRY: Duration = Duration::from_secs(20);
 /// How long the board settles after a tilt before its face up is read.
@@ -59,9 +59,9 @@ enum Tilt {
     ReadFailed,
 }
 
-/// The tilt threshold of an `accel` setting value; `None` for `off`.
-fn sensitivity(accel: i32) -> Option<Sensitivity> {
-    match accel {
+/// The tilt threshold of a `tilt-sensitivity` value; `None` for `off`.
+fn sensitivity(setting: i32) -> Option<Sensitivity> {
+    match setting {
         0 => None,
         1 => Some(Sensitivity::Low),
         3 => Some(Sensitivity::High),
@@ -69,7 +69,7 @@ fn sensitivity(accel: i32) -> Option<Sensitivity> {
     }
 }
 
-/// Arm the tilt interrupt for the `accel` setting value, or power the accelerometer down for
+/// Arm the tilt interrupt for the `tilt-sensitivity` value, or power the accelerometer down for
 /// `off` (its register state persists while powered, so this runs at start and on a change).
 fn arm(accel: &mut Lis2dh12<I2cBus>, setting: i32) {
     let name = props::SENSITIVITY.get(setting as usize).copied().unwrap_or("?");
@@ -83,7 +83,7 @@ fn arm(accel: &mut Lis2dh12<I2cBus>, setting: i32) {
         }
         None => {
             let _ = accel.disable_tilt();
-            let _ = accel.power_down();
+            let _ = accel.shutdown();
             info!(target: "accel", "tilt detection off");
         }
     }
@@ -107,16 +107,16 @@ async fn read_tilt(accel: &mut Lis2dh12<I2cBus>) -> Tilt {
     Tilt::Event(face)
 }
 
-/// The `report-period` setting.
+/// The `sample-period` setting.
 fn period() -> Duration {
-    Duration::from_secs(super::param(common::REPORT_PERIOD).clamp(5, 86_400) as u64)
+    Duration::from_secs(super::setting(common::SAMPLE_PERIOD) as u64)
 }
 
-/// The sensors: the temperature every `report-period`, tilt events as they come.
+/// The sensors: the temperature every `sample-period`, tilt events as they come.
 #[embassy_executor::task]
 pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
-    let mut accel = Lis2dh12::new(bus, lis2dh12::ADDR_DEFAULT);
-    let mut armed = super::param(common::ACCEL);
+    let mut accel = Lis2dh12::new(bus, lis2dh12::ADDR);
+    let mut armed = super::setting(common::TILT_SENSITIVITY);
     arm(&mut accel, armed);
     let mut next_temp = Instant::now();
     let mut unread: u8 = 0;
@@ -141,18 +141,18 @@ pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
             Either3::First(()) => {
                 let now = Instant::now();
                 if now >= next_temp {
-                    let sample = tmp112::oneshot(bus, tmp112::ADDR_VPLUS).await;
+                    let sample = Tmp112::new(bus, tmp112::ADDR_VPLUS).measure().await;
                     // The round starts with the sample in hand, read or not: an app measuring
                     // with the runtime (`taf::round`) goes on without the thermometer.
                     super::begin_round();
                     let mut next = period();
                     match sample {
-                        Ok(raw) => {
+                        Ok(centi) => {
                             unread = 0;
-                            super::sampled(tmp112::raw_to_millicelsius(raw) / 10);
+                            super::sampled(centi.into());
                         }
                         Err(_) => {
-                            // (Gone, it is still tried, every `report-period` and without a word.)
+                            // (Gone, it is still tried, every `sample-period` and without a word.)
                             if unread < THERMOMETER_GONE {
                                 unread += 1;
                                 warn!(target: "node", "thermometer not read (I2C), {} in a row", unread);
@@ -209,11 +209,11 @@ pub(super) async fn task(mut int: ExtiInput<'static, Async>, bus: I2cBus) {
                     }
                 }
             }
-            // A setting changed: `accel` takes effect at once, and so does a shorter
-            // `report-period` (the old one may have hours to go); the others are read where used.
+            // A setting changed: `tilt-sensitivity` takes effect at once, and so does a shorter
+            // `sample-period` (the old one may have hours to go); the others are read where used.
             Either3::Third(()) => {
                 next_temp = next_temp.min(Instant::now() + period());
-                let setting = super::param(common::ACCEL);
+                let setting = super::setting(common::TILT_SENSITIVITY);
                 if setting != armed {
                     armed = setting;
                     arm(&mut accel, setting);

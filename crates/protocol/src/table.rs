@@ -21,7 +21,7 @@ use core::fmt;
 
 use postcard_schema::Schema;
 
-use crate::props::{Access, COMMON, Class, Kind, Prop, Type};
+use crate::props::{Access, COMMON, Class, Kind, MAX_COLOR, Prop, Type};
 
 /// The most bytes a table has. (The standard ones have 320 to 710.)
 pub const MAX_TABLE: usize = 2048;
@@ -60,7 +60,7 @@ pub const fn fingerprint(table: &[u8]) -> u32 {
 /// another table, and the two ends may not know yet that the node was flashed with another app (its
 /// [`NodeInfo`](crate::radio::NodeInfo) went to a gateway without a host; a command waited for it). So no
 /// value is read and none is set by the wrong table.
-pub const fn mark(fingerprint: u32) -> u16 {
+pub const fn table_mark(fingerprint: u32) -> u16 {
     (fingerprint ^ (fingerprint >> 16)) as u16
 }
 
@@ -130,9 +130,21 @@ impl Writer<'_> {
                     i += 1;
                 }
             }
+            Type::Color => self.byte(3),
         }
-        self.byte(p.access as u8);
-        self.text(p.default);
+        match p.access {
+            Access::State => self.byte(0),
+            Access::Control => self.byte(1),
+            Access::Event => self.byte(2),
+            Access::Setting { default } => {
+                self.byte(3);
+                self.int(default);
+            }
+            Access::LocalSetting { default } => {
+                self.byte(4);
+                self.int(default);
+            }
+        }
     }
 
     const fn props(&mut self, props: &[Prop]) {
@@ -200,9 +212,7 @@ pub enum Flaw {
     /// An enumeration without names, with more than [`MAX_NAMES`], with a name twice or with one that
     /// is no word (the same letters as a property's name).
     Names { id: u8 },
-    /// A setting's default is not a value of its type as the host prints it ([`Type::display`]): `on`
-    /// or `off`, a number in its range with all of its decimals (`0.50` of two), one of the names. Or
-    /// something that is no setting has one.
+    /// A setting's default is not a value of its type.
     Default { id: u8 },
 }
 
@@ -226,10 +236,7 @@ impl Flaw {
             Flaw::Names { .. } => {
                 "an enumeration needs 1 to 64 different names, each a word like a property's"
             }
-            Flaw::Default { .. } => {
-                "a setting needs a default: `on` or `off`, a number in its range with all its decimals, one \
-                 of the names; nothing else has one"
-            }
+            Flaw::Default { .. } => "a setting's default is not a value of its type",
         }
     }
 
@@ -427,83 +434,11 @@ const fn is_printable(bytes: &[u8], s: Span, max: usize) -> bool {
     true
 }
 
-/// Whether the text is this number with `decimals` decimals, as [`Type::display`] writes it, and what
-/// it is in wire units.
-const fn number(bytes: &[u8], s: Span, decimals: u8) -> Option<i64> {
-    let negative = s.len > 0 && bytes[s.at] == b'-';
-    let whole = negative as usize;
-    let fraction = if decimals == 0 { 0 } else { decimals as usize + 1 };
-    // At least one digit, and no more than an `i32` has: the sum cannot overflow.
-    if s.len <= whole + fraction || s.len > 12 {
-        return None;
-    }
-    let point = s.len - fraction;
-    if bytes[s.at + whole] == b'0' && point > whole + 1 {
-        return None;
-    }
-    let mut v = 0i64;
-    let mut i = whole;
-    while i < s.len {
-        let b = bytes[s.at + i];
-        if i == point {
-            if b != b'.' {
-                return None;
-            }
-        } else if b.is_ascii_digit() {
-            v = v * 10 + (b - b'0') as i64;
-        } else {
-            return None;
-        }
-        i += 1;
-    }
-    match (negative, v) {
-        (true, 0) => None,
-        (true, v) => Some(-v),
-        (false, v) => Some(v),
-    }
-}
-
-const fn is_text(bytes: &[u8], s: Span, text: &str) -> bool {
-    let text = text.as_bytes();
-    if s.len != text.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < s.len {
-        if bytes[s.at + i] != text[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-/// Whether `default` is a value of the type at `ty` (which [`check_type`] has passed).
-const fn is_value(table: &[u8], ty: usize, default: Span) -> Option<bool> {
-    let mut c = Cursor { bytes: table, at: ty };
-    match c.byte() {
-        Some(0) => Some(is_text(table, default, "on") || is_text(table, default, "off")),
-        Some(1) => {
-            let (Some(min), Some(max), Some(decimals)) = (c.int(), c.int(), c.byte()) else {
-                return None;
-            };
-            match number(table, default, decimals) {
-                Some(v) => Some(v >= min as i64 && v <= max as i64),
-                None => Some(false),
-            }
-        }
-        _ => {
-            let Some(mut left) = c.varint() else { return None };
-            while left > 0 {
-                let Some(name) = c.text() else { return None };
-                if same(table, name, default) {
-                    return Some(true);
-                }
-                left -= 1;
-            }
-            Some(false)
-        }
-    }
+/// The values that a type accepts.
+#[derive(Clone, Copy)]
+struct Range {
+    min: i32,
+    max: i32,
 }
 
 /// Whether a host takes this table: the one rule, for the firmware that is compiled with it and for the
@@ -530,16 +465,17 @@ pub const fn check(table: &[u8]) -> Result<(), Flaw> {
     while n < count {
         let id = form!(c.byte());
         let name = form!(c.text());
-        let ty = c.at;
-        pass!(check_type(&mut c, id));
+        let range = pass!(check_type(&mut c, id));
         let access = form!(c.byte());
-        if access > Access::LocalParam as u8 {
-            return Err(Flaw::Form);
-        }
-        let default = form!(c.text());
-        let setting = access == Access::Param as u8 || access == Access::LocalParam as u8;
-        if setting != form!(is_value(table, ty, default)) || (!setting && default.len > 0) {
-            return Err(Flaw::Default { id });
+        match access {
+            0..=2 => {}
+            3 | 4 => {
+                let default = form!(c.int());
+                if default < range.min || default > range.max {
+                    return Err(Flaw::Default { id });
+                }
+            }
+            _ => return Err(Flaw::Form),
         }
         let named = match slash(table, name) {
             None => is_word(table, name, MAX_WORD),
@@ -548,7 +484,7 @@ pub const fn check(table: &[u8]) -> Result<(), Flaw> {
                     at: name.at + at + 1,
                     len: name.len - at - 1,
                 };
-                access == Access::State as u8
+                access == 0 // `Access::State`
                     && is_word(table, Span { at: name.at, len: at }, MAX_WORD)
                     && is_word(table, member, MAX_WORD)
             }
@@ -586,9 +522,10 @@ pub const fn check(table: &[u8]) -> Result<(), Flaw> {
     Ok(())
 }
 
-const fn check_type(c: &mut Cursor<'_>, id: u8) -> Result<(), Flaw> {
+/// The type at the cursor, and which values it accepts ([`Type::accepts`]).
+const fn check_type(c: &mut Cursor<'_>, id: u8) -> Result<Range, Flaw> {
     match form!(c.byte()) {
-        0 => Ok(()),
+        0 => Ok(Range { min: 0, max: 1 }),
         1 => {
             let (min, max) = (form!(c.int()), form!(c.int()));
             let decimals = form!(c.byte());
@@ -599,7 +536,7 @@ const fn check_type(c: &mut Cursor<'_>, id: u8) -> Result<(), Flaw> {
             if !is_printable(c.bytes, unit, MAX_UNIT) {
                 return Err(Flaw::Unit { id });
             }
-            Ok(())
+            Ok(Range { min, max })
         }
         2 => {
             let count = form!(c.varint()) as usize;
@@ -623,8 +560,15 @@ const fn check_type(c: &mut Cursor<'_>, id: u8) -> Result<(), Flaw> {
                 names[n] = name;
                 n += 1;
             }
-            Ok(())
+            Ok(Range {
+                min: 0,
+                max: count as i32 - 1,
+            })
         }
+        3 => Ok(Range {
+            min: 0,
+            max: MAX_COLOR,
+        }),
         _ => Err(Flaw::Form),
     }
 }
@@ -664,7 +608,6 @@ mod host {
         pub name: String,
         pub ty: TypeDescription,
         pub access: Access,
-        pub default: String,
     }
 
     /// A property's type in a [`Description`], as [`Type`].
@@ -678,13 +621,14 @@ mod host {
             unit: String,
         },
         Enum(Vec<String>),
+        Color,
     }
 
     impl Description {
         /// Read a table a node sent.
         pub fn decode(table: &[u8]) -> Result<Self, Flaw> {
             check(table)?;
-            crate::from_bytes_exact(table).map_err(|_| Flaw::Form)
+            crate::decode_payload(table).map_err(|_| Flaw::Form)
         }
 
         /// The table's bytes, as the node has them.
@@ -710,9 +654,9 @@ mod host {
     }
 
     impl Table {
-        /// What every value read by this table carries ([`mark`]).
+        /// What every value read by this table carries ([`table_mark`]).
         pub fn mark(&self) -> u16 {
-            mark(self.fingerprint)
+            table_mark(self.fingerprint)
         }
 
         /// The tables of the standard apps ([`KINDS`](props::KINDS), in its order).
@@ -753,9 +697,9 @@ mod host {
                             let names: Vec<&'static str> = names.into_iter().map(text).collect();
                             Type::Enum(Box::leak(names.into_boxed_slice()))
                         }
+                        TypeDescription::Color => Type::Color,
                     },
                     access: p.access,
-                    default: text(p.default),
                 })
                 .collect();
             Ok(Box::leak(Box::new(Table {
@@ -806,9 +750,9 @@ mod host {
                             Type::Enum(names) => {
                                 TypeDescription::Enum(names.iter().map(|n| (*n).into()).collect())
                             }
+                            Type::Color => TypeDescription::Color,
                         },
                         access: p.access,
-                        default: p.default.into(),
                     })
                     .collect(),
             }
@@ -849,5 +793,5 @@ mod host {
     }
 
     /// (A test holds the list to [`KINDS`](props::KINDS).)
-    static STANDARD: [Table; props::KINDS.len()] = standard!(button, climate, control, motion, thermostat);
+    static STANDARD: [Table; props::KINDS.len()] = standard!(actuator, button, climate, motion, thermostat);
 }

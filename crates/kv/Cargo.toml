@@ -13,3 +13,6 @@ description = "no_std power-loss-safe key-value codec over byte-addressable EEPR
 # so EEPROM records stay byte-compatible with the firmware.
 [dependencies]
 tower-protocol.workspace = true
+
+[lints]
+workspace = true

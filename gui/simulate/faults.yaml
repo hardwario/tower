@@ -4,7 +4,7 @@ pace: {sleeping_period_ms: 5000}
 nodes:
   - {kind: climate, name: Kitchen, addr: "0x51570201"}
   - {kind: thermostat, name: Living room, addr: "0x51570202"}
-  - {kind: control, name: Hall lights, addr: "0x51570203"}
+  - {kind: actuator, name: Hall lights, addr: "0x51570203"}
 schedule:
   - {at_s: 20, do: offline, node: "0x51570201"}
   - {at_s: 30, do: rssi, node: "0x51570202", rssi: -105}

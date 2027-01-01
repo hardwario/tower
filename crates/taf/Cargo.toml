@@ -8,3 +8,5 @@ license.workspace = true
 repository.workspace = true
 description = "no_std, hardware-free kernels of taf, the TOWER Application Framework: the report policy (sample period, delta, heartbeat), the wall clock kept as an offset over the crystal clock, the weekly heating program and the thermostat's demand logic. Not the runtime (that is the SDK's `tower::taf`); split out so the logic is unit-tested on the host."
 
+[lints]
+workspace = true

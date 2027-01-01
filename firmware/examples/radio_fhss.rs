@@ -1,7 +1,7 @@
 //! radio_fhss: US 915 FHSS link (FCC §15.247), star topology.
 //!
-//!   TOWER_FEATURES=role-gateway just flash example radio_fhss   # hop time-master (beacons)
-//!   TOWER_FEATURES=role-node    just flash example radio_fhss   # follower (scans → locks → sends)
+//!   just flash example radio_fhss                            # hop time-master (beacons)
+//!   TOWER_FEATURES=role-node just flash example radio_fhss   # follower (scans → locks → sends)
 //!
 //! The gateway runs a free-running hop clock over 80 channels (903.0-926.7 MHz),
 //! beaconing each 300 ms slot's pseudo-random channel and then listening. The node
@@ -45,15 +45,7 @@ fn seq_of(d: &[u8]) -> u32 {
 }
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = NODE_ADDR;
@@ -83,17 +75,14 @@ async fn run(b: Board) {
     #[cfg(not(feature = "role-node"))]
     {
         net.add_peer(NODE_ADDR, &KEY);
-        if let Err(e) = net.enable_fhss(FhssRole::Master, FhssConfig::default()).await {
-            error!(target: "fhss", "enabling failed: {e}");
-            return;
-        }
+        net.enable_fhss(FhssRole::Master, FhssConfig::default());
         info!(
             target: "fhss",
             "master 0x{:08x}: hopping 80 channels, beacon and listen per 300 ms slot",
             GW_ADDR
         );
         loop {
-            let Some(s) = net.fhss_master_tick().await else {
+            let Some(s) = net.fhss_master_tick(false).await else {
                 continue; // master mode not active (shouldn't happen: enabled above)
             };
             if let Some(rx) = s.received {
@@ -112,10 +101,7 @@ async fn run(b: Board) {
     #[cfg(feature = "role-node")]
     {
         net.add_peer(GW_ADDR, &KEY);
-        if let Err(e) = net.enable_fhss(FhssRole::Node, FhssConfig::default()).await {
-            error!(target: "fhss", "enabling failed: {e}");
-            return;
-        }
+        net.enable_fhss(FhssRole::Node, FhssConfig::default());
         info!(
             target: "fhss",
             "node 0x{:08x}: scanning for a gateway beacon (parked on the rendezvous channel)",
@@ -138,7 +124,7 @@ async fn run(b: Board) {
                         was_synced = true;
                     }
                     if slot.got_beacon {
-                        match net.fhss_send(GW_ADDR, &seq.to_le_bytes(), true).await {
+                        match net.send(GW_ADDR, &seq.to_le_bytes(), true, 1).await {
                             SendResult::Delivered => {
                                 info!(target: "fhss", "#{} delivered on channel {}", seq, net.fhss_current_channel())
                             }

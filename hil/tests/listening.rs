@@ -1,4 +1,4 @@
-//! HIL listening-node group: Dongle = `radio_gateway`, Core = `radio_control`, a taf
+//! HIL listening-node group: Dongle = `radio_gateway`, Core = `radio_actuator`, a taf
 //! **listening** node (mains powered, receiver always on). The gateway sends such a node its queued
 //! downlink at once instead of holding it for the node's next uplink (docs/firmware/taf.md, "Classes"):
 //! here a property `Set` and a remote shell line each complete, end to end (queued on the gateway,
@@ -22,10 +22,10 @@
 
 use std::time::{Duration, Instant};
 
-use tower_hil::{Console, Frame, Role, bench_or_fail, build_image, frame_text};
-use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, Provision, QueueId};
-use tower_protocol::msg::RadioStat;
-use tower_protocol::props::control;
+use tower_hil::{Console, Frame, Role, bench_or_fail, build_image, frame_text, replies};
+use tower_protocol::mgmt::{Band, DeviceRole, MgmtOp, Provision, QueueId, TxOutcome};
+use tower_protocol::msg::GatewayEvent;
+use tower_protocol::props::{Class, actuator};
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 use tower_protocol::table::Table;
 
@@ -54,17 +54,7 @@ const SERIES_PATIENCE: Duration = Duration::from_secs(10);
 /// run. The beacons are even to one beacon (18 ms), a command's frame is about 16 ms and the run
 /// sends under thirty: spread over the slots, a channel gets a few. On one fixed channel they
 /// would add up to over 400 ms.
-const EVEN_MARGIN_MS: u32 = 150;
-
-fn describe(console: &mut Console, req_id: u16) -> (DeviceRole, u32, u8, u8) {
-    // 10 s: the first mgmt op after a reset (see gateway.rs).
-    let (result, data) = console
-        .mgmt_roundtrip(req_id, &MgmtOp::Describe, Duration::from_secs(10))
-        .expect("Describe reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    let info = postcard::from_bytes::<DeviceInfo>(&data).expect("DeviceInfo record");
-    (info.role, info.addr, info.band, info.channel)
-}
+const EVEN_MARGIN_MS: f64 = 150.0;
 
 /// Queue `cmd` for `node` on the gateway; the queue item's id.
 fn queue(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>) -> u16 {
@@ -72,22 +62,26 @@ fn queue(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>) -> u16 {
 }
 
 /// The same, with the seconds the item may wait.
-fn queue_for(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>, ttl: u16) -> u16 {
+fn queue_for(gw: &mut Console, req_id: u16, node: u32, cmd: &NodeCmd<'_>, ttl_s: u16) -> u16 {
     let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
     let n = radio::encode_node_cmd(cmd, &mut env).expect("encode NodeCmd");
-    let (result, data) = gw
-        .mgmt_roundtrip(
-            req_id,
-            &MgmtOp::QueuePush {
-                node_addr: node,
-                ttl,
-                data: &env[..n],
-            },
-            Duration::from_secs(4),
-        )
-        .expect("QueuePush reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    postcard::from_bytes::<QueueId>(&data).expect("QueueId").item
+    let push = MgmtOp::QueuePush {
+        node_addr: node,
+        ttl_s,
+        data: &env[..n],
+    };
+    gw.mgmt(req_id, &push).record::<QueueId>().expect("QueueId").item
+}
+
+/// The `set` of the relay, as the bridge sends it.
+fn set_relay(value: i32) -> NodeCmd<'static> {
+    NodeCmd::Set {
+        table_mark: Table::standard_named("actuator")
+            .expect("the app of this test")
+            .mark(),
+        id: actuator::POWER_RELAY,
+        value,
+    }
 }
 
 /// Read the gateway console from `t0` until queue item `item` was delivered and `answered` saw the
@@ -109,16 +103,16 @@ fn await_round_trip(
             break;
         };
         match &frame {
-            Frame::Stat(RadioStat::Tx { item: i, outcome, .. }) if *i == item => {
-                if *outcome == mgmt::TX_DELIVERED {
+            Frame::Gateway(GatewayEvent::Downlink { item: i, outcome, .. }) if *i == item => {
+                if *outcome == TxOutcome::Delivered {
                     delivered = Some(t0.elapsed());
                 } else {
-                    println!("queue item {item}: outcome {outcome} at {:?}", t0.elapsed());
+                    println!("queue item {item}: {outcome:?} at {:?}", t0.elapsed());
                 }
             }
-            Frame::Uplink { src, data, .. }
-                if *src == node && radio::decode_node_msg(data).is_ok_and(|m| answered(&m)) =>
-            {
+            Frame::Uplink {
+                node_addr: src, data, ..
+            } if *src == node && radio::decode_node_msg(data).is_ok_and(|m| answered(&m)) => {
                 answer = Some(t0.elapsed());
             }
             _ => {}
@@ -138,11 +132,7 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
         .expect("gateway console read");
     node.reset_into_app().expect("reset node");
     std::thread::sleep(RESTART_STEP * u32::from(round));
-    let set = NodeCmd::Set {
-        table: Table::standard_named("control").unwrap().mark(),
-        id: control::POWER_RELAY,
-        value: 1,
-    };
+    let set = set_relay(1);
     let item = queue_for(gw, 30 + round, node_addr, &set, 120);
     // The node listens for a moment before its first uplink, so the command can arrive even before that.
     let t0 = Instant::now();
@@ -156,17 +146,19 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
             break;
         };
         match &frame {
-            Frame::Stat(RadioStat::Tx { item: i, outcome, .. }) if *i == item => {
-                if *outcome == mgmt::TX_DELIVERED {
+            Frame::Gateway(GatewayEvent::Downlink { item: i, outcome, .. }) if *i == item => {
+                if *outcome == TxOutcome::Delivered {
                     delivered = Some(t0.elapsed());
                 } else {
-                    println!("restart {round}: outcome {outcome} at {:?}", t0.elapsed());
+                    println!("restart {round}: {outcome:?} at {:?}", t0.elapsed());
                 }
             }
-            Frame::Uplink { src, data, .. } if *src == node_addr => {
+            Frame::Uplink {
+                node_addr: src, data, ..
+            } if *src == node_addr => {
                 up.get_or_insert(t0.elapsed());
                 if let Ok(NodeMsg::Report { values, .. }) = radio::decode_node_msg(data)
-                    && values.contains(&(control::POWER_RELAY, 1))
+                    && values.contains(&(actuator::POWER_RELAY, 1))
                 {
                     reported = Some(t0.elapsed());
                 }
@@ -185,13 +177,6 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
     );
 }
 
-/// The number that follows `word` in `text` (`max 72 ms` gives 72).
-fn number_after(text: &str, word: &str) -> Option<u32> {
-    let mut words = text.split_whitespace();
-    words.find(|w| *w == word)?;
-    words.next()?.parse().ok()
-}
-
 /// US 915: a series of sets at uneven intervals, each in whatever hop slot is current, then the
 /// gateway's own account of its transmit airtime per hop channel (`gateway status`). Every set
 /// must be confirmed (all but one within the listening budget), every channel must have been
@@ -202,23 +187,14 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
     for i in 0..SERIES {
         let value = i32::from(i % 2 == 0);
         let t0 = Instant::now();
-        let item = queue(
-            gw,
-            100 + i,
-            node_addr,
-            &NodeCmd::Set {
-                table: Table::standard_named("control").unwrap().mark(),
-                id: control::POWER_RELAY,
-                value,
-            },
-        );
+        let item = queue(gw, 100 + i, node_addr, &set_relay(value));
         let (_, reported) = await_round_trip(
             gw,
             t0,
             item,
             node_addr,
             SERIES_PATIENCE,
-            |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, value))),
+            |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(actuator::POWER_RELAY, value))),
         );
         let took = reported.unwrap_or_else(|| panic!("set {i} of the series was not confirmed"));
         late += u32::from(took > LISTEN_BUDGET);
@@ -236,18 +212,14 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
     let _ = gw
         .collect_for(Duration::from_secs(11))
         .expect("gateway console read");
-    let (result, text) = gw
-        .shell_roundtrip(200, "gateway status", Duration::from_secs(4))
-        .expect("gateway status reply");
-    assert_eq!(result, 0, "gateway status: {text}");
-    let line = text
-        .lines()
-        .find(|l| l.starts_with("hopping:"))
-        .unwrap_or_else(|| panic!("no hopping line in {text:?}"));
-    println!("{line}");
-    let figure = |word| number_after(line, word).unwrap_or_else(|| panic!("no `{word}` in {line:?}"));
-    let (used, of, max, mean) = (figure("hopping:"), figure("of"), figure("max"), figure("mean"));
+    let text = gw.shell(200, "gateway status");
+    let line = |name| replies::value(&text, name).unwrap_or_else(|| panic!("no `{name}` in {text:?}"));
+    let channels = line("hop-channels");
+    println!("hop channels: {channels}");
+    let (used, of) = channels.split_once(" of ").expect("`N of M`");
     assert_eq!(used, of, "every hop channel was transmitted on");
+    let airtime = |name| replies::number(&text, name).unwrap_or_else(|| panic!("no `{name}` in {text:?}"));
+    let (max, mean) = (airtime("hop-airtime-max"), airtime("hop-airtime-mean"));
     assert!(
         max <= mean + EVEN_MARGIN_MS,
         "airtime per channel: max {max} ms is more than {EVEN_MARGIN_MS} ms above the mean {mean} ms"
@@ -257,35 +229,26 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
 /// Switch the relay off, within the listening budget.
 fn relay_off(gw: &mut Console, node_addr: u32, req_id: u16) {
     let t0 = Instant::now();
-    let item = queue(
-        gw,
-        req_id,
-        node_addr,
-        &NodeCmd::Set {
-            table: Table::standard_named("control").unwrap().mark(),
-            id: control::POWER_RELAY,
-            value: 0,
-        },
-    );
+    let item = queue(gw, req_id, node_addr, &set_relay(0));
     let (_, off) = await_round_trip(
         gw,
         t0,
         item,
         node_addr,
         LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, 0))),
+        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(actuator::POWER_RELAY, 0))),
     );
     assert!(off.is_some(), "the relay went off within {LISTEN_BUDGET:?}");
 }
 
 #[test]
-#[ignore = "requires the HIL bench (Dongle=gateway + Core=radio_control in RF range)"]
+#[ignore = "requires the HIL bench (Dongle=gateway + Core=radio_actuator in RF range)"]
 fn listening_node_takes_downlinks_at_once() {
     let bench = bench_or_fail();
     let gw_bin = build_image("app", "radio_gateway", "").expect("build gateway");
     bench.flash(Role::Dongle, &gw_bin).expect("flash gateway");
-    let node_bin = build_image("app", "radio_control", "").expect("build radio_control");
-    bench.flash(Role::Core, &node_bin).expect("flash radio_control");
+    let node_bin = build_image("app", "radio_actuator", "").expect("build radio_actuator");
+    bench.flash(Role::Core, &node_bin).expect("flash radio_actuator");
 
     let mut gw = Console::open(&bench.dongle.serial).expect("open gateway console");
     let mut node = Console::open(&bench.core.serial).expect("open node console");
@@ -295,44 +258,37 @@ fn listening_node_takes_downlinks_at_once() {
     let _ = node.wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }));
     std::thread::sleep(Duration::from_millis(300)); // post-Hello boot-burst guard
 
-    let (gw_role, gw_addr, band, channel) = describe(&mut gw, 1);
-    assert_eq!(gw_role, DeviceRole::Gateway);
-    let (node_role, node_addr, _, _) = describe(&mut node, 1);
-    assert_eq!(node_role, DeviceRole::Node);
+    let gateway = gw.describe(1).expect("the gateway's Describe");
+    assert!(matches!(gateway.role, DeviceRole::Gateway { .. }));
+    let this = node.describe(1).expect("the node's Describe");
+    assert!(matches!(this.role, DeviceRole::Node { .. }));
+    let node_addr = this.addr;
 
-    // Cable pairing as `tower nodes add --port` does it, registered as a listening node (no
-    // NODE_FLAG_SLEEPING: what the bridge sets from the node's `NodeInfo`).
+    // Cable pairing as `tower nodes add --cable` does it, registered as a listening node (what the
+    // bridge sets from the node's `NodeInfo`).
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).expect("no entropy source for the bench node key");
-    let (result, _) = gw
-        .mgmt_roundtrip(
-            2,
-            &MgmtOp::NodeAdd {
-                addr: node_addr,
-                key,
-                name: "bench",
-                flags: 0,
-                tx_floor: 0,
-                rx_floor: 0,
-            },
-            Duration::from_secs(4),
-        )
-        .expect("NodeAdd reply");
-    assert_eq!(result, mgmt::MGMT_OK, "gateway registers the node");
-    let (result, _) = node
-        .mgmt_roundtrip(
-            2,
-            &MgmtOp::Provision(Provision {
-                addr: None,
-                gw_addr,
-                key,
-                band,
-                channel,
-            }),
-            Duration::from_secs(4),
-        )
-        .expect("Provision reply");
-    assert_eq!(result, mgmt::MGMT_OK, "node accepts the credentials");
+    gw.mgmt(
+        2,
+        &MgmtOp::NodeAdd {
+            addr: node_addr,
+            key,
+            name: "bench",
+            class: Class::Listening,
+            tx_floor: 0,
+            rx_floor: 0,
+        },
+    );
+    node.mgmt(
+        2,
+        &MgmtOp::Provision(Provision {
+            addr: None,
+            gw_addr: gateway.addr,
+            key,
+            band: gateway.band,
+            channel: gateway.channel,
+        }),
+    );
     node.resync();
     let ready = node
         .wait_for(Duration::from_secs(20), |f| {
@@ -343,18 +299,18 @@ fn listening_node_takes_downlinks_at_once() {
 
     // The node's first uplink (its `Info`). On US 915 it comes once the node has found the
     // gateway's hop schedule, which it then follows; before that nothing reaches it.
-    let hopping = band == mgmt::BAND_US915;
+    let hopping = gateway.band == Band::Us915;
     let first_by = if hopping { LOCK_BUDGET } else { BOOT_BUDGET };
     let t0 = Instant::now();
     let first = gw
         .wait_for(
             first_by,
-            |f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr),
+            |f| matches!(f, Frame::Uplink { node_addr: src, .. } if *src == node_addr),
         )
         .expect("gateway console read");
     println!(
         "band {}: the node's first uplink {:?} after its boot",
-        if hopping { "us915" } else { "eu868" },
+        gateway.band,
         t0.elapsed()
     );
     assert!(first.is_some(), "the node's first uplink within {first_by:?}");
@@ -368,7 +324,7 @@ fn listening_node_takes_downlinks_at_once() {
             .expect("gateway console read");
         if !frames
             .iter()
-            .any(|f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr))
+            .any(|f| matches!(f, Frame::Uplink { node_addr: src, .. } if *src == node_addr))
         {
             break;
         }
@@ -378,23 +334,14 @@ fn listening_node_takes_downlinks_at_once() {
     // 1. A property set (MQTT `nodes/{addr}/set/power-relay`): delivered at once, confirmed by the
     //    node's report of the new value.
     let t0 = Instant::now();
-    let item = queue(
-        &mut gw,
-        10,
-        node_addr,
-        &NodeCmd::Set {
-            table: Table::standard_named("control").unwrap().mark(),
-            id: control::POWER_RELAY,
-            value: 1,
-        },
-    );
+    let item = queue(&mut gw, 10, node_addr, &set_relay(1));
     let (delivered, reported) = await_round_trip(
         &mut gw,
         t0,
         item,
         node_addr,
         LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, 1))),
+        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(actuator::POWER_RELAY, 1))),
     );
     println!("set power-relay: delivered {delivered:?}, reported {reported:?}");
     assert!(
@@ -424,7 +371,7 @@ fn listening_node_takes_downlinks_at_once() {
         item,
         node_addr,
         LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Shell(c) if c.cmd_id == 5 && c.last),
+        |m| matches!(m, NodeMsg::Shell(c) if c.cmd_id == 5 && c.end.is_some()),
     );
     println!("remote shell: delivered {delivered:?}, replied {replied:?}");
     assert!(

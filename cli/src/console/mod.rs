@@ -22,14 +22,15 @@ use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::layout::Rect;
+use tower_host::link::{Link, Reopen};
 use tower_host::session::{FramingWatch, MAX_RESPONSE_BYTES, Mismatch, completion_start, read_some};
 use tower_host::term::sanitize_line;
 use tower_protocol::msg::{
-    CandidateKind, Dropped, Event as EvMsg, Hello, Level, Log, Print, ShellCommand, ShellComplete,
-    ShellCompletions, ShellResponse,
+    CandidateKind, Hello, Level, ShellCommand, ShellComplete, ShellCompletions, ShellResponse, ShellResult,
 };
-use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
+use tower_protocol::{FrameDecoder, Msg, MsgType, decode_frame, decode_msg, encode_frame};
 
+use crate::commands::MAX_LINE;
 use crate::history::History;
 use crate::render::device_text;
 use crate::ui::{self, Buttons, Feed, Notice, Prompt, Seen, ShellLine, Tone};
@@ -41,7 +42,7 @@ const CAP: usize = 5000;
 /// "no response … (timed out)" marker. The same idle budget as `exec`/`shell`'s default
 /// `--timeout` (sized above the firmware's ~5.2 s EEPROM-compaction stall), so a slow but
 /// healthy command is never written off early.
-const PENDING_IDLE: Duration = Duration::from_millis(crate::DEFAULT_TIMEOUT_MS);
+const PENDING_IDLE: Duration = crate::args::REPLY_WAIT;
 
 /// A boot `Hello` orphans the commands sent to the *previous* device session, but a command
 /// typed in the same instant may already have reached the new one: the Hello is read up to a
@@ -194,8 +195,7 @@ struct Places {
 }
 
 struct App {
-    port_name: String,
-    sp: Option<Box<dyn serialport::SerialPort>>,
+    link: Link,
     dec: FrameDecoder,
     /// The firmware and its session number, from its last `Hello`; `None` until one is heard (a
     /// board that was running already does not say it again).
@@ -257,7 +257,6 @@ struct App {
     /// Last failed (re)connect error, shown next to the reconnect indicator. `None` while
     /// connected or before the first failed attempt.
     last_open_error: Option<String>,
-    last_open_attempt: Instant,
     /// The moment the reset pulse released, after `--reset` or `R`. Cleared by the first `Hello`;
     /// while set, the header says "starting" with the seconds, so a slow boot (a fallback EEPROM
     /// compaction can hold the chip ~5 s; docs/firmware/storage.md) reads as progress, not a dead
@@ -320,10 +319,9 @@ struct PendingReq {
 }
 
 impl App {
-    fn new(port_name: String, history: History) -> Self {
+    fn new(link: Link, history: History) -> Self {
         App {
-            port_name,
-            sp: None,
+            link,
             dec: FrameDecoder::new(),
             device: None,
             logs: Feed::new(CAP),
@@ -355,7 +353,6 @@ impl App {
             mismatch: None,
             framing: FramingWatch::default(),
             last_open_error: None,
-            last_open_attempt: Instant::now() - Duration::from_secs(10),
             boot_wait: None,
             places: Places::default(),
             quit: false,
@@ -365,7 +362,7 @@ impl App {
     }
 
     fn connected(&self) -> bool {
-        self.sp.is_some()
+        self.link.is_up()
     }
 
     fn set_focus(&mut self, pane: Pane) {
@@ -434,10 +431,10 @@ fn expire_pending(app: &mut App, now: Instant) {
     }
 }
 
-/// The port failed: drop the handle (the next tick reconnects) and close every in-flight
-/// command and completion: their remaining frames can never arrive on a new connection.
+/// The port failed (the link let go of it, and is opened again when that is due): close every
+/// in-flight command and completion, as their remaining frames can never arrive on a new connection.
 fn drop_link(app: &mut App) {
-    app.sp = None;
+    app.link.close();
     abandon_all(app, " (link lost)");
     app.pending_req = None;
 }
@@ -462,15 +459,14 @@ fn append_response_text(app: &mut App, text: &str) {
     }
 }
 
-pub fn run(port: String, reset: bool) -> Result<()> {
+pub(crate) fn run(port: &str, reset: bool) -> Result<()> {
     // The FIRST open is fatal (same contract as the streaming commands): a bad `--device`
     // (typo, EBUSY, EACCES) must exit 1 with the real OS error, not silently spin in the
     // reconnect loop behind an empty screen. Open BEFORE ratatui grabs the terminal so
     // the error prints normally. `--reset` is consumed here, on the initial attach; the
     // reconnect path never re-resets (a flaky link mustn't become a reboot loop).
-    let sp = open_port(&port, reset)?;
-    let mut app = App::new(port, History::load());
-    app.sp = Some(sp);
+    let link = Link::open(port, reset, READ_TIMEOUT)?;
+    let mut app = App::new(link, History::load());
     if reset {
         app.boot_wait = Some(Instant::now());
     }
@@ -489,13 +485,6 @@ const POLL_IDLE: Duration = Duration::from_millis(33);
 /// The console port's read timeout: reads return at once when nothing is there, so draining
 /// the port never stalls the keyboard (the loop's sleep is the key poll above).
 const READ_TIMEOUT: Duration = Duration::from_millis(1);
-
-/// Open the console port for the TUI (see [`READ_TIMEOUT`]).
-fn open_port(port: &str, reset: bool) -> Result<Box<dyn serialport::SerialPort>> {
-    let mut sp = tower_host::port::open_console_responsive(port, reset)?;
-    let _ = sp.set_timeout(READ_TIMEOUT);
-    Ok(sp)
-}
 
 fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
     while !app.quit {
@@ -534,20 +523,18 @@ fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
 }
 
 fn ensure_connected(app: &mut App) {
-    if app.sp.is_some() {
+    if app.link.is_up() || !app.link.retry_in().is_zero() {
         return;
     }
-    if app.last_open_attempt.elapsed() < Duration::from_millis(800) {
-        return;
-    }
-    app.last_open_attempt = Instant::now();
-    // Reconnect without re-resetting (never re-reset on a flaky link). Unlike the fatal first
-    // open in `run`, a later failure isn't fatal (we keep retrying), but we no longer drop it
-    // on the floor: stash it so the header can show *why* (EBUSY, EACCES, ENOENT, …) next to
-    // the reconnect indicator instead of a bare "reconnecting…" with a green-looking UI.
-    match open_port(&app.port_name, false) {
-        Ok(sp) => {
-            app.sp = Some(sp);
+    // Unlike the fatal first open in `run`, a later failure isn't fatal (we keep retrying), but the
+    // header shows *why* (EBUSY, EACCES, …) next to the reconnect indicator instead of a bare
+    // "reconnecting…".
+    match app.link.reopen() {
+        Reopen::Up { moved } => {
+            if moved {
+                let text = format!("The board is on {} now", app.link.port());
+                app.push_log(LogLine::Note(Tone::Info, text));
+            }
             app.last_open_error = None;
             app.dec.reset();
             // Nothing from the previous connection can still be answered (`drop_link` already
@@ -558,7 +545,8 @@ fn ensure_connected(app: &mut App) {
             app.resp_partial = false;
             app.pending_req = None;
         }
-        Err(e) => app.last_open_error = Some(tower_host::term::error_line(&e)),
+        Reopen::Absent => app.last_open_error = Some("the board is not plugged in".into()),
+        Reopen::Failed(e) => app.last_open_error = Some(sanitize_line(&e.to_string()).into_owned()),
     }
 }
 
@@ -570,14 +558,13 @@ const DRAIN_READS: usize = 16;
 fn drain_serial(app: &mut App) {
     let mut buf = [0u8; 512];
     for _ in 0..DRAIN_READS {
-        let Some(mut sp) = app.sp.take() else {
+        if !app.link.is_up() {
             return;
-        };
+        }
         // `read_some` folds the idle read timeout and a signal-interrupted poll (a terminal
         // resize delivers SIGWINCH) into "nothing yet"; only a real port failure drops the link.
-        match read_some(&mut *sp, &mut buf) {
+        match read_some(&mut app.link, &mut buf) {
             Ok(n) => {
-                app.sp = Some(sp);
                 for &b in &buf[..n] {
                     // Copy the deframed bytes out so the `app.dec` borrow ends before we
                     // borrow `app` mutably in `handle_frame`.
@@ -589,7 +576,7 @@ fn drain_serial(app: &mut App) {
                     return;
                 }
             }
-            Err(_) => return drop_link(app), // `sp` is dropped here → reconnect on the next tick
+            Err(_) => return drop_link(app),
         }
     }
 }
@@ -598,12 +585,19 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
     // Capture the decode error instead of dropping the frame silently: a wall of these behind a
     // green "connected" dot is exactly the stale-peer symptom that used to show empty panes. Count them (shown in the header) and, on the first frame carrying another schema
     // tag, shout a red line into the log pane naming the device and the remedy.
-    let decoded = decode_frame(inner);
+    let decoded = decode_msg(inner);
     if app.framing.observe(&decoded) {
         app.push_log(LogLine::Note(Tone::Bad, FramingWatch::MESSAGE.to_string()));
     }
-    let (mt, seq, payload) = match decoded {
+    let (seq, msg) = match decoded {
         Ok(t) => t,
+        // The frame is whole and of our schema, its payload does not read: counted apart. It was
+        // the next one all the same.
+        Err(tower_protocol::Error::Malformed) => {
+            app.payload_errors += 1;
+            app.last_seq = decode_frame(inner).ok().map(|(_, seq, _)| seq).or(app.last_seq);
+            return;
+        }
         Err(e) => {
             app.decode_failures += 1;
             if let tower_protocol::Error::SchemaMismatch { got } = e {
@@ -635,7 +629,7 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
     // session and re-baselines `seq` (the console re-emits `Hello` on every USB plug-in), so a
     // fresh 0 isn't a spurious gap.
     let mut awaited = false;
-    if matches!(mt, MsgType::Hello) {
+    if matches!(msg, Msg::Hello(_)) {
         awaited = app.boot_wait.take().is_some();
         app.last_seq = None;
         // A new device session: commands sent to the old one died with it (the shell
@@ -660,75 +654,52 @@ fn handle_frame(app: &mut App, inner: &[u8]) {
     }
     app.last_seq = Some(seq);
 
-    match mt {
+    match msg {
         // A Hello with our tag: the device runs a firmware from this checkout (again), so any
         // earlier mismatch is over (a later one gets its own warning).
-        MsgType::Hello => match postcard::from_bytes::<Hello>(payload) {
-            Ok(h) => {
-                app.mismatch = None;
-                app.warned_mismatch = false;
-                on_hello(app, &h, awaited);
+        Msg::Hello(h) => {
+            app.mismatch = None;
+            app.warned_mismatch = false;
+            on_hello(app, &h, awaited);
+        }
+        Msg::Log(l) => app.push_log(LogLine::Record {
+            uptime_us: l.uptime_us,
+            level: l.level,
+            module: sanitize_line(l.module).into_owned(),
+            message: sanitize_line(l.message).into_owned(),
+        }),
+        Msg::Print(p) => {
+            for line in device_text(p.text.trim_end()).lines() {
+                app.push_log(LogLine::Print(line.to_string()));
             }
-            Err(_) => app.payload_errors += 1,
-        },
-        MsgType::Log => match postcard::from_bytes::<Log>(payload) {
-            Ok(l) => app.push_log(LogLine::Record {
-                uptime_us: l.uptime_us,
-                level: l.level,
-                module: sanitize_line(l.module).into_owned(),
-                message: sanitize_line(l.message).into_owned(),
-            }),
-            Err(_) => app.payload_errors += 1,
-        },
-        MsgType::Print => match postcard::from_bytes::<Print>(payload) {
-            Ok(p) => {
-                for line in device_text(p.text.trim_end()).lines() {
-                    app.push_log(LogLine::Print(line.to_string()));
-                }
-            }
-            Err(_) => app.payload_errors += 1,
-        },
-        MsgType::Event => match postcard::from_bytes::<EvMsg>(payload) {
-            Ok(e) => {
-                let field =
-                    |(k, v): &(&str, &str)| (sanitize_line(k).into_owned(), sanitize_line(v).into_owned());
-                let line = EventLine {
-                    name: sanitize_line(e.name).into_owned(),
-                    fields: e.fields.iter().map(field).collect(),
-                };
-                let shown = app.filter.shows_event(&line);
-                app.events.push(((app.clock)(), line), shown);
-            }
-            Err(_) => app.payload_errors += 1,
-        },
-        MsgType::Dropped => match postcard::from_bytes::<Dropped>(payload) {
-            Ok(d) => {
-                let text = format!(
-                    "{} lost: the board logs faster than the cable carries",
-                    crate::ui::count(d.count as usize, "record")
-                );
-                app.push_log(LogLine::Note(Tone::Warn, text));
-            }
-            Err(_) => app.payload_errors += 1,
-        },
-        // Chunks (`chunk`/`last`) stream into the scrollback line by line as they arrive; a
-        // chunk boundary mid-line continues the open line in place (see `append_response_text`).
-        MsgType::ShellResponse => match postcard::from_bytes::<ShellResponse>(payload) {
-            Ok(r) => on_shell_response(app, &r),
-            Err(_) => app.payload_errors += 1,
-        },
-        MsgType::ShellCompletions => {
-            match postcard::from_bytes::<ShellCompletions>(payload) {
-                Ok(c) if app.pending_req.as_ref().is_some_and(|r| r.req_id == c.req_id) => {
-                    // Typed on meanwhile: the answer is about a line that is no longer there.
-                    if let Some(r) = app.pending_req.take()
-                        && (r.line == app.prompt.line && r.cursor == app.prompt.cursor)
-                    {
-                        apply_completion(app, &c, r.again);
-                    }
-                }
-                Ok(_) => {} // a completion for a stale req_id: ignore
-                Err(_) => app.payload_errors += 1,
+        }
+        Msg::Event(e) => {
+            let field =
+                |(k, v): &(&str, &str)| (sanitize_line(k).into_owned(), sanitize_line(v).into_owned());
+            let line = EventLine {
+                name: sanitize_line(e.name).into_owned(),
+                fields: e.fields.iter().map(field).collect(),
+            };
+            let shown = app.filter.shows_event(&line);
+            app.events.push(((app.clock)(), line), shown);
+        }
+        Msg::Dropped(d) => {
+            let text = format!(
+                "{} lost: the board logs faster than the cable carries",
+                crate::ui::count(d.count as usize, "record")
+            );
+            app.push_log(LogLine::Note(Tone::Warn, text));
+        }
+        // Chunks stream into the scrollback line by line as they arrive; a chunk boundary mid-line
+        // continues the open line in place (see `append_response_text`).
+        Msg::ShellResponse(r) => on_shell_response(app, &r),
+        // A completion for a stale req_id is ignored.
+        Msg::ShellCompletions(c) if app.pending_req.as_ref().is_some_and(|r| r.req_id == c.req_id) => {
+            // Typed on meanwhile: the answer is about a line that is no longer there.
+            if let Some(r) = app.pending_req.take()
+                && (r.line == app.prompt.line && r.cursor == app.prompt.cursor)
+            {
+                apply_completion(app, &c, r.again);
             }
         }
         _ => {}
@@ -757,11 +728,11 @@ fn on_hello(app: &mut App, h: &Hello, awaited: bool) {
 }
 
 /// Route one `ShellResponse` chunk to its in-flight command, streaming its text into the
-/// scrollback as it arrives (no wait for `last`).
+/// scrollback as it arrives (no wait for its end).
 ///
 /// Matched by `cmd_id` ANYWHERE in the queue, not just at the front. The device's shell
 /// serializes, so an answer for entry `i` proves every older entry is finished: its command was
-/// lost on the way in, its `last` chunk was CRC-dropped, or the device reset mid-command.
+/// lost on the way in, its last chunk was CRC-dropped, or the device reset mid-command.
 /// Matching only the front let one such stale entry swallow every later response: the shell
 /// went permanently mute. Now the stale ones are closed with a marker and the stream carries
 /// on. An unknown `cmd_id` (a late chunk of an abandoned command) is ignored.
@@ -811,11 +782,11 @@ fn on_shell_response(app: &mut App, r: &ShellResponse) {
         return;
     }
     append_response_text(app, r.text);
-    if r.last {
+    if let Some(result) = r.end {
         app.resp_partial = false;
         // What it printed tells that it worked; a command that prints nothing says so.
-        if r.result != 0 || silent {
-            app.push_shell(ShellLine::Done(r.result));
+        if result != ShellResult::Ok || silent {
+            app.push_shell(ShellLine::Done(result));
         }
         app.pending.pop_front();
     }
@@ -917,10 +888,7 @@ fn send_command(app: &mut App) {
     // reassembly for a command that never left, and say why.
     if !send_frame(app, MsgType::ShellCommand, &ShellCommand { cmd_id, line: &line }) {
         let why = if app.connected() {
-            format!(
-                "The line is too long: {} bytes at most",
-                tower_protocol::MAX_FRAME - 12
-            )
+            format!("The line is too long: {MAX_LINE} bytes at most")
         } else {
             "Not sent: the board is not connected".to_string()
         };
@@ -943,16 +911,17 @@ fn send_command(app: &mut App) {
 }
 
 fn send_frame<T: serde::Serialize>(app: &mut App, mt: MsgType, payload: &T) -> bool {
-    let Some(sp) = app.sp.as_mut() else {
+    if !app.link.is_up() {
         return false;
-    };
+    }
     let mut buf = [0u8; tower_protocol::MAX_WIRE];
     let Ok(n) = encode_frame(mt, app.seq, payload, &mut buf) else {
         return false;
     };
     app.seq = app.seq.wrapping_add(1);
-    if sp.write_all(&buf[..n]).and_then(|_| sp.flush()).is_err() {
-        drop_link(app); // trigger reconnect
+    let sent = app.link.write_all(&buf[..n]).and_then(|()| app.link.flush());
+    if sent.is_err() {
+        drop_link(app);
         return false;
     }
     true
@@ -961,10 +930,10 @@ fn send_frame<T: serde::Serialize>(app: &mut App, mt: MsgType, payload: &T) -> b
 /// Pulse the board's reset line, as `tower reset` does. A Core Module r1's USB goes away with it
 /// and the loop reconnects.
 fn restart(app: &mut App) {
-    let Some(sp) = app.sp.as_mut() else {
+    if !app.link.is_up() {
         return app.say(Tone::Warn, "The board is not connected");
-    };
-    if tower_host::port::pulse_reset_into_app(&mut **sp).is_err() {
+    }
+    if app.link.reset().is_err() {
         return drop_link(app);
     }
     app.boot_wait = Some(Instant::now());

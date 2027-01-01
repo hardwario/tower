@@ -12,12 +12,12 @@ use super::*;
 const NODE: u32 = 0xAB12;
 /// How many commands the gateway's queue holds for one node.
 const QUEUE: usize = 2;
-/// The properties set (of `radio_control`), with how many values each is given.
+/// The properties set (of `radio_actuator`), with how many values each is given.
 const PROPS: [(&str, u8, u32); 4] = [
-    ("power-relay", props::control::POWER_RELAY, 2),
-    ("strip", props::control::STRIP, 2),
-    ("brightness", props::control::BRIGHTNESS, 101),
-    ("speed", props::control::SPEED, 100),
+    ("power-relay", props::actuator::POWER_RELAY, 2),
+    ("strip", props::actuator::STRIP, 2),
+    ("strip-brightness", props::actuator::BRIGHTNESS, 101),
+    ("strip-speed", props::actuator::SPEED, 100),
 ];
 
 /// A small generator (xorshift), so that a run can be made again.
@@ -39,6 +39,9 @@ enum Command {
     Shell(u16),
     Other,
 }
+
+/// The records of an answer, or why there are none.
+type Answer = Result<Vec<Vec<u8>>, MgmtResult>;
 
 /// The far end of the serial cable: a gateway with its queue, and the node behind it.
 #[derive(Default)]
@@ -63,17 +66,18 @@ impl World {
         self.last_item = 0;
     }
 
-    /// The gateway takes the oldest request; its answer.
-    fn take(&mut self) -> Option<(u16, u8, Vec<u8>)> {
+    /// The gateway takes the oldest request; its answer: the records, or why not.
+    fn take(&mut self) -> Option<(u16, Answer)> {
         let frame = self.inbox.pop_front()?;
         let mut decoder = tower_protocol::FrameDecoder::new();
         let inner = frame
             .iter()
             .find_map(|&b| decoder.push(b).map(|s| s.to_vec()))
             .unwrap();
-        let (_, _, payload) = decode_frame(&inner).unwrap();
-        let request: tower_protocol::msg::MgmtRequest = postcard::from_bytes(payload).unwrap();
-        let (code, data) = match request.op {
+        let Ok((_, Msg::MgmtRequest(request))) = decode_msg(&inner) else {
+            panic!("not a management request");
+        };
+        let answer = match request.op {
             MgmtOp::QueuePush { data, .. } if self.queue.len() < QUEUE => {
                 let command = match radio::decode_node_cmd(data).unwrap() {
                     NodeCmd::Set { id, value, .. } => Command::Set(id, value),
@@ -83,34 +87,38 @@ impl World {
                 self.last_item += 1;
                 self.queue.push((self.last_item, command));
                 let item = QueueId { item: self.last_item };
-                (MGMT_OK, postcard::to_stdvec(&item).unwrap())
+                Ok(vec![postcard::to_stdvec(&item).unwrap()])
             }
-            MgmtOp::QueuePush { .. } => (mgmt::MGMT_FULL, Vec::new()),
+            MgmtOp::QueuePush { .. } => Err(MgmtResult::Full),
             MgmtOp::QueueDrop { item, .. } => {
                 let before = self.queue.len();
                 self.queue.retain(|(i, _)| item.is_some_and(|item| item != *i));
-                let dropped = self.queue.len() < before;
-                let code = if dropped { MGMT_OK } else { mgmt::MGMT_NOT_FOUND };
-                (code, Vec::new())
+                if self.queue.len() < before {
+                    Ok(Vec::new())
+                } else {
+                    Err(MgmtResult::NotFound)
+                }
             }
             MgmtOp::QueueList { .. } => {
                 let entry = |&(item, _): &(u16, Command)| QueueEntry {
                     node_addr: NODE,
                     item,
-                    age: 0,
-                    ttl: 3600,
+                    age_s: 0,
+                    ttl_s: 3600,
                     data: &[],
                 };
                 let list = self.queue.iter().map(entry);
-                (
-                    MGMT_OK,
-                    list.flat_map(|e| postcard::to_stdvec(&e).unwrap()).collect(),
-                )
+                Ok(list.map(|e| postcard::to_stdvec(&e).unwrap()).collect())
             }
-            MgmtOp::NodeList => (MGMT_OK, stored_record(NODE, "kitchen", 0, table_of("control"))),
-            _ => (mgmt::MGMT_BAD_ARG, Vec::new()),
+            MgmtOp::NodeList => Ok(vec![stored_record(
+                NODE,
+                "kitchen",
+                Class::Listening,
+                table_of("actuator"),
+            )]),
+            _ => Err(MgmtResult::BadArgument),
         };
-        Some((request.req_id, code, data))
+        Some((request.req_id, answer))
     }
 
     /// The node takes the oldest command: what the bridge hears of that.
@@ -119,10 +127,10 @@ impl World {
             return Vec::new();
         }
         let (item, command) = self.queue.remove(0);
-        let mut heard = vec![Input::SerialFrame(SerialMsg::Stat(RadioStat::Tx {
-            dest: NODE,
+        let mut heard = vec![Input::SerialFrame(SerialMsg::Gateway(GatewayEvent::Downlink {
+            node_addr: NODE,
             item,
-            outcome: mgmt::TX_DELIVERED,
+            outcome: TxOutcome::Delivered,
             ack_rssi: None,
         }))];
         match command {
@@ -132,11 +140,10 @@ impl World {
             Command::Shell(cmd_id) => {
                 *self.ran.entry(cmd_id).or_default() += 1;
                 self.counter += 1;
-                let reply = NodeMsg::Shell(radio::NodeShellChunk {
+                let reply = NodeMsg::Shell(ShellResponse {
                     cmd_id,
-                    result: 0,
                     chunk: 0,
-                    last: true,
+                    end: Some(ShellResult::Ok),
                     text: "ok",
                 });
                 heard.push(msg_uplink(NODE, self.counter, &reply));
@@ -150,7 +157,7 @@ impl World {
 fn chaos(run: u64) {
     let mut random = Random((run + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut e = engine();
-    with_kind(&mut e, NODE, "radio_control");
+    with_kind(&mut e, NODE, "radio_actuator");
     let mut world = World {
         session: 7,
         counter: 100,
@@ -167,8 +174,11 @@ fn chaos(run: u64) {
         match random.below(if quiet { 3 } else { 14 }) {
             0 => out = e.handle(Input::Tick),
             1 | 3 => {
-                if let Some((request, code, data)) = world.take() {
-                    out = reply(&mut e, request, code, &data);
+                if let Some((request, answer)) = world.take() {
+                    out = match answer {
+                        Ok(records) => reply_all(&mut e, request, &records),
+                        Err(refused) => reply(&mut e, request, refused, &[]),
+                    };
                 }
             }
             2 | 4 => {
@@ -179,7 +189,7 @@ fn chaos(run: u64) {
             5..=7 => {
                 let (name, id, values) = PROPS[random.below(4) as usize];
                 let value = match name {
-                    "speed" => 10 + random.below(values),
+                    "strip-speed" => 10 + random.below(values),
                     _ => random.below(values),
                 };
                 wanted.insert(id, value as i32);
@@ -234,10 +244,7 @@ fn chaos(run: u64) {
 
     assert_eq!(world.values, wanted, "run {run}: each property at its last value");
     assert_eq!(e.node_payloads()[0].queued, 0, "run {run}: nothing waits");
-    assert!(
-        world.queue.is_empty() && e.nodes[0].pending.is_empty(),
-        "run {run}"
-    );
+    assert!(world.queue.is_empty() && e.nodes[0].shell.is_empty(), "run {run}");
     assert!(e.pending_mgmt.is_empty(), "run {run}: {:?}", e.pending_mgmt);
     assert!(world.ran.values().all(|&times| times == 1), "run {run}");
     let ends = publishes(&said, "tower/nodes/0x0000ab12/shell/rsp");

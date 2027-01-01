@@ -5,7 +5,7 @@ flip-link places the statics (`.data`/`.bss`/`.uninit`) at the TOP of RAM and th
 BELOW them, so a stack overflow faults below the RAM base instead of silently corrupting
 `.bss`. That makes the **stack budget** exactly `(lowest static section address) - RAM_BASE`,
 readable straight from the ELF, with no llvm-tools / cargo-binutils needed (this parses the ELF
-section headers directly so it runs in CI with only python3).
+section headers directly, so Python >= 3.11 with its standard library is enough).
 
 Every product bin must leave at least `STACK_FLOOR` of stack. The floor is calibrated to the
 measured stack high-water mark (SWD stack-painting on real hardware, 2026-07-11):
@@ -18,18 +18,23 @@ more statics, raise STACK_FLOOR *consciously* and re-measure the high-water mark
 
 It also reports each bin's free flash and warns (without failing) when an image comes within
 `FLASH_WARN` of the 192 KB: code added to the SDK or the taf runtime lands in every app, and the
-largest ones (radio_thermostat on the r2 even at opt-level "z", with its LCD screen; radio_control
-on the r2, at "s" for its LED strip) are the first to overflow (TASKS.md, T18 and D14; docs/firmware/taf.md, "RAM").
+largest ones (radio_thermostat on the r2 even at opt-level "z", with its LCD screen; radio_actuator
+on the r2, at "s" for its LED strip) are the first to overflow (docs/firmware/taf.md, "RAM").
 
 And it fails a bin whose flash still holds an absolute source path (cargo's registry, or this
 checkout): the justfile remaps them away (`--remap-path-prefix`, TASKS.md T32), about 2 KB in
-`radio_control`, and an image built without that is not the one the budget is about.
+`radio_actuator`, and an image built without that is not the one the budget is about.
 
-Usage: check_ram_budget.py <bin-name>[@<profile>] [...]
-       (ELFs are read from target/thumbv6m-none-eabi/<profile>/<bin-name>, profile `release`
-       unless named: `radio_thermostat@release-z`, the apps the justfile builds at "z")
+Usage: check_ram_budget.py [--target-dir DIR] <bin-name>[@<profile>] [...]
+       (ELFs are read from <DIR>/thumbv6m-none-eabi/<profile>/<bin-name>; DIR is cargo's
+       (`CARGO_TARGET_DIR`, or `target`) and the profile `release` unless named:
+       `radio_thermostat@release-z`, the apps the justfile builds at "z")
 """
 
+from __future__ import annotations
+
+import argparse
+import os
 import struct
 import sys
 from pathlib import Path
@@ -40,7 +45,7 @@ STACK_FLOOR = 8 * 1024  # bytes; every bin must leave at least this much stack
 FLASH_BASE = 0x0800_0000
 FLASH_SIZE = 192 * 1024
 FLASH_WARN = 2 * 1024  # bytes; warn when an image leaves less flash than this
-TARGET_DIR = Path("target/thumbv6m-none-eabi")
+TARGET = "thumbv6m-none-eabi"
 
 
 def stack_top(elf: bytes) -> int:
@@ -50,7 +55,7 @@ def stack_top(elf: bytes) -> int:
     e_shoff = struct.unpack_from("<I", elf, 0x20)[0]
     e_shentsize = struct.unpack_from("<H", elf, 0x2E)[0]
     e_shnum = struct.unpack_from("<H", elf, 0x30)[0]
-    tops = []
+    tops: list[int] = []
     for i in range(e_shnum):
         # section header: name, type, flags, addr, offset, size, ...
         _, _, _, addr, _, size = struct.unpack_from("<IIIIII", elf, e_shoff + i * e_shentsize)
@@ -102,16 +107,18 @@ def absolute_paths(image: bytes) -> bool:
     return any(n in image for n in needles)
 
 
-def main(bins) -> None:
-    if not bins:
-        raise SystemExit("usage: check_ram_budget.py <bin-name> [<bin-name> ...]")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Check the RAM budget of built product images.")
+    parser.add_argument("--target-dir", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or "target"))
+    parser.add_argument("bins", nargs="+", metavar="bin[@profile]")
+    args = parser.parse_args()
     print(f"RAM budget: {RAM_SIZE // 1024} KB SRAM, stack floor {STACK_FLOOR // 1024} KB (flip-link layout)\n")
     print(f"  {'bin':<26} {'statics':>8} {'stack':>8} {'flash free':>10}   verdict")
     failed = False
     unmapped = False
-    for arg in bins:
+    for arg in args.bins:
         name, _, profile = arg.partition("@")
-        elf = TARGET_DIR / (profile or "release") / name
+        elf = args.target_dir / TARGET / (profile or "release") / name
         if not elf.exists():
             raise SystemExit(f"{elf} not found; build first (just ram-budget)")
         data = elf.read_bytes()
@@ -146,4 +153,4 @@ def main(bins) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

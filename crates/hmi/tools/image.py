@@ -9,30 +9,39 @@ area-averaging filter, thresholds it to ink and paper, and writes a Rust file de
 
 Rows are packed most significant bit first, a set bit ink: the layout `tower_hmi::image`
 documents. With `--preview`, it also writes the result as a PNG scaled up 4 times, to check what
-the threshold kept before flashing. Stdlib only.
+the threshold kept before flashing. Python >= 3.11, standard library only.
 
     python3 -I crates/hmi/tools/image.py logo.png --width 124 --trim --name LOGO --out logo.rs --preview logo-1bit.png
 
 A vector logo can be rendered to PNG first (on macOS: `qlmanage -t -s 1600 -o . logo.svg`).
 """
 
+from __future__ import annotations
+
 import argparse
 import struct
 import zlib
+from pathlib import Path
+
+Pixel = tuple[int, ...]  # r, g, b, a
+Dark = list[list[float]]  # per pixel 0.0 (white paper) to 1.0 (black ink)
 
 
-def read_png(path):
-    """Return (width, height, rows of (r, g, b, a) tuples)."""
-    data = open(path, "rb").read()
+def read_png(path: str) -> list[list[Pixel]]:
+    """The rows of the picture."""
+    data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise SystemExit(f"{path}: not a PNG")
-    pos, idat, palette, trns = 8, b"", None, None
+    pos, idat = 8, b""
+    palette: list[Pixel] = []
+    trns = b""
+    w = ctype = 0
     while pos < len(data):
         n, kind = struct.unpack(">I4s", data[pos : pos + 8])
         body = data[pos + 8 : pos + 8 + n]
         pos += 12 + n
         if kind == b"IHDR":
-            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            w, _, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
             if depth != 8 or interlace:
                 raise SystemExit(f"{path}: only 8-bit, non-interlaced PNGs (got depth {depth}, interlace {interlace})")
         elif kind == b"PLTE":
@@ -44,8 +53,9 @@ def read_png(path):
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
     raw = zlib.decompress(idat)
     stride = w * channels
-    rows, prev = [], bytearray(stride)
-    for y in range(h):
+    rows: list[list[Pixel]] = []
+    prev = bytearray(stride)
+    for y in range(len(raw) // (stride + 1)):
         f = raw[y * (stride + 1)]
         line = bytearray(raw[y * (stride + 1) + 1 : (y + 1) * (stride + 1)])
         for i in range(stride):
@@ -63,7 +73,7 @@ def read_png(path):
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
         prev = line
-        px = []
+        px: list[Pixel] = []
         for x in range(w):
             v = line[x * channels : (x + 1) * channels]
             if ctype == 0:
@@ -71,17 +81,17 @@ def read_png(path):
             elif ctype == 2:
                 px.append((v[0], v[1], v[2], 255))
             elif ctype == 3:
-                alpha = trns[v[0]] if trns and v[0] < len(trns) else 255
+                alpha = trns[v[0]] if v[0] < len(trns) else 255
                 px.append((*palette[v[0]], alpha))
             elif ctype == 4:
                 px.append((v[0], v[0], v[0], v[1]))
             else:
                 px.append(tuple(v))
         rows.append(px)
-    return w, h, rows
+    return rows
 
 
-def darkness(rows):
+def darkness(rows: list[list[Pixel]]) -> Dark:
     """Per pixel 0.0 (white paper) .. 1.0 (black ink), composited on white."""
     out = []
     for row in rows:
@@ -93,7 +103,7 @@ def darkness(rows):
     return out
 
 
-def trim(dark, level=0.5):
+def trim(dark: Dark, level: float = 0.5) -> Dark:
     ys = [y for y, row in enumerate(dark) if max(row) >= level]
     xs = [x for x in range(len(dark[0])) if any(row[x] >= level for row in dark)]
     if not ys:
@@ -101,7 +111,7 @@ def trim(dark, level=0.5):
     return [row[xs[0] : xs[-1] + 1] for row in dark[ys[0] : ys[-1] + 1]]
 
 
-def scale(dark, w, h):
+def scale(dark: Dark, w: int, h: int) -> Dark:
     """Area-average `dark` down (or up) to w x h."""
     sh, sw = len(dark), len(dark[0])
     out = []
@@ -122,7 +132,7 @@ def scale(dark, w, h):
     return out
 
 
-def pack(bits):
+def pack(bits: list[list[bool]]) -> bytearray:
     stride = (len(bits[0]) + 7) // 8
     out = bytearray()
     for row in bits:
@@ -134,7 +144,7 @@ def pack(bits):
     return out
 
 
-def preview(bits, path, s=4):
+def preview(bits: list[list[bool]], path: str, s: int = 4) -> None:
     h, w = len(bits), len(bits[0])
     raw = bytearray()
     for y in range(h * s):
@@ -142,16 +152,16 @@ def preview(bits, path, s=4):
         for x in range(w * s):
             raw.append(0x30 if bits[y // s][x // s] else 0xD8)
 
-    def chunk(kind, body):
+    def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w * s, h * s, 8, 0, 0, 0, 0))
     png += chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
-    open(path, "wb").write(png)
+    Path(path).write_bytes(png)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Convert a PNG into a tower-hmi 1-bit `Image` (Rust source).")
     ap.add_argument("png")
     ap.add_argument("--width", type=int, help="target width in pixels (height follows the aspect)")
     ap.add_argument("--height", type=int, help="target height in pixels (width follows the aspect)")
@@ -164,8 +174,7 @@ def main():
     ap.add_argument("--preview", help="also write the 1-bit result as a PNG, scaled up 4 times")
     a = ap.parse_args()
 
-    _, _, rows = read_png(a.png)
-    dark = darkness(rows)
+    dark = darkness(read_png(a.png))
     if a.trim:
         dark = trim(dark)
     sh, sw = len(dark), len(dark[0])
@@ -195,7 +204,7 @@ def main():
     for y in range(h):
         lines.append("        " + " ".join(f"0x{b:02X}," for b in data[y * stride : (y + 1) * stride]))
     lines += ["    ],", ");", ""]
-    open(a.out, "w").write("\n".join(lines))
+    Path(a.out).write_text("\n".join(lines), encoding="utf-8")
     if a.preview:
         preview(bits, a.preview)
     print(f"wrote {a.out}: {w} x {h} pixels, {len(data)} bytes")

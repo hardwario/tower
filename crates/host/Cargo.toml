@@ -9,8 +9,8 @@ repository.workspace = true
 description = "The host side of a HARDWARIO TOWER device's framed console: serial port selection and reset pulses, the console session (Hello handshake, shell responses, completions, the schema-tag gate), the management channel, terminal-safe text, the data folder. Shared by the `tower` CLI and TOWER Playground."
 
 [features]
-# The tick-less session helpers and the `Option`-like conveniences of the outcome types, which
-# only tests call. The CLI's tests turn it on through their dev-dependency.
+# The tick-less session helpers, the `Option`-like conveniences of the outcome types and the
+# in-memory serial port (`mock`), which only tests use: the members' dev-dependencies turn it on.
 test-util = []
 
 # Library only: it never prints; its notices are `tracing` events (the CLI renders them as
@@ -24,11 +24,15 @@ dirs = "7"
 postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
 serialport.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tower-protocol.workspace = true
-# The tuned reset-pulse delays (`port`), so the console's pulse and the flasher's never drift.
+# The one reset pulse and the one reading of a failed open (`port`).
 tower-flasher.workspace = true
 
-# Safe Rust only: the host libraries need no unsafe code of their own.
-[lints.rust]
-unsafe_code = "deny"
+[dev-dependencies]
+# `ShellCompletions` and `Event` carry `heapless::Vec` fields: the one tower-protocol builds with.
+heapless.workspace = true
+
+[lints]
+workspace = true

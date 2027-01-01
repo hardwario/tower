@@ -18,9 +18,10 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use tower_protocol::{
-    Candidate, CandidateKind, MAX_PAYLOAD, MAX_WIRE, MsgType, ShellCompletions, encode_frame,
+    Candidate, CandidateKind, CompletionBudget, MAX_CANDIDATES, MAX_PAYLOAD, MAX_WIRE, MsgType,
+    ShellCompletions, encode_frame,
 };
-use tower_shell::{CompletionBudget, Window, common_prefix, parse_addr, xorshift32_nonzero};
+use tower_shell::{Window, common_prefix, parse_addr, xorshift32_nonzero};
 
 #[derive(Arbitrary, Debug)]
 struct Input<'a> {
@@ -155,9 +156,9 @@ fn check_budget(cands: &[(&str, u8)], cap: usize) {
         CandidateKind::Arg,
         CandidateKind::Value,
     ];
-    // Admission exactly as the firmware's completer does it (16 slots, budget first-fit).
-    let mut budget = CompletionBudget::new(cap);
-    let mut admitted: heapless::Vec<Candidate<'_>, 16> = heapless::Vec::new();
+    // Admission exactly as the firmware's completer does it (`MAX_CANDIDATES` slots, budget first-fit).
+    let mut budget = CompletionBudget::with_room(cap);
+    let mut admitted: heapless::Vec<Candidate<'_>, MAX_CANDIDATES> = heapless::Vec::new();
     let mut more = false;
     for &(text, kind) in cands {
         let c = Candidate {

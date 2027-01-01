@@ -16,7 +16,8 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use rumqttc::{Client, Event, Incoming, QoS};
-use tower_mqtt::mqtt::{self, Credentials};
+use tower_mqtt::link::{error_text, options};
+use tower_mqtt::login::Credentials;
 use tower_mqtt::tls::Target;
 
 use crate::msg::{HubMsg, LinkEvent};
@@ -54,8 +55,7 @@ pub(crate) fn start(
         "tower-hub-{}",
         id.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
-    let options = mqtt::options(client_id, target, creds);
-    let (client, mut connection) = Client::new(options, 64);
+    let (client, mut connection) = Client::new(options(client_id, target, creds), 64);
     let stop = Arc::new(AtomicBool::new(false));
     let url = target.url();
     {
@@ -86,7 +86,7 @@ pub(crate) fn start(
                         }),
                         Ok(_) => true,
                         Err(e) => {
-                            let error = mqtt::error_text(&e, &host);
+                            let error = error_text(&e, &host);
                             let ok = if last_error.as_deref() != Some(error.as_str()) {
                                 last_error = Some(error.clone());
                                 send(LinkEvent::Down(error))

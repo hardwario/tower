@@ -1,16 +1,16 @@
 //! accelerometer: LIS2DH12 dice orientation + tilt alert
-//! ([`lis2dh12`](tower::lis2dh12) block).
+//! ([`lis2dh12`](tower::drivers::lis2dh12) block).
 //!
 //! Reports which die face is up (1-6) as you turn the board, like a digital die.
 //! Opposite faces sum to 7. Watch with `just run example accelerometer`.
 //!
 //! Tilt detection is **opt-in** via the `TILT` constant below: set it to a
-//! [`Sensitivity`](tower::lis2dh12::Sensitivity) to have the accelerometer's
+//! [`Sensitivity`](tower::drivers::lis2dh12::Sensitivity) to have the accelerometer's
 //! hardware interrupt (INT1 → PB6) flag any manipulation (logged as `tilt detected` and
 //! flashed on the LED), or `None` to disable it.
 //!
-//! The accelerometer shares the I²C2 bus with the TMP112, so the app reclaims the
-//! bus from the (shut-down) sensor via `release()`.
+//! The accelerometer shares the I²C2 bus with the TMP112: `b.i2c` is a handle that each driver gets a
+//! copy of.
 //!
 //!   just run example accelerometer
 
@@ -18,11 +18,10 @@
 #![no_main]
 
 use embassy_futures::select::{Either, select};
-use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_time::{Duration, Timer};
-use log::{error, info, warn};
-use tower::lis2dh12::{Lis2dh12, Sensitivity, TiltConfig};
-use tower::{app, board::Board, led, lis2dh12};
+use log::{error, info};
+use tower::drivers::lis2dh12::{Lis2dh12, Sensitivity, TiltConfig};
+use tower::{app, board::Board, drivers::lis2dh12, led};
 
 /// Tilt / manipulation detection: `Some(config)` to enable, `None` to skip.
 /// `min_interval` rate-limits reported tilts so one shake is a single event.
@@ -34,7 +33,6 @@ const TILT: Option<TiltConfig> = Some(TiltConfig {
 /// How often orientation is sampled (matches the 10 Hz ODR).
 const SAMPLE_MS: u64 = 100;
 
-static LED_CH: led::LedChannel = led::LedChannel::new();
 /// Quick triple-blink shown when a tilt is detected.
 static ALERT: led::Pattern = &[
     led::Step::on(50),
@@ -45,23 +43,13 @@ static ALERT: led::Pattern = &[
 ];
 
 async fn run(b: Board) {
-    let led = led::init(
-        b.spawner,
-        Output::new(b.led, Level::Low, Speed::Low),
-        &LED_CH,
-        led::Polarity::ActiveHigh,
-    );
+    let led = led::init(b.spawner, b.led);
 
     let mut int1 = b.accel_int;
-    // Reclaim the shared I²C2 bus from the TMP112 driver for the accelerometer. The bus is
-    // ATSHA-guarded, so every accel read here automatically re-sleeps the ATSHA204A; no
-    // explicit hygiene needed even though this polls the shared bus continuously.
-    let mut accel = Lis2dh12::new(b.tmp112.release(), lis2dh12::ADDR_DEFAULT);
+    let mut accel = Lis2dh12::new(b.i2c, lis2dh12::ADDR);
 
-    match accel.who_am_i() {
-        Ok(lis2dh12::WHO_AM_I_ID) => {}
-        Ok(id) => warn!(target: "accel", "unexpected WHO_AM_I 0x{:02x}, continuing", id),
-        Err(e) => error!(target: "accel", "not responding (I2C {:?})", e),
+    if !accel.present() {
+        error!(target: "accel", "no LIS2DH12 answers");
     }
     if let Err(e) = accel.init() {
         error!(target: "accel", "init failed (I2C {:?})", e);

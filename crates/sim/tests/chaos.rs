@@ -28,7 +28,7 @@ fn run(number: u64) -> Result<(), String> {
             if random.percent(50) {
                 App::Button
             } else {
-                App::Control
+                App::Actuator
             }
         })
         .collect();

@@ -8,47 +8,38 @@ license.workspace = true
 repository.workspace = true
 description = "The host MQTT bridge of a HARDWARIO TOWER radio network: the bridge engine, its serial and MQTT threads, the embedded broker with its TLS front end, the MQTT API's topics and payloads, cable pairing, the RPC client. Shared by the `tower` CLI and TOWER Playground."
 
-[features]
-# The embedded MQTT broker (`tower gateway --broker`, the zero-config default). Default-on;
-# opt out (`default-features = false`) if rumqttd's dependency weight ever hurts a build target;
-# external-broker mode keeps working without it. tokio + tokio-native-tls are its TLS front end
-# (`src/tls_front.rs`). The CLI forwards a feature of the same name.
-default = ["embedded-broker"]
-embedded-broker = ["dep:rumqttd", "dep:tokio", "dep:tokio-native-tls"]
-
 # Library only: it never prints; its notices are `tracing` events.
 [dependencies]
-anyhow.workspace = true
 # The local wall clock the engine stamps into a node's time sync.
 chrono.workspace = true
 # `use-std`: the engine builds owned frames/records with `to_stdvec` (a host crate; the
 # no-alloc discipline is the firmware's constraint, not ours).
 postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
-serialport.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 # `alloc`: the property tables that nodes send (`src/tables.rs`).
 tower-protocol = { workspace = true, features = ["alloc"] }
 # The console's host side: the port, the session, the mgmt channel (crates/host).
 tower-host.workspace = true
-# The MQTT side (the bridge + the `nodes`/`net` client). rumqttc's synchronous
-# Client/Connection API keeps the crate's no-async idiom: tokio is an internal dependency of
-# these two crates, and our code uses it in one place only, the embedded broker's
-# TLS front end (below). Default features OFF: both default to `use-rustls` (+ rumqttd
-# `websocket`), and the rustls they build against (rustls 0.22/0.23, rustls-webpki 0.102,
-# unmaintained rustls-pemfile) carries RustSec advisories that fail `cargo audit`. MQTT over
-# TLS uses rumqttc's `use-native-tls` backend instead: the platform's own TLS stack
-# (Security.framework on macOS, SChannel on Windows, OpenSSL on Linux, see below). rumqttd gets
-# no TLS feature at all: it serves plain MQTT on loopback only, and the front end terminates
-# TLS for it. Never enable a rustls feature here.
+# The MQTT side (the bridge and its clients). rumqttc's synchronous
+# Client/Connection API keeps the crate's no-async idiom: tokio is its internal dependency,
+# and our code uses it in one place only, the embedded broker (below). MQTT over
+# TLS uses rumqttc's `use-native-tls` backend: the platform's own TLS stack
+# (Security.framework on macOS, SChannel on Windows, OpenSSL on Linux, see below). Never its default
+# `use-rustls`: the rustls it builds against carries RustSec advisories that fail `cargo audit`.
 rumqttc.workspace = true
-rumqttd = { version = "0.20", optional = true, default-features = false }
-# The embedded broker's TLS front end (`src/tls_front.rs`): rumqttd ran every TLS
-# handshake inside its accept loop, so one stalled peer kept all others out; the front end
-# accepts, handshakes under a deadline and proxies to rumqttd on loopback. The same tokio and
-# tokio-native-tls that rumqttc builds anyway.
-tokio = { version = "1", optional = true, features = ["rt", "net", "time", "io-util", "sync", "macros"] }
-tokio-native-tls = { version = "0.3", optional = true }
+# The embedded broker (`src/broker/server.rs`). Default features OFF but for the retained messages: no
+# TLS (the front end terminates it), no plug-ins, cluster, metrics or WebSocket. (rmqtt-net 0.5 compiles
+# QUIC, and rustls with it, whether asked to or not; nothing calls them, so they are not linked in.)
+rmqtt = { version = "0.24", default-features = false, features = ["retain"] }
+# Its `Handler` and `RetainStorage` are traits of this kind.
+async-trait = "0.1"
+# The embedded broker's front end (`src/broker/front.rs`): it accepts, limits the connections, handshakes
+# TLS under a deadline and proxies to rmqtt on loopback. The same tokio and tokio-native-tls that rumqttc
+# builds anyway.
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+tokio-native-tls = "0.3"
 # Built directly for the client connector (extra root CAs, a client identity) and the broker's
 # server identity (validated and loaded once at startup); the same crate rumqttc and
 # tokio-native-tls use underneath.
@@ -63,6 +54,8 @@ getrandom.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
+# The in-memory serial port.
+tower-host = { workspace = true, features = ["test-util"] }
 # Tests build wire frames with the protocol's own message types, some of which carry
 # `heapless::Vec` fields. The workspace's heapless, i.e. the one tower-protocol builds with.
 heapless.workspace = true
@@ -82,6 +75,5 @@ p12-keystore = "0.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
 
-# Safe Rust only: the host libraries need no unsafe code of their own.
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

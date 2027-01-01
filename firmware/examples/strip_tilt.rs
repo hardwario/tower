@@ -19,11 +19,11 @@ use embassy_futures::select::{Either, select};
 use embassy_stm32::bind_interrupts;
 use embassy_time::{Duration, Instant, Ticker};
 use log::{error, info};
-use tower::lis2dh12::{self, Lis2dh12, Odr};
+use tower::drivers::lis2dh12::{self, Lis2dh12, Odr};
 use tower::strip::{GREEN, LedKind, ORANGE, RED, Rgb, Strip, YELLOW};
-use tower::{app, board::Board, button, ws2812};
+use tower::{app, board::Board, button, drivers::ws2812};
 
-// The strip driver's refill interrupt (see `tower::ws2812::Refill`).
+// The strip driver's refill interrupt (see `tower::drivers::ws2812::Refill`).
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL2_3 => ws2812::Refill;
 });
@@ -39,29 +39,14 @@ const INVERT: bool = false;
 const GRAVITY_PERCENT: i64 = 30;
 const FRAME_MS: u64 = 20;
 
-static BUTTON: button::ButtonChannel = button::ButtonChannel::new();
-
 async fn run(b: Board) {
-    let btn = button::init_exti(
-        b.spawner,
-        b.button,
-        button::Polarity::ActiveHigh,
-        button::Config::default(),
-        &BUTTON,
-    );
+    let btn = button::init(b.spawner, b.button, button::Config::default());
     // The accelerometer shares I²C2 with the TMP112: reclaim the bus from it.
-    let mut accel = Lis2dh12::new(b.tmp112.release(), lis2dh12::ADDR_DEFAULT);
+    let mut accel = Lis2dh12::new(b.i2c, lis2dh12::ADDR);
     if let Err(e) = accel.init_rate(Odr::Hz100) {
         error!(target: "accel", "init failed (I2C {:?})", e);
     }
-    let mut strip = Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(
-        b.strip_tim,
-        b.strip_data,
-        b.strip_dma,
-        Irqs,
-        KIND,
-        BRIGHTNESS,
-    );
+    let mut strip = Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(b.strip, Irqs, KIND, BRIGHTNESS);
 
     let mut ball_mode = false;
     info!(target: "strip", "tilt: level mode (click for the ball)");

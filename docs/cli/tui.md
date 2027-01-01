@@ -120,7 +120,8 @@ access options are in [cli.md](cli.md#gateway--mqtt-bridge), the scenario file o
 A changed value shows an arrow to the new one (`off → on`) until the node confirms it with its
 report, which a notice tells; a sleeping node takes it at its next report. In a field, what you type
 replaces the value that is there; the left arrow keeps it, to change a part of it. A colour is
-`0xRRGGBB` or `#RRGGBB`. Until the node has taken a value it can be taken back (W, then X).
+`#RRGGBB`. Until the node has taken a value it can be taken back (W, then X); one that it refuses, or
+that cannot reach it, is told in a notice with the reason.
 
 ![The chart of a temperature over an hour and a half](img/gateway-chart.svg)
 

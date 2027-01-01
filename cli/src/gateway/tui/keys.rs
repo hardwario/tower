@@ -1,16 +1,17 @@
 //! The keyboard and the mouse of the gateway TUI.
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use tower_mqtt::api::Request;
+use tower_mqtt::api::request::PAIRING_WINDOW_DEFAULT_S;
 use tower_mqtt::engine::{FrontendCmd, Input};
-use tower_mqtt::payload::ShellReq;
+use tower_mqtt::payload::{Class, ShellReq};
 use tower_mqtt::topics;
 use tower_protocol::props::{Access, Prop, Type};
 
-use super::{
-    App, Asked, Modal, Node, PAIRING_WINDOW, Pane, Waits, Wanted, dialogs, poll_ports, start_cable, values,
-};
+use super::{App, Done, Modal, Node, Pane, Waits, Wanted, dialogs, poll_ports, start_cable, values};
 use crate::ui::{self, Field, ShellLine, Tone, Typed};
 
 pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
@@ -75,7 +76,7 @@ pub(super) fn on_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('w' | 'W') => {
             if let Some(n) = app.selected_node() {
                 let node = n.addr();
-                let chosen = app.waits_of(node).first().map(|w| w.0);
+                let chosen = app.waits_of(node).into_iter().next().map(|w| w.0);
                 app.modal = Some(Modal::Waiting { node, chosen });
             }
         }
@@ -321,7 +322,7 @@ fn change_value(app: &mut App) {
                 ),
             );
         }
-        Access::LocalParam => {
+        Access::LocalSetting { .. } => {
             return app.say(
                 Tone::Warn,
                 format!(
@@ -330,14 +331,12 @@ fn change_value(app: &mut App) {
                 ),
             );
         }
-        Access::Control | Access::Param => {}
+        Access::Control | Access::Setting { .. } => {}
     }
     // What was set last counts, reported or not: a second Enter turns the switch back.
     let now = match app.wanted.get(&(node, prop.name)) {
         Some(wanted) => Some(wanted.value.clone()),
-        None => app
-            .reading(node, prop.name)
-            .map(|r| values::typed(Some(prop), &r.json)),
+        None => app.reading(node, prop.name).map(|r| values::plain(&r.json)),
     };
     match prop.ty {
         Type::Bool => match now {
@@ -354,7 +353,7 @@ fn change_value(app: &mut App) {
             let selected = now.and_then(|v| names.iter().position(|n| **n == v)).unwrap_or(0);
             app.modal = Some(Modal::Choose { node, prop, selected });
         }
-        Type::Number { .. } => {
+        Type::Number { .. } | Type::Color => {
             app.modal = Some(Modal::Enter {
                 node,
                 prop,
@@ -380,7 +379,7 @@ fn set_value(app: &mut App, node: u32, prop: &'static Prop, value: &str) {
     };
     let (name, what, value) = (app.name_of(node), values::label(prop.name), wanted.shown(prop));
     app.wanted.insert((node, prop.name), wanted);
-    let text = if app.node(node).is_some_and(|n| n.view.sleeping) {
+    let text = if app.node(node).is_some_and(|n| n.view.class == Class::Sleeping) {
         format!("{name}: {what} will be {value} at its next report")
     } else {
         format!("{name}: setting {what} to {value}")
@@ -513,27 +512,25 @@ fn rename(app: &mut App, node: u32, name: &str) {
     if name == old {
         return;
     }
-    let asked = Asked {
-        what: format!("Renaming {old}"),
-        // The old one, too: it is the only way back from a name typed by mistake.
-        done: Some(format!("Renamed {old} to {name}")),
+    let request = Request::NodeRename {
+        addr: topics::node_hex(node),
+        name: name.into(),
     };
-    app.rpc(
-        "node_rename",
-        serde_json::json!({ "addr": topics::node_hex(node), "name": name }),
-        asked,
-    );
+    // The old one, too: it is the only way back from a name typed by mistake.
+    let done = Done::Say(format!("Renamed {old} to {name}"));
+    app.rpc(request, format!("Renaming {old}"), done);
 }
 
 /// Take back something that waits for `node`; `what` it is in words.
-fn take_back(app: &mut App, node: u32, waits: Waits, what: &str) {
+fn take_back(app: &mut App, node: u32, waits: &Waits, what: &str) {
     match waits {
         Waits::Set(prop) => {
             let _ = app.input.send(Input::Frontend(FrontendCmd::TakeBack {
                 node,
-                prop: prop.to_string(),
+                prop: prop.clone(),
             }));
-            app.wanted.remove(&(node, prop));
+            app.wanted
+                .retain(|(of, set), _| (*of, *set) != (node, prop.as_str()));
             let stays = app
                 .reading(node, prop)
                 .map(|r| values::text(known_prop(app, node, prop), &r.json));
@@ -543,16 +540,13 @@ fn take_back(app: &mut App, node: u32, waits: Waits, what: &str) {
             };
             app.say(Tone::Good, text);
         }
-        Waits::Command(item) => {
-            let asked = Asked {
-                what: format!("Taking back `{what}`"),
-                done: Some(format!("Took back `{what}`")),
+        Waits::Command(at) => {
+            let request = Request::QueueDrop {
+                addr: topics::node_hex(node),
+                r#ref: NonZeroU16::new(*at),
             };
-            app.rpc(
-                "queue_drop",
-                serde_json::json!({ "addr": topics::node_hex(node), "ref": item }),
-                asked,
-            );
+            let done = Done::Say(format!("Took back `{what}`"));
+            app.rpc(request, format!("Taking back `{what}`"), done);
         }
     }
 }
@@ -582,15 +576,9 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
         Modal::Remove(node) => {
             if matches!(code, KeyCode::Char('y' | 'Y')) {
                 let name = app.name_of(node);
-                let asked = Asked {
-                    what: format!("Removing {name}"),
-                    done: Some(format!("Removed {name}")),
-                };
-                app.rpc(
-                    "node_remove",
-                    serde_json::json!({ "addr": topics::node_hex(node) }),
-                    asked,
-                );
+                let addr = topics::node_hex(node);
+                let done = Done::Say(format!("Removed {name}"));
+                app.rpc(Request::NodeRemove { addr }, format!("Removing {name}"), done);
             } else if !no && code != KeyCode::Enter {
                 app.modal = Some(modal);
             }
@@ -621,15 +609,9 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
         }
         Modal::ConfirmReveal(node) => {
             if yes {
-                let asked = Asked {
-                    what: format!("Showing the key of {}", app.name_of(node)),
-                    done: None, // the key's own dialog opens with the answer
-                };
-                app.rpc(
-                    "reveal_key",
-                    serde_json::json!({ "addr": topics::node_hex(node) }),
-                    asked,
-                );
+                let addr = topics::node_hex(node);
+                let what = format!("Showing the key of {}", app.name_of(node));
+                app.rpc(Request::NodeKeyReveal { addr }, what, Done::Key(node));
             } else if !no {
                 app.modal = Some(modal);
             }
@@ -646,11 +628,8 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
         },
         // Esc cancels NOW: the engine closes the device's window and publishes the idle state.
         Modal::PairOta { .. } if code == KeyCode::Esc => {
-            let asked = Asked {
-                what: "Closing the pairing window".into(),
-                done: Some("Pairing cancelled".into()),
-            };
-            app.rpc("pairing_cancel", serde_json::Value::Null, asked);
+            let done = Done::Say("Pairing cancelled".into());
+            app.rpc(Request::PairingCancel, "Closing the pairing window".into(), done);
         }
         Modal::PairCatch { .. } if code == KeyCode::Esc => {}
         Modal::PairOta { .. } | Modal::PairCatch { .. } => app.modal = Some(modal),
@@ -674,7 +653,7 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
         },
         Modal::Waiting { node, chosen } => {
             let waits = app.waits_of(node);
-            let at = waits.iter().position(|w| Some(w.0) == chosen);
+            let at = waits.iter().position(|w| Some(&w.0) == chosen.as_ref());
             let mut to = step(at, waits.len(), code);
             match code {
                 KeyCode::Esc => return,
@@ -686,14 +665,14 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
                         } else {
                             at.checked_sub(1)
                         };
-                        take_back(app, node, waits[at].0, &waits[at].1);
+                        take_back(app, node, &waits[at].0, &waits[at].1);
                     }
                 }
                 _ => {}
             }
             app.modal = Some(Modal::Waiting {
                 node,
-                chosen: to.map(|i| waits[i].0),
+                chosen: to.map(|i| waits[i].0.clone()),
             });
         }
         // The arrows go on to the other measured values, everything else closes it.
@@ -739,8 +718,8 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
             match code {
                 KeyCode::Esc => return,
                 KeyCode::Enter => match values::parse(prop, field.text()) {
-                    Some(rgb) if values::is_color(prop) => {
-                        return set_value(app, node, prop, &format!("0x{rgb:06x}"));
+                    Some(rgb) if prop.ty == Type::Color => {
+                        return set_value(app, node, prop, &prop.ty.display(rgb).to_string());
                     }
                     Some(_) => {
                         let value = field.text().trim().replace(',', ".");
@@ -770,15 +749,10 @@ fn on_modal_key(app: &mut App, modal: Modal, code: KeyCode, mods: KeyModifiers) 
 fn start_pairing(app: &mut App, way: usize) {
     match way {
         0 => {
-            let asked = Asked {
-                what: "Opening the pairing window".into(),
-                done: None, // the dialog shows it
+            let request = Request::PairingOpen {
+                window: Some(PAIRING_WINDOW_DEFAULT_S),
             };
-            app.rpc(
-                "node_add_ota",
-                serde_json::json!({ "window": PAIRING_WINDOW }),
-                asked,
-            );
+            app.rpc(request, "Opening the pairing window".into(), Done::Shows);
             app.modal = Some(Modal::PairOta {
                 opened_at: Instant::now(),
                 seen_open: false,
@@ -788,7 +762,7 @@ fn start_pairing(app: &mut App, way: usize) {
             app.last_port_poll = Instant::now();
             app.modal = Some(Modal::PairCatch {
                 baseline: poll_ports(&app.port),
-                deadline: Instant::now() + Duration::from_secs(PAIRING_WINDOW),
+                deadline: Instant::now() + Duration::from_secs(PAIRING_WINDOW_DEFAULT_S.into()),
             });
         }
         _ => {
@@ -866,7 +840,7 @@ fn choose(app: &mut App, i: usize) {
         Some(Modal::PairPorts { selected, .. }) => *selected = Some(i),
         Some(Modal::Choose { selected, .. }) => *selected = i,
         &mut Some(Modal::Waiting { node, .. }) => {
-            let chosen = app.waits_of(node).get(i).map(|w| w.0);
+            let chosen = app.waits_of(node).into_iter().nth(i).map(|w| w.0);
             app.modal = Some(Modal::Waiting { node, chosen });
         }
         _ => {}

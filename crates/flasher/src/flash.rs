@@ -61,11 +61,7 @@ pub enum Progress {
 pub fn no_progress(_: Progress) {}
 
 /// Options controlling [`flash`]. See per-field docs for the erase/run coupling.
-///
-/// Construct with [`FlashOptions::default`] and tweak the fields you care about;
-/// the struct is `#[non_exhaustive]` so future options don't break callers.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct FlashOptions {
     /// Erase before writing. The erase covers only the **image footprint**
     /// (the pages the firmware spans), not the whole device (a full-chip wipe

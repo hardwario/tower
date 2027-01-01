@@ -1,214 +1,267 @@
-//! Cable pairing from inside the gateway TUI: the same five-step flow as
-//! `tower nodes add --port` (`client/pair_cable.rs`), reshaped for the bridge
-//! process: the node's serial port is driven directly on a worker thread, while
-//! the gateway-side steps (`node_add`, rollback `node_remove`) ride the engine's
-//! own in-process RPC surface, the exact code path an MQTT client would hit.
+//! Cable pairing: a node on a USB cable gets its credentials from here, and the gateway learns of it
+//! first. One flow for every front end (`tower nodes add --cable`, the gateway's screen, TOWER
+//! Playground); what differs is how the gateway is asked ([`Registrar`]).
 //!
-//! Wiring: the worker sends `FrontendCmd::Rpc` with `tui-cbl-*` ids into the
-//! engine; the TUI event loop forwards the matching `Event::Rpc` responses back
-//! over `rpc_rx`. Progress and the terminal outcome stream over `progress`.
-//! The gateway's network parameters come from its startup `Describe` (settings
-//! are boot-applied, so they cannot drift while the bridge runs).
+//! 1. ask the board on the port who it is (it must be a node),
+//! 2. learn the gateway's network (`describe`),
+//! 3. **mint the AES key here** (the computer has the only cryptographic random generator),
+//! 4. register the node on the gateway (`node_add`),
+//! 5. install the credentials on the node (`Provision` over its serial port: a typed frame, never a
+//!    shell line, so the key stays out of history and logs); the node acknowledges and restarts with
+//!    its new identity.
+//!
+//! Steps 1 to 3 change nothing. When step 5 fails, the registration of step 4 is taken back, so that no
+//! phantom peer is left behind; a node that was registered before stays, and the error says that its key
+//! changed ([`Left`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tower_host::link::Link;
+use tower_host::mgmt::{MgmtOutcome, mgmt_roundtrip};
+use tower_host::port::{OpenError, READ_TIMEOUT};
+use tower_host::term::sanitize_line;
 use tower_protocol::FrameDecoder;
-use tower_protocol::mgmt::{self, DeviceRole, MgmtOp, Provision};
+use tower_protocol::mgmt::{DeviceRole, MAX_CHANNEL, MgmtOp, MgmtResult, Provision};
 
-use super::engine::{FrontendCmd, Input, NO_ANSWER, REBOOTED};
-use super::payload::{RpcRequest, RpcResponse};
-use super::topics;
-use crate::client::{key_hex, mint_key};
-use tower_host::mgmt::{DescribeOutcome, MgmtOutcome, describe, mgmt_roundtrip};
-use tower_host::port::open_console;
+use crate::api::answer::{Added, Network};
+use crate::api::request::ANSWER_WITHIN;
+use crate::api::{Error, ErrorCode, NodeCredentials, NodeKey, Request, Response};
+use crate::engine::{FrontendCmd, Input};
+use crate::probe::{Refusal, Wanted, probe};
+use crate::topics;
 
-/// The gateway's network parameters a provisioned node must be told.
-#[derive(Clone, Copy)]
-pub struct GwParams {
+/// The gateway a node is paired with, however it is reached.
+pub trait Registrar {
+    /// The result of `request`, or why there is none.
+    fn ask(&mut self, request: Request) -> Result<Value, Error>;
+}
+
+/// How far a pairing has come. Its `Display` is the line to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Probing {
+        port: String,
+    },
+    /// The node that answered.
+    Found {
+        addr: u32,
+        firmware: String,
+        /// It has a gateway already: it gets a new key, and this gateway.
+        paired: bool,
+    },
+    Registering,
+    Provisioning,
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Probing { port } => write!(f, "asking the board on {port} who it is…"),
+            Self::Found {
+                addr,
+                firmware,
+                paired,
+            } => write!(
+                f,
+                "node {} (\"{}\"){}",
+                topics::node_hex(*addr),
+                sanitize_line(firmware),
+                if *paired {
+                    ": paired already, pairing again"
+                } else {
+                    ""
+                }
+            ),
+            Self::Registering => f.write_str("registering it on the gateway…"),
+            Self::Provisioning => f.write_str("giving the node its key…"),
+        }
+    }
+}
+
+/// A node that was paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paired {
     pub addr: u32,
-    pub band: u8,
-    pub channel: u8,
+    /// The gateway it belongs to now.
+    pub gateway: u32,
 }
 
-/// Worker → TUI progress stream.
-pub enum CableMsg {
-    /// One human-readable step line for the modal.
-    Progress(String),
-    /// Paired: the node's address (the modal closes; the log records it).
-    Done { addr: u32 },
-    /// Terminal failure, shown in the modal until dismissed.
-    Failed(String),
+/// Why a node was not paired.
+#[derive(Debug, thiserror::Error)]
+pub enum PairError {
+    #[error(transparent)]
+    Port(#[from] OpenError),
+    /// What is on the port is not a node, or does not say.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// The gateway names a network that no node can be given.
+    #[error("the gateway's network: {0}")]
+    Network(String),
+    /// The gateway did not do its part.
+    #[error("{doing}: {error}")]
+    Gateway { doing: &'static str, error: Error },
+    /// This computer has no random numbers for a key.
+    #[error("{0}")]
+    Key(String),
+    /// The node did not take its credentials.
+    #[error("{why}; {left}")]
+    NotProvisioned { why: String, left: Left },
 }
 
-/// Distinct RPC ids across workers (a retry must never collide with a stale reply).
-static RPC_NONCE: AtomicU64 = AtomicU64::new(0);
+/// What the gateway has after a node did not take its credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// Nothing: the registration was taken back.
+    Nothing,
+    /// A registration of a node that knows nothing of it.
+    Registered,
+    /// The node with its new key, which was registered before. It is not removed: that would take away
+    /// its name and its place, and its old key is gone either way.
+    NewKey,
+}
 
-/// Spawn the cable-pairing worker for `node_port`. Detached: the thread owns its
-/// channel ends and simply runs the flow to a terminal `Done`/`Failed` message.
-pub fn spawn(
-    node_port: String,
-    gw: GwParams,
-    input: Sender<Input>,
-    rpc_rx: Receiver<RpcResponse>,
-    progress: Sender<CableMsg>,
-) {
-    std::thread::Builder::new()
-        .name("cable-pair".into())
-        .spawn(move || {
-            let outcome = run(&node_port, gw, &input, &rpc_rx, &progress);
-            let _ = match outcome {
-                Ok(addr) => progress.send(CableMsg::Done { addr }),
-                Err(e) => progress.send(CableMsg::Failed(e)),
-            };
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Nothing => "the gateway took its registration back",
+            Self::Registered => "and the gateway did not take its registration back: remove the node there",
+            Self::NewKey => {
+                "the gateway already has the new key and the node may not: they do not talk until it is \
+                 paired again"
+            }
         })
-        .ok();
-}
-
-/// How long the engine may take to answer: longer than it waits for the dongle itself (8 s), so what
-/// is reported is how the request ended, not that it had not yet.
-const ANSWER_WITHIN: Duration = Duration::from_secs(12);
-
-/// One engine RPC round-trip (send via the frontend surface, await the forwarded response).
-fn rpc(
-    input: &Sender<Input>,
-    rpc_rx: &Receiver<RpcResponse>,
-    op: &str,
-    params: serde_json::Value,
-) -> Result<RpcResponse, String> {
-    let id = format!("tui-cbl-{}", RPC_NONCE.fetch_add(1, Ordering::Relaxed));
-    input
-        .send(Input::Frontend(FrontendCmd::Rpc(RpcRequest {
-            id: id.clone(),
-            op: op.into(),
-            params,
-        })))
-        .map_err(|_| "engine gone".to_string())?;
-    // Drain until OUR id answers (a stale reply from an abandoned worker is skipped).
-    let deadline = std::time::Instant::now() + ANSWER_WITHIN;
-    loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        match rpc_rx.recv_timeout(remaining) {
-            Ok(rsp) if rsp.id == id => return Ok(rsp),
-            Ok(_stale) => continue,
-            Err(_) => return Err(NO_ANSWER.into()),
-        }
     }
 }
 
-fn run(
-    node_port: &str,
-    gw: GwParams,
-    input: &Sender<Input>,
-    rpc_rx: &Receiver<RpcResponse>,
-    progress: &Sender<CableMsg>,
-) -> Result<u32, String> {
-    let say = |s: String| {
-        let _ = progress.send(CableMsg::Progress(s));
-    };
-    // A channel off the plan would tune the node off-band: refuse it rather than provision it.
-    if gw.channel > tower_protocol::mgmt::MAX_CHANNEL {
-        return Err(format!(
-            "the gateway reports channel {}, outside 0..={}; fix its `channel` setting",
-            gw.channel,
-            tower_protocol::mgmt::MAX_CHANNEL
-        ));
-    }
+/// Pair the node on the serial port `port`, as `name` if one is given (a node that had one keeps it, and
+/// the bridge names a new one).
+pub fn by_cable(
+    port: &str,
+    name: Option<&str>,
+    gateway: &mut impl Registrar,
+    mut progress: impl FnMut(Step),
+) -> Result<Paired, PairError> {
+    progress(Step::Probing { port: port.into() });
+    let link = Link::open(port, false, READ_TIMEOUT)?;
+    over(link, name, gateway, progress)
+}
 
-    // 1. Probe the node's port (role must be Node).
-    say(format!("probing {node_port}…"));
-    let mut sp = open_console(node_port, false).map_err(|e| format!("open {node_port}: {e}"))?;
+fn over(
+    mut link: Link,
+    name: Option<&str>,
+    gateway: &mut impl Registrar,
+    mut progress: impl FnMut(Step),
+) -> Result<Paired, PairError> {
     let mut dec = FrameDecoder::new();
-    let node_info = match describe(&mut *sp, &mut dec, 0x7100, Duration::from_secs(4)) {
-        DescribeOutcome::Info(info) => info,
-        DescribeOutcome::Refused(code) => return Err(format!("role probe refused (code {code})")),
-        // A node built from another checkout (its frames carry another schema tag): refuse
-        // before provisioning anything.
-        DescribeOutcome::Mismatch(m) => {
-            return Err(format!("{}; {}", m.what(), m.remedy()));
+    let node = probe(&mut link, &mut dec, Wanted::Node)?;
+    progress(Step::Found {
+        addr: node.addr,
+        firmware: node.firmware_name,
+        paired: matches!(node.role, DeviceRole::Node { gw_addr: Some(_) }),
+    });
+
+    let network: Network = ask(gateway, "asking the gateway for its network", Request::Describe)?;
+    let credentials = credentials(&network)?;
+    let key = NodeKey::mint().map_err(PairError::Key)?;
+
+    // The gateway first: a node that is sent to a gateway which does not know it is only rejected there.
+    progress(Step::Registering);
+    let add = Request::NodeAdd(NodeCredentials {
+        addr: topics::node_hex(node.addr),
+        key,
+        name: name.map(Into::into),
+        class: None, // the node says it itself
+        tx_floor: 0,
+        rx_floor: 0,
+    });
+    let added: Added = gateway
+        .ask(add)
+        .and_then(read)
+        .map_err(|error| PairError::Gateway {
+            doing: registering(error.code),
+            error,
+        })?;
+
+    progress(Step::Provisioning);
+    let provision = MgmtOp::Provision(Provision {
+        key: key.0,
+        ..credentials
+    });
+    let outcome = mgmt_roundtrip(&mut link, &mut dec, 0x7101, &provision, Duration::from_secs(4));
+    let why = match outcome {
+        MgmtOutcome::Reply(r) if r.result == MgmtResult::Ok => {
+            return Ok(Paired {
+                addr: node.addr,
+                gateway: credentials.gw_addr,
+            });
         }
-        DescribeOutcome::Timeout => {
-            return Err("no answer; is this a TOWER node?".into());
-        }
-        DescribeOutcome::Failed(e) => {
-            return Err(format!("serial link failed during the role probe: {e}"));
+        MgmtOutcome::Reply(r) => format!("the node refused its key ({})", r.result),
+        MgmtOutcome::Timeout { .. } => "the node did not confirm its key".into(),
+        MgmtOutcome::Failed(e) => format!("the serial link to the node failed ({e})"),
+    };
+    let left = if added.replaced {
+        Left::NewKey
+    } else {
+        let addr = topics::node_hex(node.addr);
+        match gateway.ask(Request::NodeRemove { addr }) {
+            Ok(_) => Left::Nothing,
+            Err(_) => Left::Registered,
         }
     };
-    if node_info.role != DeviceRole::Node {
-        return Err(format!(
-            "\"{}\" is a {:?}, not a node",
-            node_info.firmware_name, node_info.role
-        ));
-    }
-    let node_addr = node_info.addr;
-    say(format!(
-        "node {} (\"{}\"){}",
-        topics::node_hex(node_addr),
-        node_info.firmware_name,
-        if node_info.provisioned {
-            ": already provisioned, re-pairing"
-        } else {
-            ""
-        }
-    ));
-
-    // 2. Mint the AES key (host CSPRNG, the only legitimate key source).
-    let key = mint_key().map_err(|e| e.to_string())?;
-
-    // 3. Register on the gateway FIRST (a node provisioned toward a gateway that
-    //    doesn't know it would uplink into rejection).
-    say("registering on the gateway…".into());
-    let rsp = rpc(
-        input,
-        rpc_rx,
-        "node_add",
-        serde_json::json!({
-            "addr": topics::node_hex(node_addr),
-            "key": key_hex(&key),
-            "name": "",
-            "sleeping": true,
-        }),
-    )
-    .and_then(|rsp| match rsp.ok {
-        true => Ok(rsp),
-        false => Err(rsp.error.unwrap_or_else(|| "gateway refused node_add".into())),
-    })
-    .map_err(|e| format!("{}: {e}", registering(&e)))?;
-
-    // 4. Install the credentials on the node; it acks and reboots. A failure
-    //    rolls the gateway registration back ([`undo`]).
-    say("provisioning the node…".into());
-    let outcome = mgmt_roundtrip(
-        &mut *sp,
-        &mut dec,
-        0x7101,
-        &MgmtOp::Provision(Provision {
-            addr: None,
-            gw_addr: gw.addr,
-            key,
-            band: gw.band,
-            channel: gw.channel,
-        }),
-        Duration::from_secs(4),
-    );
-    match outcome {
-        MgmtOutcome::Reply(r) if r.result == mgmt::MGMT_OK => Ok(node_addr),
-        other => {
-            let undone = undo(&rsp.data, || {
-                let addr = serde_json::json!({ "addr": topics::node_hex(node_addr) });
-                rpc(input, rpc_rx, "node_remove", addr).is_ok_and(|r| r.ok)
-            });
-            Err(format!("{}; {undone}", not_provisioned(&other)))
-        }
-    }
+    Err(PairError::NotProvisioned { why, left })
 }
 
-/// What failed when `node_add` did, by its `error` (which follows it). One never answered may have
-/// been carried out all the same, and this side cannot tell: say what may be on the gateway.
-pub fn registering(error: &str) -> &'static str {
-    match error {
-        NO_ANSWER | REBOOTED => {
+fn ask<T: DeserializeOwned>(
+    gateway: &mut impl Registrar,
+    doing: &'static str,
+    request: Request,
+) -> Result<T, PairError> {
+    gateway
+        .ask(request)
+        .and_then(read)
+        .map_err(|error| PairError::Gateway { doing, error })
+}
+
+fn read<T: DeserializeOwned>(result: Value) -> Result<T, Error> {
+    Response::new(String::new(), Ok(result)).into_result()
+}
+
+/// What a node of the gateway's `network` is given (its key comes later). Nothing is guessed: on a wrong
+/// band or channel it could never reach the gateway, and a guessed EU 868 would transmit out of band in
+/// the US.
+fn credentials(network: &Network) -> Result<Provision, PairError> {
+    let wrong = |why: String| PairError::Network(why);
+    let gw_addr = topics::parse_node_hex(&network.addr)
+        .ok_or_else(|| wrong(format!("no such address: {}", sanitize_line(&network.addr))))?;
+    let band = network
+        .band()
+        .ok_or_else(|| wrong(format!("no such band: {}", sanitize_line(&network.band))))?;
+    // A channel off the plan would tune the node off-band (the dongle once reported a stored
+    // record of another app as channel 104).
+    if network.channel > MAX_CHANNEL {
+        return Err(wrong(format!(
+            "channel {} is outside 0..={MAX_CHANNEL}; correct the gateway's `channel` setting",
+            network.channel
+        )));
+    }
+    Ok(Provision {
+        addr: None,
+        gw_addr,
+        key: [0; 16],
+        band,
+        channel: network.channel,
+    })
+}
+
+/// What failed when `node_add` did. One that was never answered may have been carried out all the same,
+/// and this side cannot tell: say what may be on the gateway.
+fn registering(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::NoAnswer | ErrorCode::GatewayRestarted => {
             "registering the node on the gateway (which may have done it all the same: pair the node \
              again, or remove it there if it was new)"
         }
@@ -216,57 +269,235 @@ pub fn registering(error: &str) -> &'static str {
     }
 }
 
-/// After a node did not take its credentials: `remove` it from the gateway again, so no phantom
-/// peer stays there. Not a node that was registered before (`replaced` in `added`, the answer to
-/// `node_add`): removing it would take away its name and its place, and its key is gone either
-/// way. Says what the gateway has now.
-pub fn undo(added: &serde_json::Value, remove: impl FnOnce() -> bool) -> &'static str {
-    if added.get("replaced").and_then(|v| v.as_bool()) == Some(true) {
-        "the gateway already has the new key and the node may not: they do not talk until it is paired again"
-    } else if remove() {
-        "gateway registration rolled back"
-    } else {
-        "and the gateway did not take its registration back: remove the node there"
+// ---- in the bridge's own process ----------------------------------------------------
+
+/// How the `id` of every request of a pairing in this process begins: the front end hands the answers
+/// with such an id ([`Event::Rpc`](crate::engine::Event::Rpc)) to the worker.
+pub const RPC_ID: &str = "cable-";
+
+/// Distinct ids across workers (a retry must never collide with a stale reply).
+static RPC_NONCE: AtomicU64 = AtomicU64::new(0);
+
+/// The bridge in this process, asked through its front end's channel: the exact code path of an MQTT
+/// client's request.
+pub struct InProcess {
+    pub frontend: Sender<Input>,
+    pub answers: Receiver<Response>,
+}
+
+impl Registrar for InProcess {
+    fn ask(&mut self, request: Request) -> Result<Value, Error> {
+        let id = format!("{RPC_ID}{}", RPC_NONCE.fetch_add(1, Ordering::Relaxed));
+        let command = FrontendCmd::Rpc {
+            id: id.clone(),
+            request,
+        };
+        let gone = |_| Error::new(ErrorCode::NoAnswer, "the bridge has ended");
+        self.frontend.send(Input::Frontend(command)).map_err(gone)?;
+        // Until OUR id answers (a stale reply to an abandoned worker is skipped).
+        let deadline = Instant::now() + ANSWER_WITHIN;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.answers.recv_timeout(left) {
+                Ok(answer) if answer.id == id => return answer.into_result(),
+                Ok(_) => {}
+                Err(_) => return Err(ErrorCode::NoAnswer.into()),
+            }
+        }
     }
 }
 
-/// Why a node was not provisioned.
-pub fn not_provisioned(outcome: &MgmtOutcome) -> String {
-    match outcome {
-        MgmtOutcome::Reply(r) => format!(
-            "node refused provisioning ({})",
-            super::payload::mgmt_error_str(r.result).unwrap_or("unknown")
-        ),
-        MgmtOutcome::Timeout { .. } => "node did not ack provisioning".into(),
-        MgmtOutcome::Failed(e) => format!("serial link to the node failed ({e})"),
-    }
+/// What a pairing in the background reports: its steps, then its end.
+#[derive(Debug)]
+pub enum Progress {
+    Step(Step),
+    Ended(Result<Paired, PairError>),
+}
+
+/// [`by_cable`] on a thread of its own, for a front end that has a screen to draw meanwhile.
+pub fn in_background(
+    port: String,
+    mut gateway: InProcess,
+    progress: Sender<Progress>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("cable-pair".into())
+        .spawn(move || {
+            let ended = by_cable(&port, None, &mut gateway, |step| {
+                let _ = progress.send(Progress::Step(step));
+            });
+            let _ = progress.send(Progress::Ended(ended));
+        })
+        .map(drop)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MgmtOutcome, NO_ANSWER, not_provisioned, registering, undo};
+    use serde_json::json;
+    use tower_host::mock::MockPort;
+    use tower_protocol::mgmt::{Band, DeviceInfo};
+    use tower_protocol::msg::MgmtResponse;
+    use tower_protocol::{MAX_WIRE, MsgType, encode_frame};
+
+    use super::*;
+
+    /// A gateway that answers from a list, and what it was asked.
+    struct Gateway {
+        network: Value,
+        added: Result<Value, Error>,
+        removed: Result<Value, Error>,
+        asked: Vec<Request>,
+    }
+
+    impl Gateway {
+        fn new() -> Self {
+            Self {
+                network: json!({ "addr": "0x0000cafe", "band": "us915", "channel": 2 }),
+                added: Ok(json!({ "replaced": false })),
+                removed: Ok(Value::Null),
+                asked: Vec::new(),
+            }
+        }
+
+        fn ops(&self) -> Vec<String> {
+            self.asked.iter().map(|r| r.parts().0).collect()
+        }
+    }
+
+    impl Registrar for Gateway {
+        fn ask(&mut self, request: Request) -> Result<Value, Error> {
+            self.asked.push(request.clone());
+            match request {
+                Request::Describe => Ok(self.network.clone()),
+                Request::NodeAdd(_) => self.added.clone(),
+                Request::NodeRemove { .. } => self.removed.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn answer(req_id: u16, end: MgmtResult, data: &[u8]) -> Vec<u8> {
+        let mut buf = [0u8; MAX_WIRE];
+        let response = MgmtResponse {
+            req_id,
+            chunk: 0,
+            end: Some(end),
+            data,
+        };
+        let n = encode_frame(MsgType::MgmtResponse, 0, &response, &mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+
+    /// A node on the cable that says who it is and answers `Provision` with `provisioned`.
+    fn node(provisioned: MgmtResult) -> Link {
+        let info = DeviceInfo {
+            role: DeviceRole::Node { gw_addr: None },
+            addr: 0xAB12,
+            band: Band::Eu868,
+            channel: 0,
+            firmware_name: "radio_button",
+            firmware_version: "v1.2.0",
+        };
+        let info = answer(0x7000, MgmtResult::Ok, &postcard::to_stdvec(&info).unwrap());
+        // A byte a read: the answer to one question must not be read with that to the one before.
+        let port = MockPort::new([info, answer(0x7101, provisioned, &[])].concat()).in_chunks(1);
+        Link::mock("/dev/ttyTEST", port)
+    }
+
+    #[test]
+    fn a_node_is_registered_and_then_given_its_key() {
+        let mut gateway = Gateway::new();
+        let mut steps = Vec::new();
+        let paired = over(node(MgmtResult::Ok), Some("hall"), &mut gateway, |s| {
+            steps.push(s)
+        });
+        let expected = Paired {
+            addr: 0xAB12,
+            gateway: 0xCAFE,
+        };
+        assert_eq!(paired.unwrap(), expected);
+        assert_eq!(gateway.ops(), ["describe", "node_add"]);
+        let Request::NodeAdd(added) = &gateway.asked[1] else {
+            panic!("{:?}", gateway.asked);
+        };
+        assert_eq!(
+            (added.addr.as_str(), added.name.as_deref()),
+            ("0x0000ab12", Some("hall"))
+        );
+        assert_ne!(added.key, NodeKey([0; 16]));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].to_string(), "node 0x0000ab12 (\"radio_button\")");
+    }
 
     /// Only a node this pairing registered is removed again.
     #[test]
     fn a_node_that_was_there_before_stays() {
-        let new = serde_json::json!({ "replaced": false });
-        assert!(undo(&new, || true).contains("rolled back"));
-        assert!(undo(&new, || false).contains("remove the node there"));
-        let before = serde_json::json!({ "replaced": true });
-        assert!(undo(&before, || panic!("not removed")).contains("paired again"));
+        let left = |gateway: &mut Gateway| match over(node(MgmtResult::Storage), None, gateway, |_| {}) {
+            Err(PairError::NotProvisioned { left, .. }) => left,
+            other => panic!("{other:?}"),
+        };
+        let mut new = Gateway::new();
+        assert_eq!(left(&mut new), Left::Nothing);
+        assert_eq!(new.ops().last().unwrap(), "node_remove");
+
+        let mut deaf = Gateway::new();
+        deaf.removed = Err(ErrorCode::NoAnswer.into());
+        assert_eq!(left(&mut deaf), Left::Registered);
+
+        let mut before = Gateway::new();
+        before.added = Ok(json!({ "replaced": true }));
+        assert_eq!(left(&mut before), Left::NewKey);
+        assert_eq!(before.ops().last().unwrap(), "node_add", "not removed");
     }
 
     /// A gateway that refused has nothing to clean up; one that never answered may have.
     #[test]
     fn an_unanswered_registration_may_have_happened() {
-        assert!(registering(NO_ANSWER).contains("may have"));
-        assert!(!registering("capacity exhausted").contains("may have"));
+        let error = |code: ErrorCode| {
+            let mut gateway = Gateway::new();
+            gateway.added = Err(code.into());
+            over(node(MgmtResult::Ok), None, &mut gateway, |_| {})
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(error(ErrorCode::NoAnswer).contains("may have"));
+        assert!(!error(ErrorCode::Full).contains("may have"));
     }
 
-    /// The user reads why, whatever went wrong.
     #[test]
-    fn a_failed_pairing_says_why() {
-        let lost = MgmtOutcome::Failed(std::io::Error::other("unplugged"));
-        assert!(not_provisioned(&lost).contains("unplugged"));
+    fn a_node_is_given_no_network_that_cannot_be() {
+        for (network, what) in [
+            (
+                json!({ "addr": "0x0000cafe", "band": "eu868", "channel": 104 }),
+                "channel 104",
+            ),
+            (
+                json!({ "addr": "0x0000cafe", "band": "us433", "channel": 0 }),
+                "us433",
+            ),
+            (json!({ "addr": "gw", "band": "eu868", "channel": 0 }), "gw"),
+            (json!({ "addr": "0x0000cafe", "channel": 0 }), "band"),
+        ] {
+            let mut gateway = Gateway::new();
+            gateway.network = network;
+            let error = over(node(MgmtResult::Ok), None, &mut gateway, |_| {}).unwrap_err();
+            assert!(error.to_string().contains(what), "{error}");
+            assert_eq!(gateway.ops(), ["describe"], "nothing registered");
+        }
+    }
+
+    /// The user reads why, whatever went wrong: a port that another program holds too.
+    #[test]
+    fn a_port_that_does_not_open_says_why() {
+        let port = "/dev/tower-no-such-port";
+        let error = by_cable(port, None, &mut Gateway::new(), |_| {}).unwrap_err();
+        let PairError::Port(open) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(!open.reason.is_empty());
+        assert!(
+            error.to_string().contains(port) && error.to_string().contains(&open.reason),
+            "{error}"
+        );
     }
 }

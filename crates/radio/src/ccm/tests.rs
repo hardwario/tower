@@ -1,23 +1,17 @@
-//! Host tests for the pure AES-128-CCM core.
-//!
-//! The firmware can't `cargo test` (no_std / thumbv6m), so on the device its CCM is exercised
-//! only by `firmware/examples/crypto_ccm_kat.rs`. Here we plug a pure-Rust AES block into
-//! the same [`Ccm`] the firmware uses (the L0 hardware AES is the *other* [`AesBlock`] impl) and
-//! check it against RFC 3610 Packet Vector #1, plus a seal/open round-trip and single-byte
-//! tamper rejection. This is the value of the trait extraction: the CCM math is covered on
-//! the host with **zero** change to the on-device crypto path.
+//! The CCM construction against RFC 3610's Packet Vector #1, a seal/open round trip and single-byte
+//! tampering, over a pure-Rust AES. (The device's own block cipher, the L0's AES engine, is checked by
+//! `firmware/bench/crypto_ccm_kat.rs`.)
 
 use super::{AesBlock, Ccm, NONCE_LEN, TAG_LEN};
 use aes::Aes128;
 use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 
 /// Pure-Rust single-block AES-128 (the `aes` crate) as an [`AesBlock`], for host tests only.
-struct SoftAes;
+#[derive(Default)]
+pub(crate) struct SoftAes;
 
 impl AesBlock for SoftAes {
     fn encrypt_block(&mut self, key: &[u8; 16], block: &mut [u8; 16]) {
-        // aes 0.9 (cipher 0.5): GenericArray became `Array` (hybrid-array) and the trait is
-        // `BlockCipherEncrypt`; the construction is otherwise unchanged.
         let cipher = Aes128::new(&Array(*key));
         let mut b = Array(*block);
         cipher.encrypt_block(&mut b);

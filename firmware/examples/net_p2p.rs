@@ -1,6 +1,6 @@
 //! net_p2p: peer-to-peer confirmed exchange under a shared link key (docs/firmware/radio.md).
 //!
-//!   TOWER_FEATURES=role-peer-a just flash example net_p2p   # initiator (PING)
+//!   just flash example net_p2p                              # initiator (PING)
 //!   TOWER_FEATURES=role-peer-b just flash example net_p2p   # responder (PONG)
 //!
 //! Two boards as symmetric peers: each registers the other with add_peer under
@@ -29,15 +29,7 @@ const LINK_KEY: [u8; 16] = [
 ];
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-peer-b")]
     let (addr, peer_addr) = (PEER_B, PEER_A);
@@ -50,7 +42,7 @@ async fn run(b: Board) {
         NetConfig {
             addr,
             key: LINK_KEY,
-            band: Band::DEFAULT,
+            band: Band::Eu868,
             channel: 0,
             keys_stored: false,
         },

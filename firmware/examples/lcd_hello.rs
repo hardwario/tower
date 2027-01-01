@@ -1,11 +1,11 @@
-//! lcd_hello: first light on the TOWER LCD Module ([`lcd`](tower::lcd) driver, [`hmi`](tower::hmi)
+//! lcd_hello: first light on the TOWER LCD Module ([`lcd`](tower::modules::lcd) driver, [`hmi`](tower::hmi)
 //! framework).
 //!
 //! Draws a greeting and an uptime counter that changes once a second. Each second the counter
 //! area is cleared and drawn again, yet only the rows whose pixels changed go to the panel:
 //! `lcd: …` lines report the rows sent. Clicking either button inverts the screen.
 //!
-//! The `lcd` shell commands are mounted: `tower exec "lcd stats"`, `tower exec "lcd dump"`,
+//! The `lcd` shell commands are mounted: `tower exec "lcd status"`, `tower exec "lcd dump"`,
 //! `tower exec "lcd press left"`.
 //!
 //!   just flash example lcd_hello
@@ -17,16 +17,16 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Ticker};
 use log::{error, info};
 use tower::hmi::{Align, Color, Rect, TextStyle, fonts};
-use tower::{app, board::Board, i2c::I2cBus, lcd, shell};
+use tower::{app, board::Board, modules::lcd, shell};
 
 const TITLE: TextStyle = TextStyle::new(&fonts::SPLEEN_12X24).align(Align::Center);
 const LABEL: TextStyle = TextStyle::new(&fonts::SPLEEN_8X16).align(Align::Center);
 const COUNTER: TextStyle = TextStyle::new(&fonts::SPLEEN_16X32).align(Align::Center);
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
     let lcd = match lcd::init(b.spawner, res, bus, lcd::Config::default()).await {
         Ok(lcd) => lcd,
@@ -83,4 +83,4 @@ async fn run(b: Board) {
     }
 }
 
-app!(run, commands: CMDS);
+app!(run, commands: COMMANDS);

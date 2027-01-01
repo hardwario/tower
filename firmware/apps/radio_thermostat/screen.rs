@@ -31,10 +31,10 @@ use tower::hmi::fonts::{SPLEEN_16X32_NUMERIC, spleen_8x16};
 use tower::hmi::menu::{Item, Menu, MenuState, MenuStyle, Outcome, Values};
 use tower::hmi::{Align, Canvas, Color, Font, Image, Rect, TextStyle, image};
 use tower::i2c::I2cBus;
-use tower::lcd::{self, Button, Event, Kind, Lcd, Paged};
+use tower::modules::lcd::{self, Button, Event, Kind, Lcd, Paged};
 use tower::storage::Nv;
 use tower::taf;
-use tower_protocol::props::thermostat;
+use tower_protocol::props::{Fixed, thermostat};
 use tower_taf::program::{DAY_NAMES, MAX_DECI, MIN_DECI};
 use tower_taf::thermostat::Mode;
 
@@ -329,18 +329,11 @@ fn info_page(c: &mut Canvas<'_>, v: &View) {
         None => c.text(LEFT, 42, "not paired", &SMALL),
     };
     if let Some(t) = v.temperature {
-        let sign = if t < 0 { "-" } else { "" };
-        let t = t.unsigned_abs();
-        let r = c.text_fmt(
-            LEFT,
-            60,
-            format_args!("room {sign}{}.{:02}", t / 100, t % 100),
-            &SMALL,
-        );
+        let r = c.text_fmt(LEFT, 60, format_args!("room {}", Fixed(t, 2)), &SMALL);
         degrees(c, r.right() + 4, 60);
     }
-    let h = taf::param(thermostat::HYSTERESIS);
-    let r = c.text_fmt(LEFT, 78, format_args!("hyst {}.{}", h / 10, h % 10), &SMALL);
+    let h = taf::setting(thermostat::HYSTERESIS);
+    let r = c.text_fmt(LEFT, 78, format_args!("hyst {}", Fixed(h, 1)), &SMALL);
     degrees(c, r.right() + 4, 78);
 }
 
@@ -526,7 +519,7 @@ impl Ui {
             sc.view.editing.take()
         });
         if let Some(deci) = editing {
-            info!(target: "thermostat", "setpoint {}.{} °C from the buttons", deci / 10, deci % 10);
+            info!(target: "thermostat", "setpoint {} °C from the buttons", Fixed(deci.into(), 1));
             s.set_by_hand(deci);
             s.save(kv);
         }

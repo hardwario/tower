@@ -21,7 +21,7 @@ from the repository's dash rule.
 The npm half needs the front end's packages (`just gui install`): it builds the bundle with
 source maps into a temporary folder and reads which packages the bundled code came from.
 
-Ported from tower-bridge's scripts/notices.mjs, whose output it reproduces. Python >= 3.10 (the
+Ported from tower-bridge's scripts/notices.mjs, whose output it reproduces. Python >= 3.11 (the
 release's Linux runner); no packages beyond the standard library.
 """
 
@@ -303,7 +303,7 @@ def kinds_of(text: str) -> list[str]:
     return kinds
 
 
-LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice)", re.IGNORECASE)
+LICENSE_FILE = re.compile(r"^((un)?licen[cs]e|copying|copyright|notice)", re.IGNORECASE)
 NOTICE_FILE = re.compile(r"^notice", re.IGNORECASE)
 
 

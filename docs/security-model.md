@@ -44,7 +44,7 @@ at once.
 - **The gateway's node registry** (who is allowed to talk) and **downlink queue** (remote shell
   lines queued for sleeping nodes).
 - **Control of the gateway** through MQTT: add, remove or re-key nodes, open pairing windows,
-  read keys (`reveal_key`), queue remote shell lines.
+  read keys (`node_key_reveal`), queue remote shell lines.
 - **Firmware integrity**: what runs on the boards.
 
 ## 3. Attackers considered
@@ -68,17 +68,17 @@ STM32L0 AES engine, attacks requiring decapping the chip.
   cleartext header (`format/type | flags | src | dest | counter | [bulk_idx]`) is the AAD, the
   payload is encrypted. Verified against FIPS-197 and RFC 3610 vectors on hardware
   (`crypto_aes_kat`, `crypto_ccm_kat`, `crypto_frame_loopback`).
-- **Nonce uniqueness**: one allocator (`TxCounter::alloc`, used by every TX path: data, ACK,
-  beacon, bulk, pairing, keyed join) hands out a counter that is already consumed before the
-  caller seals or awaits anything, so a cancelled transfer can never leave a counter for reuse.
-  The counter persists through a reserve-ahead watermark (RESERVE = 1024): boot resumes at the
-  last durable watermark. Any network record without a readable watermark (a lost watermark),
-  stored keys without one (a node's provisioning record or a gateway's non-empty registry,
-  whichever firmware runs: a reflashed board keeps both; keys are written once and early in the EEPROM log, the watermark often and late, so
-  a corrupt record can orphan every network record and leave only the keys), a failed or
-  unverifiable watermark write, and a watermark at the `u32` ceiling all start TX **locked**
-  (fail closed: receive still works, transmit refuses).
-- **Keys move, counters do not.** A key exported from a gateway (`NodeRevealKey`) carries two
+- **Nonce uniqueness**: one allocator (`TxCounter::alloc`, used by every TX path: data, ACK, beacon,
+  bulk, pairing, keyed join) hands out a counter that is already consumed before the caller seals or
+  awaits anything, so a cancelled transfer can never leave a counter for reuse. The counter persists
+  through a reserve-ahead watermark (RESERVE = 1024): boot resumes at the last durable watermark. Any
+  network record without a readable watermark (a lost watermark), stored keys without one (a node's
+  provisioning record or a gateway's non-empty registry, whichever firmware runs: a reflashed board
+  keeps both; keys are written once and early in the EEPROM log, the watermark often and late, so a
+  corrupt record can orphan every network record and leave only the keys), a failed or unverifiable
+  watermark write, and a watermark at the `u32` ceiling all start TX **locked** (fail closed: receive
+  still works, transmit refuses).
+- **Keys move, counters do not.** A key exported from a gateway (`NodeKeyReveal`) carries two
   floors: the gateway's durable watermark (above every counter it sent under any key; `u32::MAX`
   when its history is unknown) and the node's last-seen. A gateway importing the key
   (`NodeAdd`) first raises its own counter to the TX floor, durably (written and read back,
@@ -100,19 +100,18 @@ STM32L0 AES engine, attacks requiring decapping the chip.
   encrypts an all-zero block, so it leaks nothing usable). A lane is restored only under the same
   key, so a re-keyed node starts a fresh window instead of being dropped as a replay. Counter 0 is
   always a replay. Re-ACKs of a retransmitted frame are capped per counter.
-- **Replay across a reboot.** A lane record lags the live lane by up to its persist period, and
-  that many recorded frames replay into a rebooted receiver. The period is per device: a node
-  persists its gateway's lane on **every** accepted frame (it hears a few downlinks per boot; with
-  the lazy period of 32 its lane was never written, and a recorded `system reboot` downlink could
-  be replayed after every reboot of the node, repeatedly, since the remote-shell dedup is
-  RAM-only). A taf **listening** node (always receiving, `radio_control`) persists on every
-  accepted frame too, although it may hear many downlinks: with a lagging lane a recorded `system
-  reboot` would replay into it after every reboot, a reboot loop on a node that switches mains.
-  One small KV record per command is negligible wear at command rates (docs/firmware/storage.md: one
-  write per second exhausts the store in about a year). The gateway keeps 32 (wear), so after a gateway reboot up to 31 recorded uplinks per
-  node are accepted again; the host bridge drops every uplink whose counter is not above the
-  highest it published for that node (counters only grow; a re-key resets it), so they never reach
-  MQTT as new events.
+- **Replay across a reboot.** A lane record lags the live lane by up to its persist period, and that
+  many recorded frames replay into a rebooted receiver. The period is per device: a node persists its
+  gateway's lane on **every** accepted frame (it hears a few downlinks per boot; with the lazy period of
+  32 its lane was never written, and a recorded `system reboot` downlink could be replayed after every
+  reboot of the node, repeatedly, since the remote-shell dedup is RAM-only). A taf **listening** node
+  (always receiving, `radio_actuator`) persists on every accepted frame too, although it may hear many
+  downlinks: with a lagging lane a recorded `system reboot` would replay into it after every reboot, a
+  reboot loop on a node that switches mains. One small KV record per command is negligible wear at
+  command rates (docs/firmware/storage.md: one write per second exhausts the store in about a year). The
+  gateway keeps 32 (wear), so after a gateway reboot up to 31 recorded uplinks per node are accepted
+  again; the host bridge drops every uplink whose counter is not above the highest it published for that
+  node (counters only grow; a re-key resets it), so they never reach MQTT as new events.
 - **Registered peers only**: the gateway and the push-button drop any sender that is not in the
   peer table on its cleartext header, before CCM work, before any ACK and before any EEPROM write.
   (A shared default-lane key existed and was computable from public data; it is disabled in the
@@ -126,7 +125,7 @@ also refuses an address that is already registered (the key agreement is unauthe
 re-pair needs a `NodeRemove` first); a cable `NodeAdd` **overwrites** a
 registered address by design (an authenticated host action: the re-provision path).
 
-1. **Cable provisioning** (`tower nodes add --port`): the host generates the key with the OS
+1. **Cable provisioning** (`tower nodes add --cable`): the host generates the key with the OS
    CSPRNG and writes it to the node over the node's USB cable (a typed `Provision` frame, never a
    shell line). The gateway gets the same key through the MQTT `node_add` RPC, as clear JSON on
    `gateway/cmd`, and the bridge writes it to the dongle over its own USB link. Nothing crosses
@@ -135,7 +134,7 @@ registered address by design (an authenticated host action: the re-provision pat
    gateway host or over TLS (section 4.4, residual risk 5, and "Key material and counter floors"
    in [`mqtt-api.md`](cli/mqtt-api.md)). The key is fresh for every provision (a node's counter
    restarts with its store).
-2. **OTA pairing v4** (`tower nodes add --ota`, an operator-opened window): an X25519 key
+2. **OTA pairing v4** (`tower nodes add`, an operator-opened window): an X25519 key
    agreement, both ends proving the derived key:
 
    | Frame | Content |
@@ -147,7 +146,7 @@ registered address by design (an authenticated host action: the re-provision pat
    One SHA-256 hash of the whole transcript (both addresses, both public keys) feeds HKDF for the
    link key and both confirm tags. Nothing in it says who the other end is (residual risk 1): up
    to v3 a 6-digit code and a commitment round let a person compare the two ends, which nobody
-   can do on a node without a display (dropped, TASKS.md D36). Ephemeral secrets come from the
+   can do on a node without a display (dropped, [decision D36](decisions.md)). Ephemeral secrets come from the
    hardware TRNG only (pairing is refused if the TRNG is unavailable) and are zeroized after use.
    A node keeps one ephemeral across its unanswered JOIN_REQs (only the public key is on air) and
    draws a new one after any answer, so no key pair of the gateway answers
@@ -172,7 +171,7 @@ registered address by design (an authenticated host action: the re-provision pat
    example `firmware/examples/net_keyed_join.rs` initiates one (`Net::join_keyed`): the product
    push button does not, and the product gateway only answers keyed joins.
 
-**Renewing a key** (`tower nodes renew-key`, TASKS.md D37): the two ends of a pairing agree on a new
+**Renewing a key** (`tower nodes renew-key`, [decision D37](decisions.md)): the two ends of a pairing agree on a new
 link key over the air, with the pairing's X25519 key agreement run in confirmed frames under the
 present key, which also goes into the derivation ([radio.md](firmware/radio.md), *Key renewal*). Only
 a holder of the present key can start, answer or sit in the middle of one. The gateway saves the new
@@ -180,7 +179,7 @@ key next to the old one before the node may use it, and drops the old one when a
 new one, so a power cut at any point leaves two ends that understand each other. Both then erase the
 old key from the EEPROM, not only its place in the store: a board read out later does not open what
 was recorded before. Counters and replay lanes go on across the change. The present key is never told
-in the middle of one (`NodeRevealKey` answers `MGMT_BUSY`).
+in the middle of one (`NodeKeyReveal` answers `Busy`).
 
 ### 4.3 USB console (`crates/protocol`, `firmware/src/console.rs`, `cli/`)
 
@@ -192,7 +191,7 @@ in the middle of one (`NodeRevealKey` answers `MGMT_BUSY`).
   a peer built from another source tree is rejected on its first frame (this is mismatch
   detection, not a security control).
 - Destructive device commands (`system eeprom wipe`, address changes) are refused over the radio
-  remote shell (`R_DENIED`); they run only from the USB console. `system reboot` is allowed
+  remote shell (`Denied`); they run only from the USB console. `system reboot` is allowed
   remotely.
 - The host CLI escapes control characters from device and MQTT text on every plain output path
   (no terminal escape injection); the TUI is immune by construction.
@@ -204,32 +203,31 @@ in the middle of one (`NodeRevealKey` answers `MGMT_BUSY`).
   requires a login** (`--mqtt-user` + `TOWER_MQTT_PASSWORD`) **and TLS**
   (`--broker-tls-identity`, a PKCS#12 server identity, password in `TOWER_BROKER_TLS_PASSWORD`);
   `--broker-allow-plaintext` waives TLS explicitly and prints a clear-text warning. A configured
-  login is enforced on any bind. The policy is one pure function (`mqtt::broker_access`) with a
+  login is enforced on any bind. The policy is one pure function (`tower_mqtt::broker::access`) with a
   unit-tested matrix.
 - TLS is the platform's stack through native-tls (Security.framework, SChannel, OpenSSL linked
-  statically on Linux); rustls is not used (the versions rumqttc/rumqttd build against carry
+  statically on Linux); rustls is not used (the version rumqttc builds against carries
   RustSec advisories). Minimum TLS 1.2.
-- The embedded broker's TLS port is a front end of our own (`tls_front`), not rumqttd's TLS
-  listener (rumqttd runs each handshake inside its accept loop, so one peer that stalls its
-  handshake keeps every other client out). Its accept loop never waits on a handshake; each
-  connection gets its own task with a 10 s handshake deadline, at most 32 handshakes are in
-  flight and 64 connections open, and a connection past either limit is closed at once. A
-  finished handshake is proxied to a plain rumqttd listener on 127.0.0.1 (a free port) with the
-  same login table: no byte reaches rumqttd before a finished handshake, and no path skips the
-  login. rumqttd then sees every TLS client as 127.0.0.1, which changes no decision (no rule of
-  rumqttd or of the access policy looks at the peer address; the limits sit in the front end, in
+- The embedded broker is rmqtt, on a plain listener on 127.0.0.1 (a free port) that asks every client for
+  the login. Its public port, TLS or plain, is a front end of our own (`broker::front`): its accept loop
+  never waits on a peer, each connection gets its own task and is closed when the broker has not accepted
+  its login 10 s after it connected, at most 32 handshakes are in flight and 64 connections open, and a
+  connection past either limit is closed at once. On a TLS port no byte reaches the broker before a
+  finished handshake. rmqtt then sees every client as 127.0.0.1, which changes no decision (no rule of
+  the broker or of the access policy looks at the peer address; the limits sit in the front end, in
   front of the hop). The server identity is loaded once at startup (a new certificate takes a
-  restart), so a connection costs no PKCS#12 decryption.
-- Clients (`tower gateway --mqtt`, `tower nodes`, `tower net`): `mqtts://` or `--mqtt-tls`; the OS
+  restart), so a connection costs no PKCS#12 decryption. What one client can take of the memory is bounded:
+  packets of 64 KB, 2000 waiting messages per session, 128 sessions, 10,000 retained messages.
+- Clients (`tower gateway --mqtt`, `tower gateway status`, `tower nodes`): `mqtts://` or `--mqtt-tls`; the OS
   roots plus optional `--mqtt-ca` roots; the certificate must name the host dialled (always
   checked, no switch to disable it); optional client identity for mutual TLS
   (`--mqtt-client-identity`, password `TOWER_MQTT_CLIENT_IDENTITY_PASSWORD`). A login sent over
-  plain MQTT to a non-loopback host gets a warning, not a refusal. PKCS#12 passwords come only
-  from the environment and are never printed; every TLS file is validated at startup.
-- With TLS, the gateway's own client reaches the embedded broker over another plain listener on
-  127.0.0.1 (a free port, the same login table), not through the TLS port: an in-process TLS hop
-  authenticates nothing, and this keeps the bridge's (re)connects clear of whatever the network
-  sends the TLS port (residual risk 5).
+  plain MQTT to a non-loopback host gets a warning, not a refusal. PKCS#12 passwords are
+  never printed; `tower` takes them only from the environment, TOWER Playground keeps them in its
+  `settings.json`, which only its user can read. Every TLS file is validated at startup.
+- The gateway's own client connects to the listener behind the front end, with the same login: an
+  in-process TLS hop authenticates nothing, and this keeps the bridge's (re)connects clear of whatever the
+  network sends the public port (residual risk 5).
 - A retained command runs at most once (its live delivery); the stored copy a broker replays is
   ignored and cleared. Payload sizes and request ids are bounded;
   duplicate requests (QoS 1 redelivery) are dropped; node names are printable and unique; keys
@@ -364,14 +362,15 @@ run node shell lines, publish on the broker.
    recording does not help later. Somebody transmitting in range while a window is open can answer
    the node in the gateway's place, join the network as a node of its own, or run a handshake with
    each side and sit between them; no end notices. The window is what limits it: an operator opens
-   it, for a minute by default, and it closes on the first join. A node that joined without being
+   it, for a minute by default, and it closes on the first join. It closes with the bridge that opened
+   it, too; one whose bridge was killed closes when the next bridge starts. A node that joined without being
    asked for shows in the registry and in the logs, unless it took the address of the node that was
    waiting (it is in the clear in its request): then the only sign is that the real node's pairing
    fails. While a window is open, every request costs the gateway up to ~1.1 s of its time (the
    shared secret, the wait for the confirm, a new ephemeral), so somebody sending them can keep the
    window busy; a forged answer costs the node ~0.4 s, in which it misses the real one. Outside a
    window neither listens. Where that is not enough, use cable
-   provisioning (`tower nodes add --port`) or the keyed join: a random symmetric key from the PC,
+   provisioning (`tower nodes add --cable`) or the keyed join: a random symmetric key from the PC,
    nothing to agree on air, and nothing in it for a quantum computer either (X25519 recordings
    are exposed to one). The pairing hold (5 s on the Core button, docs/firmware/taf.md) opens no
    extra door: it only starts a join, which a gateway answers only inside an operator-opened
@@ -401,18 +400,16 @@ run node shell lines, publish on the broker.
    for everything that crosses the network (required for a non-loopback embedded broker unless
    waived). Limits of the embedded broker's TLS (section 4.4): no client certificates
    (authentication is the login), and its slots are bounded, not reserved: a network peer that
-   keeps 32 handshakes stalled (renewed every 10 s), or 64 connections open (a finished handshake
-   holds one for up to rumqttd's 5 s CONNECT deadline without a login), keeps new TLS clients out
-   while it does so (open sessions and the bridge itself continue; a single idle socket no longer
-   locks anyone out). There is no per-address limit. Exposing the broker to an untrusted network
+   keeps 32 handshakes stalled or 64 connections open without a login (each renewed every 10 s)
+   keeps new clients out
+   while it does so (open sessions and the bridge itself continue). There is no per-address limit. Exposing the broker to an untrusted network
    calls for a firewall rule or an external, hardened broker (`--mqtt`).
 6. **A stale older watermark is not detectable**: if EEPROM corruption hides the newest watermark
    record while an older one still precedes it, boot resumes below counters already sent
    (counter reuse). A torn write at the log tail (the normal power-loss case) is safe; closing
    this needs the store to report mid-log corruption so the network layer can fail closed.
 7. **EU duty-cycle budget starts full on each boot**, so a forced reboot loop can exceed 1 %/h
-   (bounded by the boot-loop backoff); acknowledgements in AFA mode skip listen-before-talk (to be
-   checked against EN 300 220's acknowledgement provisions).
+   (bounded by the boot-loop backoff; to be checked against EN 300 220).
 8. **US 915 hop beacons authenticate nothing.** The product apps hop on US 915 (FCC §15.247),
    and the beacons that carry the schedule are sealed under `gateway_network_key(gw_addr)`, which
    anyone can compute from the gateway's address (the node has no shared secret to use instead:
@@ -444,7 +441,7 @@ run node shell lines, publish on the broker.
     lane write (EEPROM fault), on a node or on the gateway, leaves the stored lane behind the live
     one until the next accepted frame, which tries again.
 12. **Listening nodes spend the gateway's airtime.** A downlink to a taf listening node
-    (`radio_control`) goes out at once from the gateway, under the gateway's EU duty budget (1 %),
+    (`radio_actuator`) goes out at once from the gateway, under the gateway's EU duty budget (1 %),
     so anyone allowed to publish `nodes/{addr}/set/...` or a remote shell line can drain that
     budget and delay every node's downlinks (and the gateway's ACKs) until it refills. The MQTT
     access policy (4.4) is the control; the queue's per-node cap (2 items) bounds what one burst
@@ -498,4 +495,4 @@ run node shell lines, publish on the broker.
 | The app's local API (MCP) | `crates/hub/src/api`, `crates/hub/src/mcp` | `docs/mcp.md` |
 | MQTT gateway | `crates/mqtt` (the bridge, the broker, TLS, the RPC client), `cli/src/gateway`, `cli/src/client` (their flags and front ends) | `docs/cli/cli.md` |
 | Fuzzing | `fuzz/` | `docs/fuzzing.md` |
-| An attacker in range, on real boards | `firmware/examples/net_rogue.rs`, `hil/tests/rogue.rs` | `docs/test-strategy.md`, layer 5 |
+| An attacker in range, on real boards | `firmware/bench/net_rogue.rs`, `hil/tests/rogue.rs` | `docs/test-strategy.md`, layer 5 |

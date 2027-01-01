@@ -28,7 +28,7 @@
 //! parked main loop becomes a bounded IWDG reset instead of a device that needs a manual NRST.
 //! Battery nodes that legitimately STOP for minutes simply don't opt in; [`enable`] alone keeps
 //! the old behaviour. A withheld pet also leaves a reset-surviving **crash breadcrumb**
-//! ([`crashlog`](crate::crashlog), kind `watchdog`), reported on the next boot like a panic.
+//! ([`crashlog`](crate::rt::crashlog), kind `watchdog`), reported on the next boot like a panic.
 //!
 //! **Long synchronous EEPROM work.** A factory wipe or the in-line fallback flip programs the
 //! data EEPROM for up to ~5.2 s with the executor (and so the feeder) monopolized. The storage
@@ -168,7 +168,7 @@ async fn feeder(mut wdg: IndependentWatchdog<'static, IWDG>, interval: Duration)
             if withheld {
                 // The loop recovered before the IWDG fired; retract the breadcrumb so a later,
                 // unrelated reset isn't blamed on a wedge that never happened.
-                crate::crashlog::retract_wedge();
+                crate::rt::crashlog::retract_wedge();
                 withheld = false;
             }
         } else {
@@ -178,7 +178,7 @@ async fn feeder(mut wdg: IndependentWatchdog<'static, IWDG>, interval: Duration)
             // trusts a `watchdog` record when the reset really was the IWDG).
             log::error!(target: "watchdog", "main loop unresponsive, letting the IWDG reset");
             if !withheld {
-                crate::crashlog::record_wedge();
+                crate::rt::crashlog::record_wedge();
                 withheld = true;
             }
         }

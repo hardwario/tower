@@ -7,100 +7,71 @@ control plane over five submodule repos; their full histories were imported, and
 now a **path dependency**, so the wire-format lockstep is a compile-time fact instead of a
 tag-pinning discipline.
 
-**Rules here, knowledge in `docs/`.** This file governs the layout, the naming, and the changes
-that span several components. A component with rules of its own (`firmware/`, `cli/`, `hil/`,
-`crates/protocol/`, `crates/flasher/`, `crates/mqtt/`, `crates/hub/`) has an `AGENTS.md` next to
-its code; when you work inside one, read and obey it too. Those files hold only the rules for
-working there and never repeat this one. Don't add a `CLAUDE.md` or `CLAUDE.local.md`: Claude Code
-(2.1.277 and later) reads `AGENTS.md` by itself, but not beside one of those. Everything else, the guides, designs, APIs and bench
-records, lives in [`docs/`](docs/README.md), by component, mirroring the code (`docs/firmware/`,
-`docs/cli/`, `docs/hil/`, `docs/protocol.md`, ...). A component's `README.md` is a few lines:
-what the directory is, how to build or run it, and links into `docs/`. New documentation goes
-to `docs/` and into its index, never into a README or an `AGENTS.md`.
+**Rules here, knowledge in `docs/`.** This file governs the layout, the naming, and the changes that
+span several components. A component with rules of its own (`firmware/`, `cli/`, `hil/`,
+`crates/protocol/`, `crates/flasher/`, `crates/mqtt/`, `crates/hub/`) has an `AGENTS.md` next to its
+code; when you work inside one, read and obey it too. Those files hold only the rules for working
+there and never repeat this one. Don't add a `CLAUDE.md` or `CLAUDE.local.md`: Claude Code (2.1.277
+and later) reads `AGENTS.md` by itself, but not beside one of those. Everything else, the guides,
+designs, APIs and bench records, lives in [`docs/`](docs/README.md), by component, mirroring the
+code (`docs/firmware/`, `docs/cli/`, `docs/hil/`, `docs/protocol.md`, ...). A component's
+`README.md` is a few lines: what the directory is, how to build or run it, and links into `docs/`.
+New documentation goes to `docs/` and into its index, never into a README or an `AGENTS.md`.
 
 ---
 
 ## What TOWER is
 
-TOWER is HARDWARIO's wireless, modular IoT kit. The Core Module is an **STM32L083CZ**
-(Arm Cortex-M0+, 192 KB flash / 20 KB RAM) with a **SPIRIT1 sub-GHz radio** (EU 868 / US
-915 MHz, AES-128-CCM secured network with confirmed delivery, replay protection, OTA pairing).
-The firmware streams a **framed serial console** to a host, where the `tower` CLI decodes and
-renders it. Firmware is loaded over the wire (the STM32 ROM UART bootloader via `tower flash`,
-its USB DFU interface on the bridge-less Core Module r1.x, or SWD); there is no over-the-air
-update path, by design.
+HARDWARIO's wireless, modular IoT kit: the Core Module, an STM32L083CZ (Cortex-M0+, 192 KB of flash, 20 KB
+of RAM) with a SPIRIT1 sub-GHz radio, as the nodes, and the same chip on a USB stick, the Radio Dongle, as
+their gateway to a computer, where `tower` or TOWER Playground turns the network into MQTT. **Read
+[docs/architecture.md](docs/architecture.md) first**: the parts, the data flow, who owns what, and where a
+change goes.
 
 ## Layout and naming
 
-**Naming rule:** the directory `crates/X` holds the package `tower-X` (short directories,
-prefixed packages; the Rust crate name is `tower_X`).
+| Path | What is there |
+|------|---------------|
+| `crates/` | The shared crates: the wire (`protocol`), the decisions the firmware builds on (`kv`, `net`, `radio`, `gateway`, `shell`, `hmi`, `strip`, `taf`, `modules`; `no_std`, no hardware), the host libraries (`flasher`, `host`, `mqtt`, `hub`, `rules`), the simulated network (`sim`, tests only) |
+| `firmware/` | `tower-sdk` (library `tower`): the SDK in `src/`, `examples/` to learn from, `bench/` (tests and instruments for the boards), `apps/` (the products). Its **own Cargo workspace** |
+| `cli/` | `tower-cli`, the `tower` binary |
+| `gui/` | `tower-gui`, TOWER Playground (Tauri 2 + Svelte 5): an npm project and `src-tauri`. Its design: `docs/gui/design.md` |
+| `hil/` | `tower-hil`, the hardware-in-the-loop bench |
+| `fuzz/` | The fuzz targets, a workspace of their own |
+| `tools/`, `firmware/tools/`, `crates/*/tools/` | Python scripts behind the recipes |
 
-| Path | Package | What it is |
-|------|---------|------------|
-| `crates/protocol` | `tower-protocol` | The wire contract (`no_std`): COBS + CRC-32 framing, the postcard console / management / radio schemas, the taf apps' property tables (`props`) and how a node sends its own to a host (`table`), the schema tags derived from the schemas; plus the device console's TX ring of encoded payloads (`ring`). |
-| `crates/kv` | `tower-kv` | Power-loss-safe EEPROM key-value codec behind the SDK's `tower::storage::Kv` (`no_std`, hardware-free). |
-| `crates/net` | `tower-net` | Decision kernels of the radio network layer's security invariants (replay, TX-counter watermark, ACK, FHSS epoch, pairing, CCM nonce), the X25519 of the pairing (on the module: x25519-cm0, MIT, `LICENSE-x25519-cm0`, assembly made by `tools/x25519_cm0.py`), and the hop-slot plan of a listening node (`slot`). Not the network layer itself (`tower::radio::net`). |
-| `crates/radio` | `tower-radio` | Radio timing / CCM / compliance logic (duty token buckets, time-on-air, FHSS hop permutation). Not the SPIRIT1 driver (`tower::radio`). |
-| `crates/gateway` | `tower-gateway` | Decision core of the Radio Dongle gateway firmware (node-registry codec, downlink queue). Not the host `tower gateway` MQTT bridge (that is `crates/mqtt`). |
-| `crates/shell` | `tower-shell` | Pure kernels behind the device shell (`addr` parser + PRNG, pagination window, TAB completion). Not the shell itself (`tower::shell`). |
-| `crates/hmi` | `tower-hmi` | The hardware-free HMI core (`no_std`): 1-bit framebuffer with dirty rows, drawing, the bundled Spleen fonts (BSD-2-Clause, `LICENSE-spleen`; generated by `tools/spleen.py`), `image!` and a PNG converter (`tools/image.py`), declarative menus, button gestures, swipe decoding. Not the LCD Module driver (`tower::lcd`, re-exported as `tower::hmi`). |
-| `crates/strip` | `tower-strip` | The hardware-free LED strip core (`no_std`): an RGB frame with composition and effects (rainbow, palettes, fire, twinkle, candle, plasma, scanner, bouncing balls, meteor, sunrise, clock, ...), colour helpers (constant-power hue, HSV, 16-colour palettes), and the render pipeline (brightness, selectable gamma, RGBW white extraction, current limit, spatial dithering); the fire is FastLED's Fire2012 (MIT, `LICENSE-fastled`). Not the WS2812/SK6812 driver (`tower::ws2812`; `tower::strip` puts the two together). |
-| `crates/taf` | `tower-taf` | The hardware-free kernels of taf, the TOWER Application Framework (`no_std`): report policy, wall clock, weekly program, thermostat demand. Not the runtime (`tower::taf`, `docs/firmware/taf.md`) nor the apps' property tables (`tower_protocol::props`). |
-| `crates/modules` | `tower-modules` | The hardware-free cores of the module drivers (`no_std`): the Climate Module's sensor conversions (SHT20, SHT30, OPT3001, MPL3115A2), the CO2 Module's LP8 frames and status rules, the Relay Module's H-bridge pin patterns, the two checksums. Not the drivers (`tower::climate_module`, `tower::co2_module`, `tower::relay_module` and the part drivers under them). |
-| `crates/flasher` | `tower-flasher` | The flasher, around the STM32 ROM bootloader: UART (AN3155) flash / erase / verify, chip info, readout protection, NRST/BOOT0 reset pulses; USB DFU (AN3156) for the Core Module r1.x, which has no USB-UART bridge. Library only; its front end is `tower`. |
-| `crates/host` | `tower-host` | The host side of the framed console, shared by `tower` and TOWER Playground: serial port selection and reset pulses (`port`), the console session (the boot `Hello`, shell responses, completions, the schema-tag gate: `session`), the management channel (`mgmt`), terminal-safe text (`term`), the data folder `com.hardwario.tower` (`paths`). Library only; it never prints (its notices are `tracing` events). |
-| `crates/mqtt` | `tower-mqtt` | The host MQTT bridge, shared by `tower` and TOWER Playground: the sans-IO bridge engine, its serial and MQTT threads, the embedded rumqttd broker and its TLS front end (feature `embedded-broker`), the MQTT API's topics and payloads (held against `docs/cli/mqtt-api.md` by the contract test), cable pairing, the RPC client of `tower nodes` / `tower net`, `Gateway::start`. Library only; it never prints. |
-| `crates/hub` | `tower-hub` | The headless service of the host side, run by TOWER Playground (later by `tower` headless, D26): the data folder's lock (`tower.lock`), `settings.json`, the local gateway it supervises (`tower_mqtt::Gateway`) or the remote one it reaches, the MQTT link it reads the network through as a client, the `ServiceHandle` every front end calls it through, the `Observer` the app turns into window events, the local MCP server for AI assistants (`POST /mcp`, `docs/mcp.md`), a simulated dongle for work without hardware. Library only; it never prints. Its first part is T40; the GUI's phases add to it (TASKS.md). |
-| `crates/rules` | `tower-rules` | The sans-IO rules engine of the host side: the rule data TOWER Playground edits (`rules.json`), the engine (the World, timers routed to their rule, event de-duplication) and the `Rule` trait a rule written in Rust implements. serde only, no I/O, no clock. A skeleton until phase 5 (TASKS.md, T45): a data rule does not act yet. |
-| `crates/sim` | `tower-sim` | The radio network simulated on the computer: the firmware's own files (`firmware/src`, the apps `radio_gateway` and `radio_button`), compiled for the host over a simulated SPIRIT1, EEPROM, clock, button and console, a process per board, and the world between them (the air, faults, an attacker, the rules every run must keep). Tests only; `docs/firmware/simulation.md`. |
-| `firmware/` | `tower-sdk` (lib `tower`) | Embassy firmware SDK for the Core Module, `examples/` (demos) and `apps/` (TOWER IoT Kit products). Its **own Cargo workspace** (thumbv6m + flip-link). |
-| `cli/` | `tower-cli` (bin `tower`) | Host CLI/TUI: logs, events, shell, flash / erase / reset / chip, the `tower gateway` radio-to-MQTT bridge, `tower nodes` / `tower net`. Version 1.2.0. |
-| `gui/` | `tower-gui` (npm project + `gui/src-tauri`) | TOWER Playground, the desktop app (Tauri 2 + Svelte 5; product name, identifier `com.hardwario.tower`, the data folder it shares with the CLI: D24). Its work is T36 and T40 onwards in `TASKS.md`, its design `docs/gui/design.md`. Version: the workspace's. |
-| `hil/` | `tower-hil` | Hardware-in-the-loop bench harness: builds images from `../firmware`, flashes real boards, decodes the console natively, measures power (PPK2). |
+- **Naming rule:** the directory `crates/X` holds the package `tower-X` (the Rust crate `tower_X`): short
+  directories, prefixed packages. A `crates/X` is the hardware-free core, not the SDK module of the same
+  name: `tower::radio` (the driver), `tower::shell`, `tower::taf`, `tower::modules::lcd`, and `tower gateway` is
+  `crates/mqtt`, not `crates/gateway`.
+- **Libraries never print** and own no policy of a front end; `tower` and TOWER Playground share them.
+- **Third-party code inside ours** keeps its licence beside it: `crates/hmi/LICENSE-spleen`,
+  `crates/strip/LICENSE-fastled`, `crates/net/LICENSE-x25519-cm0`.
 
 Two Cargo workspaces:
 
-- **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil", "gui/src-tauri"]`,
-  one root `Cargo.lock`, `[workspace.package]` (edition 2024, `rust-version` 1.101.0, MIT,
-  repository) inherited by every member, shared versions in `[workspace.dependencies]`, and one
-  `[profile.release]` for every host binary (LTO, one codegen unit, stripped, `opt-level = "s"`;
-  D25). `[workspace.package]` also holds the release line's version (1.2.0), which `tower-cli` and
-  `tower-gui` inherit (and `gui/package.json` repeats); the internal library crates (`crates/*`) are
-  `version = "0.0.0"`, `publish = false`, and the firmware SDK has its own (shown to humans in the
-  boot `Hello`).
-- **Firmware workspace** (`firmware/`, excluded from the host workspace): only the SDK package,
-  with `firmware/.cargo/config.toml` (target `thumbv6m-none-eabi`, linker `flip-link`), the
-  size-tuned profiles and its own `firmware/Cargo.lock`. It depends on `../crates/*` by path.
-  That cargo config applies only when cargo runs **inside** `firmware/`, so never build it with
-  `--manifest-path firmware/...` from the root: go through `just fw <recipe>`.
+- **Host workspace** (root `Cargo.toml`): `members = ["crates/*", "cli", "hil", "gui/src-tauri"]`, one
+  root `Cargo.lock`, `[workspace.package]` inherited by every member, shared versions in
+  `[workspace.dependencies]`, one `[profile.release]` for every host binary.
+- **Firmware workspace** (`firmware/`): only the SDK package, with `firmware/.cargo/config.toml` (target
+  `thumbv6m-none-eabi`, linker `flip-link`), the size-tuned profiles and its own `firmware/Cargo.lock`. It
+  depends on `../crates/*` by path. That cargo config applies only when cargo runs **inside** `firmware/`,
+  so never build it with `--manifest-path firmware/...` from the root: go through `just fw <recipe>`.
 
-One `rust-toolchain.toml` (channel 1.101.0 + rustfmt, clippy, llvm-tools + thumbv6m), one
-`rustfmt.toml` (110 columns, applied to everything: there are no hand-formatted crates any
-more), one `LICENSE`, one `SECURITY.md`, one `.github/`.
+**One version** for everything a release ships (D23): `[workspace.package]` in the root `Cargo.toml`, which
+`tower-cli` and `tower-gui` inherit, and the same number in `firmware/Cargo.toml` (the boot `Hello` and
+`system status` show it) and `gui/package.json`; `just versions` compares them. The internal
+crates are `0.0.0`, `publish = false`.
 
-### Data flow
+One `rust-toolchain.toml` (channel 1.101.0 + rustfmt, clippy, llvm-tools + thumbv6m), one `rustfmt.toml`
+(110 columns, applied to everything), one `LICENSE`, one `SECURITY.md`, one `.github/`.
 
-```
-                     crates/protocol  (COBS + CRC-32 + postcard frames)
-                     ▲  path dep             ▲ path dep              ▲ path dep
-   ┌─────────────────┴──────────┐   ┌────────┴──────────────────┐   ┌┴──────────────────────┐
-   │ firmware/ (device)          │   │ crates/host, crates/mqtt   │   │ hil/ (bench harness)   │
-   │ STM32L083CZ, Embassy        │──▶│ console session, flashing  │   │ builds ../firmware,    │
-   │ framed console over USB UART│◀──│ (crates/flasher), the MQTT │   │ flashes, decodes,      │
-   │ uses crates/kv net radio    │   │ bridge (host libraries)    │   │ measures (PPK2)        │
-   │ gateway shell hmi           │   └──────▲─────────────▲───────┘   └────────────────────────┘
-   └─────────────────────────────┘          │ path dep    │ path dep
-                                     cli/ `tower`     gui/ TOWER Playground
-                                     (CLI, TUI)       (desktop app: Tauri 2, Svelte 5)
-```
-
-Every end decodes with the same `crates/protocol` source tree, so a build can never mix
-schemas. What can still differ at **run time** is a device flashed, or a `tower` binary
-installed, from another checkout: every console frame carries `CONSOLE_TAG` and every radio
-envelope `RADIO_TAG`, 16-bit tags derived from the schema's structural hash, so the stale side is
-refused (`SchemaMismatch`; `tower` prints a banner naming the device's firmware and exits 125).
-The tag can't say which side is older: after a wire change, reflash the boards and reinstall
-the CLI (`just install-cli`).
+**A stale peer.** Every end decodes with the same `crates/protocol`, so a build can never mix schemas. What can
+still differ at **run time** is a device flashed, or a `tower` binary installed, from another checkout:
+every console frame carries `CONSOLE_TAG` and every radio envelope `RADIO_TAG`, 16-bit tags derived from the
+schema's structural hash, so the stale side is refused (`SchemaMismatch`; `tower` prints a banner naming the
+device's firmware and exits 125). The tag can't say which side is older: after a wire change, reflash the
+boards and reinstall the CLI (`just install-cli`).
 
 ---
 
@@ -114,6 +85,8 @@ just hil <recipe...>           # a hil/justfile recipe, run inside hil/
 just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, install)
 just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
+just versions                  # one version everywhere (tools/version.py)
+just style                     # no em or en dash in any file (tools/style.py)
 just fuzz <target> [secs]      # cargo-fuzz one target (nightly + cargo-fuzz; docs/fuzzing.md), `just fuzz-all` = all
 just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not in check; docs/test-strategy.md)
 just sim [runs] [first]        # the simulated radio network with random faults, many runs (docs/firmware/simulation.md)
@@ -122,21 +95,22 @@ just mosquitto                 # the MQTT bridge against a real Mosquitto: TLS, 
 just notices [--check]         # regenerate both THIRD-PARTY-NOTICES.md (root, firmware/) after a dependency change (tools/notices.py)
 ```
 
-`just check` = `check-host` (fmt, clippy `-D warnings`, tests, tower-net's tests on the
-firmware's compact SHA-256 backend (`test-sha2-compact`), `tower-hil --features power` clippy +
-compile, the no_std build of the shared crates, rustdoc) + `check-firmware` (`just fw ci`: fmt,
-MCU build, RAM budget, clippy + the five role variants, rustdoc, example / app list drift; plus
-`just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
+`just check` = `check-host` (`versions`, `style`, fmt, clippy `-D warnings`, tests, tower-net's tests
+on the firmware's compact SHA-256 backend (`test-sha2-compact`), `tower-hil --features power` clippy +
+compile, the fuzz targets compile, the no_std build of the shared crates, rustdoc) + `check-firmware`
+(`just fw ci`: fmt, MCU build, RAM budget, clippy, the two-board examples' other roles, rustdoc, the
+lists of the recipes and the documents; plus `just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
 on the app's) + `gui check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
 browser preview in Chrome, the bundle, clippy and tests of `tower-gui`) + `notices --check`
 (`THIRD-PARTY-NOTICES.md` and `firmware/THIRD-PARTY-NOTICES.md` up to date).
 It needs `flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11, Node >= 24 with npm,
 Chrome, and network access for the advisory DB.
 
-Firmware day to day (`just fw` lists everything): `just fw examples`, `just fw build example
-blinky`, `just fw flash example blinky` and `just fw run app radio_button` (these two need
-the `tower` CLI on `PATH` and a board), `just fw test` (host tests of the shared crates the
-firmware builds on). HIL: `just hil check` compiles the harness; `just hil bench`,
+Firmware day to day (`just fw` lists everything): `just fw examples`, `just fw bench`, `just fw
+apps` (the names), `just fw build example blinky`, `just fw flash example blinky` and `just fw run
+app radio_button` (these two need the `tower` CLI on `PATH` and a board), `just fw bundle <dir>` (the
+product images a release ships), `just fw test` (host tests of the shared crates the firmware builds
+on). HIL: `just hil check` compiles the harness; `just hil bench`,
 `bench-power`, `bench-full` FLASH the bench: only when the user asks and the bench is cabled.
 
 The desktop app (`gui/`): the front end is an npm project (Vite, Svelte 5), the Rust side the
@@ -181,13 +155,12 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
 ## Tags and releases
 
 - `vX.Y.Z` releases the one release line (D23): `.github/workflows/release.yml` checks that the
-  tag matches the workspace version (`[workspace.package]` in the root `Cargo.toml`) and
-  `gui/package.json`'s, the commit is on `main` and CI is green for it, then builds TOWER
-  Playground (`tower-gui-vX.Y.Z-macos-universal.dmg`, `-linux-x86_64.AppImage`,
-  `-linux-amd64.deb`, `-windows-x64-portable.exe`), the `tower` archives (`tower-cli-vX.Y.Z-<target>`, every Linux
-  target in a cross image so the binary needs glibc 2.28 at most, macOS one universal binary) and
-  `tower-firmware-vX.Y.Z.zip` (the product firmware of the same commit, the matched set for both
-  programs; the app downloads it by that name), with checksums and signed build-provenance
+  tag is the version every file states (`tools/version.py --check`), the commit is on `main` and CI
+  is green for it, then builds TOWER Playground (`tower-gui-vX.Y.Z-macos-universal.dmg`,
+  `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-windows-x64-portable.exe`), the `tower` archives
+  (`tower-cli-vX.Y.Z-<target>`, every Linux target in a cross image so the binary needs glibc 2.28 at
+  most, macOS one universal binary) and `tower-firmware-vX.Y.Z.zip` (`just fw bundle`: the product
+  firmware of the same commit, the matched set for both programs), with checksums and signed build-provenance
   attestations. The macOS and Windows files are signed in the `signing` environment (release
   tags only; its secrets are listed in `release.yml`'s header). The app's build is
   `.github/workflows/build-gui.yml`, which `nightly.yml` runs every night at 03:30 Prague time
@@ -200,9 +173,10 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
   workflow by hand on `main` (`gh workflow run release.yml --ref main`, or `--ref <branch>` to
   try a branch's build before it merges); it runs the checks and
   every build and uploads the results as workflow artifacts, but skips the tag gate, signs
-  nothing and publishes nothing. Bump the workspace version, `Cargo.lock`, `gui/package.json`
-  and `gui/package-lock.json` together (every build is `--locked`), and tag only a commit whose
-  CI run finished green (not cancelled). Tagging is the user's call.
+  nothing and publishes nothing. Bump the version in the root `Cargo.toml`, `firmware/Cargo.toml` and
+  `gui/package.json` together with the three lockfiles (`Cargo.lock`, `firmware/Cargo.lock`,
+  `gui/package-lock.json`; every build is `--locked`, `just versions` checks), and tag only a commit
+  whose CI run finished green (not cancelled). Tagging is the user's call.
 - `tower-protocol`, `tower-flasher` and the other `crates/*` are internal path dependencies
   (`0.0.0`, `publish = false`): no releases, no tags. `v*` are the only new tags; the line
   started as `cli-v1.0.0` to `cli-v1.2.0` (the `tower` binary alone) and continues at `v1.3.0`
@@ -212,8 +186,9 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
 
 ## Tasks and sessions (`TASKS.md`)
 
-[TASKS.md](TASKS.md) is the one list of work: numbered **decisions** for the maintainer (`D1`,
-`D2`, ...) and numbered **tasks** (`T1`, `T2`, ...). Every working session must be resumable from
+[TASKS.md](TASKS.md) is the one list of work: numbered **tasks** (`T1`, `T2`, ...) and the numbered
+**decisions** (`D1`, `D2`, ...) that wait for the maintainer; the answered ones are in
+[docs/decisions.md](docs/decisions.md). Every working session must be resumable from
 it alone, so:
 
 - **Before you begin** any piece of work, add its task (or set an existing one `in progress`)
@@ -221,12 +196,14 @@ it alone, so:
   with the options and your recommendation.
 - **While you work**, tick the checklist as steps finish (an interrupted session resumes from the
   first unticked step).
-- **Once it is resolved**, mark the task `done` with the date and its commits and move it to
-  *Done*; an answered decision gets the answer and its date and moves to *Decided*.
+- **Once it is resolved**, the task becomes **one line** in *Done*: number, title, date, commits. What
+  somebody still needs to know of it goes to the page in `docs/` it belongs to, before the task's text
+  goes. An answered decision moves to `docs/decisions.md`: the answer, its date, why, and what was
+  passed over.
 - Numbers are never reused or renumbered. Refer to items by number (`T3`, `D6`) in commits,
   comments and reports.
-- Every section (*In progress*, *Decisions*, *Tasks*, *Decided*, *Done*) lists its items by
-  number, highest first; a new item goes on top of its section, a moved one to its place.
+- Every section (*In progress*, *Decisions*, *Tasks*, *Done*) lists its items by number, highest
+  first; a new item goes on top of its section, a moved one to its place.
 - The GUI's work is in this list too (T36, T40 onwards). Its items were `GT1` to `GT8` and
   `GD1` to `GD6` in `gui/TASKS.md` until 2026-12-15 (T48); each keeps its old number in its
   title, as tools outside the repository cite them.
@@ -243,23 +220,24 @@ user asks).
 - Regulatory citations in the radio code (FCC §15.247, EN 300 220, the EU duty cycle) are real
   and load-bearing: **never** remove or alter them.
 - The design-rationale comments are load-bearing everywhere; don't strip them.
-- **Toolchain:** `rust-toolchain.toml` pins Rust (channel 1.101.0; `rust-version` is inherited
-  from `[workspace.package]`, the firmware sets its own). CI installs exactly that channel via
-  the `RUST_TOOLCHAIN` env of each workflow; the `audit` job fails if they differ, so bump them
-  together (whatever proposes a toolchain bump, D28, must move the workflow lines too).
+- **Toolchain:** `rust-toolchain.toml` pins Rust (channel 1.101.0) for both workspaces and for CI,
+  whose jobs install what that file names (`rustup toolchain install`); `rust-version` is inherited
+  from `[workspace.package]`, the firmware's own workspace repeats it.
 - **Formatting:** one `rustfmt.toml` (110 cols, stable options only; comment content is never
   reflowed), `cargo fmt --all` in both workspaces (`just fmt`), gated in CI.
-- **Languages besides Rust:** repository tooling is **Python 3** (the standard library only, no
-  packages to install; `tools/` at the root when it spans components, a component's own
-  `tools/` otherwise; typed). The desktop app's front end, its tests, its scripts and its
+- **Languages besides Rust:** repository tooling is **Python**, 3.11 or later (the standard library
+  only, typed, `tools/` at the root when it spans components, a component's own `tools/` otherwise;
+  the one script with packages to install is the bench's `hil/ppk2d.py`, `hil/requirements.txt`). The
+  desktop app's front end, its tests, its scripts and its
   configs are **TypeScript** with strict types (`gui/tsconfig.json`; svelte-check checks them
   all, Node runs the scripts as they are): no plain JavaScript files. Don't add a third
   language.
 - **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`,
-  `firmware`, `audit`; the fast gates of every push and pull request), `nightly.yml` (the slower
-  builds, when `main` moved), `release.yml`, `build-gui.yml` (the app's installers, which the
-  release and the nightly call) and the weekly `fuzz.yml` and `mutants.yml`. Every GitHub Action
-  is pinned to a full commit SHA with a `# vX.Y.Z`
+  `firmware`, `audit`; the fast gates of every push and pull request, each step a recipe of the
+  justfiles, so CI and `just check` cannot drift apart), `nightly.yml` (the slower builds, when
+  `main` moved), `weekly.yml` (the long searches: random runs of the simulated network, fuzzing,
+  mutation tests), `release.yml` and `build-gui.yml` (the app's installers, which the release and
+  the nightly call). Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
   comment (bumped with a 7-day cooldown; by hand until D28 names Dependabot's successor); workflow
   tokens are read-only by default (`permissions: contents: read`; write only in the release
   `publish` job, and the release `sign` job's OIDC token for Azure; `actions: read` for the jobs
@@ -283,8 +261,8 @@ mismatch **detection** (the schema tags), so a stale board or an old installed `
 instead of silently mis-decoding.
 
 This rule ends on the day the maintainer says "production". What holds from then on is decided (D39
-to D45 in [TASKS.md](TASKS.md)), what has to be built before that day is T14 there, and replacing
-this section with those rules is part of it.
+to D45 in [docs/decisions.md](docs/decisions.md)), what has to be built before that day is T14 in
+[TASKS.md](TASKS.md), and replacing this section with those rules is part of it.
 
 ## Writing style
 

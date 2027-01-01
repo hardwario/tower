@@ -1,28 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ago, clock, explain, health, nameBytes, remaining, shortAddr, uptime } from "./format";
+import { ago, clock, explain, nameBytes, remaining, shortAddr, uptime } from "./format";
 import { cs } from "./i18n/cs";
 import { en } from "./i18n/en";
-import type { Node } from "./types";
-
-function node(heard: number | null, heartbeat?: number): Node {
-  return {
-    addr: "0x0000ab12",
-    addr_num: 0xab12,
-    name: "kitchen",
-    kind: "button",
-    table: null,
-    sleeping: true,
-    unnamed: false,
-    last_seen: null,
-    rssi: null,
-    uplinks: 0,
-    queued: 0,
-    renewing: false,
-    pending: [],
-    states: heartbeat === undefined ? {} : { heartbeat: { value: heartbeat, ts: 0 } },
-    heard_ts: heard,
-  };
-}
 
 describe("format", () => {
   it("writes relative times", () => {
@@ -44,14 +23,6 @@ describe("format", () => {
     expect(shortAddr("0x00000012")).toBe("0x0012");
     expect(shortAddr("0x12345678")).toBe("0x12345678");
     expect(nameBytes("kuchyň")).toBe(7);
-  });
-
-  it("judges health by the node's heartbeat", () => {
-    expect(health(node(null), 1000)).toBe("unknown");
-    expect(health(node(0), 1800)).toBe("good");
-    expect(health(node(0), 3000)).toBe("late");
-    expect(health(node(0), 4000)).toBe("lost");
-    expect(health(node(0, 60), 400)).toBe("lost");
   });
 
   it("translates known error codes and keeps the gateway's words otherwise", () => {

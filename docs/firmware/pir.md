@@ -1,4 +1,4 @@
-# The PIR Module (`tower::pir`)
+# The PIR Module (`tower::modules::pir`)
 
 The TOWER PIR Module is a motion detector: an Excelitas **PYQ 1648-7053** "LowPower DigiPyro"
 behind a Diamond-37 Fresnel lens, and nothing else but its supply filter. The detector is not an
@@ -24,7 +24,7 @@ until an app builds a `Pir`.
 ## Using it
 
 ```rust
-use tower::pir::{self, Pir};
+use tower::modules::pir::{self, Pir};
 
 let mut pir = Pir::new(b.pir);
 pir.configure(&pir::Config::default()).await?;   // write the register, read it back

@@ -22,7 +22,7 @@ power-switching USB hub, the PPK2).
 | The host service end to end without hardware: the simulated dongle under the real bridge and embedded broker, the hub's MQTT link, the registry, states, events, the gateway's requests, OTA pairing, the lock, remote mode, the service's stop (layer 8) | `crates/hub/tests/service.rs`, in `just test` | CI, every push |
 | The app's MCP server end to end over HTTP against the simulated network: the access policy, both protocol eras, every read tool, a person's work with the control tools, the control switch, the settings allowlist, the server following the settings and the service's stop (layer 8) | `crates/hub/tests/mcp.rs`, in `just test` | CI, every push |
 | The MQTT bridge against a real Mosquitto: TLS, logins, client certificates, a broker restart, the last will (layer 8) | `just mosquitto` | CI, every push |
-| `tower nodes` and `tower net` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
+| `tower nodes` and `tower gateway status` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
 | The LCD menus as pictures, every LED strip effect over time (layer 8) | `crates/hmi/tests/snapshots/`, `crates/strip/tests/snapshots/`, in `just test` | CI, every push |
 | The radio network when things go wrong: the firmware's own code for the gateway and its nodes, a process per board, on a simulated SPIRIT1, EEPROM and clock ([simulation](firmware/simulation.md)). Lost frames, resets at any moment (in the middle of an EEPROM write, too), an attacker who replays and forges hop beacons, key renewals, pairings; EU 868 and US 915. Afterwards every node works without being paired again, no nonce was used twice, nothing was taken twice | `crates/sim/tests/`, in `just test` (a dozen networks per test) and `just sim` (as many as wanted) | CI, every push; 4500 networks weekly |
@@ -34,7 +34,7 @@ power-switching USB hub, the PPK2).
 | Supply chain: `cargo audit` on every lockfile, pinned actions | `.github/workflows` | CI |
 | HIL bench: smoke, KATs, two-board radio and network, gateway end to end, stack high-water, the sleep in STOP with the cable in, a stuck I²C bus, a listening node's downlinks (also on US 915), OTA pairing and a sleeping node's `set`, a new key for both kinds of node, an attacker in range (a third board), the Climate, CO2 and Relay Modules on the Core | `just hil bench` | by hand |
 | HIL power group (PPK2 + J-Link) | `just hil bench-power` | by hand |
-| Manual product checks and the remaining examples | `docs/firmware/test-plan.md`, `tools/hwtest` | by hand |
+| Manual product checks and the remaining examples | `docs/firmware/test-plan.md` | by hand |
 
 The weak spot is the last three rows: everything that needs hardware runs only when someone
 starts it, briefly, on one bench.
@@ -62,9 +62,16 @@ counter, the crash record), the stack high-water mark, EEPROM flips per day proj
 wear-out date, the host process's memory.
 **Passes when.** No unexplained loss or reset, wear-out projected past the product lifetime.
 
-**A first step (2026-11-10).** `firmware/tools/hwtest/soak.py` does the accounting an MQTT
-recording allows: uplinks and the longest silence per node, events lost (by their running
-count), every state's reports and range, the downlinks' outcomes, the gateway's status changes.
+**A first step (2026-11-10).** `tools/soak.py` does the accounting an MQTT recording of a running
+`tower gateway` allows: uplinks and the longest silence per node, events lost (by their running
+count), every state's reports and range, the downlinks' outcomes, the gateway's status changes. It
+exits with 1 on a lost event, a silence past 1.5 heartbeats or a gateway that left `online`:
+
+```sh
+mosquitto_sub -h 127.0.0.1 -t 'tower/#' -v -F '%I %t %p' > soak.log
+python3 tools/soak.py soak.log
+```
+
 Still missing: the script that drives clicks and remote shell commands, resets and the crash
 record, the stack high-water mark, the EEPROM flips, the host process's memory.
 
@@ -95,7 +102,7 @@ more than 10 % worse than its recorded baseline.
 **Why.** The fuzzers cover the pure kernels, not the device's receive path as a whole (SPIRIT1
 driver, network layer, app); the security model's claims (replay, forgery, join-as-victim,
 duty-budget exhaustion) are tested only as unit logic.
-**In place** (2026-12-31): `firmware/examples/net_rogue.rs`, a board with the same radio and no key,
+**In place** (2026-12-31): `firmware/bench/net_rogue.rs`, a board with the same radio and no key,
 and the HIL group `hil/tests/rogue.rs`, which runs its attacks against the product gateway and a
 listening node: a recording sent again, forged variants of it (flipped bits, higher counters, swapped
 addresses, other types, cut and padded), noise, pairing requests in the node's name with the
@@ -133,7 +140,8 @@ just mutants kv                        # one of them
 `just mutants` fails when a mutant survives and names it; cargo-mutants' own report is in
 `target/mutants/<crate>/mutants.out/` (`missed.txt`, each mutant's change in `diff/`).
 `CARGO_MUTANTS_JOBS` sets the parallel jobs (4 by default). It builds and tests every mutant, so
-it is not part of `just check`: `.github/workflows/mutants.yml` runs it weekly and on demand.
+it is not part of `just check`: the `mutants` job of `.github/workflows/weekly.yml` runs it weekly
+and on demand.
 
 | Crate | Mutants | Caught | Caught by the timeout | Unviable | Survived |
 |-------|--------:|-------:|----------------------:|---------:|---------:|
@@ -344,8 +352,7 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
 SDR captures of channel frequencies, hop distribution, occupied bandwidth and duty cycle against
 EN 300 220 and FCC §15.247 (the rules the radio code cites), before the accredited lab run;
 packet loss against path loss with step attenuators (a range curve); coexistence with a jammer
-board (`radio_cw`). `radio_afa` delivers little more than half of its confirmed sends, by its design
-(docs/firmware/radio.md, "EU 868 LBT + AFA"): that comes first if a product is to use AFA.
+board (`radio_cw`).
 
 ### 10. Environment
 

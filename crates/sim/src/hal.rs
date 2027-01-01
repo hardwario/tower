@@ -96,16 +96,6 @@ pub mod gpio {
             (self.set)(false);
         }
     }
-
-    /// An input that is polled: the button's other way (`button::init_polled`).
-    pub struct Input<'d>(PhantomData<&'d mut ()>);
-
-    impl Input<'_> {
-        #[must_use]
-        pub fn is_high(&self) -> bool {
-            false
-        }
-    }
 }
 
 pub mod exti {
@@ -225,7 +215,7 @@ pub mod i2c {
 
     use embedded_hal::i2c::{ErrorKind, ErrorType, I2c as I2cTrait, NoAcknowledgeSource, Operation};
 
-    /// The TMP112's address (`tower::tmp112::ADDR_VPLUS`).
+    /// The TMP112's address (`tower::drivers::tmp112::ADDR_VPLUS`).
     const THERMOMETER: u8 = 0x49;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

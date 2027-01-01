@@ -32,5 +32,5 @@ tracing.workspace = true
 tracing-appender = "0.2"
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "ansi"] }
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

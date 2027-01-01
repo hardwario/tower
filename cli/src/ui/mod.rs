@@ -19,7 +19,7 @@ mod theme;
 
 use std::io::IsTerminal as _;
 use std::mem::{Discriminant, discriminant};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
 use ratatui::crossterm::event::{self, KeyCode, KeyModifiers};
@@ -467,6 +467,13 @@ pub(crate) fn trend(values: impl Iterator<Item = f64> + Clone, least: f64) -> St
             LEVELS[level.min(LEVELS.len() - 1)]
         })
         .collect()
+}
+
+/// Unix time, seconds.
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// How long ago, in the one unit that matters: `now`, `42 s`, `7 min`, `3 h`, `2 d`.

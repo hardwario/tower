@@ -25,19 +25,19 @@ expression: frame
 │       │  Ctrl-C          end what is open, then quit       Tab, 1 to 3     another pane                      │       │
 │       │                                                    ↑ ↓ PgUp PgDn   scroll; End follows again         │       │
 │       │                                                    Space           hold still, nothing is lost       │       │
-│       │                                                    L               which severities to show          │iod=60 │
+│       │                                                    L               which severities to show          │       │
 │       │                                                    F, /            only the lines with a text        │       │
 │       │                                                    C  Z  R  M      clear, zoom, restart, mouse       │       │
 │       │                                                    Esc             back to the shell                 │       │
-│       │                                                    ?  Q            this help, quit                   │       │
-│       │                                                                                                      │       │
+│       │                                                    ?  Q            this help, quit                   │1 did  │
+│       │                                                                                                      │ond    │
 │       │   Esc  Close                                                                                         │       │
 │       ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯       │
 │                                                                ││                                                    │
 │                                                                ││                                                    │
 │                                                                ││                                                    │
 │                                                                ││                                                    │
-│                                                                ││ ❯ system settings set report-period=30             │
+│                                                                ││ ❯ system settings set sample-period=30             │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
 
 --- styles ---

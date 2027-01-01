@@ -42,9 +42,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job enforces it). A called
-  # workflow does not see its caller's `env`, so the pin is repeated here.
-  RUST_TOOLCHAIN: "1.101.0"
 
 jobs:
   # Built by `tauri build`, which runs `npm run build` first.
@@ -56,17 +53,16 @@ jobs:
         include:
           - name: macos
             os: macos-latest
-            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
             args: --target universal-apple-darwin --bundles app
           - name: linux
             os: ubuntu-22.04
-            rust-targets: ""
             args: --bundles appimage,deb
           - name: windows
             os: windows-latest
-            rust-targets: ""
             args: --no-bundle
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -77,12 +73,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Install Rust (rust-toolchain.toml pin + targets)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.rust-targets && format('{0}, thumbv6m-none-eabi', matrix.rust-targets) || 'thumbv6m-none-eabi' }}
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      - name: Install both macOS targets (the universal app)
+        if: matrix.rust-targets
+        run: rustup target add ${{ matrix.rust-targets }}
       - name: Install the WebView's libraries and the AppImage tools (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -114,21 +109,17 @@ jobs:
           $deps
           $crt = $deps -match 'vcruntime|msvcp'
           if ($crt) { Write-Error "tower-gui.exe depends on the Visual C++ runtime: $crt"; exit 1 }
-      # The files' names: the tag in a release (`tower-gui-v1.3.0-...`), elsewhere the workspace's
-      # version and the commit (`tower-gui-1.2.0-c4eb3a7-...`), release.yml's dry run names its
-      # CLI and firmware files the same way. A pull request names its head commit, the one its
-      # author knows (the build itself is of the merge with main).
+      # The files' names (tools/version.py, as release.yml's): the tag in a release
+      # (`tower-gui-v1.3.0-...`), elsewhere the version and the commit (`tower-gui-1.3.0-c4eb3a7-...`).
+      # A pull request names its head commit, the one its author knows (the build itself is of the
+      # merge with main).
       - name: Collect
         env:
           NAME: ${{ matrix.name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            v="$GITHUB_REF_NAME"
-          else
-            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-${COMMIT::7}"
-          fi
+          v="$(python3 tools/version.py)"
           mkdir -p out
           case "$NAME" in
             macos)   app="target/universal-apple-darwin/release/bundle/macos/TOWER Playground.app"

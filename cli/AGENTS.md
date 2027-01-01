@@ -6,9 +6,20 @@ Module r1.x (through `crates/flasher`; `src/target.rs` picks the route and reboo
 into DFU through its USB console); sets or clears the production readout protection (`tower
 protect` / `unprotect`: RDP level 1 only, both confirmed interactively or by `--yes`; `unprotect`
 mass-erases flash and data EEPROM); and is the gateway and MQTT host (`tower gateway`, `tower
-nodes`, `tower net`; `src/gateway/`, `src/client/` hold their flags and front ends, the bridge
-itself is `crates/mqtt`, the console's host side `crates/host`). Its manual is
-[docs/cli/cli.md](../docs/cli/cli.md), its MQTT API [docs/cli/mqtt-api.md](../docs/cli/mqtt-api.md).
+nodes`). Its manual is [docs/cli/cli.md](../docs/cli/cli.md), its MQTT API
+[docs/cli/mqtt-api.md](../docs/cli/mqtt-api.md).
+
+| In `src/` | |
+|---|---|
+| `args.rs`, `help.rs`, `duration.rs` | The command line, how its help reads, its times |
+| `commands/`, `devices.rs`, `target.rs` | The commands for a board on its cable, and which board is meant |
+| `gateway/` | `tower gateway`: its flags, the headless service, the screen. The bridge is `crates/mqtt`, the simulated dongle `crates/hub` |
+| `client/` | `tower nodes`, `tower gateway status` and `reboot`: clients of a running gateway, over MQTT |
+| `console/`, `ui/` | The console's screen, and what both screens are built from |
+| `exit.rs`, `advice.rs` | What each kind of error exits with, and the hint printed below it |
+
+The libraries (`crates/host`, `crates/mqtt`, `crates/flasher`, `crates/hub`) never print and never name an
+option of this program: their errors are types, and what to do about one here is said in `advice.rs`.
 
 The MQTT and TLS rules (never rustls, the broker's TLS front end, the access policy, the
 contract test of the MQTT API page) are in [crates/mqtt/AGENTS.md](../crates/mqtt/AGENTS.md):
@@ -49,7 +60,7 @@ From the repo root (`just check` runs every gate):
 
 ```sh
 cargo clippy -p tower-cli --all-targets -- -D warnings
-cargo test -p tower-cli          # unit tests + the assert_cmd tests in tests/cli.rs; no hardware
+cargo test -p tower-cli          # unit tests, the binary's command line, and `tests/network.rs`; no hardware
 ```
 
 Linux needs `libudev-dev` + `pkg-config`, plus `perl` + `make` + a C compiler for the vendored

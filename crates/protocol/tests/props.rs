@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use tower_protocol::props::*;
 
 /// Ids and names are unique within each kind (common ones included), app ids start at
-/// `APP_BASE`, names are MQTT- and shell-safe, and every setting has a default its type accepts.
+/// `APP_BASE`, names are MQTT- and shell-safe, and a setting's default is a value of its type.
 #[test]
 fn tables_are_consistent() {
     assert!(COMMON.iter().all(|p| p.id < APP_BASE));
@@ -69,20 +69,12 @@ fn tables_are_consistent() {
             );
             // The shell settings key must not reach past one byte or into the SDK's range.
             assert!(p.id < 0xE0);
-            let setting = matches!(p.access, Access::Param | Access::LocalParam);
-            if setting {
+            if let Some(default) = p.access.default() {
                 assert!(
-                    p.ty.parse(p.default).is_some(),
-                    "{}: default {:?} of {}",
+                    p.ty.accepts(default),
+                    "{}: default {default} of {}",
                     kind.name,
-                    p.default,
                     p.name
-                );
-            } else {
-                assert_eq!(
-                    p.default, "",
-                    "{}: {} has a default but is not a setting",
-                    kind.name, p.name
                 );
             }
             if let Type::Number { min, max, .. } = p.ty {
@@ -109,8 +101,8 @@ fn properties_resolve_by_id_and_name() {
         common::TEMPERATURE_SYSTEM
     );
     assert_eq!(b.prop_named("temperature"), None, "a group is not a property");
-    assert_eq!(b.prop_named("click").unwrap().id, common::CLICK);
-    assert_eq!(kind("control").class, Class::Listening);
+    assert_eq!(b.prop_named("report-click").unwrap().id, common::REPORT_CLICK);
+    assert_eq!(kind("actuator").class, Class::Listening);
 }
 
 /// The kind ids say which keys of a board's store an app's settings have: pinned, so a renumbering is a
@@ -121,9 +113,9 @@ fn kind_ids_are_pinned() {
     assert_eq!(
         ids,
         [
+            ("actuator", 4),
             ("button", 1),
             ("climate", 2),
-            ("control", 4),
             ("motion", 3),
             ("thermostat", 5)
         ]
@@ -142,18 +134,18 @@ fn property_ids_are_pinned() {
         [
             ("temperature/system", 0),
             ("heartbeat", 1),
-            ("report-period", 2),
-            ("report-delta", 3),
+            ("sample-period", 2),
+            ("temperature-delta", 3),
             ("led", 4),
             ("band", 5),
             ("hold-time", 6),
             ("tilt", 7),
-            ("accel", 8),
+            ("tilt-sensitivity", 8),
             ("button", 9),
-            ("press", 10),
-            ("release", 11),
-            ("click", 12),
-            ("hold", 13),
+            ("report-press", 10),
+            ("report-release", 11),
+            ("report-click", 12),
+            ("report-hold", 13),
             ("click-timeout", 14),
         ]
     );
@@ -180,18 +172,18 @@ fn property_ids_are_pinned() {
     );
     assert_eq!(
         own("motion"),
-        [("motion", 16), ("sensitivity", 17), ("holdoff", 18)]
+        [("motion", 16), ("motion-sensitivity", 17), ("motion-holdoff", 18)]
     );
     assert_eq!(
-        own("control"),
+        own("actuator"),
         [
             ("power-relay", 16),
             ("relay-boot", 17),
             ("strip", 18),
-            ("effect", 19),
-            ("brightness", 20),
-            ("color", 21),
-            ("speed", 22),
+            ("strip-effect", 19),
+            ("strip-brightness", 20),
+            ("strip-color", 21),
+            ("strip-speed", 22),
             ("signal-relay", 23),
         ]
     );
@@ -206,19 +198,19 @@ fn property_ids_are_pinned() {
     );
     assert_eq!(
         (
-            control::POWER_RELAY,
-            control::RELAY_BOOT,
-            control::STRIP,
-            control::EFFECT
+            actuator::POWER_RELAY,
+            actuator::RELAY_BOOT,
+            actuator::STRIP,
+            actuator::EFFECT
         ),
         (16, 17, 18, 19)
     );
     assert_eq!(
         (
-            control::BRIGHTNESS,
-            control::COLOR,
-            control::SPEED,
-            control::SIGNAL_RELAY
+            actuator::BRIGHTNESS,
+            actuator::COLOR,
+            actuator::SPEED,
+            actuator::SIGNAL_RELAY
         ),
         (20, 21, 22, 23)
     );
@@ -320,11 +312,7 @@ fn fixed_point_parses_and_prints() {
     assert_eq!(parse_fixed("", 0), None);
     assert_eq!(parse_fixed("-", 1), None);
     assert_eq!(parse_fixed("99999999999", 0), None, "overflow");
-    let show = |v, d| {
-        let mut s = String::new();
-        write_fixed(&mut s, v, d).unwrap();
-        s
-    };
+    let show = |v, d| Fixed(v, d).to_string();
     assert_eq!(show(215, 1), "21.5");
     assert_eq!(show(-25, 2), "-0.25");
     assert_eq!(show(-5, 1), "-0.5");
@@ -355,22 +343,45 @@ fn types_parse_validate_and_display() {
     assert_eq!(Type::Bool.parse("false"), Some(0));
     assert_eq!(Type::Bool.parse("2"), None);
     assert_eq!(Type::Bool.display(1).to_string(), "on");
-    let color = kind("control").prop_named("color").unwrap().ty;
-    assert_eq!(color.parse("0x00ff00"), Some(0x00ff00));
-    assert_eq!(color.parse("65280"), Some(65280));
-    assert_eq!(color.parse("0x1000000"), None, "above 0xffffff");
-    assert_eq!(color.parse("0xzz"), None);
-    assert_eq!(setpoint.parse("0x10"), None, "hex only for whole numbers");
+    assert_eq!(setpoint.parse("0x10"), None);
+    let color = kind("actuator").prop_named("strip-color").unwrap().ty;
+    assert_eq!(color.parse("#00ff7F"), Some(0x00ff7f));
+    assert_eq!(color.parse("00ff7f"), Some(0x00ff7f));
+    for wrong in [
+        "", "#", "#fff", "#1000000", "0xff0000", "#+0ff00", "#zzzzzz", "65280",
+    ] {
+        assert_eq!(color.parse(wrong), None, "{wrong:?}");
+    }
+    assert_eq!(color.display(0x00ff7f).to_string(), "#00ff7f");
+    assert_eq!(color.display(0).to_string(), "#000000");
+    assert!(color.accepts(0xFF_FFFF) && !color.accepts(0x100_0000) && !color.accepts(-1));
+}
+
+/// A default is given by its name.
+#[test]
+fn an_index_is_found_by_name() {
+    assert_eq!(index(&["low", "high"], "high"), 1);
+    assert!(std::panic::catch_unwind(|| index(&["low", "high"], "hig")).is_err());
+}
+
+/// What is a setting, and its default.
+#[test]
+fn only_settings_have_a_default() {
+    assert_eq!(Access::Setting { default: -5 }.default(), Some(-5));
+    assert_eq!(Access::LocalSetting { default: 0 }.default(), Some(0));
+    for access in [Access::State, Access::Control, Access::Event] {
+        assert!(!access.is_setting() && access.default().is_none(), "{access:?}");
+    }
 }
 
 /// What a host may set over the radio: a control and a setting, nothing else (a console-only
 /// setting such as the band could cut the link). The bridge refuses and the app offers by this.
 #[test]
 fn only_controls_and_settings_are_settable_over_radio() {
-    for access in [Access::Control, Access::Param] {
+    for access in [Access::Control, Access::Setting { default: 0 }] {
         assert!(access.settable_over_radio(), "{access:?}");
     }
-    for access in [Access::State, Access::Event, Access::LocalParam] {
+    for access in [Access::State, Access::Event, Access::LocalSetting { default: 0 }] {
         assert!(!access.settable_over_radio(), "{access:?}");
     }
 }

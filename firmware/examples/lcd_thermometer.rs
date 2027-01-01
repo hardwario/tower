@@ -22,12 +22,13 @@
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use log::{error, info, warn};
+use tower::drivers::tmp112::{self, Tmp112};
 use tower::hmi::{Align, Color, Rect, TextStyle, fonts};
-use tower::lcd::{Button, Event, Kind, Rgb};
-use tower::tmp112::{self, Tmp112};
-use tower::{app, board::Board, i2c::I2cBus, lcd, shell};
+use tower::modules::lcd::{Button, Event, Kind, Rgb};
+use tower::{app, board::Board, modules::lcd, shell};
+use tower_protocol::props::Fixed;
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 const PERIOD: Duration = Duration::from_secs(30);
 const REPORT: Duration = Duration::from_secs(600);
@@ -38,7 +39,7 @@ const UNIT: TextStyle = TextStyle::new(&fonts::SPLEEN_8X16).align(Align::Center)
 const SMALL: TextStyle = TextStyle::new(&fonts::SPLEEN_6X12).align(Align::Center);
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let mut tmp = Tmp112::new(bus, tmp112::ADDR_VPLUS);
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
     let lcd = match lcd::init(b.spawner, res, bus, lcd::Config::default()).await {
@@ -57,9 +58,9 @@ async fn run(b: Board) {
     loop {
         if Instant::now() >= next {
             next += PERIOD;
-            match tmp.oneshot().await {
-                Ok(raw) => {
-                    let t = tmp112::raw_to_millicelsius(raw).div_euclid(100);
+            match tmp.measure().await {
+                Ok(centi) => {
+                    let t = i32::from(centi).div_euclid(10);
                     now_t = Some(t);
                     range = Some(range.map_or((t, t), |(lo, hi)| (lo.min(t), hi.max(t))));
                 }
@@ -91,12 +92,13 @@ async fn run(b: Board) {
 }
 
 async fn draw(lcd: lcd::Lcd, t: Option<i32>, range: Option<(i32, i32)>, fahrenheit: bool) {
-    let show = |t: i32| Tenths(if fahrenheit { t * 9 / 5 + 320 } else { t });
+    let unit = |t: i32| if fahrenheit { t * 9 / 5 + 320 } else { t };
+    let show = |t: i32| Fixed(unit(t), 1);
     lcd.draw(|c| {
         c.clear(Color::White);
         match t {
             // Four characters fill the 128 pixels at 32 wide; a longer value takes the 16x32 size.
-            Some(t) if Tenths::len(show(t).0) <= 4 => {
+            Some(t) if width(unit(t)) <= 4 => {
                 c.text_fmt(64, 6, format_args!("{}", show(t)), &BIG);
             }
             Some(t) => {
@@ -121,24 +123,10 @@ async fn draw(lcd: lcd::Lcd, t: Option<i32>, range: Option<(i32, i32)>, fahrenhe
     .await;
 }
 
-/// Tenths of a degree, shown with one decimal.
-#[derive(Clone, Copy)]
-struct Tenths(i32);
-
-impl Tenths {
-    /// Characters the value takes.
-    fn len(t: i32) -> usize {
-        let digits = (t.unsigned_abs() / 10).checked_ilog10().unwrap_or(0) as usize + 1;
-        digits + 2 + (t < 0) as usize
-    }
+/// How many characters `tenths` takes with its decimal.
+fn width(tenths: i32) -> usize {
+    let digits = (tenths.unsigned_abs() / 10).checked_ilog10().unwrap_or(0) as usize + 1;
+    digits + 2 + (tenths < 0) as usize
 }
 
-impl core::fmt::Display for Tenths {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let sign = if self.0 < 0 { "-" } else { "" };
-        let a = self.0.unsigned_abs();
-        write!(f, "{sign}{}.{}", a / 10, a % 10)
-    }
-}
-
-app!(run, commands: CMDS);
+app!(run, commands: COMMANDS);

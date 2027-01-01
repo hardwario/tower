@@ -1,86 +1,99 @@
-//! `tower nodes …`: node management against a running gateway, over MQTT.
+//! `tower nodes …`: the nodes of a running gateway, over MQTT.
 //!
 //! Everything printed here came over the broker (node names, kinds, shell output, error
 //! strings, even "the gateway's" replies, since any client can publish on a response topic),
 //! so every plain-terminal path goes through `term::sanitize*`. `--json` output is
 //! serde-escaped and left byte-exact for machines.
 
+use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use rumqttc::{Event as MqttEvent, Incoming, QoS};
-
-use crate::render::device_text;
-use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
+use tower_host::port::Board;
 use tower_host::term::sanitize_line;
-use tower_mqtt::engine::PAIRING_SLACK_S;
-use tower_mqtt::payload::{Node, Pairing, PendingEntry, ShellReq, ShellRsp};
-use tower_mqtt::topics;
+use tower_mqtt::api::Request;
+use tower_mqtt::api::answer::{PairingEnd, RevealedKey};
+use tower_mqtt::api::request::{PAIRING_WINDOW_DEFAULT_S, PAIRING_WINDOW_S};
+use tower_mqtt::client::{Message, Session};
+use tower_mqtt::payload::{Node, Pairing};
+use tower_mqtt::{pair, topics};
 
-use super::{MqttOpts, RESPONSE_TIMEOUT_MS, Session, connect};
+use super::{MqttOpts, called, columns, connect, line, queue, shell, since, transfer, values, watch};
+use crate::{devices, duration, exit};
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum NodesCmd {
-    /// List the gateway's registered nodes.
+    /// List the gateway's nodes.
     List {
-        /// Emit the raw JSON registry instead of a table.
+        /// Print them as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Show one node (add --keys to reveal its AES key).
+    /// Show one node; with --keys its AES key too.
     Show {
-        /// Node id (0xHHHHHHHH) or name.
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
-        /// Also reveal the node's AES key (it is never shown otherwise).
+        /// Also reveal its AES key, with the counters that must travel with it. It is never shown
+        /// otherwise.
         #[arg(long)]
         keys: bool,
+        /// Print it as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Pair a new node: over the air (--ota) or over its USB cable (--port).
+    /// Pair a node: over the air, or with --cable over its USB cable.
     Add {
-        /// Open the gateway's pairing window, then hold the node's button for 5 s.
-        #[arg(long, conflicts_with = "port")]
-        ota: bool,
-        /// Cable pairing: the serial port of the NODE to provision.
-        #[arg(long, value_name = "SERIAL")]
-        port: Option<String>,
-        /// OTA window length in seconds.
-        #[arg(long, value_name = "S", default_value_t = 60, requires = "ota")]
-        window: u16,
-        /// Friendly name to assign (default: auto-named from the node's firmware).
+        /// Pair the node on this computer's USB cable, without any button.
+        #[arg(long)]
+        cable: bool,
+        /// With --cable: the node's serial port; tower finds it, or asks.
+        #[arg(short = 'd', long = "device", value_name = "DEVICE", requires = "cable")]
+        device: Option<String>,
+        /// How long the gateway waits for the node over the air (30s, 5min).
+        #[arg(long, value_name = duration::NAME, value_parser = pairing_window, conflicts_with = "cable")]
+        window: Option<u16>,
+        /// What to call it (the gateway names it after what it is, or keeps the name it had).
         #[arg(long)]
         name: Option<String>,
     },
-    /// Remove (unpair) a node.
-    Remove { node: String },
-    /// Rename a node.
-    Rename { node: String, name: String },
-    /// Replace a node's link key over the air and wait until it is done; the node stays paired.
-    RenewKey {
-        /// Node id (0xHHHHHHHH) or name.
+    /// Remove a node: the gateway forgets it and its key.
+    Remove {
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
-        /// How long to wait for the new key in ms (a sleeping node takes part after its next wake).
-        #[arg(long, value_name = "MS", default_value_t = 120_000)]
-        timeout: u64,
+    },
+    /// Give a node another name.
+    Rename {
+        /// The node's address (0xHHHHHHHH) or name.
+        node: String,
+        /// The new name.
+        name: String,
+    },
+    /// Replace a node's key over the air and wait until it is done; the node stays paired.
+    RenewKey {
+        /// The node's address (0xHHHHHHHH) or name.
+        node: String,
+        /// How long to wait for the new key (a sleeping node takes part after its next wake).
+        #[arg(long, value_name = duration::NAME, value_parser = duration::parse, default_value = NODE_WAIT)]
+        timeout: Duration,
         /// Ask the gateway for it and exit.
         #[arg(long)]
         no_wait: bool,
     },
     /// Show what a node reports: its values, when they came, and what can be set.
     Values {
-        /// Node id (0xHHHHHHHH) or name.
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
         /// Only this property, its bare value (`power-relay`, `temperature/system`).
         property: Option<String>,
-        /// Emit the values as JSON, with the Unix time of each report.
+        /// Print them as JSON, with the Unix time of each report.
         #[arg(long)]
         json: bool,
     },
     /// Print what the nodes report as it comes: measured values, switches, buttons.
     Watch {
-        /// Only this node: its id (0xHHHHHHHH) or name.
+        /// Only this node: its address (0xHHHHHHHH) or name.
         node: Option<String>,
         /// Print one JSON object per report.
         #[arg(long, conflicts_with = "csv")]
@@ -89,566 +102,427 @@ pub(crate) enum NodesCmd {
         #[arg(long)]
         csv: bool,
     },
-    /// Set a property of a node and wait until the node reports it (a listening node takes it at once, a sleeping one when it wakes).
+    /// Set a property of a node and wait until the node reports it.
+    #[command(
+        after_help = "A listening node takes the value at once, a sleeping one when it wakes. Exits with 3 when the \
+                      node does not take it and with 124 when it does not say so in time."
+    )]
     Set {
-        /// Node id (0xHHHHHHHH) or name.
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
         /// The property, as `nodes values` lists it.
         property: String,
-        /// The value: on, off, 21.5, auto, 0xff8000.
+        /// The value: on, off, 21.5, auto, #ff8000.
         #[arg(allow_negative_numbers = true)]
         value: String,
-        /// How long to wait for the node's report in ms (a sleeping node takes the value on its next wake).
-        #[arg(long, value_name = "MS", default_value_t = 120_000)]
-        timeout: u64,
+        /// How long to wait for the node's report (a sleeping node takes the value on its next wake).
+        #[arg(long, value_name = duration::NAME, value_parser = duration::parse, default_value = NODE_WAIT)]
+        timeout: Duration,
         /// Send the value and exit without waiting for the node's report.
         #[arg(long)]
         no_wait: bool,
     },
-    /// Run a remote shell command on a node (a listening node runs it at once, a sleeping one when it wakes).
+    /// Run a shell command on a node, over the air.
+    #[command(
+        after_help = "A listening node runs it at once, a sleeping one when it wakes. Exits with 3 when the command \
+                      fails on the node and with 124 when no reply comes in time."
+    )]
     Shell {
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
-        /// The command line, e.g. "system settings set therm-period=30".
+        /// The command line, for example "system settings set sample-period=30".
         line: String,
-        /// Queue TTL in seconds (0 = gateway default, 1 h).
-        #[arg(long, value_name = "S", default_value_t = 0)]
-        ttl: u16,
-        /// How long the node may be silent, in ms: until its reply starts, and between two parts of
-        /// it (a sleeping node answers on its next wake; size this to its heartbeat if it rarely
-        /// stirs).
-        #[arg(long, value_name = "MS", default_value_t = 120_000)]
-        timeout: u64,
-        /// Enqueue and exit without waiting for the reply.
+        /// How long the gateway keeps it for a node that does not wake (1h unless said otherwise).
+        #[arg(long, value_name = duration::NAME, value_parser = duration::whole_seconds)]
+        ttl: Option<u16>,
+        /// How long the node may be silent: until its reply starts, and between two parts of it (a
+        /// sleeping node answers on its next wake; size this to its heartbeat if it rarely stirs).
+        #[arg(long, value_name = duration::NAME, value_parser = duration::parse, default_value = NODE_WAIT)]
+        timeout: Duration,
+        /// Send the line and exit without waiting for the reply.
         #[arg(long)]
         no_wait: bool,
     },
-    /// List a node's pending remote commands (queued on the gateway, or delivered and awaiting the
-    /// node's reply).
-    Pending {
+    /// List the commands on their way to a node: what waits for it, and what it has not answered.
+    Queue {
+        /// The node's address (0xHHHHHHHH) or name.
         node: String,
+        /// Print them as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Drop a queued remote command by its ref (see `nodes pending`).
-    Dequeue { node: String, r#ref: u16 },
+    /// Take back what a node has not got yet: one command, or all of them.
+    Unqueue {
+        /// The node's address (0xHHHHHHHH) or name.
+        node: String,
+        /// The command's ref, as `nodes queue` lists it; without it, everything that waits.
+        r#ref: Option<NonZeroU16>,
+    },
+    /// Write every node with its key to a file, to move them to another Radio Dongle.
+    Export {
+        /// The file to write (a new one, readable by you alone: it holds the keys).
+        file: PathBuf,
+    },
+    /// Register the nodes of an exported file on this gateway.
+    Import {
+        /// The file that `nodes export` wrote.
+        file: PathBuf,
+    },
 }
 
-pub(crate) fn run(cmd: NodesCmd, opts: MqttOpts) -> Result<u8> {
-    dispatch(cmd, &opts).or_else(|e| Ok(super::report(&e)))
+/// How long a command waits for a node, unless told otherwise: some heartbeats of a sleeping one that
+/// reports every minute or less.
+const NODE_WAIT: &str = "2min";
+
+fn pairing_window(text: &str) -> Result<u16, String> {
+    let (shortest, longest) = (PAIRING_WINDOW_S.start(), PAIRING_WINDOW_S.end());
+    Some(duration::whole_seconds(text)?)
+        .filter(|s| PAIRING_WINDOW_S.contains(s))
+        .ok_or_else(|| format!("{shortest}s to {longest}s"))
 }
 
-fn dispatch(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
-    let mut opts = opts.clone();
-    if matches!(
-        cmd,
-        NodesCmd::Shell { .. } | NodesCmd::Set { .. } | NodesCmd::RenewKey { .. }
-    ) {
-        // Their own `--timeout` is the wait for the NODE, but one name is one flag to clap: the
-        // value comes here too. A gateway that is not there must not be waited for as long as a
-        // node that sleeps.
-        opts.timeout = RESPONSE_TIMEOUT_MS;
-    }
-    let mut s = connect(&opts)?;
+pub(crate) fn run(cmd: NodesCmd, opts: &MqttOpts) -> Result<u8> {
+    let s = &mut connect(opts)?;
     match cmd {
-        NodesCmd::List { json } => {
-            let nodes = node_list(&mut s)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&nodes)?);
-            } else {
-                print_table(&nodes);
-            }
-            Ok(EXIT_OK)
-        }
-        NodesCmd::Show { node, keys, json } => {
-            let id = s.resolve_node(&node)?;
-            let nodes = node_list(&mut s)?;
-            let Some(n) = nodes.iter().find(|n| n.addr == topics::node_hex(id)) else {
-                bail!("node vanished from the registry");
-            };
-            // The key with the counter floors that must travel with it (a `node_add` of this key
-            // on another gateway passes them back: without them that gateway could repeat the
-            // key's nonces). A snapshot: read it when the key moves, from the live gateway.
-            let key = if keys {
-                let data = s.rpc_ok("reveal_key", serde_json::json!({ "addr": topics::node_hex(id) }))?;
-                let floor = |name: &str| data.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
-                data.get("key")
-                    .and_then(|v| v.as_str())
-                    .map(|k| (k.to_string(), floor("tx_floor"), floor("rx_floor")))
-            } else {
-                None
-            };
-            if json {
-                let mut v = serde_json::to_value(n)?;
-                if let Some((k, tx_floor, rx_floor)) = &key {
-                    v["key"] = serde_json::Value::String(k.clone());
-                    v["tx_floor"] = (*tx_floor).into();
-                    v["rx_floor"] = (*rx_floor).into();
-                }
-                println!("{}", serde_json::to_string_pretty(&v)?);
-            } else {
-                print_table(std::slice::from_ref(n));
-                if let Some((k, tx_floor, rx_floor)) = &key {
-                    eprintln!("[tower] key material follows; treat this line as a secret");
-                    println!("key: {}", sanitize_line(k));
-                    println!("tx_floor: {tx_floor}  rx_floor: {rx_floor}");
-                }
-            }
-            Ok(EXIT_OK)
-        }
+        // The commands with an exit code of their own, for a node that says no or nothing.
         NodesCmd::Add {
-            ota: _,
-            port: Some(port),
-            name,
-            ..
-        } => super::pair_cable::run(&mut s, &port, name.as_deref()),
-        NodesCmd::Add {
-            ota: true,
-            port: None,
+            cable: false,
             window,
             name,
-        } => add_ota(&mut s, window, name.as_deref()),
-        NodesCmd::Add { .. } => bail!("pick a pairing path: --ota or --port <SERIAL>"),
-        NodesCmd::Remove { node } => {
-            let id = s.resolve_node(&node)?;
-            s.rpc_ok("node_remove", serde_json::json!({ "addr": topics::node_hex(id) }))?;
-            println!("removed {}", topics::node_hex(id));
-            Ok(EXIT_OK)
-        }
-        NodesCmd::Rename { node, name } => {
-            let id = s.resolve_node(&node)?;
-            s.rpc_ok(
-                "node_rename",
-                serde_json::json!({ "addr": topics::node_hex(id), "name": name }),
-            )?;
-            println!("renamed {} to \"{}\"", topics::node_hex(id), sanitize_line(&name));
-            Ok(EXIT_OK)
-        }
+            ..
+        } => return add_over_the_air(s, window.unwrap_or(PAIRING_WINDOW_DEFAULT_S), name),
         NodesCmd::RenewKey {
             node,
             timeout,
             no_wait,
-        } => renew_key(&mut s, &node, Duration::from_millis(timeout), no_wait),
+        } => return renew_key(s, &node, timeout, no_wait),
         NodesCmd::Values { node, property, json } => {
-            super::values::show(&mut s, &node, property.as_deref(), json)
+            return values::show(s, &node, property.as_deref(), json);
         }
-        NodesCmd::Watch { node, json, csv } => super::watch::run(
-            &mut s,
-            node.as_deref(),
-            match (json, csv) {
-                (true, _) => super::watch::Form::Json,
-                (_, true) => super::watch::Form::Csv,
-                _ => super::watch::Form::Text,
-            },
-        ),
         NodesCmd::Set {
             node,
             property,
             value,
             timeout,
             no_wait,
-        } => super::values::set(
-            &mut s,
-            &node,
-            &property,
-            &value,
-            Duration::from_millis(timeout),
-            no_wait,
-        ),
+        } => return values::set(s, &node, &property, &value, timeout, no_wait),
         NodesCmd::Shell {
             node,
             line,
             ttl,
             timeout,
             no_wait,
-        } => shell(&mut s, &node, &line, ttl, Duration::from_millis(timeout), no_wait),
-        NodesCmd::Pending { node, json } => {
-            let id = s.resolve_node(&node)?;
-            let topic = topics::node_shell_pending(&s.prefix, id);
-            let entries: Vec<PendingEntry> = match s.read_retained(&topic, Duration::from_secs(2))? {
-                Some(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
-                // Nothing there: no command was ever queued, or the gateway has no such node (an
-                // address is taken as typed).
-                None if node_list(&mut s)?.iter().any(|n| n.addr == topics::node_hex(id)) => Vec::new(),
-                None => bail!("no node {} on this gateway", topics::node_hex(id)),
+        } => return shell::run(s, &node, line, ttl, timeout, no_wait),
+
+        NodesCmd::List { json } => list(s, json),
+        NodesCmd::Show { node, keys, json } => show(s, &node, keys, json),
+        NodesCmd::Add {
+            cable: true,
+            device,
+            name,
+            ..
+        } => add_by_cable(s, device, name.as_deref()),
+        NodesCmd::Remove { node } => remove(s, &node),
+        NodesCmd::Rename { node, name } => rename(s, &node, name),
+        NodesCmd::Watch { node, json, csv } => {
+            let form = match (json, csv) {
+                (true, _) => watch::Form::Json,
+                (_, true) => watch::Form::Csv,
+                _ => watch::Form::Text,
             };
-            if json {
-                println!("{}", serde_json::to_string_pretty(&entries)?);
-            } else if entries.is_empty() {
-                println!("no queued commands");
-            } else {
-                println!("{:<6} {:<38} LINE", "REF", "ID");
-                for e in &entries {
-                    println!(
-                        "{:<6} {:<38} {}",
-                        e.r#ref,
-                        sanitize_line(&e.id),
-                        sanitize_line(&e.line)
-                    );
-                }
-            }
-            Ok(EXIT_OK)
+            watch::run(s, node.as_deref(), form)
         }
-        NodesCmd::Dequeue { node, r#ref } => {
-            let id = s.resolve_node(&node)?;
-            s.rpc_ok(
-                "queue_drop",
-                serde_json::json!({ "addr": topics::node_hex(id), "ref": r#ref }),
-            )?;
-            println!("dequeued #{ref}", ref = r#ref);
-            Ok(EXIT_OK)
+        NodesCmd::Queue { node, json } => queue::show(s, &node, json),
+        NodesCmd::Unqueue { node, r#ref } => queue::drop(s, &node, r#ref),
+        NodesCmd::Export { file } => transfer::export(s, &file),
+        NodesCmd::Import { file } => transfer::import(s, &file),
+    }?;
+    Ok(exit::OK)
+}
+
+fn list(s: &mut Session, json: bool) -> Result<()> {
+    let nodes: Vec<Node> = s.request(&Request::NodeList)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&nodes)?);
+    } else if nodes.is_empty() {
+        println!("no nodes yet (`tower nodes add` pairs one)");
+    } else {
+        for line in table(&nodes) {
+            println!("{line}");
         }
     }
+    Ok(())
 }
 
-fn node_list(s: &mut Session) -> Result<Vec<Node>> {
-    let data = s.rpc_ok("node_list", serde_json::Value::Null)?;
-    Ok(serde_json::from_value(data)?)
+fn table(nodes: &[Node]) -> Vec<String> {
+    let header = [
+        "ADDR", "NAME", "KIND", "CLASS", "HEARD", "HEALTH", "RSSI", "UPLINKS", "QUEUED",
+    ]
+    .map(String::from);
+    let row = |n: &Node| {
+        [
+            n.addr.clone(),
+            or(&n.name, "-"),
+            or(&n.kind, "?"),
+            n.class.name().into(),
+            heard(n),
+            n.health.name().into(),
+            n.rssi.map_or("-".into(), |r| format!("{r} dBm")),
+            n.uplinks.to_string(),
+            n.queued.to_string(),
+        ]
+    };
+    let rows: Vec<_> = std::iter::once(header).chain(nodes.iter().map(row)).collect();
+    columns(&rows, [false, false, false, false, true, false, true, true, true])
 }
 
-/// `nodes renew-key`: ask for it, then wait for its end.
-fn renew_key(s: &mut Session, node: &str, wait: Duration, no_wait: bool) -> Result<u8> {
-    let id = s.resolve_node(node)?;
-    let hex = topics::node_hex(id);
-    let (ended, state) = (
-        topics::node_key_renewed(&s.prefix, id),
-        topics::node(&s.prefix, id),
+fn or(text: &str, none: &str) -> String {
+    if text.is_empty() { none } else { text }.to_string()
+}
+
+fn heard(n: &Node) -> String {
+    n.last_seen.map_or("never".into(), since)
+}
+
+fn show(s: &mut Session, node: &str, keys: bool, json: bool) -> Result<()> {
+    let (_, n) = s.find_node(node)?;
+    // The key with the counter floors that must travel with it: without them a gateway that is given
+    // this key could repeat its nonces. A snapshot: read it when the key moves, from the live gateway.
+    let addr = n.addr.clone();
+    let key: Option<RevealedKey> = match keys {
+        true => Some(s.request(&Request::NodeKeyReveal { addr })?),
+        false => None,
+    };
+    if json {
+        let mut value = serde_json::to_value(&n)?;
+        if let Some(k) = &key {
+            value["key"] = serde_json::to_value(k.key)?;
+            value["tx_floor"] = k.tx_floor.into();
+            value["rx_floor"] = k.rx_floor.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    for line in lines(&n) {
+        println!("{line}");
+    }
+    if let Some(k) = &key {
+        eprintln!("[tower] the key follows: whoever reads it can read the node and speak for it");
+        println!("{}", line("key", &k.key.reveal()));
+        println!("{}", line("tx_floor", &k.tx_floor.to_string()));
+        println!("{}", line("rx_floor", &k.rx_floor.to_string()));
+    }
+    Ok(())
+}
+
+fn lines(n: &Node) -> Vec<String> {
+    let heard = match n.last_seen {
+        Some(ts) => format!("{} ago", since(ts)),
+        None => "not since the gateway started".into(),
+    };
+    let mut lines = vec![
+        line("addr", &n.addr),
+        line("name", &or(&n.name, "-")),
+        line("kind", &or(&n.kind, "not known yet")),
+        line("class", n.class.name()),
+        line("heard", &heard),
+        line("health", n.health.name()),
+    ];
+    if let Some(rssi) = n.rssi {
+        lines.push(line("rssi", &format!("{rssi} dBm")));
+    }
+    lines.push(line("uplinks", &n.uplinks.to_string()));
+    lines.push(line("queued", &n.queued.to_string()));
+    if n.renewing {
+        lines.push(line("renewing", "its key, when the gateway hears it"));
+    }
+    lines
+}
+
+fn remove(s: &mut Session, node: &str) -> Result<()> {
+    let (_, n) = s.find_node(node)?;
+    s.request::<()>(&Request::NodeRemove { addr: n.addr.clone() })?;
+    println!("removed {}", called(&n));
+    Ok(())
+}
+
+fn rename(s: &mut Session, node: &str, name: String) -> Result<()> {
+    let (_, n) = s.find_node(node)?;
+    let new = sanitize_line(&name).into_owned();
+    s.request::<()>(&Request::NodeRename {
+        addr: n.addr.clone(),
+        name,
+    })?;
+    println!("renamed {} to {new}", called(&n));
+    Ok(())
+}
+
+fn add_by_cable(s: &mut Session, device: Option<String>, name: Option<&str>) -> Result<()> {
+    let port = devices::pick_board(device, Some(Board::CoreModule))?;
+    let paired = pair::by_cable(&port, name, s, |step| eprintln!("[tower] {step}"))?;
+    println!(
+        "paired {} with the gateway {}",
+        topics::node_hex(paired.addr),
+        topics::node_hex(paired.gateway)
     );
-    if !no_wait {
-        // Before the request: a listening node may have its new key before the answer is read.
-        for topic in [&ended, &state] {
-            s.client
-                .subscribe(topic, QoS::AtLeastOnce)
-                .context("subscribing")?;
-        }
-    }
-    s.rpc_ok("renew_key", serde_json::json!({ "addr": hex }))?;
-    if no_wait {
-        println!("{hex} gets a new key when the gateway hears it");
-        return Ok(EXIT_OK);
-    }
-    let deadline = Instant::now() + wait;
-    // The node's message says that nothing goes on: either the end is on its way (a broker may
-    // hand two topics out side by side) or the gateway restarted, which keeps its list in RAM.
-    let mut off_since: Option<Instant> = None;
-    loop {
-        let now = Instant::now();
-        if off_since.is_some_and(|t| now >= t + Duration::from_secs(2)) {
-            bail!("the gateway restarted and forgot the request; ask again");
-        }
-        if now >= deadline {
-            eprintln!(
-                "[tower] {hex} has no new key yet; the gateway goes on asking it (`tower nodes show {hex} --json` \
-                 says \"renewing\": true until it has one)"
-            );
-            return Ok(EXIT_DEVICE_TIMEOUT);
-        }
-        let left = (deadline - now).min(Duration::from_millis(500));
-        let p = match s.connection.recv_timeout(left) {
-            Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => p,
-            Ok(Ok(_)) | Err(_) => continue,
-            Ok(Err(e)) => bail!("broker connection lost: {e}"),
-        };
-        if p.topic == ended {
-            println!("{hex} has a new key");
-            return Ok(EXIT_OK);
-        }
-        // The retained copy of the subscription is older than the request.
-        if p.topic != state || p.retain {
-            continue;
-        }
-        if p.payload.is_empty() {
-            bail!("{hex} was removed from the gateway");
-        }
-        if let Ok(n) = serde_json::from_slice::<Node>(&p.payload) {
-            off_since = (!n.renewing).then_some(off_since.unwrap_or(now));
-        }
-    }
+    Ok(())
 }
 
-fn print_table(nodes: &[Node]) {
-    if nodes.is_empty() {
-        println!("no nodes paired (try `tower nodes add --ota` or `--port <SERIAL>`)");
-        return;
-    }
-    println!("{}", table_header());
-    for n in nodes {
-        println!("{}", table_row(n));
-    }
-}
-
-fn table_header() -> String {
-    format!(
-        "{:<12} {:<16} {:<12} {:>9} {:>6} {:>8} {:>5} {:<5}",
-        "ADDR", "NAME", "TYPE", "LAST-SEEN", "RSSI", "UPLINKS", "PEND", "SLEEP"
-    )
-}
-
-/// One registry row, every string field escaped (names/kinds are broker-supplied).
-fn table_row(n: &Node) -> String {
-    format!(
-        "{:<12} {:<16} {:<12} {:>9} {:>6} {:>8} {:>5} {:<5}",
-        sanitize_line(&n.addr),
-        sanitize_line(if n.name.is_empty() { "-" } else { &n.name }),
-        sanitize_line(if n.kind.is_empty() { "?" } else { &n.kind }),
-        n.last_seen
-            .map(|s| format!("{s}s"))
-            .unwrap_or_else(|| "never".into()),
-        n.rssi.map(|r| format!("{r}dBm")).unwrap_or_else(|| "-".into()),
-        n.uplinks,
-        n.queued,
-        if n.sleeping { "yes" } else { "no" },
-    )
-}
-
-fn add_ota(s: &mut Session, window: u16, name: Option<&str>) -> Result<u8> {
-    // Printed before the gateway answers (it answers only when the window ends, or at once with
+fn add_over_the_air(s: &mut Session, window: u16, name: Option<String>) -> Result<u8> {
+    // Said before the gateway answers (it answers only when the window ends, or at once with
     // a refusal such as a full registry), so it must not claim the window is open.
     eprintln!(
-        "[tower] opening a pairing window ({window}s): hold the node's button 5 s, let go when its LED \
+        "[tower] opening a pairing window ({window} s): hold the node's button 5 s, let go when its LED \
          flashes fast (Core Module r1: the BOOT button; a node with a screen: Pair in its menu)…"
     );
-    // The RPC resolves when the window does (join / expiry), up to the bridge's pairing slack
-    // after it (`PAIRING_SLACK_S`); wait that plus a margin for the broker round trip.
-    let wait = Duration::from_secs(window as u64 + PAIRING_SLACK_S + 5);
-    let saved = std::mem::replace(&mut s.timeout, wait);
     // The window says meanwhile which node it refuses, or the person holds the button in vain.
-    let topic = topics::gateway_pairing(&s.prefix);
-    s.client
-        .subscribe(&topic, QoS::AtLeastOnce)
-        .context("subscribing to the pairing topic")?;
-    let mut refused: Option<String> = None;
-    let rsp = s.rpc_beside("node_add_ota", serde_json::json!({ "window": window }), |p| {
-        if p.topic != topic {
-            return;
-        }
-        let node = serde_json::from_slice::<Pairing>(&p.payload)
-            .ok()
-            .and_then(|p| p.refused);
+    let topic = topics::gateway_pairing(s.prefix());
+    s.subscribe(&topic)?;
+    let mut refused: Option<u32> = None;
+    let open = Request::PairingOpen { window: Some(window) };
+    let end: PairingEnd = s.request_beside(&open, |m| {
+        let node = Some(m)
+            .filter(|m| m.topic == topic)
+            .and_then(|m| serde_json::from_slice::<Pairing>(&m.payload).ok())
+            .and_then(|p| p.refused_node());
         if let Some(node) = node
-            && refused.as_ref() != Some(&node)
+            && refused.replace(node) != Some(node)
         {
-            let addr = sanitize_line(&node).into_owned();
+            let addr = topics::node_hex(node);
             eprintln!(
                 "[tower] {addr} asks to pair, but the gateway has it already: `tower nodes remove {addr}`, then \
                  add it again"
             );
-            refused = Some(node);
         }
-    });
-    s.timeout = saved;
-    let data = match rsp {
-        Ok(r) if r.ok => r.data,
-        Ok(r) => {
-            let why = r.error.unwrap_or_else(|| "gateway refused".into());
-            bail!("{}", super::registry_error(&why));
-        }
-        Err(e) => return Err(e),
+    })?;
+    let Some(addr) = end.joined else {
+        eprintln!("[tower] the window closed and no node joined");
+        return Ok(exit::NO_ANSWER);
     };
-    match data.get("joined").and_then(|v| v.as_str()) {
-        Some(hex) => {
-            println!("paired {}", sanitize_line(hex));
-            if let Some(n) = name {
-                s.rpc_ok("node_rename", serde_json::json!({ "addr": hex, "name": n }))?;
-                println!("named \"{n}\"");
-            }
-            Ok(EXIT_OK)
-        }
-        None => {
-            eprintln!("[tower] window expired; no node joined");
-            Ok(EXIT_ERROR)
-        }
+    println!("paired {}", sanitize_line(&addr));
+    if let Some(name) = name {
+        let new = sanitize_line(&name).into_owned();
+        s.request::<()>(&Request::NodeRename { addr, name })
+            .with_context(|| format!("naming it {new}"))?;
+        println!("named it {new}");
     }
+    Ok(exit::OK)
 }
 
-/// One remote-shell response chunk made printable: the node's output keeps its newlines and tabs,
-/// its CRLF line ends fold into LF ([`device_text`]) and terminal controls, a bare CR among them,
-/// are escaped. A CR that ends a chunk is held (`held_cr`) for the next one, whose LF may
-/// complete it: the radio's chunking can split a CRLF.
-fn shell_chunk_text(held_cr: &mut bool, text: &str, done: bool) -> String {
-    let mut text = if *held_cr {
-        format!("\r{text}")
-    } else {
-        text.to_string()
-    };
-    *held_cr = !done && text.ends_with('\r');
-    if *held_cr {
-        text.pop();
-    }
-    device_text(&text).into_owned()
-}
-
-fn shell(s: &mut Session, node: &str, line: &str, ttl: u16, timeout: Duration, no_wait: bool) -> Result<u8> {
-    let id = s.resolve_node(node)?;
-    let req_id = uuid::Uuid::new_v4().to_string();
-    let rsp_topic = topics::node_shell_rsp(&s.prefix.clone(), id);
-    if !no_wait {
-        s.client
-            .subscribe(&rsp_topic, QoS::AtLeastOnce)
-            .context("subscribing to the response topic")?;
-    }
-    s.client
-        .publish(
-            topics::node_shell_req(&s.prefix.clone(), id),
-            QoS::AtLeastOnce,
-            false,
-            serde_json::to_vec(&ShellReq {
-                id: req_id.clone(),
-                line: line.to_string(),
-                ttl,
-            })?,
-        )
-        .context("publishing the shell request")?;
-    if no_wait {
-        s.flush()?;
-        // Not confirmed queued yet: the gateway answers a failed enqueue on the same topic.
-        println!(
-            "sent for {} (its reply, or a queueing error, will publish on {rsp_topic})",
-            topics::node_hex(id)
-        );
-        return Ok(EXIT_OK);
-    }
-    eprintln!(
-        "[tower] sent; waiting for the reply (a sleeping node runs it when it next wakes; Ctrl-C to stop waiting)…"
+/// `nodes renew-key`: ask for it, then wait for its end.
+fn renew_key(s: &mut Session, node: &str, wait: Duration, no_wait: bool) -> Result<u8> {
+    let (addr, n) = s.find_node(node)?;
+    let name = called(&n);
+    let (ended, state) = (
+        topics::node_key_renewed(s.prefix(), addr),
+        topics::node(s.prefix(), addr),
     );
-    let mut result = 0u8;
-    // The CR that ended the previous chunk: the radio's chunking can split a CRLF.
-    let mut held_cr = false;
-    // The output so far ends inside a line: close it when the reply is done, like `tower exec`.
-    let mut mid_line = false;
-    let mut deadline = Instant::now() + timeout;
-    let mut begun = false;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() && begun {
-            if mid_line {
-                println!();
+    if !no_wait {
+        // Before the request: a listening node may have its new key before the answer is read.
+        s.subscribe(&ended)?;
+        s.subscribe(&state)?;
+    }
+    let is_end = |m: &Message| m.topic == ended && !m.retained;
+    let mut renewed = false;
+    s.request_beside::<()>(&Request::NodeKeyRenew { addr: n.addr.clone() }, |m| {
+        renewed |= is_end(m);
+    })?;
+    if no_wait {
+        println!("{name} gets a new key when the gateway hears it");
+        return Ok(exit::OK);
+    }
+    let deadline = Instant::now() + wait;
+    // The node's message says that nothing goes on: either the end is on its way (a broker may
+    // hand two topics out side by side) or the gateway restarted, which keeps its list in RAM.
+    let mut given_up: Option<Instant> = None;
+    while !renewed {
+        let Some(m) = s.next(given_up.map_or(deadline, |at| at.min(deadline)))? else {
+            if given_up.is_some_and(|at| Instant::now() >= at) {
+                bail!("the gateway restarted and forgot the request; ask again");
             }
             eprintln!(
-                "[tower] the reply stopped before its end: the rest did not come within the wait window"
+                "[tower] {name} has no new key yet; the gateway goes on asking it (`tower nodes show {name}` says \
+                 \"renewing\" until it has one)"
             );
-            // The node did answer, so not the timeout's code (like `tower exec`).
-            return Ok(EXIT_ERROR);
+            return Ok(exit::NO_ANSWER);
+        };
+        renewed = is_end(&m);
+        // The retained copy of the subscription is older than the request.
+        if m.topic != state || m.retained {
+            continue;
         }
-        if remaining.is_zero() {
-            // Say what is actually true: ask the gateway's retained queue mirror whether
-            // the command is still pending (it used to claim "stays queued" even for a
-            // command the gateway had silently lost).
-            let pending = s
-                .read_retained(
-                    &topics::node_shell_pending(&s.prefix.clone(), id),
-                    Duration::from_secs(2),
-                )
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_slice::<Vec<PendingEntry>>(&raw).ok())
-                .and_then(|v| v.into_iter().find(|e| e.id == req_id));
-            match pending {
-                Some(e) => eprintln!(
-                    "[tower] no reply within the wait window; still pending on the gateway as ref {r} \
-                     (queued, or delivered and awaiting the node's reply; drop it with \
-                     `tower nodes dequeue {} {r}`)",
-                    sanitize_line(node),
-                    r = e.r#ref
-                ),
-                None => eprintln!(
-                    "[tower] no reply within the wait window, and the gateway has no pending \
-                     record of the command (lost, or answered while we weren't listening)"
-                ),
-            }
-            return Ok(EXIT_DEVICE_TIMEOUT);
+        if m.payload.is_empty() {
+            bail!("{name} was removed from the gateway");
         }
-        match s.connection.recv_timeout(remaining) {
-            Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) if p.topic == rsp_topic => {
-                let Ok(rsp) = serde_json::from_slice::<ShellRsp>(&p.payload) else {
-                    continue;
-                };
-                if rsp.id != req_id {
-                    continue; // someone else's dialog with the same node
-                }
-                if let Some(err) = &rsp.error {
-                    eprintln!("[tower] {}", sanitize_line(super::shell_error(err)));
-                    return Ok(EXIT_ERROR);
-                }
-                // The node talks: the wait starts over with every part of the reply.
-                begun = true;
-                deadline = Instant::now() + timeout;
-                let text = shell_chunk_text(&mut held_cr, &rsp.text, rsp.done);
-                print!("{text}");
-                if !text.is_empty() {
-                    mid_line = !text.ends_with('\n');
-                }
-                if rsp.truncated {
-                    eprintln!("[tower] response truncated (chunk lost over the air)");
-                    result = result.max(1);
-                }
-                if rsp.done {
-                    use std::io::Write as _;
-                    if mid_line {
-                        println!();
-                    }
-                    let _ = std::io::stdout().flush();
-                    // Clamp like `tower exec`: device results own 1..=123.
-                    return Ok(match rsp.result.max(result) {
-                        0 => EXIT_OK,
-                        r => r.clamp(1, 123),
-                    });
-                }
-            }
-            Ok(Ok(_)) => continue,
-            Ok(Err(e)) => bail!("broker connection lost: {e}"),
-            Err(_) => continue, // recv_timeout tick; loop decides via the deadline
+        if let Ok(n) = serde_json::from_slice::<Node>(&m.payload) {
+            given_up = match n.renewing {
+                true => None,
+                false => given_up.or(Some(Instant::now() + Duration::from_secs(2))),
+            };
         }
     }
+    println!("{name} has a new key");
+    Ok(exit::OK)
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn shell_chunks_fold_crlf_even_across_a_chunk_boundary() {
-        let mut held = false;
-        assert_eq!(
-            super::shell_chunk_text(&mut held, "a = 1\r\nb = 2\r", false),
-            "a = 1\nb = 2"
-        );
-        assert!(held);
-        assert_eq!(
-            super::shell_chunk_text(&mut held, "\nc = 3\r\n", true),
-            "\nc = 3\n"
-        );
-        assert!(!held);
-        // A CR that rewinds the line stays visible, held or not.
-        assert_eq!(super::shell_chunk_text(&mut held, "x\r", false), "x");
-        assert_eq!(super::shell_chunk_text(&mut held, "fake", true), "\\x0dfake");
-    }
-
     use super::*;
+    use tower_mqtt::payload::{Class, Health};
 
-    #[test]
-    fn table_row_escapes_broker_supplied_text() {
-        let n = Node {
+    fn node() -> Node {
+        Node {
             addr: "0x0000ab12".into(),
-            name: "evil\x1b]52;c;aGk=\x07\n[tower] ok".into(),
-            kind: "push\u{202E}button".into(),
+            name: "kitchen".into(),
+            kind: "button".into(),
             table: None,
-            sleeping: true,
-            unnamed: false,
-            last_seen: Some(3),
+            class: Class::Sleeping,
+            last_seen: None,
+            health: Health::Good,
             rssi: Some(-67),
             uplinks: 12,
             queued: 1,
             renewing: false,
+        }
+    }
+
+    #[test]
+    fn the_table_escapes_broker_supplied_text() {
+        let evil = Node {
+            name: "evil\x1b]52;c;aGk=\x07\n[tower] ok".into(),
+            kind: "push\u{202E}button".into(),
+            ..node()
         };
-        let row = table_row(&n);
-        assert!(!row.contains('\x1b') && !row.contains('\x07') && !row.contains('\n'));
-        assert!(!row.contains('\u{202E}'));
-        assert!(row.contains("evil\\x1b]52"), "{row}");
-        // Plain names still line up in their columns.
-        let plain = Node {
-            name: "kitchen".into(),
-            kind: "button".into(),
-            ..n
+        let nameless = Node {
+            name: String::new(),
+            kind: String::new(),
+            class: Class::Listening,
+            health: Health::Unknown,
+            rssi: None,
+            ..node()
         };
-        assert!(table_row(&plain).starts_with("0x0000ab12   kitchen          button "));
-        assert_eq!(table_header().find("NAME"), table_row(&plain).find("kitchen"));
+        let text = table(&[node(), evil.clone(), nameless]).join("\n");
+        insta::assert_snapshot!(text);
+        let one = lines(&evil).join("\n");
+        for text in [text, one] {
+            assert!(!text.contains(['\x1b', '\x07', '\u{202E}']), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_node_reads_as_lines() {
+        let renewing = Node {
+            renewing: true,
+            ..node()
+        };
+        insta::assert_snapshot!(lines(&renewing).join("\n"));
+    }
+
+    #[test]
+    fn a_pairing_window_is_one_to_six_hundred_seconds() {
+        assert_eq!(pairing_window("5min"), Ok(300));
+        for wrong in ["0s", "11min", "60", "500ms"] {
+            assert!(pairing_window(wrong).is_err(), "{wrong}");
+        }
     }
 }

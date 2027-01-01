@@ -68,7 +68,7 @@ for both workspaces, and CI installs exactly that channel. Then:
 
 - `just`: the task runner for every gate (`just --version`; CI uses 1.60.0). Install:
   `cargo install --locked just` or a package manager.
-- `python3` >= 3.11: the firmware RAM-budget guard and `just fw lists`.
+- `python3` >= 3.11: the repository's scripts (`tools/`, `firmware/tools/`), which the gates run.
 - **firmware** (see `firmware/.cargo/config.toml` + `firmware/justfile`):
   - `flip-link`: the **linker** set in `firmware/.cargo/config.toml` (stack-overflow
     protection); without it nothing links. `which flip-link`; install:

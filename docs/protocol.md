@@ -17,17 +17,17 @@ the [hardwario/tower](https://github.com/hardwario/tower) monorepo as `crates/pr
   ever means a CRC-valid frame from a peer built from another checkout; `decode_msg` also rejects
   a body with trailing bytes (`Malformed`). The link is *always* framed, so a raw serial monitor
   shows binary; decode with `tower logs`.
-- **Console message schema** (`msg.rs`, `MsgType`): the `Hello` handshake (firmware name,
-  version, session id), logs, prints, structured events, the interactive-shell messages
-  (`ShellCommand` / `ShellResponse` / `ShellComplete` / `ShellCompletions`), and the gateway
-  link: `Uplink` (a decrypted radio uplink forwarded verbatim), `MgmtRequest` / `MgmtResponse`
-  (req_id-correlated management ops with chunked replies) and `RadioStat` (channel RSSI + TX
-  outcomes). Serialized with **postcard**, which is *not* self-describing. That is the whole
+- **Console message schema** (`msg.rs`, `MsgType`): the `Hello` handshake (firmware name, version,
+  session id), logs, prints, structured events, the interactive-shell messages (`ShellCommand` /
+  `ShellResponse` / `ShellComplete` / `ShellCompletions`), and the gateway link: `Uplink` (a decrypted
+  radio uplink forwarded verbatim), `MgmtRequest` / `MgmtResponse` (req_id-correlated management ops
+  with chunked replies) and `GatewayEvent` (the channel's RSSI, what became of a downlink, a renewed
+  key, a refused join). Serialized with **postcard**, which is *not* self-describing. That is the whole
   reason `tower-protocol` is shared: all ends must hold the exact same struct definitions.
 - **Management schema** (`mgmt.rs`): the `MgmtOp` set a host sends in `MgmtRequest`
-  (describe / role probing, node registry CRUD + key reveal, OTA pairing, downlink queue,
-  stats cadence, cable provisioning, join) and the typed reply records streamed in
-  `MgmtResponse.data`, plus the result / TX-outcome code sets.
+  (who the device is, the node registry with the reveal and the renewal of a key, pairing over the air, the
+  downlink queue, the RSSI period, provisioning over the cable, join) and the typed reply records
+  streamed in `MgmtResponse.data`, plus `MgmtResult` and `TxOutcome`.
 - **Radio application schema** (`radio.rs`): what node apps put inside their encrypted radio
   frames (`NodeMsg`: info / report / event / shell chunk / piece of the property table; `NodeCmd`:
   shell / set / time / describe / table), the values being the taf apps' properties. The

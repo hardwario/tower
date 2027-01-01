@@ -10,7 +10,7 @@
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use tower::hmi::{Align, Color, Rect};
-use tower::lcd::{Button, Event, Gesture, Kind, Rgb};
+use tower::modules::lcd::{Button, Event, Gesture, Kind, Rgb};
 
 use crate::{Control, Ctx, End, HUD, Pad, TEXT};
 

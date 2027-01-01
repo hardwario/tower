@@ -1,7 +1,7 @@
 //! net_bulk_stream: streaming bulk transfer, no RAM ceiling (docs/firmware/radio.md).
 //!
-//!   TOWER_FEATURES=role-gateway just flash example net_bulk_stream   # sender: streams a blob from a source
-//!   TOWER_FEATURES=role-node    just flash example net_bulk_stream   # requester: streams to a verifying sink
+//!   just flash example net_bulk_stream                            # sender: streams a blob from a source
+//!   TOWER_FEATURES=role-node just flash example net_bulk_stream   # requester: streams to a verifying sink
 //!
 //! Proves the streaming path (`bulk_serve_from` / `bulk_fetch_into`) carries
 //! transfers far larger than a whole-transfer buffer could hold (~6 KB on this 20 KB
@@ -135,15 +135,7 @@ impl tower::radio::net::BulkSink for CrcCheckSink {
 }
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = NODE_ADDR;

@@ -1,40 +1,22 @@
-//! Debounced push-button driver with click/hold detection.
+//! The board's push button: debounced, with click and hold detection.
 //!
-//! Runs as its own task that owns the button's GPIO and produces high-level
-//! [`Event`]s, consumed through a cheap, copyable [`Button`] handle:
-//! `button.next_event().await`. Two constructors share the *same* debounce/
-//! click/hold state machine, config, and events; they differ only in how they
-//! idle:
-//!
-//!   * [`init_exti`]: **low power.** Owns an [`ExtiInput`]; while the button is
-//!     released it sleeps on the pin's EXTI interrupt, so the MCU can enter STOP
-//!     and only wakes on a press edge. It polls at `scan_interval` *only* while a
-//!     press is being processed; once Hold has fired it sleeps on the release edge.
-//!     Prefer this.
-//!   * [`init_polled`]: owns a plain [`Input`] and polls at `scan_interval`
-//!     continuously (no EXTI). Use it when the EXTI line is unavailable: STM32
-//!     shares EXTI line *N* across all ports' pin *N*, so e.g. PA8 and PB8 both
-//!     map to line 8 and cannot both be EXTI-driven; put one on `init_exti` and
-//!     the other on `init_polled`. Costs periodic wake-ups (no STOP while idle).
+//! [`init`] starts a task that owns the button's line and turns it into [`Event`]s, which the app
+//! takes through a cheap, copyable [`Button`] handle: `button.next_event().await`. While the button is
+//! released the task sleeps on the line's interrupt, so the MCU can be in STOP and wakes at the press;
+//! it samples the line (every `scan_interval`) only while a press is in progress, and once Hold has
+//! fired it sleeps again, until the release.
 //!
 //! Events (mirrors the HARDWARIO SDK button semantics):
 //!   * [`Event::Press`]:   debounced press edge.
 //!   * [`Event::Release`]: debounced release edge.
 //!   * [`Event::Click`]:   a press+release shorter than `click_timeout` (and not a hold).
 //!   * [`Event::Hold`]:    fired once when held continuously for `hold_time`.
-//!
-//! Pin-agnostic: both constructors take embassy's type-erased input, and the
-//! pressed level is declared with [`Polarity`].
-
-// Reusable SDK driver surface: full event/config API exposed even if the app
-// only uses a subset.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_stm32::exti::ExtiInput;
-use embassy_stm32::gpio::Input;
 use embassy_stm32::mode::Async;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -68,8 +50,7 @@ impl core::fmt::Display for Event {
 /// Button timing configuration.
 #[derive(Clone, Copy)]
 pub struct Config {
-    /// How often the input is sampled *while a press is being processed*. In
-    /// EXTI mode idle costs no polling; in polled mode this is the steady rate.
+    /// How often the line is sampled while a press is in progress.
     pub scan_interval: Duration,
     /// Input must read pressed this long before a press is accepted.
     pub debounce_press: Duration,
@@ -98,35 +79,18 @@ impl Default for Config {
 /// with retries takes ~1.5 s).
 const QUEUE_DEPTH: usize = 16;
 
-/// Event mailbox tying a [`Button`] handle to its task. Declare one `static`
-/// per button: `static BTN: ButtonChannel = ButtonChannel::new();`.
-pub struct ButtonChannel {
-    inner: Channel<CriticalSectionRawMutex, Event, QUEUE_DEPTH>,
-    /// The debounced state, kept current by the task even when the queue is full.
-    pressed: AtomicBool,
-    /// When the last press began, in ms since boot (it wraps after 49 days).
-    pressed_at: AtomicU32,
-}
+/// From the task to the [`Button`] handles.
+static EVENTS: Channel<CriticalSectionRawMutex, Event, QUEUE_DEPTH> = Channel::new();
+/// The debounced state, kept current by the task even when the queue is full.
+static PRESSED: AtomicBool = AtomicBool::new(false);
+/// When the last press began, in ms since boot (it wraps after 49 days).
+static PRESSED_AT: AtomicU32 = AtomicU32::new(0);
+/// [`Config::click_timeout`] and [`Config::hold_time`] in ms, which may change while the app runs
+/// ([`set_times`]).
+static CLICK_TIMEOUT: AtomicU32 = AtomicU32::new(0);
+static HOLD_TIME: AtomicU32 = AtomicU32::new(0);
 
-impl ButtonChannel {
-    pub const fn new() -> Self {
-        Self {
-            inner: Channel::new(),
-            pressed: AtomicBool::new(false),
-            pressed_at: AtomicU32::new(0),
-        }
-    }
-}
-
-impl Default for ButtonChannel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Pending simulated-press duration (ms), delivered to the scan task. See [`simulate`].
-/// Module-global (one virtual button); with two real buttons the signal reaches
-/// whichever scan task is idle first (fine for the single-button products that use it).
+/// How long a simulated press lasts (ms), for the task. See [`simulate`].
 static SIM: Signal<CriticalSectionRawMutex, u32> = Signal::new();
 
 /// Inject a **simulated press held for `ms` milliseconds** into the button scan
@@ -143,153 +107,61 @@ pub fn simulate(ms: u32) {
 
 /// Cheap, copyable handle for consuming button events.
 #[derive(Clone, Copy)]
-pub struct Button {
-    ch: &'static ButtonChannel,
-}
+pub struct Button(());
 
 impl Button {
     /// Await the next debounced event. If the app falls behind, the newest events past the
     /// queue depth are dropped: decide anything that depends on the button's state now (a long
     /// hold) with [`is_pressed`](Self::is_pressed), not from the events alone.
     pub async fn next_event(&self) -> Event {
-        self.ch.inner.receive().await
+        EVENTS.receive().await
     }
 
     /// The next queued event, if any, without waiting.
     pub fn try_event(&self) -> Option<Event> {
-        self.ch.inner.try_receive().ok()
+        EVENTS.try_receive().ok()
     }
 
     /// Whether the button is down now (debounced), whatever the queue holds.
     pub fn is_pressed(&self) -> bool {
-        self.ch.pressed.load(Ordering::Relaxed)
+        PRESSED.load(Ordering::Relaxed)
     }
 
     /// How long the button has been down, if it is now. Counted from the press itself, which an app
     /// that was busy may hear of late.
     pub fn pressed_for(&self) -> Option<Duration> {
         let now = Instant::now().as_millis() as u32;
-        let since = now.wrapping_sub(self.ch.pressed_at.load(Ordering::Relaxed));
+        let since = now.wrapping_sub(PRESSED_AT.load(Ordering::Relaxed));
         self.is_pressed().then(|| Duration::from_millis(since.into()))
     }
-
-    /// Handle form of [`simulate`]: inject a simulated press of `ms` milliseconds.
-    pub fn simulate(&self, ms: u32) {
-        simulate(ms);
-    }
 }
 
-/// Which logic level the line reads while the button is pressed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Polarity {
-    /// Pressed drives the line high (e.g. the Core Module's PA8: externally
-    /// pulled down, a press drives it high; idle reads low, a press reads high).
-    ActiveHigh,
-    /// Pressed drives the line low (a button to GND with a pull-up).
-    ActiveLow,
+/// Change the [`click_timeout`](Config::click_timeout) and the [`hold_time`](Config::hold_time) of a
+/// running button: from now on, also for a press in progress.
+pub fn set_times(click_timeout: Duration, hold_time: Duration) {
+    CLICK_TIMEOUT.store(click_timeout.as_millis() as u32, Ordering::Relaxed);
+    HOLD_TIME.store(hold_time.as_millis() as u32, Ordering::Relaxed);
 }
 
-impl Polarity {
-    const fn is_active_high(self) -> bool {
-        matches!(self, Polarity::ActiveHigh)
-    }
+/// Spawn the task of the board's button ([`Board::button`](crate::board::Board::button): a press drives
+/// the line high) and return the handle to its events. Once per app.
+pub fn init(spawner: Spawner, line: ExtiInput<'static, Async>, config: Config) -> Button {
+    set_times(config.click_timeout, config.hold_time);
+    spawner.spawn(scan_task(line, config).unwrap());
+    Button(())
 }
 
-/// Spawn an **EXTI-gated** (low-power) button task; returns its event handle.
-///
-/// While released, the task sleeps on the pin's edge (the MCU can STOP); it
-/// polls only while a press is in progress.
-pub fn init_exti(
-    spawner: Spawner,
-    input: ExtiInput<'static, Async>,
-    polarity: Polarity,
-    config: Config,
-    channel: &'static ButtonChannel,
-) -> Button {
-    spawner.spawn(scan_task(Source::Exti(input), polarity.is_active_high(), config, channel).unwrap());
-    Button { ch: channel }
-}
-
-/// Spawn a **polled** button task; returns its event handle.
-///
-/// Samples the input every `scan_interval` with no EXTI; use when the pin's
-/// EXTI line is already taken (see the module docs). Keeps the MCU waking while
-/// idle, so prefer [`init_exti`] when the EXTI line is free.
-pub fn init_polled(
-    spawner: Spawner,
-    input: Input<'static>,
-    polarity: Polarity,
-    config: Config,
-    channel: &'static ButtonChannel,
-) -> Button {
-    spawner.spawn(scan_task(Source::Polled(input), polarity.is_active_high(), config, channel).unwrap());
-    Button { ch: channel }
-}
-
-/// Input behind the one task: either EXTI-wakeable or plain polled. Lets a
-/// single (non-generic) task serve both modes.
-enum Source {
-    Exti(ExtiInput<'static, Async>),
-    Polled(Input<'static>),
-}
-
-impl Source {
-    fn is_high(&self) -> bool {
-        match self {
-            Source::Exti(i) => i.is_high(),
-            Source::Polled(i) => i.is_high(),
-        }
-    }
-
-    /// Wait while the button is idle, waking on a physical press edge OR a
-    /// [`simulate`] request. EXTI sleeps on the pin edge (the MCU may STOP); polled
-    /// waits one scan interval. Returns `Some(ms)` when a simulated press of that
-    /// length was requested, `None` for a physical edge / poll tick.
-    async fn idle_wait(&mut self, active_high: bool, scan_interval: Duration) -> Option<u32> {
-        match self {
-            Source::Exti(i) => {
-                let edge = if active_high {
-                    select(i.wait_for_high(), SIM.wait()).await
-                } else {
-                    select(i.wait_for_low(), SIM.wait()).await
-                };
-                match edge {
-                    Either::First(()) => None,
-                    Either::Second(ms) => Some(ms),
-                }
-            }
-            Source::Polled(_) => match select(Timer::after(scan_interval), SIM.wait()).await {
-                Either::First(()) => None,
-                Either::Second(ms) => Some(ms),
-            },
-        }
-    }
-
-    /// Wait while the button is held with nothing left to detect (Hold already fired): EXTI
-    /// sleeps on the release edge (the MCU may STOP); polled waits one scan interval.
-    async fn held_wait(&mut self, active_high: bool, scan_interval: Duration) {
-        match self {
-            Source::Exti(i) => {
-                if active_high {
-                    i.wait_for_low().await
-                } else {
-                    i.wait_for_high().await
-                }
-            }
-            Source::Polled(_) => Timer::after(scan_interval).await,
-        }
-    }
-}
-
-/// Up to this many buttons (EXTI + polled combined) can run concurrently. One: the Core Module has
-/// one, and an idle slot is 232 B of RAM every app pays for. Raise it for a board with more.
-#[embassy_executor::task(pool_size = 1)]
-async fn scan_task(mut input: Source, active_high: bool, config: Config, ch: &'static ButtonChannel) {
+#[embassy_executor::task]
+async fn scan_task(mut line: ExtiInput<'static, Async>, config: Config) {
     let mut pressed = false; // debounced state
     let mut candidate_since: Option<Instant> = None; // when raw first differed
     let mut press_instant = Instant::now(); // start of the debounced press
     let mut hold_fired = false;
     let mut sim_until: Option<Instant> = None; // active simulated press ends at this instant
+    // Whether the press that began at `since` has lasted for one of the times that may change.
+    let lasted = |now: Instant, since: Instant, time: &AtomicU32| {
+        now.saturating_duration_since(since) >= Duration::from_millis(time.load(Ordering::Relaxed).into())
+    };
 
     loop {
         let now = Instant::now();
@@ -301,7 +173,7 @@ async fn scan_task(mut input: Source, active_high: bool, config: Config, ch: &'s
         }
         let raw = match sim_until {
             Some(_) => true,
-            None => input.is_high() == active_high,
+            None => line.is_high(),
         };
 
         if raw != pressed {
@@ -316,41 +188,40 @@ async fn scan_task(mut input: Source, active_high: bool, config: Config, ch: &'s
                 pressed = raw;
                 candidate_since = None;
                 if pressed {
-                    ch.pressed_at.store(now.as_millis() as u32, Ordering::Relaxed);
+                    PRESSED_AT.store(now.as_millis() as u32, Ordering::Relaxed);
                 }
-                ch.pressed.store(pressed, Ordering::Relaxed);
+                PRESSED.store(pressed, Ordering::Relaxed);
                 if pressed {
                     press_instant = now;
                     hold_fired = false;
-                    let _ = ch.inner.try_send(Event::Press);
+                    let _ = EVENTS.try_send(Event::Press);
                 } else {
-                    let _ = ch.inner.try_send(Event::Release);
-                    if !hold_fired && now.saturating_duration_since(press_instant) <= config.click_timeout {
-                        let _ = ch.inner.try_send(Event::Click);
+                    let _ = EVENTS.try_send(Event::Release);
+                    if !hold_fired && !lasted(now, press_instant, &CLICK_TIMEOUT) {
+                        let _ = EVENTS.try_send(Event::Click);
                     }
                 }
             }
         } else {
             // Stable: drop any pending candidate, and check the hold threshold.
             candidate_since = None;
-            if pressed && !hold_fired && now.saturating_duration_since(press_instant) >= config.hold_time {
+            if pressed && !hold_fired && lasted(now, press_instant, &HOLD_TIME) {
                 hold_fired = true;
-                let _ = ch.inner.try_send(Event::Hold);
+                let _ = EVENTS.try_send(Event::Hold);
             }
         }
 
         if !pressed && !raw && candidate_since.is_none() && sim_until.is_none() {
-            // Idle (released, stable): EXTI sleeps on the next press edge; polled
-            // waits one scan interval; either also wakes on a simulate() request, which
-            // starts a synthetic press the machine then recognises like a real one.
-            if let Some(ms) = input.idle_wait(active_high, config.scan_interval).await {
-                sim_until = Some(Instant::now() + Duration::from_millis(ms as u64));
+            // Released and stable: sleep until the line rises or a simulated press is asked for, which the
+            // machine then recognises like a real one.
+            if let Either::Second(ms) = select(line.wait_for_high(), SIM.wait()).await {
+                sim_until = Some(Instant::now() + Duration::from_millis(ms.into()));
             }
         } else if pressed && raw && hold_fired && candidate_since.is_none() && sim_until.is_none() {
             // Held past Hold (physically): nothing more can happen until the release, so sleep on
             // its edge instead of polling every scan interval for as long as the button stays
             // down: a button held, or stuck, for hours woke the node 200 times a second.
-            input.held_wait(active_high, config.scan_interval).await;
+            line.wait_for_low().await;
         } else {
             // A press (real or simulated) is in progress; keep polling.
             Timer::after(config.scan_interval).await;

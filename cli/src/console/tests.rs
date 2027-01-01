@@ -4,7 +4,8 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use tower_protocol::msg::Candidate;
+use tower_host::mock::MockPort;
+use tower_protocol::msg::{Candidate, Log, Print};
 
 use super::draw::ui;
 use super::keys::{on_key, on_mouse, on_paste};
@@ -12,7 +13,9 @@ use super::*;
 
 /// An app without a board, and with a clock that stands.
 fn test_app() -> App {
-    let mut app = App::new("/dev/mock".to_string(), History::in_memory(Vec::new()));
+    let mut link = Link::mock("/dev/mock", MockPort::default());
+    link.close();
+    let mut app = App::new(link, History::in_memory(Vec::new()));
     app.clock = || "12:34:56.789".into();
     app
 }
@@ -136,7 +139,7 @@ fn scrollback(app: &App) -> Vec<String> {
         ShellLine::Sent(s) => format!("> {s}"),
         ShellLine::Text(s) => s.clone(),
         ShellLine::Trouble(s) => format!("! {s}"),
-        ShellLine::Done(r) => format!("result {r}"),
+        ShellLine::Done(r) => format!("result: {r}"),
     };
     app.shell.iter().map(text).collect()
 }
@@ -159,9 +162,8 @@ fn resp_frame(cmd_id: u16, chunk: u16, last: bool, text: &str) -> Vec<u8> {
         0,
         &ShellResponse {
             cmd_id,
-            result: 0,
             chunk,
-            last,
+            end: last.then_some(ShellResult::Ok),
             text,
         },
         &mut buf,
@@ -447,101 +449,9 @@ fn handle_frame_counts_payload_errors() {
     assert_eq!(app.decode_failures, 0);
 }
 
-/// A serial port that is merely there: `App::connected` asks only whether one is held, and
-/// the snapshots show the connected screen. It never yields a byte.
-struct IdlePort;
-
-impl std::io::Read for IdlePort {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::TimedOut.into())
-    }
-}
-
-impl Write for IdlePort {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl serialport::SerialPort for IdlePort {
-    fn name(&self) -> Option<String> {
-        None
-    }
-    fn baud_rate(&self) -> serialport::Result<u32> {
-        Ok(115_200)
-    }
-    fn data_bits(&self) -> serialport::Result<serialport::DataBits> {
-        Ok(serialport::DataBits::Eight)
-    }
-    fn flow_control(&self) -> serialport::Result<serialport::FlowControl> {
-        Ok(serialport::FlowControl::None)
-    }
-    fn parity(&self) -> serialport::Result<serialport::Parity> {
-        Ok(serialport::Parity::None)
-    }
-    fn stop_bits(&self) -> serialport::Result<serialport::StopBits> {
-        Ok(serialport::StopBits::One)
-    }
-    fn timeout(&self) -> Duration {
-        Duration::ZERO
-    }
-    fn set_baud_rate(&mut self, _: u32) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn set_data_bits(&mut self, _: serialport::DataBits) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn set_flow_control(&mut self, _: serialport::FlowControl) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn set_parity(&mut self, _: serialport::Parity) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn set_stop_bits(&mut self, _: serialport::StopBits) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn set_timeout(&mut self, _: Duration) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn write_request_to_send(&mut self, _: bool) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn write_data_terminal_ready(&mut self, _: bool) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn read_clear_to_send(&mut self) -> serialport::Result<bool> {
-        Ok(false)
-    }
-    fn read_data_set_ready(&mut self) -> serialport::Result<bool> {
-        Ok(false)
-    }
-    fn read_ring_indicator(&mut self) -> serialport::Result<bool> {
-        Ok(false)
-    }
-    fn read_carrier_detect(&mut self) -> serialport::Result<bool> {
-        Ok(false)
-    }
-    fn bytes_to_read(&self) -> serialport::Result<u32> {
-        Ok(0)
-    }
-    fn bytes_to_write(&self) -> serialport::Result<u32> {
-        Ok(0)
-    }
-    fn clear(&self, _: serialport::ClearBuffer) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn try_clone(&self) -> serialport::Result<Box<dyn serialport::SerialPort>> {
-        Ok(Box::new(IdlePort))
-    }
-    fn set_break(&self) -> serialport::Result<()> {
-        Ok(())
-    }
-    fn clear_break(&self) -> serialport::Result<()> {
-        Ok(())
-    }
+/// A board is there, and says nothing.
+fn connect(app: &mut App) {
+    app.link = Link::mock(app.link.port(), MockPort::default());
 }
 
 // ---- the link, as the screen tells it ----
@@ -582,7 +492,7 @@ fn the_header_tells_what_is_wrong() {
         text.contains("mock reconnecting") && text.contains("Device or resource busy"),
         "{text}"
     );
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     app.decode_failures = 37;
     app.mismatch = Some(Mismatch {
         tag: 0x1234,
@@ -633,16 +543,19 @@ fn a_command_that_cannot_be_sent_stays_in_the_line() {
 #[test]
 fn a_command_and_its_ends() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
-    for (line, text, result) in [("led on", "", 0), ("version", "1.2.0", 0), ("nonsense", "", 1)] {
+    connect(&mut app);
+    for (line, text, result) in [
+        ("led on", "", ShellResult::Ok),
+        ("version", "1.2.0", ShellResult::Ok),
+        ("nonsense", "", ShellResult::NotFound),
+    ] {
         type_in(&mut app, line);
         press(&mut app, KeyCode::Enter);
         let id = app.pending.back().expect("sent").cmd_id;
         let answer = postcard::to_allocvec(&ShellResponse {
             cmd_id: id,
-            result,
             chunk: 0,
-            last: true,
+            end: Some(result),
             text,
         });
         handle_frame(
@@ -652,18 +565,15 @@ fn a_command_and_its_ends() {
     }
     let said = [
         "> led on",
-        "result 0",
+        "result: ok",
         "> version",
         "1.2.0",
         "> nonsense",
-        "result 1",
+        "result: not found",
     ];
     assert_eq!(scrollback(&app), said);
     let text = render(&mut app);
-    assert!(
-        text.contains("✓ done") && text.contains("✖ result 1: not found"),
-        "{text}"
-    );
+    assert!(text.contains("✓ done") && text.contains("✖ not found"), "{text}");
     press(&mut app, KeyCode::Up);
     assert_eq!(app.prompt.line, "nonsense");
 }
@@ -722,7 +632,7 @@ fn a_single_completion_is_put_in_with_what_follows_it() {
 fn several_completions_are_a_list_tab_walks_through() {
     let kinds = [("radio", CandidateKind::Menu), ("reboot", CandidateKind::Command)];
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     type_in(&mut app, "system r");
     apply_completion(&mut app, &completions(7, "r", &kinds), false);
     let text = render(&mut app);
@@ -755,7 +665,7 @@ fn several_completions_are_a_list_tab_walks_through() {
 #[test]
 fn a_late_completion_does_not_touch_the_line() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     type_in(&mut app, "sy");
     press(&mut app, KeyCode::Tab);
     type_in(&mut app, "s");
@@ -856,7 +766,7 @@ fn ctrl_c_ends_one_thing_at_a_time() {
 #[test]
 fn a_second_tab_is_not_lost() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     type_in(&mut app, "sys");
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
@@ -874,7 +784,7 @@ fn a_second_tab_is_not_lost() {
 #[test]
 fn restarting_asks_first() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     press(&mut app, KeyCode::F(4));
     assert!(render(&mut app).contains("Its settings and its pairing stay"));
     press(&mut app, KeyCode::Esc);
@@ -888,7 +798,7 @@ fn restarting_asks_first() {
 #[test]
 fn a_word_does_not_restart_the_board() {
     let mut app = test_app();
-    app.sp = Some(Box::new(IdlePort));
+    connect(&mut app);
     app.set_focus(Pane::Logs);
     for look in [false, true] {
         for c in "reboot".chars() {
@@ -1201,7 +1111,7 @@ fn the_mouse() {
 // ---- the frames (`crate::snapshot`: the screen and its styles) ----
 //
 // Whole frames of a canned session, compared with the `.snap` files in `snapshots/`. They hold
-// the layouts that broke before without a test noticing: a long `export` response cut off instead
+// the layouts that broke before without a test noticing: a long line of a response cut off instead
 // of wrapped, pane text flush against the borders, chips unreadable when lit. A frame that
 // changes fails its test and leaves a `.snap.new` beside the old one to compare
 // (`crate::snapshot` says how to accept it).
@@ -1217,12 +1127,11 @@ fn check(name: &str, app: &mut App, sizes: &[(u16, u16)]) {
 }
 
 /// A connected session with something in every pane: events, a log line of every severity (one of
-/// them long), free text, and a shell dialog that ends with an `export` whose lines are wider than
-/// any pane, and a command being typed.
+/// them long), free text, and a shell dialog that ends with a line wider than any pane, and a command
+/// being typed.
 fn session() -> App {
     let mut app = test_app();
-    app.port_name = "/dev/cu.usbserial-2130".into();
-    app.sp = Some(Box::new(IdlePort));
+    app.link = Link::mock("/dev/cu.usbserial-2130", MockPort::default());
     app.device = Some(("radio_climate v1.2.0".into(), 7));
     app.push_log(LogLine::Note(
         Tone::Info,
@@ -1282,23 +1191,25 @@ fn session() -> App {
     let text = |s: &str| ShellLine::Text(s.into());
     for line in [
         ShellLine::Sent("system settings print".into()),
-        text("heartbeat = 900"),
-        text("report-period = 60"),
-        text("band = eu868"),
+        text("heartbeat: 900"),
+        text("sample-period: 60"),
+        text("band: eu868"),
         ShellLine::Sent("led on".into()),
-        ShellLine::Done(0),
+        ShellLine::Done(ShellResult::Ok),
         ShellLine::Sent("nonsense".into()),
-        ShellLine::Done(1),
+        ShellLine::Done(ShellResult::NotFound),
         ShellLine::Sent("export".into()),
+        text("system settings set heartbeat=900"),
+        text("system settings set sample-period=60"),
+        ShellLine::Sent("system crash status".into()),
+        text("last crash: panic"),
         text(
-            "system settings set heartbeat=900 report-period=60 report-delta=0.50 led=on \
-             hold-time=1000 accel=medium click-timeout=500",
+            "message: src/main.rs:41:9: the sensor on I2C1 did not answer its address in 5 tries, one second apart",
         ),
-        text("radio settings set band=eu868 channel=0"),
     ] {
         app.push_shell(line);
     }
-    app.prompt.line = "system settings set report-period=30".to_string();
+    app.prompt.line = "system settings set sample-period=30".to_string();
     app.prompt.cursor = app.prompt.line.len();
     app
 }
@@ -1306,13 +1217,12 @@ fn session() -> App {
 /// What the device offers after `system `.
 fn offered() -> Completions {
     let items = [
-        ("info", CandidateKind::Menu),
-        ("resource", CandidateKind::Menu),
+        ("status", CandidateKind::Command),
         ("settings", CandidateKind::Menu),
         ("eeprom", CandidateKind::Menu),
         ("stack", CandidateKind::Menu),
+        ("crash", CandidateKind::Menu),
         ("reboot", CandidateKind::Command),
-        ("identity", CandidateKind::Command),
     ];
     Completions {
         start: 7,

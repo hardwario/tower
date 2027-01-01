@@ -3,14 +3,13 @@
 The product and the front end of TOWER Playground (T36): the sidebar and the pages, the
 banners, the dashboard generated from the property tables, the structure of the Svelte front
 end, the IPC contract between the webview and the app, i18n and testing, and the seven phases
-of its delivery. The back end's design (`docs/architecture.md`) was removed on 2026-12-15 (T48):
-the GUI's work now comes as tasks from Hynek, and the code describes what was built.
+of its delivery. The back end (`crates/hub` and the crates under it) is described by its code and,
+in its place among the other parts, by [the architecture](../architecture.md).
 
 **Status (2026-12-09; decisions updated 2026-12-10).** A design written before any GUI code exists.
-Nothing in it is a commitment except the decisions recorded in [TASKS.md](../../TASKS.md) (D21 to
-D26, D29 to D33; D34 is open there). The visual style and
-the front-end structure are tower-bridge's (`github.com/hardwario/tower-bridge`, 1.1.1); its files
-are cited by name.
+Nothing in it is a commitment except the [decisions](../decisions.md) D21 to D26 and D29 to D33 (D34 is
+open, in [TASKS.md](../../TASKS.md)). The visual style and the front-end structure are tower-bridge's
+(`github.com/hardwario/tower-bridge`, 1.1.1); its files are cited by name.
 
 ## The shape
 
@@ -61,7 +60,7 @@ detail; the sidebar scrolls when 16 do not fit), then "Broker 127.0.0.1:1883" an
 | Functions | Node-RED inside the app: the editor, its dashboard, example flows (D46, T83) | Functions and Dashboard |
 | History | charts and table of stored values, events, CSV / XLSX export | nothing (new) |
 | MQTT | the explorer: a ring of every message, filters, retained flag, pins, publish | Messages (50-message limit, no search or export: fixed) |
-| Devices | USB boards: the dongle and Core Modules; flash from the matched set or a file; console; cable pairing | Firmware; `tower devices`, `tower console`, `tower nodes add --port` |
+| Devices | USB boards: the dongle and Core Modules; flash from the matched set or a file; console; cable pairing | Firmware; `tower devices`, `tower console`, `tower nodes add --cable` |
 | Connect | the broker, the REST API, tokens, example flows, Home Assistant, Node-RED | Settings' connection info |
 | Settings | General, Gateway, Broker, History, API, MQTT explorer, Notifications, About | Settings |
 | Manual | the bundled manual, TOC, screenshots | Help links |
@@ -135,16 +134,16 @@ contract below.
   that replaces Playground's Devices tab and the gateway TUI's node features.
 - **Page head**: "Pair a node" (primary), "Pair by cable" (shown when a Core Module is on USB),
   "N nodes, M online".
-- **Pairing panel** (`PairingPanel`). Open: a countdown with a bar; the window select 60 s /
-  2 min / 5 min / 10 min (`node_add_ota` clamps to 600 s); the instructions as three
-  numbered steps (hold the node's button 5 s, let go when its LED flashes fast, the LED stays on
-  2 s when it is paired; the pairing hold of docs/firmware/taf.md, whose timing they follow), then
-  two hints: which button (BOOT on a Core Module r1, *Pair* in the menu of a node with a screen),
-  and what to do when the LED does not flash (the node is still paired); Cancel.
-  Joined: "Node 0x0000cd34 joined" and where to find and rename it; Done; the new row gets a "Just paired" highlight and shows "naming..."
-  until the first heartbeat names it, then the name field focuses. Expired or cancelled: "No
-  node joined", Try again. RPC errors verbatim with hints (a window already open; capacity 16
-  reached; no TRNG). Pairing stops on a join (Playground's feedback).
+- **Pairing panel** (`PairingPanel`). Open: a countdown with a bar; the window select 60 s / 2 min / 5
+  min / 10 min (`pairing_open` takes 1 to 600 s); the instructions as three numbered steps (hold the
+  node's button 5 s, let go when its LED flashes fast, the LED stays on 2 s when it is paired; the
+  pairing hold of docs/firmware/taf.md, whose timing they follow), then two hints: which button (BOOT on
+  a Core Module r1, *Pair* in the menu of a node with a screen), and what to do when the LED does not
+  flash (the node is still paired); Cancel. Joined: "Node 0x0000cd34 joined" and where to find and
+  rename it; Done; the new row gets a "Just paired" highlight and shows "naming..." until the first
+  heartbeat names it, then the name field focuses. Expired or cancelled: "No node joined", Try again.
+  RPC errors verbatim with hints (a window already open; capacity 16 reached; no TRNG). Pairing stops on
+  a join (Playground's feedback).
 - **Cable wizard** (`CableWizard`, phase 3): port select (Core Modules only), optional name,
   Pair; the five steps stream from the `cable-pairing-progress` event; the result row appears in
   the table.
@@ -173,8 +172,8 @@ contract below.
   record.
 - **Uses**: `start_pairing`, `cancel_pairing`, `rename_node`, `remove_node`, `renew_node_key`,
   `pair_by_cable`, `reboot_gateway`, `get_gateway_log`, `send_shell`, `drop_queued`, `list_queue`,
-  `reveal_key`, `set_property`; the events `pairing`, `nodes`, `node-state`, `node-event`, `shell-response`,
-  `shell-pending`, `cable-pairing-progress`, `gateway-state`.
+  `reveal_key`, `set_property`; the events `pairing`, `nodes`, `node-state`, `node-event`,
+  `shell-response`, `cable-pairing-progress`, `gateway-state`.
 - **Playground mapping**: the port select and Connect / Disconnect are gone: the dongle is found
   by its FTDI serial (dongle-only, as the feedback asked; a manual port choice in Settings for
   several dongles); connection failures are banners with the reason; pairing stops on a join;
@@ -268,13 +267,13 @@ contract below.
   the replacement for Playground's Firmware tab and for `tower devices`, `tower flash`, `tower
   console`.
 - **Page head**: Refresh (the list is also polled), "Boards on USB".
-- **Cards, one per board**: the product (Core Module, Radio Dongle, Core Module r1, STM32 DFU),
-  the port (mono, copy), the serial, what it runs (`Describe` when the port is free, asked again
-  every 10 s while the answer is not TOWER firmware or an error, so a board out of its bootloader
-  shows without Refresh; "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a chip
-  "built from another version" on a schema tag mismatch.
+- **Cards, one per board**: the product (Core Module, Radio Dongle, Core Module r1, STM32 DFU), the port
+  (mono, copy), the serial, what it runs (`Describe` when the port is free, asked again every 10 s while
+  the answer is not TOWER firmware or an error, so a board out of its bootloader shows without Refresh;
+  "in use by the gateway"; "unknown" with the reason); actions Flash, Console, Reset, Pair by cable; a
+  chip "built from another version" on a schema tag mismatch.
 - **`FlashWizard`**: (1) firmware from the bundled matched set (the images CI builds from the
-  same commit: radio_button, radio_climate, radio_motion, radio_control, radio_thermostat,
+  same commit: radio_button, radio_climate, radio_motion, radio_actuator, radio_thermostat,
   radio_gateway, blinky; one-line descriptions; filtered to what fits the board, "Show all" to
   override) or Browse for a `.bin`; the firmware.hardwario.com catalogue of the old Playground is
   dropped: only images from this checkout match the schema tags, which also removes the old
@@ -337,7 +336,7 @@ contract below.
 Every field of `settings.json` (`tower_hub::settings`) as a page of `Section`s of
 `Field` rows (the label left, the value right, text fields 230 px; a sticky save-error strip).
 Each row saves on change through `save_settings`, which returns the stored `Settings`; a
-refused value (the `broker_access` policy) shows the CLI's own error text under the row.
+refused value (the `tower_mqtt::broker::access` policy) shows the CLI's own error text under the row.
 
 - **General**: Language (System + the list), Theme (System / Light / Dark), Date, Time and
   Decimal formats, Open at login (the window opens at login; closing it still quits, see
@@ -460,8 +459,8 @@ webhook, rule, sleep, signal), `Banner`, `Section`, `Field`, `Toggle`, `Segmente
 `CopyBlock`, `DragHandle`, `ColorPicker`, `ChartLegend`, `ChartStats`, `ResetView`, `Rich`,
 `PrefsSwitcher`, `views/Manual.svelte` + `lib/manual.ts` (+ test), `scripts/{ui-smoke,
 svgo.config, manual-screenshots}.mjs` (the structure, rewritten in TypeScript as `.ts`; new
-cases; the notices are the root's `tools/notices.py`, the version check is the release's),
-`src/repo.test.ts` (the long-dash test over `gui/` and `docs/gui/`).
+cases; the notices are the root's `tools/notices.py`; the long-dash and version checks are the
+repository's, `just style` and `just versions`).
 
 **Adapted**: `App.svelte` (the tabs, the status block, the badges, About), `lib/api.ts` (the
 command and event tables below; keep `on()`, `errorCode()`, `errorMessage()`), `lib/types.ts`
@@ -515,7 +514,7 @@ in `api.ts`).
 - `ApiState`: `disabled` | `running {address, url}` | `error {port, message}`.
 - `Pairing`: `idle` | `open {remaining_ms, until_ts}` | `joined {addr, ts}` | `expired
   {ts}` | `failed {error, ts}`.
-- `Node {addr, name, kind, sleeping, unnamed, last_uplink_ts, rssi, uplinks, queued}`;
+- `Node {addr, name, kind, class, last_seen, health, rssi, uplinks, queued, queue}`;
   `PropValue {value, ts}`; `StateUpdate {addr, prop, value | null, ts}`; `EventRecord {addr,
   prop, value, count, counter, ts}`; `MqttMessage {seq, ts, direction, topic, payload, retain,
   qos}`; `UsbDevice {port, product, serial, firmware {name, version, tags_match} | null,
@@ -554,7 +553,7 @@ in `api.ts`).
 The Rust side (`gui/src-tauri/src/commands.rs`): the app owns the service
 (`tower_hub::Service`, stopped at the exit) and every command calls it through a handle
 (`tower_hub::ServiceHandle`), the one way in that any other front end uses too. A request to
-the gateway is a `tower_hub::GatewayOp`. A call that waits (a request the service answers, an
+the gateway is a `tower_hub::Request`. A call that waits (a request the service answers, an
 action on a board) runs off the UI thread through one helper; a command that only reads the
 state answers at once.
 
@@ -571,7 +570,7 @@ has a text for (`errors.<code>`) and shows the message otherwise.
 `gateway-state: GatewayState`; `broker-state`; `api-state`; `pairing` (every change and every
 second while open); `nodes: Node[]` (whole, 16 at most); `node-state: StateUpdate`;
 `node-event: EventRecord`; `shell-response {addr, id, chunk, text, done, result, truncated,
-error?}`; `shell-pending {addr, items}`; `radio-sample` (only while watched); `mqtt-message:
+error?}`; `radio-sample` (only while watched); `mqtt-message:
 MqttMessage`; `rules-changed: Rule[]`; `rule-fired: RuleLogEntry`; `devices-changed:
 UsbDevice[]`; `flash-progress {step: connecting | identified | erase | write | verify |
 starting, done, total, attempt?, of?, detail?}`; `cable-pairing-progress {step, text, done,
@@ -620,7 +619,7 @@ follows the setting.
 
 ### Unit tests (vitest)
 
-`i18n`, `repo` (the dash test), `props`, `pending`, `dashboard-layout`, `rules`,
+`i18n`,  `props`, `pending`, `dashboard-layout`, `rules`,
 `topic-filter`, `mqtt-log`, `format`, `live`, `manual`, `palette`, `chart-group`.
 
 ### The browser preview

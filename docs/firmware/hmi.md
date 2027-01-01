@@ -1,7 +1,7 @@
 # TOWER HMI: the LCD Module and the HMI framework
 
 The SDK drives the **TOWER LCD Module** (a 128 x 128 Sharp memory LCD, two buttons, an RGB LED, a
-backlight output and an APDS-9960 gesture sensor) through `tower::lcd`, with an HMI framework on
+backlight output and an APDS-9960 gesture sensor) through `tower::modules::lcd`, with an HMI framework on
 top: drawing primitives, text in the bundled Spleen bitmap fonts, 1-bit images, declarative menus,
 and button and swipe gestures as events. The framework's hardware-free core is the `tower-hmi`
 crate (`crates/hmi`, re-exported as `tower::hmi`), host-tested like the other shared crates.
@@ -29,16 +29,14 @@ lcd_hello`. And an app, `lcd_games`: five games, each playable with the buttons,
 
 ```rust
 use tower::hmi::{Align, Color, TextStyle, fonts};
-use tower::lcd::{self, Button, Event, Kind, Rgb};
-use tower::{app, board::Board, i2c::I2cBus};
+use tower::modules::lcd::{self, Button, Event, Kind, Rgb};
+use tower::{app, board::Board};
 
 const TITLE: TextStyle = TextStyle::new(&fonts::SPLEEN_12X24).align(Align::Center);
 
 async fn run(b: Board) {
-    // The LCD Module shares the I2C bus with the TMP112: turn the bus into a shared handle.
-    let bus = I2cBus::share(b.tmp112.release());
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
-    let lcd = lcd::init(b.spawner, res, bus, lcd::Config::default()).await.unwrap();
+    let lcd = lcd::init(b.spawner, res, b.i2c, lcd::Config::default()).await.unwrap();
 
     lcd.draw(|c| {
         c.clear(Color::White);
@@ -75,12 +73,12 @@ one.
   `menu` (the declarative menu model, navigation, rendering), `input` (the button gesture
   recognizer), `gesture` (swipe decoding). Unit- and property-tested on the host (`just test`), and
   `cargo run -p tower-hmi --example preview -- <dir>` renders sample screens to PNG files.
-* `tower::lcd`: the module driver. Two tasks: **input** (buttons and swipes into an event channel)
+* `tower::modules::lcd`: the module driver. Two tasks: **input** (buttons and swipes into an event channel)
   and **service** (LED timing, VCOM, the periodic rewrite, expander commands). The frame lives in a
   `static` behind an async mutex; `Lcd` is a `Copy` handle usable from any task.
 * `tower::i2c::I2cBus`: the board's I2C2 bus as a `Copy` handle shared by the TMP112, the LCD
   Module and anything else on it (see *The I2C bus* below).
-* `tower::tca9534a`, `tower::apds9960`: plain drivers over `embedded_hal::i2c::I2c`.
+* `tower::drivers::tca9534a`, `tower::drivers::apds9960`: plain drivers over `embedded_hal::i2c::I2c`.
 
 ## Hardware (LCD Module rev 2.4)
 
@@ -349,12 +347,12 @@ match lcd.menu(&mut menu, &mut values, &MenuStyle::new(&fonts::SPLEEN_8X16), Som
 ```
 
 Items: `action` (returns `MenuExit::Action(id)`), `submenu`, `toggle` (0 / 1), `number` (a range, a
-step, `.unit(...)`, `.decimals(n)`), `choice` (an index into its options) and `back`. The menu holds
-no values: items name `u16` ids and the app passes a `menu::Values` (`get(id)`, `set(id, value)`).
-`menu::Table` is a ready-made one; **`shell::SettingsValues`** maps ids onto the app's shell settings
-(the ids are the settings' keys), stored in EEPROM as `system settings set` stores them: the device
-menu and the console edit the same value. Wrap it to act on a change at once, as `lcd_menu` does
-(`set` stores, then switches the backlight or the rotation).
+step, `.unit(...)`, `.decimals(n)`), `choice` (an index into its options) and `back`. The menu holds no
+values: items name `u16` ids and the app passes a `menu::Values` (`get(id)`, `set(id, value)`).
+`menu::Table` is a ready-made one; **`settings::Menu`** maps ids onto the app's settings (the ids are
+the settings' keys), stored in EEPROM as `system settings set` stores them: the device menu and the
+console edit the same value. Wrap it to act on a change at once, as `lcd_menu` does (`set` stores, then
+switches the backlight or the rotation).
 
 Navigation (`lcd::default_nav`): left click = previous, right click = next (both wrap), right hold
 (or a chord click, or the Core button) = enter, left hold = back; swipes up / down move, right
@@ -389,10 +387,10 @@ driver still does, and what it costs (estimates; the PPK2 measurement is still t
   `vcom_period` saves the ~3 µA per toggle per second at the panel's expense. Every flush inverts
   it too, so an updating screen needs no extra commands.
 * **The ATSHA204A.** Expander traffic at 100 kHz holds SDA low longer than the ATSHA204A's wake
-  threshold, so every burst wakes it (hundreds of µA until put back to sleep). The driver batches
-  its expander writes and re-sleeps the chip once per burst through `I2cBus::rest`, which waits out
-  the chip's 2.5 ms wake delay with an async timer (the MCU in STOP) instead of the 3 ms busy-wait
-  of the per-transaction `AtshaGuard`.
+  threshold, so every burst wakes it (hundreds of µA until put back to sleep). The driver batches its
+  expander writes and re-sleeps the chip once per burst through `I2cBus::rest`, which waits out the
+  chip's 2.5 ms wake delay with an async timer (the MCU in STOP) instead of the 3 ms busy-wait of the
+  per-transaction `atsha204a::Guard`.
 * **Expander writes are cached**: a write that changes nothing is skipped.
 * **SPI pins**: SCK idles on embassy's pull-down and MOSI gets one too, so neither floats in STOP
   while the SPI is disabled between transfers.
@@ -403,12 +401,11 @@ driver still does, and what it costs (estimates; the PPK2 measurement is still t
 
 ## The I2C bus
 
-`Board::take` gives the I2C2 bus to the TMP112 (`b.tmp112`). An app with several drivers on the bus
-turns it into an `I2cBus`: `I2cBus::share(b.tmp112.release())`, then `Tmp112::new(bus, ...)`,
-`lcd::init(..., bus, ...)`. Through `embedded_hal` it behaves like the guarded bus (each transaction
-re-sleeps the ATSHA204A); `bus.raw(|raw| ...)` runs a burst unguarded, followed by one
-`bus.rest().await`. Each call locks the bus only for its duration; no lock is held across an
-`.await`.
+`Board::take` gives the I2C2 bus as an `I2cBus` (`b.i2c`), a handle that every driver on it gets a copy
+of: `Tmp112::new(b.i2c, ...)`, `lcd::init(..., b.i2c, ...)`. Through `embedded_hal` it behaves like the
+guarded bus (each transaction re-sleeps the ATSHA204A); `bus.raw(|raw| ...)` runs a burst unguarded,
+followed by one `bus.rest().await`. Each call locks the bus only for its duration; no lock is held
+across an `.await`.
 
 ## Shell commands and tools
 
@@ -417,7 +414,7 @@ lcd::SHELL)]; app!(run, commands: CMDS);`):
 
 * `lcd press <left|right|both|core> [ms]`: a press recognized like a real one (console only);
 * `lcd swipe <up|down|left|right>`: a decoded swipe (console only);
-* `lcd stats`: flushes, rows sent, VCOM-only toggles;
+* `lcd status`: flushes, rows sent, VCOM-only toggles;
 * `lcd dump`: the frame as hex, one row per line (in page mode, the renderer's screen).
 
 `python3 tools/lcd_dump.py screen.png` renders `lcd dump` to a PNG: what the firmware drew, without

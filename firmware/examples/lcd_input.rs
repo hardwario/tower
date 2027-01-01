@@ -1,4 +1,4 @@
-//! lcd_input: every input of the TOWER LCD Module on screen ([`lcd`](tower::lcd) events, the RGB
+//! lcd_input: every input of the TOWER LCD Module on screen ([`lcd`](tower::modules::lcd) events, the RGB
 //! LED).
 //!
 //! The top half shows the last event in large type, the bottom half the four before it. Each event
@@ -22,8 +22,8 @@ use embassy_time::{Duration, Timer};
 use heapless::Deque;
 use log::{error, info};
 use tower::hmi::{Align, Color, Rect, TextStyle, fonts};
-use tower::lcd::{Button, Event, Gesture, Kind, Rgb};
-use tower::{app, board::Board, i2c::I2cBus, lcd, shell};
+use tower::modules::lcd::{Button, Event, Gesture, Kind, Rgb};
+use tower::{app, board::Board, modules::lcd, shell};
 
 const BIG: TextStyle = TextStyle::new(&fonts::SPLEEN_12X24).align(Align::Center);
 const SMALL: TextStyle = TextStyle::new(&fonts::SPLEEN_6X12);
@@ -33,10 +33,10 @@ const STATUS: TextStyle = TextStyle::new(&fonts::SPLEEN_6X12)
 /// Gestures stay on this long after the last input.
 const GESTURE_IDLE: Duration = Duration::from_secs(30);
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let mut cfg = lcd::Config::default();
     cfg.buttons.double_click_ms = Some(300);
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
@@ -135,4 +135,4 @@ async fn draw(lcd: lcd::Lcd, last: Option<Event>, history: &Deque<Event, 4>, ges
     .await;
 }
 
-app!(run, commands: CMDS);
+app!(run, commands: COMMANDS);

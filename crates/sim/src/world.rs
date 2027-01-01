@@ -10,8 +10,8 @@ use std::io::BufReader;
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 
 use tower_net::replay::{MAX_REPS, P};
-use tower_protocol::mgmt::MgmtOp;
-use tower_protocol::msg::{self, MgmtRequest, RadioStat, ShellCommand};
+use tower_protocol::mgmt::{MgmtOp, MgmtResult};
+use tower_protocol::msg::{self, GatewayEvent, MgmtRequest, ShellCommand, ShellResult};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame, encode_frame};
 
 use crate::chip::{Action, Chip, State};
@@ -71,21 +71,21 @@ pub enum Heard {
         text: String,
     },
     Uplink {
-        src: u32,
+        node_addr: u32,
         counter: u32,
         data: Vec<u8>,
     },
-    Stat(RadioStat),
+    Gateway(GatewayEvent),
     /// The answer to a management request, its parts put together.
     Mgmt {
         request: u16,
-        code: u8,
+        result: MgmtResult,
         data: Vec<u8>,
     },
     /// The answer to a shell line, its parts put together.
     Shell {
         command: u16,
-        code: u8,
+        result: ShellResult,
         text: String,
     },
     Dropped(u32),
@@ -511,10 +511,14 @@ impl World {
         found
     }
 
-    /// The code and the data of an answer to [`World::ask`].
-    pub fn answer(&mut self, id: Id, limit: u64, number: u16) -> Option<(u8, Vec<u8>)> {
+    /// How a request ([`World::ask`]) ended, and its answer's data.
+    pub fn answer(&mut self, id: Id, limit: u64, number: u16) -> Option<(MgmtResult, Vec<u8>)> {
         self.hear(id, limit, |h| match h {
-            Heard::Mgmt { request, code, data } if *request == number => Some((*code, data.clone())),
+            Heard::Mgmt {
+                request,
+                result,
+                data,
+            } if *request == number => Some((*result, data.clone())),
             _ => None,
         })
     }
@@ -832,9 +836,13 @@ impl World {
             if self.trace {
                 self.note(id, &format!("{heard:?}"));
             }
-            if let Heard::Uplink { src, counter, .. } = heard {
+            if let Heard::Uplink {
+                node_addr, counter, ..
+            } = heard
+            {
                 let (boot, attacked) = (self.boards[id].booted, self.replayed != 0);
-                self.rules.uplink(id, boot, attacked, self.now, src, counter);
+                self.rules
+                    .uplink(id, boot, attacked, self.now, node_addr, counter);
             }
             self.heard.push((self.now, id, heard));
         }
@@ -1023,24 +1031,24 @@ fn understand(inner: &[u8], mgmt: &mut Vec<u8>, shell: &mut String) -> Result<Op
         MsgType::Uplink => {
             let m: msg::Uplink = postcard::from_bytes(payload).map_err(bad)?;
             Heard::Uplink {
-                src: m.src,
+                node_addr: m.node_addr,
                 counter: m.counter,
                 data: m.data.to_vec(),
             }
         }
-        MsgType::RadioStat => Heard::Stat(postcard::from_bytes(payload).map_err(bad)?),
+        MsgType::GatewayEvent => Heard::Gateway(postcard::from_bytes(payload).map_err(bad)?),
         MsgType::MgmtResponse => {
             let m: msg::MgmtResponse = postcard::from_bytes(payload).map_err(bad)?;
             if m.chunk == 0 {
                 mgmt.clear();
             }
             mgmt.extend_from_slice(m.data);
-            if !m.last {
+            let Some(result) = m.end else {
                 return Ok(None);
-            }
+            };
             Heard::Mgmt {
                 request: m.req_id,
-                code: m.result,
+                result,
                 data: std::mem::take(mgmt),
             }
         }
@@ -1050,12 +1058,12 @@ fn understand(inner: &[u8], mgmt: &mut Vec<u8>, shell: &mut String) -> Result<Op
                 shell.clear();
             }
             shell.push_str(m.text);
-            if !m.last {
+            let Some(result) = m.end else {
                 return Ok(None);
-            }
+            };
             Heard::Shell {
                 command: m.cmd_id,
-                code: m.result,
+                result,
                 text: std::mem::take(shell),
             }
         }

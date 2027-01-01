@@ -1,20 +1,18 @@
 //! The board's one I²C2 bus, shared by every driver that needs it.
 //!
-//! [`Board::take`](crate::board::Board::take) hands the bus out inside the TMP112 driver; an app
-//! that has more than one user of the bus (the TMP112 and the LCD Module, say) turns it into an
-//! [`I2cBus`]: a cheap `Copy` handle over the one bus parked in a `static`, like the EEPROM's
-//! [`Nv`](crate::storage::Nv). Every transaction locks the bus for its duration only, and no lock
-//! is held across an `.await`, so tasks share it freely.
+//! An app gets it as [`Board::i2c`](crate::board::Board::i2c), an [`I2cBus`]: a cheap `Copy` handle
+//! over the one bus parked in a `static`, like the EEPROM's [`Nv`](crate::storage::Nv). Every
+//! transaction locks the bus for its duration only, and no lock is held across an `.await`, so tasks
+//! share it freely.
 //!
 //! ```ignore
-//! let bus = I2cBus::share(b.tmp112.release());
-//! let mut tmp112 = Tmp112::new(bus, tmp112::ADDR_VPLUS); // a generic driver gets a copy
-//! let lcd = lcd::init(b.spawner, lcd::Resources::new(b.header_spi, b.button, b.header_int), bus, cfg).await?;
+//! let mut tmp112 = Tmp112::new(b.i2c, tmp112::ADDR_VPLUS); // each driver gets a copy
+//! let lcd = lcd::init(b.spawner, lcd::Resources::new(b.header_spi, b.button, b.header_int), b.i2c, cfg).await?;
 //! ```
 //!
 //! **The ATSHA204A.** Any traffic on the bus can wake the board's ATSHA204A into hundreds of µA
-//! (see [`AtshaGuard`](crate::board::AtshaGuard)). Through the [`embedded_hal`] interface an
-//! `I2cBus` behaves like the guarded bus `Board::take` built: each transaction is followed by a
+//! (see [`Guard`](crate::drivers::atsha204a::Guard)). Through the [`embedded_hal`] interface an
+//! `I2cBus` is guarded: each transaction is followed by a
 //! Sleep, with its blocking ~3 ms retry. A driver that makes a burst of transactions uses
 //! [`raw`](I2cBus::raw) instead, which skips the Sleep, then one [`rest`](I2cBus::rest) at the end
 //! of the burst, which waits out the chip's wake delay with an async timer (the MCU in STOP)
@@ -30,6 +28,7 @@ use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embedded_hal::i2c::{ErrorType, I2c as I2cTrait, Operation};
 
 use crate::board::{self, GuardedI2c};
+use crate::drivers::atsha204a;
 
 /// The raw (unguarded) blocking bus.
 pub type RawI2c = I2c<'static, Blocking, Master>;
@@ -44,9 +43,8 @@ static ATSHA_MAY_BE_AWAKE: AtomicBool = AtomicBool::new(false);
 pub struct I2cBus(&'static Shared);
 
 impl I2cBus {
-    /// Park the bus in a process-wide `static` and return the handle. Call once (a second call
-    /// panics); copy the handle wherever it is needed.
-    pub fn share(bus: GuardedI2c) -> Self {
+    /// Park the bus in a `static` and return the handle; `Board::take` does, once.
+    pub(crate) fn share(bus: GuardedI2c) -> Self {
         let cell: &'static Shared = cortex_m::singleton!(: Shared = Mutex::new(RefCell::new(bus)))
             .expect("I2cBus::share called more than once");
         Self(cell)
@@ -68,14 +66,14 @@ impl I2cBus {
     /// since the last call, or the board has no ATSHA.
     pub async fn rest(&self) {
         // Thread mode only (no atomic swap on the M0+): a load and a store suffice.
-        if !ATSHA_MAY_BE_AWAKE.load(Ordering::Relaxed) || !board::atsha_fitted() {
+        if !ATSHA_MAY_BE_AWAKE.load(Ordering::Relaxed) || !atsha204a::fitted() {
             return;
         }
         ATSHA_MAY_BE_AWAKE.store(false, Ordering::Relaxed);
         let lock = |f: fn(&mut RawI2c) -> bool| self.0.lock(|c| f(c.borrow_mut().inner_mut()));
-        if !lock(board::atsha_sleep_once) {
-            embassy_time::Timer::after(board::ATSHA_WAKE_DELAY).await;
-            lock(board::atsha_sleep_once);
+        if !lock(atsha204a::sleep_once) {
+            embassy_time::Timer::after(atsha204a::WAKE_DELAY).await;
+            lock(atsha204a::sleep_once);
         }
     }
 }

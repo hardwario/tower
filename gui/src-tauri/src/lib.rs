@@ -124,11 +124,11 @@ fn setup(app: &mut App, simulated: Option<Scenario>) {
     });
 }
 
-/// Where the matched firmware set is: `TOWER_FIRMWARE_DIR` when set; in a debug build
+/// Where the matched firmware set is: `TOWER_IMAGES_DIR` when set; in a debug build
 /// `gui/src-tauri/firmware`, which `just gui firmware` fills from the checkout; in a release
-/// build the bundled resources' `firmware` folder (T43).
+/// build the bundled resources' `firmware` folder, which no build fills yet (T43).
 fn firmware_dir(app: &AppHandle) -> PathBuf {
-    if let Some(dir) = std::env::var_os("TOWER_FIRMWARE_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("TOWER_IMAGES_DIR").filter(|d| !d.is_empty()) {
         return dir.into();
     }
     if cfg!(debug_assertions) {

@@ -1,0 +1,9 @@
+---
+source: cli/src/client/queue.rs
+expression: "lines(&rows).join(\"\\n\")"
+---
+REF  STATE      COMMAND
+  -  waiting    set power-relay on
+ 12  delivered  shell "evil\x1b[2J"
+ 13  queued     the time, which the node asked for
+ 14  queued     a question: what the node is

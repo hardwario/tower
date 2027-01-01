@@ -1,5 +1,4 @@
-//! FHSS beacon-epoch acceptance machine (moved from `firmware/src/radio/net/fhss.rs`; FCC §15.247
-//! hopping, the sync-security half).
+//! FHSS beacon-epoch acceptance machine (FCC §15.247 hopping, the sync-security half).
 //!
 //! A beacon proves nothing: it is sealed under a key anyone can compute from the gateway's address
 //! (`gateway_network_key`), so it may be a recorded one or a made-up one. What a node can do about that

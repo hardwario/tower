@@ -25,7 +25,7 @@
 //!
 //! - **One path.** A front end reaches the running service only through a [`ServiceHandle`].
 //!   Every call that needs the hub thread goes through the handle's one private `ask`, and the
-//!   gateway is asked only with a [`GatewayOp`], which alone knows a request's wire form and its
+//!   gateway is asked only with a [`Request`], which alone knows its wire form and its
 //!   answer time.
 //! - **One error.** Every call of the handle answers `Result<_, Error>` ([`Error`]), each
 //!   failure with its `code()`. A stopped service answers [`Error::Stopped`] from every call.
@@ -37,7 +37,7 @@
 //! - `hub`: the hub thread; `msg`: what the other threads send it; `supervisor` and `link`: the
 //!   two threads it starts.
 //! - `state` and `observer`: what the service knows, and how a front end hears about it.
-//! - `gateway_op`: the requests to the gateway; `error`: why a call failed.
+//! - `error`: why a call failed.
 //! - `shell` and `property`: a line of a node's remote shell and a property set, the calls of the
 //!   handle that wait for a node: they publish through the hub thread and read the answer from
 //!   the MQTT feed on the caller's thread, so the hub thread owes nothing for them; what can be
@@ -83,7 +83,6 @@
 mod api;
 pub mod devices;
 mod error;
-mod gateway_op;
 mod hub;
 mod link;
 pub mod lock;
@@ -102,15 +101,16 @@ pub mod state;
 mod supervisor;
 
 pub use error::Error;
-pub use gateway_op::{GatewayOp, NodeKey, PairingWindow};
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};
 pub use property::{NotSettable, SetOutcome, settable};
 pub use service::{Service, ServiceConfig, ServiceHandle, StartError};
 pub use settings::{Applied, Settings};
-pub use shell::{ShellAnswer, ShellLine, ShellRecord, ShellResult};
+pub use shell::{ShellAnswer, ShellLine, ShellRecord};
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
+/// What the gateway is asked for, and why it did not do it (docs/cli/mqtt-api.md, section 4).
+pub use tower_mqtt::api::{ErrorCode, NodeCredentials, NodeKey, Request};
 /// The MQTT API's payloads, which the state and the Observer carry.
 pub use tower_mqtt::payload;

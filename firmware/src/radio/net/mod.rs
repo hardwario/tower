@@ -13,7 +13,7 @@
 //! [`NetConfig::key`] default lane (the single-link case), unless the device runs
 //! **registered peers only** ([`Net::set_default_lane`]`(false)`, what a gateway must do), in
 //! which case an unregistered sender is dropped before any CCM work or ACK. The TX counter and
-//! each lane's last-seen are EEPROM-persisted (reserve-ahead watermark / lazy-persist,
+//! each lane's RX counter are EEPROM-persisted (reserve-ahead watermark / lazy-persist,
 //! docs/firmware/radio.md); every TX path takes its counter from the one allocator,
 //! `Net::alloc_counter`, *before* it awaits anything.
 //!
@@ -22,12 +22,10 @@
 //! transfer, docs/firmware/radio.md) and [`pairing`] (OTA pairing by X25519 key agreement, and the keyed
 //! join, docs/firmware/radio.md).
 
-mod afa;
 mod bulk;
 mod fhss;
 mod pairing;
 
-pub use afa::{AfaConfig, AfaRole};
 pub use bulk::{BULK_CHUNK, BulkSink, BulkSource};
 pub use fhss::{FhssConfig, FhssRole, FhssState, MasterSlot, NodeSlot, hop_channel};
 
@@ -49,7 +47,7 @@ pub fn gateway_network_key(addr: u32) -> [u8; 16] {
     k
 }
 pub use pairing::{
-    HOST_HANDSHAKE_TIME, JOIN_FRAME_KEY, JoinError, PAIRING_WINDOW, PEER_KEX_TIME, PairedPeer, PairingHost,
+    GW_HANDSHAKE_TIME, JOIN_FRAME_KEY, JoinError, PAIRING_WINDOW, PEER_KEX_TIME, PairedPeer, PairingWindow,
     WindowHeard, key_agreement, trng_ephemeral,
 };
 /// The joiner's commit round after [`Net::join`] (docs/firmware/radio.md "OTA pairing"): the key stays
@@ -77,9 +75,10 @@ use tower_net::txctr::TxCounter;
 use super::ccm::{Ccm, TAG_LEN};
 use super::config::{self, Band, RfConfig, SignalQuality};
 use super::device::{RadioError, Spirit1};
-use super::duty::{self, DutyGovernor};
+use super::duty::DutyGovernor;
 use super::frame::{self, FrameType, Header, MAX_FRAME, MAX_PAYLOAD, flags};
 use crate::storage::{NS_NET, Nv, Scoped};
+use tower_radio::frame_toa_ms;
 
 /// How far apart retries are spread ([`Net::set_retry_spread`]).
 pub use tower_radio::RetrySpread;
@@ -96,7 +95,7 @@ pub(crate) const ACK_TURNAROUND: Duration = Duration::from_millis(20);
 /// Per-TX timeout (CSMA + ToA budget); generous for a ≤96 B frame at 19.2 kbps.
 pub(crate) const TX_TIMEOUT: Duration = Duration::from_millis(120);
 /// Airtime of an ACK, as `send_ack` builds it.
-const ACK_TOA_MS: u32 = duty::frame_toa_ms(frame::HDR_LEN + ACK_LEN + TAG_LEN);
+const ACK_TOA_MS: u32 = frame_toa_ms(frame::HDR_LEN + ACK_LEN + TAG_LEN);
 /// Default confirmed-delivery repetitions.
 pub const DEFAULT_REPS: u8 = 3;
 /// Minimum spacing (s) between two rate-limited net-layer warnings of one class (replay drops,
@@ -140,9 +139,10 @@ impl LogLimit {
 // (`P` = 32) live with their kernels in `tower_net` (`txctr::RESERVE`, `replay::P`).
 /// EEPROM local keys (within `NS_NET`) for the persisted counter state.
 const KEY_WATERMARK: u8 = 0x00;
-const KEY_LASTSEEN: u8 = 0x01;
+const KEY_RX_COUNTER: u8 = 0x01;
 /// FHSS gateway epoch (boot-id): a master bumps + persists it each session, so that a node never
-/// takes the beacons of two sessions for one schedule (`tower_net::epoch`). `0x02` is free (peer lanes start at `KEY_LASTSEEN_BASE`).
+/// takes the beacons of two sessions for one schedule (`tower_net::epoch`). (The peers' lanes start at
+/// [`KEY_LANES`].)
 const KEY_FHSS_EPOCH: u8 = 0x02;
 
 /// Peer-table capacity. A gateway in a star holds up to 16 nodes; a P2P device
@@ -155,10 +155,10 @@ const KEY_FHSS_EPOCH: u8 = 0x02;
 /// stack peak → HardFault loop before the first Hello). 16 also halves the
 /// replay-lane KV-key census (tower_kv::MAX_KEYS = 64 is a global budget).
 pub const MAX_PEERS: usize = 16;
-/// Local base (within `NS_NET`) for per-peer last-seen lanes (slot `i` → `KEY_LASTSEEN_BASE + i`,
+/// Local base (within `NS_NET`) of the peers' replay lanes (slot `i` → `KEY_LANES + i`,
 /// `i < MAX_PEERS = 16`, so lanes occupy locals `0x10..=0x1F`). Record layout: see
 /// [`lane_record`].
-const KEY_LASTSEEN_BASE: u8 = 0x10;
+const KEY_LANES: u8 = 0x10;
 
 /// A peer's key on trial ([`Net::try_peer_key`]): the key and the replay lane it had before, `None`
 /// if it was not registered.
@@ -168,13 +168,13 @@ pub struct KeyTrial {
     before: Option<(NodeKeys, ReplayLane)>,
 }
 
-/// A registered peer: its address, per-peer AES key, and replay state (docs/firmware/radio.md).
+/// A registered peer: its address, its AES key and its replay state (docs/firmware/radio.md).
 #[derive(Clone, Copy)]
 struct Peer {
     addr: u32,
     /// The peer's key and, on a gateway while that key is being renewed, the new one next to it.
     keys: NodeKeys,
-    /// The peer's replay lane (last-seen + lazy-persist cadence, `tower_net::replay`).
+    /// The peer's replay lane (its RX counter and how often that is persisted, `tower_net::replay`).
     lane: ReplayLane,
     /// KV local (`NS_NET`) where this peer's replay lane is persisted. Bound by *peer addr*
     /// (`assign_lane`), NOT the table slot, so the lane survives a slot shift when an
@@ -190,6 +190,14 @@ struct Peer {
     renewed: bool,
 }
 
+/// A data frame sealed for the air ([`Net::seal_data`]).
+struct Sealed {
+    len: usize,
+    counter: u32,
+    /// Hopping: the slot it goes out in.
+    slot: Option<u32>,
+}
+
 /// Outcome of a [`Net::send`]. Inspect it: a `NotDelivered`/`Busy`/`DutyLimited`
 /// result is a delivery failure the caller must handle, not silently drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,15 +209,11 @@ pub enum SendResult {
     NotDelivered,
     /// CSMA reported the channel busy.
     Busy,
-    /// The duty governor refused the TX (would exceed the airtime budget), or in
-    /// LBT+AFA mode every channel was busy/in-off-time (couldn't transmit politely).
+    /// The duty governor refused the TX (it would exceed the airtime budget).
     DutyLimited,
-    /// A mode-specific send was called in the wrong [`Access`] mode (e.g. `afa_send`
-    /// outside AFA mode), or a plain `send` was attempted while a hopping/agility
-    /// mode owns the channel schedule.
-    WrongMode,
-    /// FHSS `fhss_send` was called while the node has not locked to the gateway's
-    /// hop schedule (not Synced).
+    /// Hopping (US 915): too little of the current slot is left for the exchange. Try in the next one.
+    SlotOver,
+    /// Hopping (US 915): this node holds no hop schedule.
     NotSynced,
     /// A local error (bad length, radio fault).
     Error(RadioError),
@@ -222,33 +226,19 @@ impl core::fmt::Display for SendResult {
             SendResult::NotDelivered => f.write_str("not delivered (no ACK)"),
             SendResult::Busy => f.write_str("channel busy"),
             SendResult::DutyLimited => f.write_str("duty-cycle limited"),
-            SendResult::WrongMode => f.write_str("wrong access mode"),
+            SendResult::SlotOver => f.write_str("too late in the hop slot"),
             SendResult::NotSynced => f.write_str("not synced to hop schedule"),
             SendResult::Error(e) => write!(f, "{e}"),
         }
     }
 }
 
-/// Spectrum-access mode (mutually exclusive, runtime-switchable like `set_band`).
-/// The default [`Duty`](Access::Duty) path is unchanged; AFA/FHSS add polite,
-/// region-specific access on top (EU LBT+AFA / US FHSS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
-    /// Plain channel access governed by the band duty cycle (EU 1 %). Default.
-    Duty,
-    /// EU 868 Listen-Before-Talk + Adaptive Frequency Agility (EN 300 220).
-    Afa,
-    /// US 915 frequency hopping (FCC §15.247). Plain `send` is refused in this mode
-    /// (a static-channel TX while hopping would violate the hopping requirement);
-    /// use [`Net::fhss_send`].
-    Fhss,
-}
-
 /// A received, authenticated application message.
 pub struct Received {
     pub src: u32,
     pub counter: u32,
-    pub rssi: i16,
+    /// In dBm.
+    pub rssi: i8,
     /// Link/packet quality indicator (the SPIRIT1's PQI) for this reception.
     pub lqi: u8,
     /// Whether the sender requested confirmation (an ACK was sent back).
@@ -301,7 +291,7 @@ pub struct Net<const P: usize = MAX_PEERS> {
     /// default) or dropped before CCM ("registered peers only",
     /// [`set_default_lane`](Self::set_default_lane)).
     default_lane_enabled: bool,
-    /// Per-peer (addr, key, last-seen) table; a registered peer overrides the
+    /// Per-peer (addr, key, replay lane) table; a registered peer overrides the
     /// default key and gets its own replay lane (docs/firmware/radio.md).
     peers: [Option<Peer>; P],
     /// Replay lane for senders not in the peer table (the single-link lane).
@@ -315,17 +305,16 @@ pub struct Net<const P: usize = MAX_PEERS> {
     txc: TxCounter,
     /// EEPROM-backed counter persistence (shared handle).
     kv: Nv,
-    /// EU duty-cycle governor (airtime budget for all TX).
+    /// The band the radio is tuned to.
+    band: Band,
+    /// The airtime budget of EU 868, for all TX there ([`may_tx`](Self::may_tx)). One for the life of
+    /// the device: the sub-band's hour does not start over because the radio was elsewhere meanwhile.
     duty: DutyGovernor,
     /// xorshift32 state of the retransmit backoff (`tower_radio::backoff_seed`).
     rng: u32,
     /// How far apart the retries are spread ([`set_retry_spread`](Self::set_retry_spread)).
     retry_spread: RetrySpread,
-    /// Active spectrum-access mode (Duty default; AFA/FHSS switch at runtime).
-    access: Access,
-    /// EU LBT+AFA state (inert unless `access == Afa`).
-    afa: afa::Afa,
-    /// US FHSS state (inert unless `access == Fhss`).
+    /// US 915 hopping (at rest unless [`enable_fhss`](Self::enable_fhss) started it).
     fhss: fhss::Fhss,
     /// Metadata of the ACK that resolved the most recent confirmed [`send`](Self::send)
     /// (receiver-side RSSI + the pending-downlink flag). Cleared at the start of each
@@ -358,7 +347,7 @@ impl Net {
 impl<const P: usize> Net<P> {
     /// Bring the radio up, apply the RF config, and initialise counters from
     /// EEPROM (`kv`): resume the TX counter at the persisted reserve watermark and
-    /// reserve the next block, and restore the default-lane last-seen (per-peer
+    /// reserve the next block, and restore the default lane (per-peer
     /// lanes are restored when their peer is registered via [`add_peer`](Self::add_peer)).
     pub async fn with_peers(mut radio: Spirit1, kv: Nv, cfg: NetConfig) -> Result<Self, RadioError> {
         radio.exit_shutdown().await?;
@@ -378,19 +367,19 @@ impl<const P: usize> Net<P> {
         // see `TxCounter::resume` for the full rationale.
         let nkv = kv.scope(NS_NET); // our namespaced view; the raw `kv` is kept for `Net::kv()`
         let stored_watermark = read_u32(nkv, KEY_WATERMARK);
-        let last_seen = read_u32(nkv, KEY_LASTSEEN).unwrap_or(0);
+        let rx_counter = read_u32(nkv, KEY_RX_COUNTER).unwrap_or(0);
         // Evidence of prior network use = ANY other NS_NET record: each is written only by a Net
         // that already booted (and so persisted a watermark first). The products run on peer
         // lanes alone (the gateway disables the default lane), so counting only the default-lane
-        // last-seen (the original rule) left "watermark lost → fail closed" dead exactly where
+        // record (the original rule) left "watermark lost → fail closed" dead exactly where
         // it matters: a lost watermark there resumed at counter 1 under the same keys (nonce
         // reuse). `has_record` takes any length, so a malformed record still counts.
         // The app's stored keys count too (`NetConfig::keys_stored`): they can outlive every
         // network record, and resuming at 1 under them would reuse their nonces.
         let prior_use = cfg.keys_stored
-            || has_record(nkv, KEY_LASTSEEN)
+            || has_record(nkv, KEY_RX_COUNTER)
             || has_record(nkv, KEY_FHSS_EPOCH)
-            || (0..MAX_PEERS as u8).any(|l| has_record(nkv, KEY_LASTSEEN_BASE + l));
+            || (0..MAX_PEERS as u8).any(|l| has_record(nkv, KEY_LANES + l));
         let (mut txc, boot_watermark) = TxCounter::resume(stored_watermark, prior_use);
         if let Some(watermark) = boot_watermark {
             // Persist the reserve watermark AND verify it read back. TX is only nonce-safe while a
@@ -404,28 +393,21 @@ impl<const P: usize> Net<P> {
             }
         }
 
-        // Duty policy follows the band: EU 1 %, US 915 unrestricted (docs/firmware/radio.md).
-        let duty = match cfg.band {
-            Band::Eu868 => DutyGovernor::eu(),
-            Band::Us915 => DutyGovernor::us915(),
-        };
-
         Ok(Self {
             radio,
-            ccm: Ccm::new(),
+            ccm: Ccm::default(),
             addr: cfg.addr,
             default_key: cfg.key,
             default_lane_enabled: true,
             peers: [None; P],
-            default_lane: ReplayLane::new(last_seen),
+            default_lane: ReplayLane::new(rx_counter),
             lane_persist: tower_net::replay::P as u8,
             txc,
             kv,
-            duty,
+            band: cfg.band,
+            duty: DutyGovernor::eu(),
             rng: tower_radio::backoff_seed(cfg.addr, stored_watermark.unwrap_or(0)),
             retry_spread: RetrySpread::Wide,
-            access: Access::Duty,
-            afa: afa::Afa::disabled(),
             fhss: fhss::Fhss::disabled(),
             last_ack: None,
             replay_log: LogLimit::new(),
@@ -466,12 +448,6 @@ impl<const P: usize> Net<P> {
         self.lane_persist = tower_net::replay::persist_period(period);
     }
 
-    /// The active spectrum-access mode ([`Access::Duty`] unless AFA/FHSS was enabled).
-    #[must_use]
-    pub fn access(&self) -> Access {
-        self.access
-    }
-
     /// This device's own address.
     #[must_use]
     pub fn addr(&self) -> u32 {
@@ -499,7 +475,7 @@ impl<const P: usize> Net<P> {
 
     /// This device's TX counter floor: every counter it has sent, under any key, is below it
     /// (`u32::MAX` = unknown, after a lost watermark). It travels with an exported key (the
-    /// gateway's `NodeRevealKey`), see [`raise_tx_floor`](Self::raise_tx_floor).
+    /// gateway's `NodeKeyReveal`), see [`raise_tx_floor`](Self::raise_tx_floor).
     #[must_use]
     pub fn tx_floor(&self) -> u32 {
         self.txc.floor()
@@ -519,7 +495,7 @@ impl<const P: usize> Net<P> {
         })
     }
 
-    /// Raise a registered peer's replay lane to `seen` (the last-seen an exported key carried):
+    /// Raise a registered peer's replay lane to `seen` (the RX counter an exported key carried):
     /// none of that peer's recorded frames at or below it is accepted any more. Never lowers a
     /// lane; persists it when it moved. `false` if the peer is not registered.
     pub fn raise_peer_floor(&mut self, peer_addr: u32, seen: u32) -> bool {
@@ -535,7 +511,7 @@ impl<const P: usize> Net<P> {
     /// Store the replay lane of the peer in slot `i` as it is now. `false` = the write failed.
     fn store_lane(&mut self, i: usize) -> bool {
         let p = self.peers[i].as_ref().unwrap();
-        let (addr, local, seen, key) = (p.addr, p.lane_local, p.lane.last_seen(), *p.keys.current());
+        let (addr, local, seen, key) = (p.addr, p.lane_local, p.lane.rx_counter(), *p.keys.current());
         // The KCV is recomputed (one AES block per record written) rather than kept resident:
         // 4 B × MAX_PEERS of statics is stack the gateway can't spare.
         let kcv = self.ccm.key_check(&key);
@@ -545,14 +521,14 @@ impl<const P: usize> Net<P> {
             .is_ok()
     }
 
-    /// Current last-seen counter on the default lane (single-link diagnostics).
+    /// The highest counter accepted on the default lane (single-link diagnostics).
     #[must_use]
-    pub fn last_seen(&self) -> u32 {
-        self.default_lane.last_seen()
+    pub fn rx_counter(&self) -> u32 {
+        self.default_lane.rx_counter()
     }
 
     /// Register (or re-key) a peer: an explicit `peer_addr` → per-peer `key` binding with
-    /// its own replay lane. The peer's persisted last-seen is restored, **only if it was
+    /// its own replay lane. The peer's persisted lane is restored, **only if it was
     /// tracked under this same key** (the lane record carries the key's check value; see
     /// [`lane_record`]). Returns `false` if the table is full (and the peer is new), or if
     /// `peer_addr` is reserved or our own address ([`peer_addr_valid`]: a peer sharing our
@@ -641,7 +617,7 @@ impl<const P: usize> Net<P> {
             (Some(i), Some((keys, lane))) => {
                 let p = self.peers[i].as_mut().unwrap();
                 // A frame accepted during the trial stored its lane over this one's record.
-                let stored = p.keys.current() != keys.current() && p.lane.last_seen() != 0;
+                let stored = p.keys.current() != keys.current() && p.lane.rx_counter() != 0;
                 (p.keys, p.lane) = (keys, lane);
                 if stored {
                     self.store_lane(i);
@@ -663,7 +639,7 @@ impl<const P: usize> Net<P> {
         let kcv = self.ccm.key_check(keys.current());
         if let Some(i) = self.peer_slot(peer_addr) {
             // Re-key in place. A *changed* key is a disjoint CCM nonce space (docs/firmware/radio.md:
-            // "a re-key resets both ends"), so the old last-seen is meaningless, and if the
+            // "a re-key resets both ends"), so the old RX counter is meaningless, and if the
             // re-keyed peer restarts its counter (a re-pair), a stale-high lane would reject
             // its fresh frames as replays. Reset + persist the lane on a key change so a reboot
             // doesn't restore the pre-re-key value. An idempotent re-add with the SAME key
@@ -693,13 +669,13 @@ impl<const P: usize> Net<P> {
         // removed and the table compacts: its slot shifts but its lane record is found by addr.
         let mut records = [None; MAX_PEERS];
         for (l, rec) in records.iter_mut().enumerate() {
-            *rec = read_lane_record(nkv, KEY_LASTSEEN_BASE + l as u8);
+            *rec = read_lane_record(nkv, KEY_LANES + l as u8);
         }
         let used = self
             .peers
             .iter()
             .flatten()
-            .fold(0u32, |m, p| m | 1 << (p.lane_local - KEY_LASTSEEN_BASE));
+            .fold(0u32, |m, p| m | 1 << (p.lane_local - KEY_LANES));
         // The lane of a peer with an unfinished renewal is on record under either of its keys.
         let next_kcv = keys.next().map_or(kcv, |next| self.ccm.key_check(next));
         // A free table slot guarantees a free local (≤ MAX_PEERS-1 live peers here), so
@@ -707,7 +683,7 @@ impl<const P: usize> Net<P> {
         let Some(bind) = assign_lane(peer_addr, &[kcv, next_kcv], &records, used) else {
             return false;
         };
-        let local = KEY_LASTSEEN_BASE + bind.index as u8;
+        let local = KEY_LANES + bind.index as u8;
         if bind.fresh && store {
             // Claim the local for (addr, key): one small append, only on a bind change.
             let _ = nkv.set_bytes(local, &lane_record(peer_addr, bind.seen, kcv));
@@ -723,7 +699,7 @@ impl<const P: usize> Net<P> {
         true
     }
 
-    /// Remove a peer. Returns whether it was present. (Its last-seen record stays in EEPROM,
+    /// Remove a peer. Returns whether it was present. (Its lane record stays in EEPROM,
     /// tagged with its addr and key-check value; re-adding the *same* peer under the *same* key
     /// (even into a different slot) resumes its replay window, while a re-add under a new key, or
     /// a different peer, starts fresh at 0. A new peer takes a never-written lane local before it
@@ -732,7 +708,7 @@ impl<const P: usize> Net<P> {
         if let Some(i) = self.peer_slot(peer_addr) {
             // The record is up to `P` accepts old, and the RAM's count goes now: without this, a
             // node added again under its key would have its last frames accepted once more.
-            if self.peers[i].as_ref().unwrap().lane.last_seen() != 0 {
+            if self.peers[i].as_ref().unwrap().lane.rx_counter() != 0 {
                 self.store_lane(i);
             }
             self.peers[i] = None;
@@ -779,7 +755,7 @@ impl<const P: usize> Net<P> {
         self.keyed_join.take()
     }
 
-    /// Act as a keyed-join host (E4, docs/firmware/radio.md): answer keyed joins of registered peers
+    /// Answer keyed joins (E4, docs/firmware/radio.md): answer keyed joins of registered peers
     /// inside [`recv`](Self::recv) (`true`) or refuse them (`false`: the request is dropped
     /// before any CCM work and the refusal is logged, rate-limited). The gateway calls it at boot
     /// and whenever its `keyed-join` setting (default on: the exchange is mutually authenticated
@@ -793,11 +769,11 @@ impl<const P: usize> Net<P> {
         self.keyed_join_enabled = enabled;
     }
 
-    /// Last-seen counter for a registered peer (`None` if not registered).
+    /// The highest counter accepted from a registered peer (`None` if not registered).
     #[must_use]
-    pub fn peer_last_seen(&self, peer_addr: u32) -> Option<u32> {
+    pub fn peer_rx_counter(&self, peer_addr: u32) -> Option<u32> {
         self.peer_slot(peer_addr)
-            .map(|i| self.peers[i].as_ref().unwrap().lane.last_seen())
+            .map(|i| self.peers[i].as_ref().unwrap().lane.rx_counter())
     }
 
     /// Table slot holding `peer_addr`, if registered.
@@ -855,11 +831,11 @@ impl<const P: usize> Net<P> {
         }
     }
 
-    /// Record acceptance of `counter` from `src`: advance that lane's last-seen
+    /// Record acceptance of `counter` from `src`: advance that lane
     /// and lazy-persist the first accept of a boot and every `P` after it (replay window ≤ P across
-    /// a reboot, docs/firmware/radio.md), or every [`set_lane_persist_period`](Self::set_lane_persist_period) accepts.
-    /// The cadence decision is the lane kernel's ([`ReplayLane::accept_every`]); the EEPROM
-    /// write is ours.
+    /// a reboot, docs/firmware/radio.md), or every
+    /// [`set_lane_persist_period`](Self::set_lane_persist_period) accepts. The cadence decision is the lane
+    /// kernel's ([`ReplayLane::accept_every`]); the EEPROM write is ours.
     fn lane_accept(&mut self, src: u32, counter: u32) {
         let every = self.lane_persist;
         match self.peer_slot(src) {
@@ -874,7 +850,7 @@ impl<const P: usize> Net<P> {
                     && self
                         .kv
                         .scope(NS_NET)
-                        .set_bytes(KEY_LASTSEEN, &counter.to_le_bytes())
+                        .set_bytes(KEY_RX_COUNTER, &counter.to_le_bytes())
                         .is_err()
                 {
                     self.default_lane.persist_failed();
@@ -888,8 +864,7 @@ impl<const P: usize> Net<P> {
     /// first await of the transfer: the returned value is already consumed, so a future dropped
     /// mid-TX/mid-ACK-window (a `select(send, Timer)` timing out, an abandoned bulk) can never
     /// leave it to be re-read by the next transfer and sealed over a different plaintext; a
-    /// reused `(key, nonce)` is a full CCM break. (`fhss_send`, `afa_send` and bulk used to
-    /// advance only *after* their awaits.) Retransmissions re-send the already-sealed frame and
+    /// reused `(key, nonce)` is a full CCM break. Retransmissions re-send the already-sealed frame and
     /// never allocate again.
     ///
     /// `None` = TX is locked (fail closed: the watermark could not be persisted, or the 2³²−1
@@ -918,9 +893,12 @@ impl<const P: usize> Net<P> {
         Some(counter)
     }
 
-    /// Send `data` to `dest`. Confirmed sends open an ACK window and retransmit
-    /// the byte-identical frame up to `reps` times; unconfirmed sends transmit
-    /// once. The transfer consumes exactly one TX counter value (docs/firmware/radio.md).
+    /// Send `data` to `dest`. A confirmed send opens an ACK window and sends the byte-identical frame
+    /// again, up to `reps` times in all; an unconfirmed one goes out once. Hopping (US 915) the frame
+    /// has the current slot, on its channel, and one attempt: a gateway sends in its slot
+    /// ([`fhss_master_tick`](Self::fhss_master_tick)), a node right after the beacon it heard
+    /// ([`fhss_node_tick`](Self::fhss_node_tick)), and what is next is theirs to say. Either way the
+    /// transfer consumes one TX counter value (docs/firmware/radio.md).
     pub fn send(
         &mut self,
         dest: u32,
@@ -931,74 +909,40 @@ impl<const P: usize> Net<P> {
         self.send_frame(dest, data, if confirmed { flags::CONFIRMED } else { 0 }, reps)
     }
 
-    /// Send a message of a key renewal (`tower_net::renewal`), confirmed: up to `reps` times, or,
-    /// hopping (US 915), once in the current slot ([`fhss_send`](Self::fhss_send)).
-    pub async fn send_renewal(&mut self, dest: u32, message: &[u8], reps: u8) -> SendResult {
-        const FLAGS: u8 = flags::CONFIRMED | flags::KEY_RENEWAL;
-        if self.access == Access::Fhss {
-            self.fhss_send_frame(dest, message, FLAGS).await
-        } else {
-            self.send_frame(dest, message, FLAGS, reps).await
-        }
+    /// Send a message of a key renewal (`tower_net::renewal`), confirmed, as [`send`](Self::send) does.
+    pub fn send_renewal(&mut self, dest: u32, message: &[u8], reps: u8) -> impl Future<Output = SendResult> {
+        self.send_frame(dest, message, flags::CONFIRMED | flags::KEY_RENEWAL, reps)
     }
 
     /// [`send`](Self::send) with the header's `flags` ([`frame::flags`]).
     pub(crate) async fn send_frame(&mut self, dest: u32, data: &[u8], flags: u8, reps: u8) -> SendResult {
         let confirmed = flags & flags::CONFIRMED != 0;
-        self.last_ack = None; // stale ACK metadata must not outlive its send
-        if self.txc.locked() {
-            return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
-        }
-        // In FHSS mode a static-channel TX would break the hopping requirement;
-        // callers must use fhss_send (which hops). AFA still allows plain send.
-        if self.access == Access::Fhss {
-            return SendResult::WrongMode;
-        }
-        if data.len() > MAX_PAYLOAD {
-            return SendResult::Error(RadioError::TooLong); // MTU: use bulk for >74 B (docs/firmware/radio.md)
-        }
-        if !self.may_send_to(dest) {
-            return SendResult::Error(RadioError::NotRegistered); // registered peers only
-        }
-        // Consume the counter NOW, before sealing, before anything goes on air or awaits.
-        // The nonce is derived from `counter`, so the counter must be spent even if this
-        // send-future is later cancelled (a `select(send, Timer)` dropped mid-window):
-        // otherwise the next send would read the same value and reuse the (key, nonce) pair:
-        // a full CCM break. Retransmits below reuse the already-sealed `frame_buf`, not a fresh
-        // counter. A never-transmitted counter (duty-limited first rep) just leaves a harmless
-        // hole in the monotonic sequence.
-        let Some(counter) = self.alloc_counter() else {
-            return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
-        };
-        let hdr = Header {
-            frame_type: FrameType::Data,
-            flags,
-            src: self.addr,
-            dest,
-            counter,
-            bulk_index: None,
-        };
-        let key = self.key_for(dest);
         let mut frame_buf = [0u8; MAX_FRAME];
-        let n = match frame::seal_frame(&mut self.ccm, &key, &hdr, data, &mut frame_buf) {
-            Ok(n) => n,
-            Err(_) => return SendResult::Error(RadioError::TooLong),
+        let Sealed { len, counter, slot } = match self.seal_data(dest, data, flags, &mut frame_buf) {
+            Ok(sealed) => sealed,
+            Err(result) => return result,
         };
-
-        let toa = duty::frame_toa_ms(n);
-        let reps = if confirmed { reps.clamp(1, MAX_REPS) } else { 1 };
+        let toa = frame_toa_ms(len);
+        let reps = if confirmed && slot.is_none() {
+            reps.clamp(1, MAX_REPS)
+        } else {
+            1
+        };
         let mut result = SendResult::NotDelivered;
         for attempt in 0..reps {
             if attempt > 0 {
                 // A random backoff before a retransmit (docs/firmware/radio.md).
                 Timer::after(self.retry_backoff(toa, attempt)).await;
             }
-            // Duty governor: every TX (incl. retransmits) counts (docs/firmware/radio.md).
-            if !self.duty.try_tx(toa) {
+            if let Some(slot) = slot {
+                self.fhss_tune(slot, toa).await;
+            }
+            // Every TX counts, a retransmit too (docs/firmware/radio.md).
+            if !self.may_tx(toa) {
                 result = SendResult::DutyLimited;
                 break;
             }
-            match self.radio.tx(&frame_buf[..n], false, TX_TIMEOUT).await {
+            match self.radio.tx(&frame_buf[..len], false, TX_TIMEOUT).await {
                 Ok(()) => {}
                 Err(RadioError::Busy) => {
                     result = SendResult::Busy;
@@ -1009,12 +953,8 @@ impl<const P: usize> Net<P> {
                     break;
                 }
             }
-            if !confirmed {
-                result = SendResult::Delivered;
-                break;
-            }
             // Open the ACK window and look for our ACK.
-            if self.await_ack(dest, counter).await {
+            if !confirmed || self.await_ack(dest, counter).await {
                 result = SendResult::Delivered;
                 break;
             }
@@ -1023,6 +963,63 @@ impl<const P: usize> Net<P> {
             self.unanswered(dest);
         }
         result
+    }
+
+    /// Check that a data frame may go out now, take its counter and seal it into `buf`. All of it
+    /// before the send's first await: the nonce is derived from the counter, so the counter must be
+    /// spent even if the send's future is cancelled later (a `select(send, Timer)` dropped in the ACK
+    /// window); otherwise the next send would read the same value and reuse the (key, nonce) pair, a
+    /// full CCM break. Retransmits go out as sealed here, without a fresh counter. One that was never
+    /// transmitted (the duty budget) just leaves a harmless hole in the sequence.
+    fn seal_data(
+        &mut self,
+        dest: u32,
+        data: &[u8],
+        flags: u8,
+        buf: &mut [u8; MAX_FRAME],
+    ) -> Result<Sealed, SendResult> {
+        // An earlier send's ACK must not answer for this one. (A stale pending flag held a node in
+        // receive for a downlink nobody announced.)
+        self.last_ack = None;
+        if self.txc.locked() {
+            return Err(SendResult::Error(RadioError::NonceLocked)); // fail closed (nonce safety)
+        }
+        if data.len() > MAX_PAYLOAD {
+            return Err(SendResult::Error(RadioError::TooLong)); // MTU: use bulk for >74 B (docs/firmware/radio.md)
+        }
+        if !self.may_send_to(dest) {
+            return Err(SendResult::Error(RadioError::NotRegistered)); // registered peers only
+        }
+        // Before the counter is taken: "no room, try in the next slot" burns none.
+        let slot = if self.fhss.active {
+            let toa = frame_toa_ms(frame::HDR_LEN + data.len() + TAG_LEN);
+            Some(self.fhss_slot_for(toa, flags & flags::CONFIRMED != 0)?)
+        } else {
+            None
+        };
+        let Some(counter) = self.alloc_counter() else {
+            return Err(SendResult::Error(RadioError::NonceLocked)); // fail closed (nonce safety)
+        };
+        let hdr = Header {
+            frame_type: FrameType::Data,
+            flags,
+            src: self.addr,
+            dest,
+            counter,
+            bulk_index: None,
+        };
+        let key = self.key_for(dest);
+        match frame::seal_frame(&mut self.ccm, &key, &hdr, data, buf) {
+            Ok(len) => Ok(Sealed { len, counter, slot }),
+            Err(_) => Err(SendResult::Error(RadioError::TooLong)),
+        }
+    }
+
+    /// Whether `toa` ms of airtime may go out now, which charges it to the budget: the 1 % duty cycle
+    /// of EU 868 (EN 300 220). US 915 has none: there FCC §15.247 governs by the dwell on a channel,
+    /// which the hop schedule bounds (`fhss`).
+    fn may_tx(&mut self, toa: u32) -> bool {
+        self.band != Band::Eu868 || self.duty.try_tx(toa)
     }
 
     /// Receive one frame (up to `timeout`). Authenticates it, applies the
@@ -1036,7 +1033,7 @@ impl<const P: usize> Net<P> {
     }
 
     /// The rest of [`recv`](Self::recv), with the frame on hand (a pairing window hears them too:
-    /// [`open_pairing`](Self::open_pairing)).
+    /// [`listen_pairing`](Self::listen_pairing)).
     async fn received(&mut self, buf: &mut [u8], q: SignalQuality) -> Option<Received> {
         // Peek the clear header (AAD) to learn the src, then CCM-open with that
         // peer's key: a registered peer uses its own key, others the default.
@@ -1114,7 +1111,7 @@ impl<const P: usize> Net<P> {
             ReplayVerdict::Retransmit => {
                 // Benign retransmit: this peer's most-recently-accepted counter is being resent
                 // because its ACK was lost. Re-ACK deterministically (identified by this src's own
-                // lane last-seen), do NOT re-deliver. Keying the re-ACK by (src, counter) rather than
+                // lane), do NOT re-deliver. Keying the re-ACK by (src, counter) rather than
                 // a single global cache means interleaved senders in a star can't evict each other's
                 // pending ACK; the old single-slot cache reported false NotDelivered + app-level
                 // duplicates under that race (see docs/firmware/radio.md). Only confirmed frames were ACKed,
@@ -1181,7 +1178,7 @@ impl<const P: usize> Net<P> {
             "replay from 0x{:08x} dropped: counter {} <= {} ({} since the last report)",
             src,
             counter,
-            self.lane(src).last_seen(),
+            self.lane(src).rx_counter(),
             n
         );
     }
@@ -1192,26 +1189,13 @@ impl<const P: usize> Net<P> {
         config::set_pa_index(&mut self.radio, index).await
     }
 
-    /// Retune to a different `band`/`channel` at runtime (both ends must agree).
-    /// Rewrites the synthesizer registers (VCO recalibrates on the next TX/RX) and
-    /// moves the duty policy to match the band (EU 1 % / US 915 unrestricted).
-    /// A single firmware image runs either band; the choice is made here, live.
-    ///
-    /// The duty budget starts afresh with the band's governor: for another channel of the band the
-    /// radio is on, [`set_channel`](Self::set_channel) keeps what was used of it.
-    pub async fn set_band(&mut self, band: Band, channel: u8) -> Result<(), RadioError> {
-        config::set_band(&mut self.radio, band, channel).await?;
-        self.duty = match band {
-            Band::Eu868 => DutyGovernor::eu(),
-            Band::Us915 => DutyGovernor::us915(),
-        };
+    /// Retune to a `band` and `channel` at runtime (both ends must agree): one firmware image runs
+    /// either band. The synthesizer's registers are written, and its VCO recalibrates on the next
+    /// TX/RX.
+    pub async fn tune(&mut self, band: Band, channel: u8) -> Result<(), RadioError> {
+        config::tune(&mut self.radio, band, channel).await?;
+        self.band = band;
         Ok(())
-    }
-
-    /// Retune to another channel of `band`, the one the radio is on. The duty budget goes on (EN 300
-    /// 220 counts per sub-band, and the channels of EU 868 share one).
-    pub async fn set_channel(&mut self, band: Band, channel: u8) -> Result<(), RadioError> {
-        config::set_band(&mut self.radio, band, channel).await
     }
 
     /// Wait up to `ACK_WINDOW` for an ACK from `dest` acknowledging `counter` (hopping: to the
@@ -1230,9 +1214,10 @@ impl<const P: usize> Net<P> {
         let key = self.key_for(dest);
         let mut wait = AckWait::new(self.addr, dest, counter);
         // Hopping, the window also ends with the slot (`fhss_ack_window`).
-        let window = match self.access {
-            Access::Fhss => self.fhss_ack_window(),
-            _ => ACK_WINDOW,
+        let window = if self.fhss.active {
+            self.fhss_ack_window()
+        } else {
+            ACK_WINDOW
         };
         let deadline = Instant::now() + window;
         let mut buf = [0u8; MAX_FRAME];
@@ -1275,7 +1260,7 @@ impl<const P: usize> Net<P> {
     /// Build, cache and transmit an ACK for a received confirmed frame. The ACK
     /// uses the ACKer's *own* fresh counter (docs/firmware/radio.md); the acknowledged counter rides
     /// in the payload.
-    async fn send_ack(&mut self, dest: u32, acked: u32, rssi: i16) {
+    async fn send_ack(&mut self, dest: u32, acked: u32, rssi: i8) {
         if self.txc.locked() {
             return; // fail closed: can't safely allocate a counter (nonce safety); sender retries
         }
@@ -1283,30 +1268,18 @@ impl<const P: usize> Net<P> {
         Timer::after(ACK_TURNAROUND).await;
         let mut payload = [0u8; ACK_LEN];
         payload[..4].copy_from_slice(&acked.to_le_bytes());
-        // Clamp to i8 range before packing: rssi is i16 and the SPIRIT1 noise floor reaches
-        // below −128 dBm, where a bare `as i8` wraps (−130 → +126) and reports a strong link for
-        // the weakest one. Clamp so the reported margin is monotonic at the edges.
-        payload[4] = rssi.clamp(i8::MIN as i16, i8::MAX as i16) as i8 as u8;
+        payload[4] = rssi as u8;
         // Flags byte (`ack_flags`): advertise a queued downlink so a sleeping sender holds an RX
         // window open after this uplink.
         payload[5] = match self.peer_slot(dest) {
             Some(i) if self.peers[i].as_ref().unwrap().pending => ack_flags::PENDING,
             _ => 0,
         };
-        // ACK airtime is charged to the EU 1 % governor ONLY in Duty mode. AFA/FHSS manage
-        // spectrum access on their own path and are not under the 1 % cap, so metering the
-        // ACK against `self.duty` there (which stays the EU governor) let a drained bucket
-        // silently kill confirmed delivery in a mode that has no duty limit. In Duty mode we
-        // still gate + consume budget; if over budget we skip the ACK and the sender
-        // retransmits (recv re-ACKs by (src, counter)), so no ACK cache is needed. Gated
-        // BEFORE the counter is allocated, so a refused ACK burns no counter (and no watermark
-        // wear); the frame length is fixed: header + this payload + tag.
-        let n = frame::HDR_LEN + payload.len() + TAG_LEN;
-        let may_tx = match self.access {
-            Access::Duty => self.duty.try_tx(duty::frame_toa_ms(n)),
-            _ => true,
-        };
-        if !may_tx {
+        // Over the duty budget we skip the ACK, and the sender retransmits (recv re-ACKs by (src,
+        // counter), so no ACK cache is needed). Gated BEFORE the counter is allocated, so a refused
+        // ACK burns no counter (and no watermark wear); the frame length is fixed: header + this
+        // payload + tag.
+        if !self.may_tx(ACK_TOA_MS) {
             return;
         }
         // The ACK consumes a counter of its own (docs/firmware/radio.md), allocated before the TX await.
@@ -1330,7 +1303,7 @@ impl<const P: usize> Net<P> {
 
     /// Put the radio into its SLEEP state between transfers (registers retained; wake
     /// with [`wake`](Self::wake) before the next TX/RX). The battery-node pattern:
-    /// see `examples/radio_sleep.rs`; `Net` never sleeps the radio on its own.
+    /// see `bench/radio_sleep.rs`; `Net` never sleeps the radio on its own.
     pub async fn sleep(&mut self) -> Result<(), RadioError> {
         self.radio.to_sleep().await
     }
@@ -1343,23 +1316,23 @@ impl<const P: usize> Net<P> {
     /// Sample the ambient RSSI of the current receive channel, in dBm. Opens a ~20 ms window
     /// in which nothing is received; a receiver that must not miss traffic (the gateway) uses
     /// [`take_idle_rssi`](Self::take_idle_rssi) instead.
-    pub async fn rssi_sample(&mut self) -> Result<i16, RadioError> {
+    pub async fn rssi_sample(&mut self) -> Result<i8, RadioError> {
         Ok(config::rssi_to_dbm(self.radio.rssi_sample().await?))
     }
 
     /// The ambient channel RSSI (dBm) latched by the most recent idle receive timeout, if one
     /// happened since the last call: the gateway's channel-diagnostics source
-    /// (`RadioStat::Channel`). Free: it is read as a by-product of the RX timeout's SABORT, so
+    /// (`GatewayEvent::ChannelRssi`). Free: it is read as a by-product of the RX timeout's SABORT, so
     /// unlike [`rssi_sample`](Self::rssi_sample) it costs no deaf window. See
     /// [`Spirit1::take_idle_rssi`].
-    pub fn take_idle_rssi(&mut self) -> Option<i16> {
+    pub fn take_idle_rssi(&mut self) -> Option<i8> {
         self.radio.take_idle_rssi().map(config::rssi_to_dbm)
     }
 
     /// Advance the internal xorshift32 PRNG and return the new 32-bit state. Backs the
     /// retransmit backoff only. **Not cryptographic** (seeded deterministically from `addr`):
     /// enough to de-correlate collided retransmits, never a source of secret randomness
-    /// (pairing keys come from the hardware TRNG, `board::trng_fill`).
+    /// (pairing keys come from the hardware TRNG, `rng::trng_fill`).
     pub(crate) fn rand_u32(&mut self) -> u32 {
         let mut x = self.rng;
         x ^= x << 13;
@@ -1400,16 +1373,16 @@ fn has_record(kv: Scoped, local: u8) -> bool {
     matches!(kv.get_bytes(local, &mut [0u8; 1]), Ok(Some(_)))
 }
 
-/// A per-peer replay-lane record (12 B): the peer `addr` it belongs to, its `last_seen`
+/// A per-peer replay-lane record (12 B): the peer `addr` it belongs to, its `rx_counter`
 /// counter, and the **key-check value** of the key the lane was tracked under (all
 /// little-endian). Persisting the addr lets [`add_peer`](Net::add_peer) restore a lane only
 /// for the peer that owns it, not whichever peer inherits the slot; the KCV restricts that to
 /// the *same key*: a peer re-added under a new key (possibly with a restarted counter) starts
 /// fresh instead of having its frames dropped as replays.
-fn lane_record(addr: u32, last_seen: u32, kcv: u32) -> [u8; 12] {
+fn lane_record(addr: u32, rx_counter: u32, kcv: u32) -> [u8; 12] {
     let mut b = [0u8; 12];
     b[..4].copy_from_slice(&addr.to_le_bytes());
-    b[4..8].copy_from_slice(&last_seen.to_le_bytes());
+    b[4..8].copy_from_slice(&rx_counter.to_le_bytes());
     b[8..].copy_from_slice(&kcv.to_le_bytes());
     b
 }

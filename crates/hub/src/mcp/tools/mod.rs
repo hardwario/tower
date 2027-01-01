@@ -32,7 +32,7 @@ use super::{Called, ServerInfo, Tools};
 use crate::devices;
 use crate::settings::GatewayMode;
 use crate::state::GatewayState;
-use crate::{Applied, Error, GatewayOp, PairingWindow, ServiceHandle, ShellLine};
+use crate::{Applied, Error, Request, ServiceHandle, ShellLine, payload};
 
 /// How many of a node's ended shell lines `get_node` shows.
 const RECENT_SHELL: usize = 5;
@@ -280,10 +280,11 @@ impl Tool {
                 "Gateway",
                 READ,
                 "The gateway: the app's gateway state (with its port), the dongle (address, \
-                 firmware and version, USB serial number, whether its serial link is up, its \
+                 firmware and version, USB serial number, its \
                  session, which changes at every restart, and whether its firmware matches this \
-                 app), the bridge's counters (from the bridge's start, not the dongle's: uptime, \
-                 uplinks, remote shell lines pending; a node's queued commands are get_node's), \
+                 app), the bridge (online; degraded, without its dongle; or offline; and its counters \
+                 from its own start, not the dongle's: uptime, \
+                 uplinks, and the commands waiting for all nodes; get_node has one node's), \
                  the radio's ambient RSSI and channel, and the \
                  pairing window (open with the seconds left, or idle; after a join the node's \
                  address).",
@@ -294,7 +295,8 @@ impl Tool {
                 "Nodes",
                 READ,
                 "Every node paired with the gateway: address, name, kind, whether it sleeps \
-                 between uplinks or listens, when it was last heard, RSSI, uplinks, queued commands, \
+                 between uplinks or listens, when it was last heard, its health (good; late after two \
+                 heartbeats without a word, lost after four), RSSI, uplinks, queued commands, \
                  its latest values with units and its settings apart (heard: 'not since the dongle \
                  started' marks a row the dongle keeps for a node it has not heard).",
                 vec![],
@@ -388,7 +390,7 @@ impl Tool {
                  the app's Settings page does; answers what changed, the values the app adjusted \
                  into range, and whether it takes effect now or at the app's next start (the gateway's \
                  settings apply at once while no gateway runs, so gateway.port fixes a search). Node \
-                 settings (heartbeat, report-period) are set_property's.",
+                 settings (heartbeat, sample-period) are set_property's.",
                 vec![Param::required(
                     "changes",
                     json!({ "type": "object", "description": "The settings to change, nested as get_settings shows them, e.g. {\"theme\": \"dark\", \"notifications\": {\"pairing\": false}}." }),
@@ -407,8 +409,8 @@ impl Tool {
                  address; neither answer holds the node's name. The gateway names a \
                  new node after its kind with the first free number (e.g. 'button:0') when the node \
                  confirms the join, a few seconds after it. Its values come with its first report: \
-                 a sleeping node's soon after, a listening node's only once it has found the \
-                 gateway's hop schedule, 24 to 48 s. Tell the user to expect that wait, and call \
+                 a sleeping node's soon after, a listening node's on US 915 only once it has \
+                 found the gateway's hop schedule, up to 24 s. Tell the user to expect that wait, and call \
                  get_node with the address afterwards for its name and values.",
                 vec![PAIRING_WINDOW.param()],
             ),
@@ -427,8 +429,8 @@ impl Tool {
                  node is a Core Module, never a Radio Dongle. Its key is made on this computer and installed over the cable. Answers the node's \
                  address as soon as the node has its key, before the node is heard over the radio. \
                  The node then reboots and introduces itself to the gateway: a sleeping node within \
-                 a few seconds, a listening node only once it has found the gateway's hop schedule, \
-                 24 to 48 s. Until then it has no kind and no values, and when no name was given, no \
+                 a few seconds, a listening node on US 915 once it has found the gateway's hop \
+                 schedule, up to 24 s. Until then it has no kind and no values, and when no name was given, no \
                  name either: the gateway names it then, after its kind with the first free number \
                  (e.g. 'button:0'). Tell the user to expect that wait, and call get_node with the \
                  address afterwards for its name and values.",
@@ -704,11 +706,11 @@ impl Call {
             },
             Self::StartPairing(args) => start_pairing(handle, args),
             Self::CancelPairing => {
-                let open = state.snapshot().pairing.is_some_and(|p| p.state == "open");
+                let open = state.snapshot().pairing.is_some_and(|p| p.is_open());
                 if !open {
                     return Ok(json!({ "cancelled": false, "note": "No pairing window was open." }));
                 }
-                handle.ask_gateway(GatewayOp::CancelPairing)?;
+                handle.ask_gateway(Request::PairingCancel)?;
                 Ok(json!({ "cancelled": true }))
             }
             Self::PairByCable(args) => {
@@ -726,7 +728,7 @@ impl Call {
                 let s = state.snapshot();
                 let node = find_node(&s.nodes, &args.node)?;
                 let name = args.name.trim().to_string();
-                handle.ask_gateway(GatewayOp::Rename {
+                handle.ask_gateway(Request::NodeRename {
                     addr: node.node.addr.clone(),
                     name: name.clone(),
                 })?;
@@ -749,7 +751,7 @@ impl Call {
             Self::RemoveNode(args) => {
                 let s = state.snapshot();
                 let node = find_node(&s.nodes, &args.node)?;
-                handle.ask_gateway(GatewayOp::Remove {
+                handle.ask_gateway(Request::NodeRemove {
                     addr: node.node.addr.clone(),
                 })?;
                 Ok(json!({ "removed": node.node.addr, "name": node.node.name }))
@@ -757,13 +759,13 @@ impl Call {
             Self::RenewNodeKey(args) => {
                 let s = state.snapshot();
                 let node = find_node(&s.nodes, &args.node)?;
-                handle.ask_gateway(GatewayOp::RenewKey {
+                handle.ask_gateway(Request::NodeKeyRenew {
                     addr: node.node.addr.clone(),
                 })?;
                 Ok(json!({ "renewing": node.node.addr, "name": node.node.name }))
             }
             Self::RebootGateway => {
-                handle.ask_gateway(GatewayOp::Reboot)?;
+                handle.ask_gateway(Request::Reboot)?;
                 Ok(json!({
                     "rebooting": true,
                     "note": "get_gateway shows the dongle back within about 5 s, with a new session.",
@@ -831,19 +833,22 @@ fn update_settings(handle: &ServiceHandle, changes: &Map<String, Value>) -> Resu
 /// margin after it began, or at once with `Stopped` when the service stops.
 fn start_pairing(handle: &ServiceHandle, args: PairingArgs) -> Result<Value, ToolError> {
     if let Some(pairing) = handle.state().snapshot().pairing
-        && pairing.state == "open"
+        && pairing.is_open()
     {
         return Err(ToolError::PairingOpen {
             remaining_s: pairing.remaining.unwrap_or(0),
         });
     }
-    let window = PairingWindow::from_secs(PAIRING_WINDOW.get(args.window_s)?);
+    let window_s = PAIRING_WINDOW.get(args.window_s)?;
+    let request = Request::PairingOpen {
+        window: u16::try_from(window_s).ok(),
+    };
     let (tx, rx) = mpsc::channel();
     let waiting = handle.clone();
     std::thread::Builder::new()
         .name("mcp-pairing".into())
         .spawn(move || {
-            let answer = waiting.ask_gateway(GatewayOp::OpenPairing(window));
+            let answer = waiting.ask_gateway(request);
             match &answer {
                 Ok(data) => tracing::info!("MCP pairing window closed: {data}"),
                 Err(e) => tracing::warn!("MCP pairing window: {e}"),
@@ -859,13 +864,10 @@ fn start_pairing(handle: &ServiceHandle, args: PairingArgs) -> Result<Value, Too
             Ok(answer) => return Ok(views::pairing_outcome(&answer?)),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Stopped.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let open = handle
-                    .state()
-                    .snapshot()
-                    .pairing
-                    .is_some_and(|p| p.state == "open");
+                let pairing = handle.state().snapshot().pairing;
+                let open = pairing.as_ref().is_some_and(payload::Pairing::is_open);
                 if open || Instant::now() >= deadline {
-                    return Ok(views::pairing_open(window.as_secs(), handle.state().simulated));
+                    return Ok(views::pairing_open(window_s, handle.state().simulated));
                 }
             }
         }

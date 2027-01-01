@@ -13,12 +13,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// The filter's environment variable; the default keeps the libraries' chatter out.
 const FILTER_ENV: &str = "TOWER_LOG";
-/// rumqttd is off, as in the CLI (which installs no subscriber for it): it reports every client
-/// that drops its connection as an error, the broker's own start-up probe and the service's link
-/// at exit included, and per connection logs would name the TLS front's proxy, not the peer
-/// (`tower_mqtt::tls_front`). What matters about the broker, tower-mqtt reports itself.
-/// `TOWER_LOG=info,rumqttd=info` shows it when debugging the broker.
-const DEFAULT_FILTER: &str = "info,rumqttc=warn,rumqttd=off,tao=warn,wry=warn";
+/// The MQTT client and the embedded broker write to the `log` crate, which nothing here listens to: what
+/// matters about them, tower-mqtt reports itself.
+const DEFAULT_FILTER: &str = "info,tao=warn,wry=warn";
 
 /// The file's field formatter: `DefaultFields` under a type of its own. The fmt layers cache a
 /// span's formatted fields by formatter type, so with the same type as the stderr layer the file

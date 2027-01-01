@@ -35,8 +35,8 @@ and writes new interesting inputs only to the first one, `fuzz/corpus/<target>/`
 grows across runs and makes later runs start deeper). Any libFuzzer flag can go after `--`, e.g.
 `-jobs=8 -workers=8` for parallel runs or `-max_len=8192` for longer inputs.
 
-`.github/workflows/fuzz.yml` runs every target for 10 minutes weekly (and on demand, with a
-chosen duration) and uploads `fuzz/artifacts/<target>/` when one fails.
+The `fuzz` job of `.github/workflows/weekly.yml` runs every target for 10 minutes weekly (and on
+demand, with a chosen duration) and uploads `fuzz/artifacts/<target>/` when one fails.
 
 Other cargo-fuzz commands, from the repo root:
 
@@ -52,7 +52,7 @@ cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml   # the pinned rustfmt + the 
 | Target | Code under test | What it asserts |
 |---|---|---|
 | `protocol_frames` | `tower-protocol`: `FrameDecoder`, `decode_frame`, `decode_msg`, `encode_frame` | Raw mode: arbitrary bytes through one streaming `FrameDecoder`, as a host reads a serial port. Every deframed buffer: `decode_frame` follows its documented check order (length, then CRC, then schema tag, then type; `SchemaMismatch` only on a CRC-valid frame); `decode_msg` agrees with it and fails only with `Malformed` on a framing-valid frame; anything that decodes re-encodes (a too-small buffer is `Overflow`), deframes and decodes to the same value, deterministically. Nested payloads are decoded the way their consumer does (`Uplink.data` as a `NodeMsg`, a queued downlink as a `NodeCmd`, `MgmtResponse.data` as every record type). Framed mode: the fuzzer's payloads are wrapped by the real producer after a burst of line noise and a resync `0x00`, and must come through exactly as sent. |
-| `protocol_radio` | `tower-protocol`: `decode_node_msg` / `decode_node_cmd`, the encoders, the management records | The input as a `NodeMsg` envelope, a `NodeCmd` envelope and a record stream of every `mgmt` record type (decoded like the CLI's `parse_records`): documented errors only (`TooShort`, `SchemaMismatch { got }`, `Malformed`), every accepted value round-trips, an MTU-sized envelope always re-encodes within the MTU, every record consumes input (a zero-length record would spin the CLI's loop). The same bytes also build `NodeMsg` / `NodeCmd` values: the encoders never emit an over-MTU envelope and what they emit decodes back. |
+| `protocol_radio` | `tower-protocol`: `decode_node_msg` / `decode_node_cmd`, the encoders, the management records | The input as a `NodeMsg` envelope, a `NodeCmd` envelope and the record of a management reply, of every `mgmt` type: documented errors only (`TooShort`, `SchemaMismatch { got }`, `Malformed`), every accepted value round-trips, an MTU-sized envelope always re-encodes within the MTU. The same bytes also build `NodeMsg` / `NodeCmd` values: the encoders never emit an over-MTU envelope and what they emit decodes back. |
 | `protocol_table` | `tower-protocol`: `table::check`, `Description` | The input is a property table as a node describes itself with it. The check is total and agrees with the decoder; a table that passes has one form only (written again it is the same bytes, so a fingerprint means one table), and holds what its readers count on: names that are topic levels, no two alike, a range that is one, a unit that prints, a default for every setting and for nothing else. |
 | `kv_store` | `tower-kv` over an in-memory 6 KiB EEPROM (and a 512 B one, for many flips per input) | Starting from a blank part, a raw image (which `init` must format empty) or a corrupted store, then `set` / `delete` / `compact` (plain and `_with`), `maintain` slices, `wipe`, reads, reboots, byte corruption and **power cuts** at the STM32L0 data EEPROM's granularity (the Nth write is split into the HAL's word and byte programs, the programs before the cut land, the whole aligned word of the torn one is left as it was, erased or garbled, and every later write fails until the reboot). An independent reader of the documented on-EEPROM format checks every transition: a completed op has exactly its documented effect on every key, a refused one none, a cut one leaves the state before or after it (a wipe is all or nothing: no torn mix, no resurrected or phantom key), `init` and reboots preserve the content (and format anything uninitialized empty, in at most four word writes), the codec's own reads agree with the image, it never addresses past `capacity` and writes only whole words at word-aligned offsets, deleting an absent key writes nothing, a `maintain` slice keeps its word budget. From a blank part, `Full` / `TooManyKeys` must be justified by the live set and the generation only grows. |
 | `shell_kernels` | `tower-shell`: `parse_addr`, `xorshift32_nonzero`, `Window`, `common_prefix`, `CompletionBudget` | `parse_addr` on arbitrary UTF-8 and lossily decoded bytes matches an independent implementation of its grammar, accepted literals re-parse from their canonical forms; the PRNG never yields 0. The shell's re-run pagination loop over a stable stream reassembles it exactly, every pass captures exactly its documented byte range within `cap`; over a stream that drifts between passes it never splits a char and terminates. `common_prefix` is the longest char-boundary common prefix. The completer's budget really fits: the actual postcard encoding of the admitted `ShellCompletions` stays within `used()`, and at `MAX_PAYLOAD` it fits one console frame. |
@@ -70,17 +70,18 @@ small, each reaching something the others do not.
   (whole COBS frames ending in `0x00`, e.g. from a capture of a real console), or an odd byte
   followed by `[type index][seq lo][seq hi][noise len][payload len][payload]` chunks.
 - `protocol_radio`: the raw bytes of a radio envelope (`RADIO_TAG`, 2 bytes LE, then the postcard
-  body) or of a management record stream.
-- `protocol_table`: the raw bytes of a table (the seeds are the standard apps').
+  body) or of one management record.
+- `protocol_table`: the raw bytes of a table.
 - `kv_store`, `shell_kernels`, `radio_kernels`, `net_kernels`: structured inputs decoded by `arbitrary`, so they
   are not written by hand. Run the target, pick a file from `corpus/<target>/` that reaches the
   behaviour you want (`cargo +nightly fuzz fmt <target> <file>` prints it as a Rust value), and
   copy it into `seeds/<target>/`.
 
-The current protocol seeds are real frames / envelopes of every message and record type, built
-with the crate's own encoders. They carry the schema tags of the tree that built them, so after a
-schema change their frames read as `SchemaMismatch` until they are rebuilt the same way (the
-fuzzer still runs them; they just reach less of the decoders).
+The protocol targets' seeds are made, not kept: `fuzz/examples/seeds.rs` writes a frame, an
+envelope, a record and a table of every kind into `corpus/` with the crate's own encoders, and
+`just fuzz` runs it first (`just fuzz-seeds` alone). Stored ones would carry the schema tags of the
+tree that built them, and read as `SchemaMismatch` after the next change of the wire. A new message
+type goes into that file.
 
 ## From a crash to a regression test
 

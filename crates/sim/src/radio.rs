@@ -1,5 +1,7 @@
-//! The firmware's frame format and SPIRIT1 registers, and AES in place of the module's engine: shared by
+//! The frame format, the firmware's SPIRIT1 registers, and AES in place of the module's engine: shared by
 //! the boards and the world, which opens the frames it sees.
+
+pub use tower_radio::frame;
 
 /// In place of `firmware/src/radio/aes.rs`: the same interface over a software AES-128.
 pub mod aes {
@@ -49,7 +51,5 @@ pub mod aes {
 
 #[path = "../../../firmware/src/radio/ccm.rs"]
 pub mod ccm;
-#[path = "../../../firmware/src/radio/frame.rs"]
-pub mod frame;
 #[path = "../../../firmware/src/radio/regs.rs"]
 pub mod regs;

@@ -17,13 +17,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rumqttc::QoS;
 use serde::de::DeserializeOwned;
-use tower_mqtt::payload::{self, RpcRequest, RpcResponse};
-use tower_mqtt::tls::{self, ClientTlsFlags, Target};
+use tower_mqtt::api::request::ANSWER_WITHIN;
+use tower_mqtt::api::{Request, Response};
+use tower_mqtt::config::{Identity, Server};
+use tower_mqtt::login::Credentials;
+use tower_mqtt::payload::{self, RpcRequest};
+use tower_mqtt::tls::{self, Target};
 use tower_mqtt::topics::{self, Published};
 
 use crate::api;
 use crate::error::Error;
-use crate::gateway_op::GatewayOp;
 use crate::link::{self, Link};
 use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
@@ -124,8 +127,8 @@ pub(crate) struct Hub {
     /// once its registry row is there (the retained topics come in any order).
     registry: BTreeMap<u32, payload::Node>,
     states: BTreeMap<u32, BTreeMap<String, payload::State>>,
-    pending: BTreeMap<u32, Vec<payload::PendingEntry>>,
-    /// The newest `ts` of each node's states and events.
+    queues: BTreeMap<u32, Vec<payload::Queued>>,
+    /// The newest time each node was heard at.
     heard: BTreeMap<u32, u64>,
     rpcs: PendingRpcs,
     /// This run's RPC id prefix and counter.
@@ -188,7 +191,7 @@ impl Hub {
             connected: false,
             registry: BTreeMap::new(),
             states: BTreeMap::new(),
-            pending: BTreeMap::new(),
+            queues: BTreeMap::new(),
             heard: BTreeMap::new(),
             rpcs: PendingRpcs::default(),
             rpc_session: session.iter().map(|b| format!("{b:02x}")).collect(),
@@ -295,7 +298,7 @@ impl Hub {
             }
             HubMsg::Link { generation, event } if generation == self.generation => self.on_link(event),
             HubMsg::Link { .. } => {}
-            HubMsg::AskGateway { op, reply } => self.ask_gateway(&op, reply),
+            HubMsg::AskGateway { request, reply } => self.ask_gateway(&request, reply),
             HubMsg::SaveSettings {
                 settings,
                 base,
@@ -371,7 +374,7 @@ impl Hub {
         let had_nodes = !self.registry.is_empty();
         self.registry.clear();
         self.states.clear();
-        self.pending.clear();
+        self.queues.clear();
         self.heard.clear();
         {
             let mut s = self.state.write();
@@ -386,7 +389,7 @@ impl Hub {
     }
 
     /// Replace the link with one to `target`, reading `filter`.
-    fn connect(&mut self, target: &Target, creds: Option<&tower_mqtt::mqtt::Credentials>, filter: String) {
+    fn connect(&mut self, target: &Target, creds: Option<&Credentials>, filter: String) {
         self.disconnect();
         match link::start(self.generation, target, creds, filter, self.tx.clone()) {
             Ok(link) => {
@@ -411,14 +414,16 @@ impl Hub {
         };
         let spec = format!("{host}:{}", remote.port);
         let path = |s: &str| (!s.is_empty()).then(|| std::path::PathBuf::from(s));
-        let (ca, identity) = (path(&remote.ca), path(&remote.client_identity));
-        let flags = ClientTlsFlags {
+        let server = Server {
+            address: spec.clone(),
             tls: remote.tls,
-            ca: ca.as_deref(),
-            identity: identity.as_deref(),
+            ca: path(&remote.ca),
+            identity: path(&remote.client_identity).map(|path| Identity {
+                path,
+                password: remote.client_identity_password.clone(),
+            }),
         };
-        // The client identity's password is not among the settings yet: the environment's.
-        let target = tls::resolve_target(&spec, &flags).map_err(|e| format!("{e:#}"));
+        let target = tls::resolve(&server).map_err(|e| e.to_string());
         let creds = login(&remote.username, &remote.password, "remote broker");
         match (target, creds) {
             (Ok(target), Ok(creds)) => {
@@ -426,7 +431,7 @@ impl Hub {
                 self.connect(&target, creds.as_ref(), filter)
             }
             (Err(error), _) | (_, Err(error)) => {
-                self.link = None;
+                self.disconnect();
                 self.set_link(LinkState::Failed { target: spec, error })
             }
         }
@@ -462,7 +467,7 @@ impl Hub {
                 if !self.is_echo(&topic, &payload) {
                     self.log_mqtt(&topic, &payload, retained, qos, false);
                 }
-                self.on_message(&topic, &payload, retained);
+                self.on_message(&topic, &payload);
             }
         }
     }
@@ -480,9 +485,8 @@ impl Hub {
         }
     }
 
-    /// A message of the MQTT API; `retained`: the broker's stored copy (sent at the subscription),
-    /// as old as its publish.
-    fn on_message(&mut self, topic: &str, payload: &[u8], retained: bool) {
+    /// A message of the MQTT API.
+    fn on_message(&mut self, topic: &str, payload: &[u8]) {
         let cleared = payload.is_empty();
         match topics::classify_published(&self.prefix, topic) {
             Published::Status => {
@@ -516,31 +520,24 @@ impl Hub {
                 if !self.rpcs.waits(&id) {
                     return; // another client's answer
                 }
-                let Some(rsp) = self.parse::<RpcResponse>(topic, payload) else {
+                let Some(rsp) = self.parse::<Response>(topic, payload) else {
                     return;
                 };
-                let result = if rsp.ok {
-                    Ok(rsp.data)
-                } else {
-                    Err(Error::Refused(rsp.error.unwrap_or_default()))
-                };
-                self.rpcs.answer(&id, result);
+                self.rpcs.answer(&id, rsp.into_result().map_err(Error::Refused));
             }
             Published::Node(addr) => {
                 if cleared {
                     self.registry.remove(&addr);
                     self.states.remove(&addr);
-                    self.pending.remove(&addr);
+                    self.queues.remove(&addr);
                     self.heard.remove(&addr);
                 } else {
                     let Some(node) = self.parse::<payload::Node>(topic, payload) else {
                         return;
                     };
-                    // A live row's `last_seen` is the node's age as the bridge published it (it
-                    // ages it), so it dates a node heard before the app started, which no `ts`
-                    // of this run does. A retained copy is as old as its publish: not that.
-                    if !retained && let Some(age) = node.last_seen {
-                        self.heard_at(addr, unix_now().saturating_sub(u64::from(age)));
+                    // It dates a node heard before the app started, which no `ts` of this run does.
+                    if let Some(ts) = node.last_seen {
+                        self.heard_at(addr, ts);
                     }
                     self.registry.insert(addr, node);
                 }
@@ -548,7 +545,7 @@ impl Hub {
                 let nodes = self.state.nodes();
                 self.observer.registry(&self.state, &nodes);
             }
-            Published::State(addr, prop) => {
+            Published::State(addr, prop) | Published::Setting(addr, prop) => {
                 if cleared {
                     if let Some(states) = self.states.get_mut(&addr) {
                         states.remove(&prop);
@@ -604,23 +601,25 @@ impl Hub {
                     self.observer.shell(&self.state, addr, &rsp);
                 }
             }
-            Published::ShellPending(addr) => {
+            Published::Queue(addr) => {
                 if cleared {
-                    self.pending.remove(&addr);
+                    self.queues.remove(&addr);
                 } else {
                     let Some(entries) = self.parse(topic, payload) else {
                         return;
                     };
-                    self.pending.insert(addr, entries);
+                    self.queues.insert(addr, entries);
                 }
                 self.rebuild(addr);
                 let nodes = self.state.nodes();
                 self.observer.registry(&self.state, &nodes);
             }
             // Requests (ours and other clients'), the debug uplinks and the radio samples: read
-            // by the phases that show them (the MQTT ring and the radio page, T42).
+            // by the phases that show them (the MQTT ring and the radio page, T42). A rejected set is
+            // read by the call that waits for it (`ServiceHandle::set_property`), from the ring.
             Published::Cmd
             | Published::Set(..)
+            | Published::Rejected(..)
             | Published::Uplink(_)
             | Published::ShellReq(_)
             | Published::Radio(_)
@@ -661,7 +660,7 @@ impl Hub {
         let node = self.registry.get(&addr).map(|node| NodeState {
             node: node.clone(),
             addr_num: addr,
-            pending: self.pending.get(&addr).cloned().unwrap_or_default(),
+            queue: self.queues.get(&addr).cloned().unwrap_or_default(),
             states: self.states.get(&addr).cloned().unwrap_or_default(),
             heard_ts: self.heard.get(&addr).copied(),
         });
@@ -676,8 +675,8 @@ impl Hub {
         }
     }
 
-    /// Send `op` on `gateway/cmd` and keep `reply` for its answer, within the op's answer time.
-    fn ask_gateway(&mut self, op: &GatewayOp, reply: Reply<serde_json::Value>) {
+    /// Send `request` on `gateway/cmd` and keep `reply` for its answer, within its answer time.
+    fn ask_gateway(&mut self, request: &Request, reply: Reply<serde_json::Value>) {
         let link = match &self.link {
             Some(link) if self.connected => link,
             _ => {
@@ -688,12 +687,13 @@ impl Hub {
         self.next_rpc += 1;
         let id = format!("hub-{}-{}", self.rpc_session, self.next_rpc);
         debug_assert!(payload::valid_request_id(&id));
-        let request = RpcRequest {
+        let (op, params) = request.parts();
+        let message = RpcRequest {
             id: id.clone(),
-            op: op.name().to_string(),
-            params: op.params(),
+            op,
+            params,
         };
-        let body = match serde_json::to_vec(&request) {
+        let body = match serde_json::to_vec(&message) {
             Ok(body) => body,
             Err(e) => {
                 let _ = reply.send(Err(Error::Invalid(e.to_string())));
@@ -710,21 +710,22 @@ impl Hub {
             return;
         }
         self.sent_ours(&topic, &body, false, 1);
-        self.rpcs.insert(id, Instant::now() + op.timeout(), reply);
+        self.rpcs
+            .insert(id, Instant::now() + request.timeout(ANSWER_WITHIN), reply);
     }
 
     /// Publish a message of the explorer's form. The bridge refuses a retained request (the
     /// MQTT API, *Retained*), so that is refused here before it reaches the broker.
     fn publish(&mut self, topic: &str, payload: Vec<u8>, qos: u8, retain: bool) -> Result<(), Error> {
-        if topic.is_empty() || topic.contains(['+', '#', '\0']) {
+        if !topics::is_publishable(topic) {
             return Err(Error::Invalid(
                 "a topic to publish to is not empty and has no wildcard (+, #)".into(),
             ));
         }
-        if payload.len() > tower_mqtt::mqtt::MAX_PAYLOAD {
+        if payload.len() > tower_mqtt::link::MAX_PAYLOAD {
             return Err(Error::Invalid(format!(
                 "the payload is over {} KiB",
-                tower_mqtt::mqtt::MAX_PAYLOAD / 1024
+                tower_mqtt::link::MAX_PAYLOAD / 1024
             )));
         }
         let qos_level = match qos {
@@ -790,7 +791,7 @@ impl Hub {
     /// Check, save and take on new settings. What the gateway runs with (the mode, the dongle,
     /// the broker, the prefix in local mode) takes effect at once while no local gateway has
     /// started (searching, refused, busy), and at the next start once one has: a started
-    /// gateway cannot be stopped. In remote mode a new broker or prefix reconnects the link at
+    /// gateway keeps its settings. In remote mode a new broker or prefix reconnects the link at
     /// once, and the local mode starts the supervisor.
     fn save_settings(&mut self, new: Settings) -> Result<Applied, Error> {
         // Checked as given: validation would quietly replace what the user has to correct.
@@ -863,17 +864,10 @@ impl Hub {
 /// A window that closed without a join, in the log: the one step of a pairing the dongle does not
 /// log itself (its "pairing window open" and "node .. paired" lines are already there).
 fn log_pairing(before: Option<&payload::Pairing>, now: &payload::Pairing) {
-    let was_open = before.is_some_and(|p| p.state == "open");
-    if was_open && now.state == "idle" && now.joined.is_none() {
+    let was_open = before.is_some_and(payload::Pairing::is_open);
+    if was_open && !now.is_open() && now.joined.is_none() {
         tracing::info!("pairing window closed, no node joined");
     }
-}
-
-/// Now, in Unix seconds (the `ts` of the MQTT API).
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// Why the app has no gateway, in the log's words; `None` while one starts or runs.
@@ -893,6 +887,8 @@ fn no_gateway(gateway: &GatewayState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+
+    use tower_mqtt::api::ErrorCode;
 
     use super::*;
     use crate::Paths;
@@ -943,15 +939,13 @@ mod tests {
         assert!(rpcs.waits("a") && !rpcs.waits("other-client"));
         rpcs.answer("a", Ok(serde_json::json!(1)));
         rpcs.answer("a", Ok(serde_json::json!(2)));
-        rpcs.answer("b", Err(Error::Refused("not found".into())));
+        let no = || Error::Refused(ErrorCode::UnknownNode.into());
+        rpcs.answer("b", Err(no()));
         assert_eq!(
             answered.try_iter().collect::<Vec<_>>(),
             [Ok(serde_json::json!(1))]
         );
-        assert_eq!(
-            refused.try_iter().collect::<Vec<_>>(),
-            [Err(Error::Refused("not found".into()))]
-        );
+        assert_eq!(refused.try_iter().collect::<Vec<_>>(), [Err(no())]);
         assert!(!rpcs.waits("a"));
 
         // The timeout: only what is due.

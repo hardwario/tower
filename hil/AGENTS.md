@@ -17,7 +17,7 @@ cabled.
   without the filter the run would also pull in smoke/radio/extended, whose `tower flash` of
   the Core times out on a power bench (it is PPK2-powered behind a data-only FTDI, so it is
   unpowered unless the sidecar sources it).
-- **Firmware discovery** (`firmware_dir()` in src/lib.rs): default `../firmware`, the sibling
+- **Firmware discovery** (`firmware_dir()` in src/firmware.rs): default `../firmware`, the sibling
   firmware workspace in this repository; `TOWER_FIRMWARE_DIR` overrides. The harness builds
   images via the firmware's `just build example <name>` (and `just build app <name>` for the
   gateway group's product firmwares; the power group builds `lowpower` via
@@ -28,7 +28,7 @@ cabled.
 - **The wire:** a protocol change updates the harness in the same commit. A board flashed from
   another checkout carries another schema tag in every console frame, and `Console::next` fails
   fast with the lockstep message.
-- The design-rationale comments (confounders, reset sequencing, TIOCEXCL handling) are hard-won;
+- The design-rationale comments (confounders, reset sequencing) are hard-won;
   don't strip them.
 
 ## Checks

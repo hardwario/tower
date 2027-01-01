@@ -21,7 +21,7 @@ pub trait Observer: Send + Sync + 'static {
     fn gateway(&self, _state: &ServiceState, _gateway: &GatewayState) {}
     fn link(&self, _state: &ServiceState, _link: &LinkState) {}
     fn broker(&self, _state: &ServiceState, _broker: &BrokerState) {}
-    /// The registry changed (a node added, removed, renamed, seen; its pending queue).
+    /// The registry changed (a node added, removed, renamed, seen; the commands waiting for it).
     fn registry(&self, _state: &ServiceState, _nodes: &[NodeState]) {}
     fn node_state(&self, _state: &ServiceState, _sample: &StateSample) {}
     fn node_event(&self, _state: &ServiceState, _event: &EventSample) {}

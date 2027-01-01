@@ -1,6 +1,6 @@
-//! HIL attack group: Dongle = `radio_gateway`, Core = `radio_control` (a listening node, so it hears
+//! HIL attack group: Dongle = `radio_gateway`, Core = `radio_actuator` (a listening node, so it hears
 //! every frame of the attack), and a third board, `[rogue]` in the fixture, with the hostile
-//! `examples/net_rogue.rs`: the same radio, and no key. docs/security-model.md claims what such a
+//! `bench/net_rogue.rs`: the same radio, and no key. docs/security-model.md claims what such a
 //! board cannot do; here it tries, against the whole receive path of the product firmware (the
 //! SPIRIT1 driver, the network layer, the app), which the fuzzers and the unit tests never see:
 //!
@@ -28,9 +28,9 @@
 
 use std::time::{Duration, Instant};
 
-use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_text};
-use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, Provision, QueueId};
-use tower_protocol::props::control;
+use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_text, replies};
+use tower_protocol::mgmt::{Band, DeviceRole, MgmtOp, MgmtResult, Provision, QueueId};
+use tower_protocol::props::{Class, actuator};
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 use tower_protocol::table::Table;
 
@@ -42,28 +42,11 @@ const ATTACK_BUDGET: Duration = Duration::from_secs(60);
 const SCAN_BUDGET: Duration = Duration::from_secs(40);
 /// The network layer warns at most once in 10 s per kind of refusal (`NET_LOG_INTERVAL_S`).
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
-
-fn describe(console: &mut Console) -> DeviceInfoOwned {
-    // 10 s: the first mgmt op after a reset (see gateway.rs).
-    let (result, data) = console
-        .mgmt_roundtrip(1, &MgmtOp::Describe, Duration::from_secs(10))
-        .expect("Describe reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    let info = postcard::from_bytes::<DeviceInfo>(&data).expect("DeviceInfo record");
-    DeviceInfoOwned {
-        role: info.role,
-        addr: info.addr,
-        band: info.band,
-        channel: info.channel,
-    }
-}
-
-struct DeviceInfoOwned {
-    role: DeviceRole,
-    addr: u32,
-    band: u8,
-    channel: u8,
-}
+/// How many times the recording is replayed until both victims said that they refused it. A radio hears
+/// nothing while it sends or sleeps between two listening slices, so now and then (1 replay in 30 on
+/// the bench) one of them misses all three passes of a replay: nothing was accepted then either, but
+/// nothing was refused, which is what this test is about.
+const REPLAYS: u32 = 4;
 
 /// The two boards under attack and what they have shown so far.
 struct Victims {
@@ -87,7 +70,11 @@ impl Victims {
     /// one would repeat a counter or jump ahead of the node's own.
     fn check_uplinks(&mut self, frames: &[Frame]) {
         for f in frames {
-            if let Frame::Uplink { src, counter, .. } = f
+            if let Frame::Uplink {
+                node_addr: src,
+                counter,
+                ..
+            } = f
                 && *src == self.node_addr
             {
                 assert!(
@@ -106,8 +93,8 @@ impl Victims {
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_cmd(
             &NodeCmd::Set {
-                table: Table::standard_named("control").unwrap().mark(),
-                id: control::POWER_RELAY,
+                table_mark: Table::standard_named("actuator").unwrap().mark(),
+                id: actuator::POWER_RELAY,
                 value: i32::from(on),
             },
             &mut env,
@@ -116,15 +103,10 @@ impl Victims {
         let t0 = Instant::now();
         let push = MgmtOp::QueuePush {
             node_addr: self.node_addr,
-            ttl: 60,
+            ttl_s: 60,
             data: &env[..n],
         };
-        let (result, data) = self
-            .gw
-            .mgmt_roundtrip(id, &push, Duration::from_secs(4))
-            .expect("QueuePush reply");
-        assert_eq!(result, mgmt::MGMT_OK);
-        let _ = postcard::from_bytes::<QueueId>(&data).expect("QueueId");
+        self.gw.mgmt(id, &push).record::<QueueId>().expect("QueueId");
         let mut reported = false;
         while !reported {
             let left = LISTEN_BUDGET.saturating_sub(t0.elapsed());
@@ -132,9 +114,9 @@ impl Victims {
             let frame = frame.unwrap_or_else(|| {
                 panic!("the relay's report within {LISTEN_BUDGET:?} of the set");
             });
-            reported = matches!(&frame, Frame::Uplink { src, data, .. }
+            reported = matches!(&frame, Frame::Uplink { node_addr: src, data, .. }
                 if *src == self.node_addr && matches!(radio::decode_node_msg(data),
-                    Ok(NodeMsg::Report { values, .. }) if values.contains(&(control::POWER_RELAY, i32::from(on)))));
+                    Ok(NodeMsg::Report { values, .. }) if values.contains(&(actuator::POWER_RELAY, i32::from(on)))));
             self.check_uplinks(&[frame]);
         }
         let what = if on { "power-relay on" } else { "power-relay off" };
@@ -167,6 +149,25 @@ impl Victims {
         }
         seen
     }
+
+    /// The recording sent again, until both victims heard and refused it. What a replay must not do is
+    /// checked each time.
+    fn replayed(&mut self, rogue: &mut Rogue) {
+        let by_gw = format!("replay from 0x{:08x} dropped", self.node_addr);
+        let by_node = format!("replay from 0x{:08x} dropped", self.gw_addr);
+        let (mut gw, mut node) = (false, false);
+        for round in 1..=REPLAYS {
+            let seen = self.attacked(rogue, "rogue replay");
+            gw |= seen.refused(&seen.gw, &by_gw);
+            node |= seen.refused(&seen.node, &by_node);
+            if gw && node {
+                return;
+            }
+            println!("replay {round}: refused by the gateway: {gw}, by the node: {node}");
+            std::thread::sleep(LOG_INTERVAL);
+        }
+        panic!("{REPLAYS} replays, refused by the gateway: {gw}, by the node: {node}");
+    }
 }
 
 /// What the victims logged during an attack.
@@ -177,15 +178,16 @@ struct Seen {
 }
 
 impl Seen {
-    /// The refusals that say `what` were logged, and no more often than the rate limit has it.
-    fn refused(&self, lines: &[String], what: &str) {
+    /// Whether a refusal that says `what` was logged; never more often than the rate limit has it.
+    fn refused(&self, lines: &[String], what: &str) -> bool {
         let n = lines.iter().filter(|l| l.contains(what)).count();
         let most = 2 + (self.took.as_secs() / LOG_INTERVAL.as_secs()) as usize;
         assert!(
-            (1..=most).contains(&n),
-            "{n} lines say {what:?} in {:?}, 1 to {most} expected: {lines:?}",
+            n <= most,
+            "{n} lines say {what:?} in {:?}, {most} at most: {lines:?}",
             self.took
         );
+        n > 0
     }
 }
 
@@ -201,11 +203,7 @@ struct Rogue {
 impl Rogue {
     fn shell(&mut self, line: &str) {
         self.next_id += 1;
-        let (result, text) = self
-            .console
-            .shell_roundtrip(self.next_id, line, Duration::from_secs(4))
-            .expect("rogue shell reply");
-        assert_eq!(result, 0, "{line}: {text}");
+        self.console.shell(self.next_id, line);
     }
 
     /// Run an attack to its end; it must have sent something, and not have run out of airtime.
@@ -235,13 +233,23 @@ impl Rogue {
     }
 }
 
+impl Drop for Rogue {
+    /// However the test ended, the board does not go on attacking: forged acknowledgements left on
+    /// fail the radio tests that run after this one.
+    fn drop(&mut self) {
+        if let Err(e) = self.console.send_shell(self.next_id + 1, "rogue ack off") {
+            eprintln!("the rogue may go on forging acknowledgements (reset it): {e}");
+        }
+    }
+}
+
 /// Flash the two victims, pair the node over the cable, and wait out its first reports.
 /// Both boards with the product firmware, paired and quiet; `None` if the gateway is on another band.
-fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
+fn victims(bench: &Bench, key: [u8; 16], band: Band) -> Option<Victims> {
     let gw_bin = build_image("app", "radio_gateway", "").expect("build gateway");
     bench.flash(Role::Dongle, &gw_bin).expect("flash gateway");
-    let node_bin = build_image("app", "radio_control", "").expect("build radio_control");
-    bench.flash(Role::Core, &node_bin).expect("flash radio_control");
+    let node_bin = build_image("app", "radio_actuator", "").expect("build radio_actuator");
+    bench.flash(Role::Core, &node_bin).expect("flash radio_actuator");
 
     let mut gw = Console::open(&bench.dongle.serial).expect("open gateway console");
     let mut node = Console::open(&bench.core.serial).expect("open node console");
@@ -251,15 +259,15 @@ fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
     let _ = node.wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }));
     std::thread::sleep(Duration::from_millis(300)); // post-Hello boot-burst guard
 
-    let gateway = describe(&mut gw);
-    assert_eq!(gateway.role, DeviceRole::Gateway);
+    let gateway = gw.describe(1).expect("the gateway's Describe");
+    assert!(matches!(gateway.role, DeviceRole::Gateway { .. }));
     if gateway.band != band {
         println!("skipped: the gateway is on the other band");
         return None;
     }
     assert_eq!(gateway.channel, 0, "set the gateway's channel back");
-    let this = describe(&mut node);
-    assert_eq!(this.role, DeviceRole::Node);
+    let this = node.describe(1).expect("the node's Describe");
+    assert!(matches!(this.role, DeviceRole::Node { .. }));
     let mut v = Victims {
         gw,
         node,
@@ -276,11 +284,7 @@ fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
         band: gateway.band,
         channel: gateway.channel,
     });
-    let (result, _) = v
-        .node
-        .mgmt_roundtrip(2, &provision, Duration::from_secs(4))
-        .expect("Provision reply");
-    assert_eq!(result, mgmt::MGMT_OK, "the node accepts the credentials");
+    v.node.mgmt(2, &provision);
     v.node.resync();
     let paired = v
         .node
@@ -296,7 +300,7 @@ fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
     let first =
         v.gw.wait_for(
             SCAN_BUDGET,
-            |f| matches!(f, Frame::Uplink { src, .. } if *src == addr),
+            |f| matches!(f, Frame::Uplink { node_addr: src, .. } if *src == addr),
         )
         .expect("gateway console read");
     let Some(Frame::Uplink { counter, .. }) = first else {
@@ -319,21 +323,18 @@ fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
     }
 }
 
-/// Put the node into the gateway's registry, as `tower nodes add --port` does.
+/// Put the node into the gateway's registry, as `tower nodes add --cable` does.
 fn register(v: &mut Victims, key: [u8; 16]) {
     let id = v.id();
     let add = MgmtOp::NodeAdd {
         addr: v.node_addr,
         key,
         name: "bench",
-        flags: 0,
+        class: Class::Listening,
         tx_floor: 0,
         rx_floor: 0,
     };
-    let (result, _) =
-        v.gw.mgmt_roundtrip(id, &add, Duration::from_secs(6))
-            .expect("NodeAdd reply");
-    assert_eq!(result, mgmt::MGMT_OK, "the gateway registers the node");
+    v.gw.mgmt(id, &add);
 }
 
 #[test]
@@ -351,7 +352,7 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     };
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).expect("no entropy source for the bench node key");
-    let Some(mut v) = victims(&bench, key, mgmt::BAND_EU868) else {
+    let Some(mut v) = victims(&bench, key, Band::Eu868) else {
         return;
     };
     let sessions = (v.gw.session_id(), v.node.session_id());
@@ -367,9 +368,7 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     rogue.expect("recorded 8: ", Duration::from_secs(5));
 
     println!("--- replay");
-    let seen = v.attacked(&mut rogue, "rogue replay");
-    seen.refused(&seen.gw, &format!("replay from {node_name} dropped"));
-    seen.refused(&seen.node, &format!("replay from 0x{:08x} dropped", v.gw_addr));
+    v.replayed(&mut rogue);
     v.set_relay(true);
     v.set_relay(false);
 
@@ -400,7 +399,7 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
         seen.gw
     );
     let window = v.id();
-    v.gw.mgmt_send(window, &MgmtOp::PairingOpen { window: 15 })
+    v.gw.mgmt_send(window, &MgmtOp::PairingOpen { window_s: 15 })
         .expect("send PairingOpen");
     let open = v.gw.wait_for_text(Duration::from_secs(10), "pairing window open");
     assert!(
@@ -408,14 +407,12 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
         "the gateway opened its pairing window"
     );
     let seen = v.attacked(&mut rogue, &join);
-    seen.refused(
-        &seen.gw,
-        &format!("join request from {node_name} refused: already registered"),
-    );
-    let (result, _) =
+    let refusal = format!("join request from {node_name} refused: already registered");
+    assert!(seen.refused(&seen.gw, &refusal), "no {refusal:?}: {:?}", seen.gw);
+    let reply =
         v.gw.mgmt_reply(window, Duration::from_secs(30))
             .expect("PairingOpen reply");
-    assert_eq!(result, mgmt::MGMT_TIMEOUT, "nobody paired in the window");
+    assert_eq!(reply.result, MgmtResult::Timeout, "nobody paired in the window");
     v.set_relay(true);
     v.set_relay(false);
 
@@ -423,18 +420,11 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     // The gateway forgets the node, so nobody but the rogue answers it.
     let id = v.id();
     let remove = MgmtOp::NodeRemove { addr: v.node_addr };
-    let (result, _) =
-        v.gw.mgmt_roundtrip(id, &remove, Duration::from_secs(6))
-            .expect("NodeRemove reply");
-    assert_eq!(result, mgmt::MGMT_OK);
+    v.gw.mgmt(id, &remove);
     rogue.shell("rogue ack on");
     rogue.expect("forged acknowledgements on", Duration::from_secs(5));
     let id = v.id();
-    let (result, text) = v
-        .node
-        .shell_roundtrip(id, "button simulate 50", Duration::from_secs(4))
-        .expect("button simulate reply");
-    assert_eq!(result, 0, "button simulate: {text}");
+    v.node.shell(id, "button simulate 50");
     let lost = v
         .node
         .wait_for_text(Duration::from_secs(10), "not delivered (no ACK)");
@@ -444,12 +434,12 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     );
     rogue.expect("ack: done, 3 frames sent", Duration::from_secs(5));
     let id = v.id();
-    let (_, text) = v
-        .node
-        .shell_roundtrip(id, "node status", Duration::from_secs(4))
-        .expect("node status reply");
+    let text = v.node.shell(id, "node status");
     println!("node status: {}", text.trim());
-    assert!(text.contains("(no answer to the last "), "node status: {text}");
+    assert!(
+        replies::number(&text, "unanswered").is_some_and(|n| n >= 1.0),
+        "node status: {text}"
+    );
     rogue.shell("rogue ack off");
     rogue.expect("forged acknowledgements off", Duration::from_secs(5));
 
@@ -481,7 +471,7 @@ fn one_forged_hop_beacon_does_not_hide_the_gateway() {
     }
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).expect("no entropy source for the bench node key");
-    let Some(mut v) = victims(&bench, key, mgmt::BAND_US915) else {
+    let Some(mut v) = victims(&bench, key, Band::Us915) else {
         return;
     };
     let port = bench.flash_rogue().expect("flash the rogue board");
@@ -515,7 +505,11 @@ fn one_forged_hop_beacon_does_not_hide_the_gateway() {
         // A start takes the next block of counters: the count goes on from the last uplink of this one.
         let frames = v.gw.collect_for(Duration::from_secs(5)).expect("gateway console");
         for f in &frames {
-            if let Frame::Uplink { src, counter, .. } = f
+            if let Frame::Uplink {
+                node_addr: src,
+                counter,
+                ..
+            } = f
                 && *src == v.node_addr
             {
                 assert!(*counter > v.last_uplink, "{counter} after {}", v.last_uplink);

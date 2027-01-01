@@ -25,16 +25,24 @@ pub(crate) const BASEPOINT: [u8; 32] = {
     u
 };
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-core::arch::global_asm!(include_str!("x25519_cm0.s"), options(raw));
-
 /// X25519 of `scalar` and the point `u`.
 pub(crate) fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
-    {
-        unsafe extern "C" {
-            fn tower_x25519_cm0(dst: *mut u8, src: *const u8, scalar: *const u8);
-        }
+    return cm0::x25519(scalar, u);
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    x25519_dalek::x25519(*scalar, *u)
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[expect(unsafe_code, reason = "the function is assembly")]
+mod cm0 {
+    core::arch::global_asm!(include_str!("x25519_cm0.s"), options(raw));
+
+    unsafe extern "C" {
+        fn tower_x25519_cm0(dst: *mut u8, src: *const u8, scalar: *const u8);
+    }
+
+    pub(super) fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
         let mut out = [0; 32];
         // SAFETY: the function follows the C ABI (`tools/x25519_cm0.py test` checks the registers
         // it has to keep). It reads 32 bytes at `src` and at `scalar` and writes 32 at `dst`, each
@@ -42,6 +50,4 @@ pub(crate) fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
         unsafe { tower_x25519_cm0(out.as_mut_ptr(), u.as_ptr(), scalar.as_ptr()) };
         out
     }
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    x25519_dalek::x25519(*scalar, *u)
 }

@@ -43,9 +43,8 @@
       case "tower": {
         const vars = { firmware: d.firmware, version: d.version, addr: shortAddr(d.addr) };
         if (d.role === "gateway") return { text: fill(m.runsGateway, vars), sub: null, warn: false };
-        if (d.role === "other") return { text: fill(m.runsOther, vars), sub: null, warn: false };
         // Both records: the board's (from Describe) and the registry of the gateway online now.
-        const gateway = live.online ? (live.status?.gateway ?? null) : null;
+        const gateway = live.online ? (live.status?.addr ?? null) : null;
         const p = pairing(d, gateway, live.nodes);
         const sub =
           p.kind === "here"
@@ -66,7 +65,7 @@
       case "silent":
         return { text: m.silent, sub: m.silentHint, warn: false };
       case "refused":
-        return { text: m.refused, sub: null, warn: false };
+        return { text: m.refused, sub: d.reason, warn: false };
     }
   }
 

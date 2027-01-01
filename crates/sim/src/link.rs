@@ -15,9 +15,9 @@ pub enum App {
     Gateway,
     /// `firmware/apps/radio_button.rs`: a node that sleeps.
     Button,
-    /// A node that listens: the runtime (`tower::taf`) with the kind of `radio_control`, whose controls
+    /// A node that listens: the runtime (`tower::taf`) with the kind of `radio_actuator`, whose controls
     /// drive nothing.
-    Control,
+    Actuator,
 }
 
 /// The board's input lines, a bit each.

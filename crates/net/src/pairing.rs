@@ -1,14 +1,13 @@
-//! OTA-pairing admission rules (moved from `firmware/src/radio/net/pairing.rs`;
-//! docs/firmware/radio.md): which JOIN_REQ the host may answer and which JOIN_RESP is the
-//! joiner's. The pairing-v4 key agreement itself (X25519, the key schedule, the confirmation
-//! tags) is the [`handshake`](crate::handshake) kernel; the TRNG draw, the windows and the JOIN
-//! frame exchange stay in the firmware's radio flow.
+//! OTA-pairing admission rules (docs/firmware/radio.md): which JOIN_REQ the gateway may answer and which
+//! JOIN_RESP is the joiner's. The pairing-v4 key agreement itself (X25519, the key schedule, the
+//! confirmation tags) is the [`handshake`](crate::handshake) kernel; the TRNG draw, the windows and the
+//! JOIN frame exchange stay in the firmware's radio flow.
 //!
 //! The **keyed join** (E4, docs/firmware/radio.md) has its own three predicates below: a node whose
 //! per-node key the gateway already holds (NodeAdd) joins under that key: no key on air,
 //! both ends prove the key, and the node learns the gateway address.
 //!
-//! Two timing rules frame the handshake: the host answers a JOIN_REQ only while the whole
+//! Two timing rules frame the handshake: the gateway answers a JOIN_REQ only while the whole
 //! handshake still fits its window ([`handshake_fits`]), and the joiner treats a fresh key as
 //! **provisional** until a confirmed uplink under it is acknowledged, its commit round
 //! ([`commit_step`]).
@@ -16,7 +15,7 @@
 use crate::addr::{is_reserved_addr, peer_addr_valid};
 use crate::replay::ReplayVerdict;
 
-/// Host side: may a JOIN_REQ that arrives `remaining_ms` before the pairing window closes still
+/// Gateway side: may a JOIN_REQ that arrives `remaining_ms` before the pairing window closes still
 /// be answered? Only when the whole handshake (`handshake_ms`: the shared secret, the JOIN_RESP
 /// and the JOIN_CONFIRM wait) fits before the window ends. A handshake answered later would
 /// commit the node after the window closed, when the operator's tooling may already have given up
@@ -69,8 +68,9 @@ pub enum CommitStep {
 /// under that key proves the gateway installed it. Until then the key lives in RAM only; after
 /// [`COMMIT_ATTEMPTS`] unacknowledged attempts, spaced so the round outlasts
 /// [`GATEWAY_COMMIT_STALL_MS`], it is discarded. The residual asymmetry (the gateway committed, but
-/// every acknowledgement was lost or the node lost its power before it saved the key) leaves a registered node that pairs again only after the
-/// operator removes it from the gateway: OTA pairing never re-keys a registered address.
+/// every acknowledgement was lost or the node lost its power before it saved the key) leaves a registered
+/// node that pairs again only after the operator removes it from the gateway: OTA pairing never re-keys a
+/// registered address.
 #[must_use]
 pub fn commit_step(attempt: u8, delivered: bool) -> CommitStep {
     if delivered {
@@ -84,23 +84,23 @@ pub fn commit_step(attempt: u8, delivered: bool) -> CommitStep {
     }
 }
 
-/// Host side: may a JOIN_REQ from `joiner` (its header `src`) be answered at all? The joiner
-/// must be a valid peer address (not reserved, not the host's `own`) and must **not already be
+/// Gateway side: may a JOIN_REQ from `joiner` (its header `src`) be answered at all? The joiner
+/// must be a valid peer address (not reserved, not the gateway's `own`) and must **not already be
 /// registered** (`registered`).
 ///
 /// The last rule closes an OTA hijack: the key agreement is unauthenticated, so during an open
 /// window anyone can JOIN_REQ *with a victim's address* and
-/// complete a handshake, and a host that accepted it would overwrite the victim's registry entry
+/// complete a handshake, and a gateway that accepted it would overwrite the victim's registry entry
 /// and re-key its peer slot, locking the real node out. OTA pairing therefore only ever installs
 /// a NEW address; re-pairing an existing node requires the operator to remove it first (the
-/// gateway's `NodeRemove`), an authenticated host-side action.
+/// gateway's `NodeRemove`), an action of whoever holds the gateway's console.
 #[must_use]
 pub fn join_request_admissible(joiner: u32, own: u32, registered: bool) -> bool {
     peer_addr_valid(joiner, own) && !registered
 }
 
-/// Joiner side: is this JOIN_RESP addressed to **this** joiner (`joiner`), from a plausible host
-/// (`src` not reserved, not ourselves)? Without the `dest` check, two nodes joining in the same
+/// Joiner side: is this JOIN_RESP addressed to **this** joiner (`joiner`), from a plausible
+/// gateway (`src` not reserved, not ourselves)? Without the `dest` check, two nodes joining in the same
 /// window could each adopt the response (and the key) meant for the other.
 #[must_use]
 pub fn join_response_for(dest: u32, src: u32, joiner: u32) -> bool {
@@ -153,7 +153,7 @@ mod tests {
         assert!(!join_request_admissible(0xAABB_CCDD, HOST, true));
     }
 
-    /// Reserved addresses and the host's own address can never pair.
+    /// Reserved addresses and the gateway's own address can never pair.
     #[test]
     fn join_request_reserved_or_own_refused() {
         for bad in [0, u32::MAX, HOST] {
@@ -163,7 +163,7 @@ mod tests {
 
     // --- timing rules -------------------------------------------------------------------------
 
-    /// The host answers a JOIN_REQ only while the whole handshake fits the rest of its window
+    /// The gateway answers a JOIN_REQ only while the whole handshake fits the rest of its window
     /// (the boundary included: a handshake that ends exactly at the close still commits inside).
     #[test]
     fn handshake_must_fit_the_window() {
@@ -213,7 +213,7 @@ mod tests {
         );
     }
 
-    /// The joiner accepts only a JOIN_RESP addressed to itself, from a non-reserved host that
+    /// The joiner accepts only a JOIN_RESP addressed to itself, from a non-reserved gateway that
     /// isn't itself.
     #[test]
     fn join_response_dest_and_src_checked() {
@@ -296,7 +296,7 @@ mod tests {
         // and the node's next request is still fresh.
         records[bind.index] = Some(LaneRecord {
             addr: NODE,
-            seen: lane.last_seen(),
+            seen: lane.rx_counter(),
             kcv: KCV_NEW,
         });
         let bind = assign_lane(NODE, &[KCV_NEW], &records, 0).unwrap();

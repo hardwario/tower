@@ -1,5 +1,5 @@
 //! lcd_menu: a declarative settings menu on the TOWER LCD Module ([`hmi::menu`](tower::hmi::menu)),
-//! its values kept as shell settings in EEPROM.
+//! its values kept as the app's settings in EEPROM.
 //!
 //! A home screen shows the TMP112 temperature, measured every `period` seconds; at or above
 //! `alarm` the screen says so and the LED blinks red, otherwise each measurement flashes the LED
@@ -7,8 +7,8 @@
 //! menu: left/right click move, right hold enters or stores, left hold goes back; it returns home
 //! after 30 s without input.
 //!
-//! The menu is `static` data: [`Menu`]s of [`Item`]s whose ids are the keys of the app's shell
-//! [`Setting`](shell::Setting)s, edited through [`shell::SettingsValues`], so a change made on the
+//! The menu is `static` data: [`Menu`]s of [`Item`]s whose ids are the keys of the app's
+//! [`Setting`]s, edited through [`settings::Menu`](tower::settings::Menu), so a change made on the
 //! device shows in `tower exec "system settings print"` and a `system settings set led=blue` made
 //! over the console shows on the device. The `Live` wrapper applies each change at once
 //! (backlight, auto-rotation, rotation, swipes, LED). With `Auto-rotate` on (the default), the
@@ -22,14 +22,15 @@
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use log::{error, info, warn};
+use tower::drivers::tmp112::{self, Tmp112};
 use tower::hmi::menu::{Item, Menu, MenuState, MenuStyle, Values};
 use tower::hmi::{Align, Color, Rect, Rotation, TextStyle, fonts};
-use tower::lcd::{Button, Event, Gesture, Kind, MenuExit, Rgb};
-use tower::shell::{self, Kind as SettingKind, Setting};
-use tower::tmp112::{self, Tmp112};
-use tower::{app, board::Board, board::UniqueId, i2c::I2cBus, lcd};
+use tower::modules::lcd::{Button, Event, Gesture, Kind, MenuExit, Rgb};
+use tower::settings::{self, Setting};
+use tower::{app, board::Board, board::UniqueId, modules::lcd, shell};
+use tower_protocol::props::{Fixed, Type, index};
 
-// ---- settings (shell keys from 0x10; the menu items use the same numbers as ids) ---------------
+// ---- settings (keys from 0x10; the menu items use the same numbers as ids) ---------------
 
 const BACKLIGHT: u8 = 0x10;
 const LED: u8 = 0x11;
@@ -56,44 +57,14 @@ static LED_COLORS: &[Rgb] = &[
 ];
 static ROTATIONS: &[&str] = &["0", "90", "180", "270"];
 
-static SETS: &[Setting] = &[
-    Setting {
-        key: BACKLIGHT,
-        name: "backlight",
-        kind: SettingKind::Bool,
-        default: "off",
-    },
-    Setting {
-        key: LED,
-        name: "led",
-        kind: SettingKind::Enum(LED_NAMES),
-        default: "green",
-    },
-    Setting {
-        key: PERIOD,
-        name: "period",
-        kind: SettingKind::Uint { min: 5, max: 600 },
-        default: "30",
-    },
-    // Tenths of a degree Celsius.
-    Setting {
-        key: ALARM,
-        name: "alarm",
-        kind: SettingKind::Int { min: -200, max: 500 },
-        default: "280",
-    },
-    Setting {
-        key: SWIPES,
-        name: "swipes",
-        kind: SettingKind::Bool,
-        default: "off",
-    },
-    Setting {
-        key: ROTATION,
-        name: "rotation",
-        kind: SettingKind::Enum(ROTATIONS),
-        default: "0",
-    },
+static SETTINGS: &[Setting] = &[
+    Setting::new(BACKLIGHT, "backlight", Type::Bool, 0),
+    Setting::new(LED, "led", Type::Enum(LED_NAMES), index(LED_NAMES, "green")),
+    Setting::new(PERIOD, "period", Type::number(5, 600, 0, "s"), 30),
+    Setting::new(ALARM, "alarm", Type::number(-200, 500, 1, "°C"), 280),
+    Setting::new(SWIPES, "swipes", Type::Bool, 0),
+    Setting::new(ROTATION, "rotation", Type::Enum(ROTATIONS), 0),
+    Setting::new(AUTOROTATE, "autorotate", Type::Bool, 1),
 ];
 
 // ---- the menu ----------------------------------------------------------------------------------
@@ -139,18 +110,17 @@ const TITLE: TextStyle = TextStyle::new(&fonts::SPLEEN_8X16)
 const READOUT: TextStyle = TextStyle::new(&fonts::SPLEEN_12X24).align(Align::Center);
 const SMALL: TextStyle = TextStyle::new(&fonts::SPLEEN_6X12).align(Align::Center);
 
-static CMDS: &[shell::Entry] = &[shell::Entry::menu("lcd", lcd::SHELL)];
+static COMMANDS: &[shell::Entry] = &[lcd::MENU];
 
 /// The settings, applied to the module the moment the menu changes one.
 struct Live {
-    stored: shell::SettingsValues,
     lcd: lcd::Lcd,
     autorotation: lcd::AutoRotation,
 }
 
 impl Live {
     fn apply(&self, id: u16) {
-        let v = self.stored.get(id);
+        let v = settings::get(id as u8);
         match id as u8 {
             BACKLIGHT => self.lcd.set_backlight(v != 0),
             AUTOROTATE => self.autorotation.set_enabled(v != 0),
@@ -168,18 +138,18 @@ impl Live {
 
 impl Values for Live {
     fn get(&self, id: u16) -> i32 {
-        self.stored.get(id)
+        settings::get(id as u8)
     }
 
     fn set(&mut self, id: u16, value: i32) {
-        self.stored.set(id, value);
-        info!(target: "menu", "{} set to {}", SETS.iter().find(|s| s.key as u16 == id).map_or("?", |s| s.name), value);
+        settings::Menu.set(id, value);
+        info!(target: "menu", "{} set to {}", SETTINGS.iter().find(|s| s.key as u16 == id).map_or("?", |s| s.name), value);
         self.apply(id);
     }
 }
 
 async fn run(b: Board) {
-    let bus = I2cBus::share(b.tmp112.release());
+    let bus = b.i2c;
     let mut tmp = Tmp112::new(bus, tmp112::ADDR_VPLUS);
     let res = lcd::Resources::new(b.header_spi, b.button, b.header_int);
     let lcd = match lcd::init(b.spawner, res, bus, lcd::Config::default()).await {
@@ -195,12 +165,8 @@ async fn run(b: Board) {
         ..lcd::AutoRotate::default()
     };
     let autorotation = lcd::autorotate(b.spawner, lcd, b.accel_int, autorotate);
-    let mut values = Live {
-        stored: shell::SettingsValues::new(b.kv, SETS),
-        lcd,
-        autorotation,
-    };
-    for s in SETS {
+    let mut values = Live { lcd, autorotation };
+    for s in SETTINGS {
         values.apply(s.key as u16);
     }
 
@@ -209,8 +175,8 @@ async fn run(b: Board) {
     let mut next = Instant::now();
     loop {
         if Instant::now() >= next {
-            tenths = match tmp.oneshot().await {
-                Ok(raw) => Some(tmp112::raw_to_millicelsius(raw).div_euclid(100)),
+            tenths = match tmp.measure().await {
+                Ok(centi) => Some(i32::from(centi).div_euclid(10)),
                 Err(e) => {
                     warn!(target: "tmp112", "read failed (I2C {e:?})");
                     None
@@ -272,7 +238,7 @@ async fn home(lcd: lcd::Lcd, tenths: Option<i32>, values: &Live) {
         c.fill_rect(Rect::new(0, 0, w, 18), Color::Black);
         c.text(w / 2, 1, "Thermometer", &TITLE);
         match tenths {
-            Some(t) => c.text_fmt(w / 2, 30, format_args!("{} °C", Tenths(t)), &READOUT),
+            Some(t) => c.text_fmt(w / 2, 30, format_args!("{} °C", Fixed(t, 1)), &READOUT),
             None => c.text(w / 2, 30, "-- °C", &READOUT),
         };
         if tenths.is_some_and(|t| t >= alarm) {
@@ -281,11 +247,11 @@ async fn home(lcd: lcd::Lcd, tenths: Option<i32>, values: &Live) {
             c.text_fmt(
                 w / 2,
                 62,
-                format_args!("ALARM {} °C", Tenths(alarm)),
+                format_args!("ALARM {} °C", Fixed(alarm, 1)),
                 &SMALL.inverted(),
             );
         } else {
-            c.text_fmt(w / 2, 62, format_args!("alarm at {} °C", Tenths(alarm)), &SMALL);
+            c.text_fmt(w / 2, 62, format_args!("alarm at {} °C", Fixed(alarm, 1)), &SMALL);
         }
         c.text_fmt(w / 2, 78, format_args!("every {period} s"), &SMALL);
         c.hline(8, c.height() - 18, w - 16, Color::Black);
@@ -330,15 +296,4 @@ async fn about(lcd: lcd::Lcd) {
     ) {}
 }
 
-/// Tenths of a degree, shown with one decimal.
-struct Tenths(i32);
-
-impl core::fmt::Display for Tenths {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let sign = if self.0 < 0 { "-" } else { "" };
-        let a = self.0.unsigned_abs();
-        write!(f, "{sign}{}.{}", a / 10, a % 10)
-    }
-}
-
-app!(run, commands: CMDS, settings: SETS);
+app!(run, commands: COMMANDS, settings: SETTINGS);

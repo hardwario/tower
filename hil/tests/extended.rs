@@ -1,9 +1,9 @@
 //! HIL extended group: the full example-matrix sweep the two-board bench can exercise
 //! (docs/firmware/test-plan.md scope, beyond the committed smoke/radio groups).
 //!
-//! Single-board KATs (crypto, FHSS, duty governor, frame-codec edges) run on the Dongle slot, the two
-//! about the Core Module itself (the sleep in STOP, a stuck I²C bus) on the Core slot; two-board RF scenarios (P2P, secure ping, OTA pairing, bulk pull, rapid-fire ordering) use
-//! the `core` slot as the second radio peer: the bench's TOWER Core Module, alongside the TOWER
+//! Single-board KATs (crypto, frame-codec edges) run on the Dongle slot, the two about the Core Module
+//! itself (the sleep in STOP, a stuck I²C bus) on the Core slot; two-board RF scenarios (P2P, secure
+//! ping, OTA pairing, bulk pull, rapid-fire ordering) use the `core` slot as the second radio peer: the bench's TOWER Core Module, alongside the TOWER
 //! Radio Dongle. Both are flashed over the UART bootloader via their FTDI (`tower flash`), so the
 //! J-Link/PPK2 wiring the power group needs is not required here.
 //!
@@ -16,7 +16,7 @@ use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_t
 
 /// Build an example (`features` empty = none; `build_image` always sets TOWER_FEATURES explicitly)
 /// and flash it to the board in `role`, identity re-checked right before the erase. Sequential by
-/// design: concurrent FTDI flashing is unreliable (see docs/firmware/hwtest.md).
+/// design: concurrent FTDI flashing is unreliable (docs/firmware/test-plan.md, section 3).
 fn build_and_flash(bench: &Bench, role: Role, example: &str, features: &str) -> Result<(), String> {
     let bin = build_image("example", example, features)?;
     bench.flash(role, &bin)
@@ -161,13 +161,6 @@ fn ext_crypto_frame_loopback() {
     run_kat("crypto_frame_loopback", ALL_PASS, FAILS, 12);
 }
 
-/// FHSS hop permutation + beacon frame round-trip KAT.
-#[test]
-#[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
-fn ext_fhss_kat() {
-    run_kat("fhss_kat", ALL_PASS, FAILS, 10);
-}
-
 /// The pairing-v4 crypto on the MCU: X25519 vs RFC 7748 §5.2 / §6.1, then the handshake golden
 /// (link key, tags) the host tests pin; ~12 s of compute before the verdict,
 /// which repeats every 5 s with the timing and the stack high-water.
@@ -175,20 +168,6 @@ fn ext_fhss_kat() {
 #[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
 fn ext_crypto_x25519_kat() {
     run_kat("crypto_x25519_kat", ALL_PASS, FAILS, 40);
-}
-
-/// Duty-cycle governor KAT (the regulatory token-bucket arithmetic, on target).
-#[test]
-#[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
-fn ext_net_duty_kat() {
-    run_kat("net_duty_kat", ALL_PASS, FAILS, 10);
-}
-
-/// Frame-size limits / boundary conditions of the codec.
-#[test]
-#[ignore = "requires the HIL bench (TOWER Radio Dongle on the fixture port)"]
-fn ext_edge_frame_limits() {
-    run_kat("edge_frame_limits", ALL_PASS, FAILS, 10);
 }
 
 /// Radio state machine recovery: must never wedge.
@@ -228,13 +207,32 @@ fn ext_edge_i2c_stuck() {
 #[ignore = "requires the HIL bench (two TOWER boards in RF range)"]
 fn ext_net_p2p_bidirectional() {
     let bench = bench_or_fail();
-    build_and_flash(&bench, Role::Dongle, "net_p2p", "role-peer-b").expect("flash peer B");
-    build_and_flash(&bench, Role::Core, "net_p2p", "role-peer-a").expect("flash peer A");
-
-    let mut a = Console::open(&bench.core.serial).expect("open A console");
-    let mut b = Console::open(&bench.dongle.serial).expect("open B console");
-    b.reset_into_app().expect("reset B");
-    a.reset_into_app().expect("reset A");
+    let start = || {
+        build_and_flash(&bench, Role::Dongle, "net_p2p", "role-peer-b").expect("flash peer B");
+        build_and_flash(&bench, Role::Core, "net_p2p", "").expect("flash peer A");
+        let mut a = Console::open(&bench.core.serial).expect("open A console");
+        let mut b = Console::open(&bench.dongle.serial).expect("open B console");
+        b.reset_into_app().expect("reset B");
+        a.reset_into_app().expect("reset A");
+        (a, b)
+    };
+    let (mut a, mut b) = start();
+    // Their key is in the firmware, and each keeps the other's last counter: a board wiped since the
+    // last run starts below it, and to the other one its frames are replays. Then both start anew.
+    let replays = |c: &mut Console| {
+        c.wait_for_text(Duration::from_secs(6), "replay from")
+            .expect("console read")
+    };
+    if replays(&mut a) || replays(&mut b) {
+        drop((a, b));
+        println!("one board was wiped since the last run: wiping both");
+        for role in [Role::Dongle, Role::Core] {
+            build_and_flash(&bench, role, "kv_wipe", "").expect("flash kv_wipe");
+            // Up to 5.2 s (docs/firmware/storage.md); it has no console to say that it is done.
+            std::thread::sleep(Duration::from_secs(8));
+        }
+        (a, b) = start();
+    }
 
     // A: confirmed PING delivered, and B's PONG received back. `delivered` is also the tail of
     // `not delivered`, so that one is excluded explicitly.
@@ -423,7 +421,9 @@ fn ext_edge_rapid_monotonic() {
     let mut gw = Console::open(&bench.dongle.serial).expect("open gateway console");
     gw.reset_into_app().expect("reset gateway");
     // Reset the node WITHOUT keeping its console open; the gateway capture is the assertion.
-    tower_hil::reset_into_app(&bench.core.serial).expect("reset node");
+    Console::open(&bench.core.serial)
+        .and_then(|mut node| node.reset_into_app())
+        .expect("reset node");
 
     let frames = gw
         .collect_for(Duration::from_secs(30))

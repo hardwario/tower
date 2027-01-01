@@ -17,19 +17,24 @@ test = false
 doc = false
 
 # The features of the SDK that its files ask about; a simulated board has neither.
+# (With a table of its own it cannot take the workspace's, whose second rule it repeats.)
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("core-module-r1", "bench-unplug"))'] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
 
 [dependencies]
 # The firmware's crates, as in firmware/Cargo.toml.
 tower-gateway.workspace = true
-tower-kv = { path = "../kv" }
+tower-hmi.workspace = true
+tower-kv.workspace = true
+tower-modules.workspace = true
 tower-net.workspace = true
 tower-protocol = { workspace = true, features = ["alloc"] }
-tower-radio = { path = "../radio" }
-tower-shell = { path = "../shell" }
-tower-taf = { path = "../taf" }
-tower-hmi = { path = "../hmi" }
+tower-radio.workspace = true
+tower-shell.workspace = true
+tower-taf.workspace = true
 
 # Its third-party crates, at its versions. The time driver and the executor's loop are this crate's
 # (src/device), as they are the SDK's on the module.
@@ -44,6 +49,7 @@ critical-section = { version = "1.2", features = ["std"] }
 heapless.workspace = true
 log = "0.4"
 postcard = { workspace = true, features = ["use-std"] }
+postcard-schema.workspace = true
 serde = { workspace = true, features = ["std"] }
 zeroize = { version = "1.9", default-features = false }
 

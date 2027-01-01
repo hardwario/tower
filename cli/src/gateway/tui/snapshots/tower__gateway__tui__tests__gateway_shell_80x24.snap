@@ -6,23 +6,23 @@ expression: frame
 --- screen ---
  TOWER  Gateway  1 node silent for long                       ● Dongle  ● MQTT
 ╭ 1 Nodes ──────────────────────────────────────────────────────────── 4 nodes ╮
-│    NAME                     TYPE       READING  ADDRESS    SIGNAL    HEARD   │
-│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  now     │
+│    NAME                     KIND       READING  ADDR       SIGNAL    HEARD   │
+│ ▌● kitchen ↓2               climate    21.5 °C  0x0000ab12 ▂▄▆█ -67  12 s    │
 │  ○ greenhouse-mon:0         greenhouse          0x0000cd34 ▂▄▆█ -101 2 h     │
 │  · 0x00010203               unknown             0x00010203 ▂▄▆█      not yet │
-│  ● lights                   control    25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
+│  ● lights                   actuator   25.1 °C  0x00f00d01 ▂▄▆█ -48  now     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ 2 Values  3 Shell  4 Messages  5 Log  6 Radio ────────────────────── kitchen ╮
-│ ❯ system resource print                                                      │
-│ uptime = 3600 s                                                              │
-│ stack = 1840 of 2048 bytes                                                   │
+│ ❯ system status                                                              │
+│ firmware: radio_climate v1.2.0                                               │
+│ uptime: 3600 s                                                               │
 │ ❯ system eeprom wipe                                                         │
-│ ✖ result 5: denied (console-only command)                                    │
+│ ✖ not allowed over the radio                                                 │
 │ ❯ led on                                                                     │
-│ ✖ the node did not confirm it in time                                        │
+│ ✖ the node did not take it in time                                           │
 │                                                                              │
 │                                                                              │
-│ ↓ system settings set report-period=30  waiting                              │
+│ ↓ system settings set sample-period=30  waiting                              │
 │ ↓ led blink  waiting                                                         │
 │ ❯ system settings set heartbeat=600                                          │
 │ The node sleeps: a command runs when it reports next.                        │
@@ -32,19 +32,19 @@ expression: frame
 aaaaaaabbbbbbbbbbccccccccccccccccccccccdddddddddddddddddddddddeeffffffffeeffffff
 ghhhiiiiiigggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghhhhhhhhhg
 gjhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhjg
-gjklmnnnnnnnooommmmmmmmmmmmmmmpppppppmmmmnnnnnnnmmqqqqqqqqqqmlllrqqqqmmpppmmmmjg
+gjklmnnnnnnnooommmmmmmmmmmmmmmpppppppmmmmnnnnnnnmmqqqqqqqqqqmlllrqqqqmmppppmmmjg
 gjjsjiiiiiiiiiiiiiiiijjjjjjjjjttttttttttjjjjjjjjjjhhhhhhhhhhjsggghhhhhjtttjjjjjg
 gjjhjiiiiiiiiiijjjjjjjjjjjjjjjtttttttjjjjjjjjjjjjjhhhhhhhhhhjggggjjjjjjtttttttjg
-gjjujiiiiiijjjjjjjjjjjjjjjjjjjtttttttjjjjiiiiiiijjhhhhhhhhhhjuuuuhhhhjjtttjjjjjg
+gjjujiiiiiijjjjjjjjjjjjjjjjjjjttttttttjjjiiiiiiijjhhhhhhhhhhjuuuuhhhhjjtttjjjjjg
 gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 vhhhhhhhhhhwwwwwwwwwhhhhhhhhhhhhhhhhhhhhhhhhhhhhvvvvvvvvvvvvvvvvvvvvvvhhhhhhhhhv
-vjhhxxxxxxjxxxxxxxxjyyyyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjzzzzzzhhhuuuuuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjzzzzzhhhuuuuuuuuuuuuuuuuuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjhhxxxxxxjyyyyyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjzzzzzzzzhhuuuuuuuuuuuuuuuuuuuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjzzzzzzhhuuuuuujjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjhhxxxxxxjxxxxxxjyyyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjsssssssssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjhhxxxjyyjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
-vjsssssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
+vjssssssssssssssssssssssssssssssssssjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv
 vjyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyhhhhhhhhhjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjv

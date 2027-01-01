@@ -1,0 +1,129 @@
+//! radio_band: runtime band switching via `net.tune()` (868 ↔ 915 MHz).
+//!
+//!   TOWER_FEATURES=role-node just flash example radio_band   # dwells on each band, sends
+//!   just flash example radio_band                            # scans both bands, receives
+//!
+//! One firmware image, both bands, selected at **runtime**: no rebuild, no Cargo
+//! feature. The node retunes with `tune`, dwells on each band for ~4 s and
+//! sends confirmed frames tagged with the band; the gateway scans the two bands
+//! (~0.9 s each), also via `tune`, and logs which band each frame arrived on.
+//! You should see deliveries on BOTH 868 and 915, proof the live retune works.
+//! (915 is for bench testing only; it is not FCC 15.247-compliant; see `Band`.)
+
+#![no_std]
+#![no_main]
+
+#[cfg(not(feature = "role-node"))]
+use embassy_time::Duration;
+use log::{error, info};
+use tower::radio::Spirit1;
+use tower::radio::config::Band;
+use tower::radio::net::{Net, NetConfig};
+use tower::{app, board::Board};
+
+#[cfg(feature = "role-node")]
+use {embassy_time::Timer, log::warn, tower::radio::net::SendResult};
+
+const NODE_ADDR: u32 = 0x1111_1111;
+const GW_ADDR: u32 = 0x2222_2222;
+const KEY: [u8; 16] = [
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+];
+const BANDS: [Band; 2] = [Band::Eu868, Band::Us915];
+
+fn band_mhz(b: Band) -> &'static str {
+    match b {
+        Band::Eu868 => "868",
+        Band::Us915 => "915",
+    }
+}
+#[cfg(feature = "role-node")]
+fn band_tag(b: Band) -> u8 {
+    match b {
+        Band::Eu868 => 0,
+        Band::Us915 => 1,
+    }
+}
+
+async fn run(b: Board) {
+    let radio = Spirit1::new(b.radio);
+
+    #[cfg(feature = "role-node")]
+    let addr = NODE_ADDR;
+    #[cfg(not(feature = "role-node"))]
+    let addr = GW_ADDR;
+
+    let mut net = match Net::new(
+        radio,
+        b.kv,
+        NetConfig {
+            addr,
+            key: KEY,
+            band: Band::Eu868,
+            channel: 0,
+            keys_stored: false,
+        },
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(e) => {
+            error!(target: "band", "net init failed: {e}");
+            return;
+        }
+    };
+
+    #[cfg(feature = "role-node")]
+    {
+        net.add_peer(GW_ADDR, &KEY);
+        info!(target: "band", "node 0x{:08x}: switching between 868 and 915 MHz at runtime, 4 s each", NODE_ADDR);
+        let mut seq: u32 = 0;
+        loop {
+            for &band in &BANDS {
+                if let Err(e) = net.tune(band, 0).await {
+                    error!(target: "band", "switch to {} MHz failed: {e}", band_mhz(band));
+                    continue;
+                }
+                info!(target: "band", "now on {} MHz", band_mhz(band));
+                for _ in 0..8 {
+                    let payload = [band_tag(band)];
+                    match net.send(GW_ADDR, &payload, true, 2).await {
+                        SendResult::Delivered => {
+                            info!(target: "band", "#{} delivered on {} MHz", seq, band_mhz(band))
+                        }
+                        r => warn!(target: "band", "#{} on {} MHz: {r}", seq, band_mhz(band)),
+                    }
+                    seq = seq.wrapping_add(1);
+                    Timer::after_millis(500).await;
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "role-node"))]
+    {
+        net.add_peer(NODE_ADDR, &KEY);
+        info!(
+            target: "band",
+            "gateway 0x{:08x}: scanning 868 and 915 MHz at runtime (a tune per band)",
+            GW_ADDR
+        );
+        loop {
+            for &band in &BANDS {
+                if net.tune(band, 0).await.is_err() {
+                    continue;
+                }
+                if let Some(rx) = net.recv(Duration::from_millis(900)).await {
+                    let tag = rx.data().first().copied().unwrap_or(0xFF);
+                    info!(
+                        target: "band",
+                        "rx on {} MHz from 0x{:08x}, counter {}, node tag {}, {} dBm (ACKed)",
+                        band_mhz(band), rx.src, rx.counter, tag, rx.rssi
+                    );
+                }
+            }
+        }
+    }
+}
+
+app!(run);

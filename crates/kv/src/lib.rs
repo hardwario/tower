@@ -873,7 +873,7 @@ fn words(len: u32) -> u32 {
 
 /// Free (appendable) bytes remaining in the active half, a pure read (one record scan). On an
 /// un-initialized region, reports one full half (what [`init`] would leave). Feeds the
-/// [`maintain`] threshold check and `system eeprom print`.
+/// [`maintain`] threshold check and `system eeprom status`.
 pub fn free_bytes<S: Eeprom>(store: &S, capacity: u32) -> Result<u32, KvError<S::Error>> {
     let half = half_len(capacity);
     match active(store, capacity)? {
@@ -1276,8 +1276,9 @@ impl Default for MaintState {
 /// One bounded maintenance slice (at most `budget_words` EEPROM word-programs). In priority
 /// order: (1) advance/commit a pending incremental flip, (2) start one when the active half's
 /// free space is below `threshold` (see [`FLIP_THRESHOLD`]) *and* a flip would restore it, or when
-/// one was requested ([`MaintState::request_flip`]), (3) pre-blank the dead half. Returns whether work remains; call again (after yielding to
-/// other tasks) until `false`, then sleep until the next store write.
+/// one was requested ([`MaintState::request_flip`]), (3) pre-blank the dead half. Returns whether work
+/// remains; call again (after yielding to other tasks) until `false`, then sleep until the next store
+/// write.
 ///
 /// The commit slice is the one call that can exceed the budget: it also copies the tail of
 /// appends that landed during the flip (bounded by `threshold`, typically zero or one small

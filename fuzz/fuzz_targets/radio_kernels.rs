@@ -8,12 +8,15 @@
 //! * [`frame_toa_ms`] for ANY length: never panics, never under-counts the true airtime (the exact
 //!   ceiling whenever it fits a `u32`), monotonic.
 //! * [`hop_channel`] (the fixed FHSS permutation, FCC §15.247): for any seed, slots `0..N` map to
-//!   a perfect permutation of the channels, identical in every cycle (so a channel recurs exactly
-//!   one cycle apart). `i < N` is the documented precondition (the firmware passes `slot % N`).
+//!   a perfect permutation of the channels; the cycle has no say in it, so a channel recurs exactly
+//!   one cycle apart. `i < N` is the documented precondition (the firmware passes `slot % N`).
 //! * [`Ccm`] (AES-128-CCM, N=13 / M=8) against RustCrypto's independent `ccm` crate: same
 //!   ciphertext and tag for any key / nonce / AAD (up to the documented `MAX_AAD`) / payload, open
 //!   accepts exactly what the reference accepts (garbage and every single-bit tamper are refused),
 //!   and the key-check value is `AES_K(0)`.
+//! * The frame codec ([`seal_frame`], [`open_frame`]): any header and payload come back as they went
+//!   in, a payload over the limit is refused, and arbitrary bytes from the air neither panic nor open;
+//!   a frame that fails is left as it came.
 #![no_main]
 
 use aes::Aes128;
@@ -23,15 +26,12 @@ use ccm::AeadInOut;
 use ccm::consts::{U8, U13};
 use libfuzzer_sys::fuzz_target;
 use tower_radio::ccm::{AesBlock, Ccm, MAX_AAD, NONCE_LEN, TAG_LEN};
-use tower_radio::{
-    BITRATE, DutyGovernor, EU_CAP_MS, EU_PERMIL, FHSS_DWELL_BURST_MS, FHSS_PERMIL, frame_toa_ms, hop_channel,
-};
+use tower_radio::frame::{FrameError, FrameType, Header, MAX_FRAME, open_frame, seal_frame};
+use tower_radio::{BITRATE, DutyGovernor, EU_CAP_MS, EU_PERMIL, frame_toa_ms, hop_channel};
 
 #[derive(Arbitrary, Debug)]
 enum Governor {
     Eu,
-    Us915,
-    Fhss,
     Custom { cap_ms: u32, permil: u32 },
 }
 
@@ -56,12 +56,26 @@ struct CcmCase<'a> {
 }
 
 #[derive(Arbitrary, Debug)]
+struct FrameCase<'a> {
+    frame_type: u8,
+    flags: u8,
+    src: u32,
+    dest: u32,
+    counter: u32,
+    bulk_index: u32,
+    payload: &'a [u8],
+    /// Bytes nobody sealed, as the radio may hand them over.
+    noise: &'a [u8],
+}
+
+#[derive(Arbitrary, Debug)]
 struct Input<'a> {
     governor: Governor,
     ops: Vec<GovOp>,
     toa_lens: Vec<usize>,
-    hop: (u32, u32, u32, u8),
+    hop: (u32, u8),
     ccm: CcmCase<'a>,
+    frame: FrameCase<'a>,
 }
 
 /// Wide-integer model of `DutyGovernor`'s documented arithmetic.
@@ -95,8 +109,6 @@ impl Model {
 fn check_governor(kind: &Governor, ops: &[GovOp]) {
     let (mut g, cap, permil) = match *kind {
         Governor::Eu => (DutyGovernor::eu(), EU_CAP_MS, EU_PERMIL),
-        Governor::Us915 => (DutyGovernor::us915(), EU_CAP_MS, 1000),
-        Governor::Fhss => (DutyGovernor::fhss_channel(), FHSS_DWELL_BURST_MS, FHSS_PERMIL),
         Governor::Custom { cap_ms, permil } => (DutyGovernor::new(cap_ms, permil), cap_ms, permil),
     };
     let mut m = Model {
@@ -156,21 +168,16 @@ fn check_toa(len: usize) {
     }
 }
 
-fn check_hop<const N: usize>(seed: u32, cycle_a: u32, cycle_b: u32) {
+fn check_hop<const N: usize>(seed: u32) {
     let mut seen = [false; N];
     for i in 0..N {
-        let ch = hop_channel::<N>(seed, cycle_a, i as u8);
+        let ch = hop_channel::<N>(seed, i as u8);
         assert!((ch as usize) < N, "channel {ch} out of range for N={N}");
         assert!(
             !seen[ch as usize],
             "channel {ch} repeated: not a permutation (N={N}, seed {seed})"
         );
         seen[ch as usize] = true;
-        assert_eq!(
-            hop_channel::<N>(seed, cycle_b, i as u8),
-            ch,
-            "permutation changed across cycles: breaks the §15.247 spacing"
-        );
     }
 }
 
@@ -261,6 +268,41 @@ fn check_ccm(c: &CcmCase<'_>) {
     );
 }
 
+fn check_frame(key: &[u8; 16], c: &FrameCase<'_>) {
+    let mut ccm = Ccm::new(SoftAes);
+    if let Some(frame_type) = FrameType::from_u8(c.frame_type % 8) {
+        let header = Header {
+            frame_type,
+            flags: c.flags,
+            src: c.src,
+            dest: c.dest,
+            counter: c.counter,
+            // 24 bits on the air.
+            bulk_index: frame_type.has_bulk_index().then_some(c.bulk_index & 0x00FF_FFFF),
+        };
+        let mut buf = [0u8; MAX_FRAME];
+        match seal_frame(&mut ccm, key, &header, c.payload, &mut buf) {
+            Ok(n) => {
+                assert!(c.payload.len() <= header.max_payload());
+                let (got, range) = open_frame(&mut ccm, key, &mut buf[..n]).expect("opens its own seal");
+                assert_eq!(got, header);
+                assert_eq!(&buf[range], c.payload);
+            }
+            Err(e) => {
+                assert_eq!(e, FrameError::PayloadTooLong);
+                assert!(c.payload.len() > header.max_payload());
+            }
+        }
+    }
+
+    let mut noise = c.noise.to_vec();
+    assert!(
+        open_frame(&mut ccm, key, &mut noise).is_err(),
+        "noise authenticated"
+    );
+    assert_eq!(noise, c.noise, "a refused frame was changed");
+}
+
 fuzz_target!(|input: Input<'_>| {
     check_governor(&input.governor, &input.ops);
 
@@ -268,16 +310,17 @@ fuzz_target!(|input: Input<'_>| {
         check_toa(len);
     }
 
-    let (seed, cycle_a, cycle_b, sel) = input.hop;
+    let (seed, sel) = input.hop;
     // The firmware's channel count (`config::FHSS_N` = 80), plus edge sizes of the generic kernel.
-    check_hop::<80>(seed, cycle_a, cycle_b);
+    check_hop::<80>(seed);
     match sel % 5 {
-        0 => check_hop::<1>(seed, cycle_a, cycle_b),
-        1 => check_hop::<2>(seed, cycle_a, cycle_b),
-        2 => check_hop::<7>(seed, cycle_a, cycle_b),
-        3 => check_hop::<64>(seed, cycle_a, cycle_b),
-        _ => check_hop::<256>(seed, cycle_a, cycle_b),
+        0 => check_hop::<1>(seed),
+        1 => check_hop::<2>(seed),
+        2 => check_hop::<7>(seed),
+        3 => check_hop::<64>(seed),
+        _ => check_hop::<256>(seed),
     }
 
     check_ccm(&input.ccm);
+    check_frame(&input.ccm.key, &input.frame);
 });

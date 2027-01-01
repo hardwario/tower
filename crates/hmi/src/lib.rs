@@ -17,7 +17,7 @@
 //! * [`turn`]: turning the screen: rotation animation steps, and which way up from an
 //!   accelerometer.
 //!
-//! It is not a display driver: the firmware SDK's `tower::lcd` drives the TOWER LCD Module with
+//! It is not a display driver: the firmware SDK's `tower::modules::lcd` drives the TOWER LCD Module with
 //! it. Split out of the `no_std` firmware (which can't `cargo test`) so the logic is unit-tested
 //! on the host, like `tower-kv` and `tower-shell`.
 

@@ -5,8 +5,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+use tower_mqtt::api::Request;
+
 use crate::error::Error;
-use crate::gateway_op::GatewayOp;
 use crate::scenario::SimCmd;
 use crate::settings::{Applied, Settings};
 use crate::simulate::SimRequest;
@@ -29,9 +30,9 @@ pub(crate) enum HubMsg {
         generation: u64,
         event: LinkEvent,
     },
-    /// One request to the gateway; the answer is its `data`.
+    /// One request to the gateway; the answer is its `result`.
     AskGateway {
-        op: GatewayOp,
+        request: Request,
         reply: Reply<serde_json::Value>,
     },
     /// New settings; with a `base`, only while the settings are still that one.

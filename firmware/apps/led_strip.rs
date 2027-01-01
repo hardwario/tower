@@ -3,7 +3,7 @@
 //!
 //! Drives the TOWER LED strip (144 SK6812 RGBW pixels on PA1; `NUM` and `KIND` below for
 //! another strip) with the [`strip`](tower::strip) effects, played by
-//! [`strip_player`](tower::strip_player) (shared with `radio_control`): rainbow, palettes, fire, twinkle,
+//! [`strip_player`](tower::strip_player) (shared with `radio_actuator`): rainbow, palettes, fire, twinkle,
 //! candle, plasma, scanner, bouncing balls, meteor, sparkle, running lights, chase, wipe,
 //! curtain, breathe, a solid colour, a sunrise wake-up light and a clock. Everything is
 //! adjustable while it runs through the `strip` shell commands (`tower shell`, the console TUI,
@@ -41,9 +41,9 @@ use embassy_futures::join::join;
 use embassy_stm32::bind_interrupts;
 use tower::shell::Entry;
 use tower::strip::{LedKind, Strip};
-use tower::{app, board::Board, button, strip_player, ws2812};
+use tower::{app, board::Board, button, drivers::ws2812, strip_player};
 
-// The strip driver's refill interrupt (see `tower::ws2812::Refill`).
+// The strip driver's refill interrupt (see `tower::drivers::ws2812::Refill`).
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL2_3 => ws2812::Refill;
 });
@@ -54,25 +54,12 @@ const NUM: usize = 144;
 const KIND: LedKind = LedKind::Rgbw;
 
 static COMMANDS: &[Entry] = &[strip_player::MENU];
-static BUTTON: button::ButtonChannel = button::ButtonChannel::new();
 
 async fn run(b: Board) {
     strip_player::load(b.kv);
-    let btn = button::init_exti(
-        b.spawner,
-        b.button,
-        button::Polarity::ActiveHigh,
-        button::Config::default(),
-        &BUTTON,
-    );
-    let mut strip = Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(
-        b.strip_tim,
-        b.strip_data,
-        b.strip_dma,
-        Irqs,
-        KIND,
-        strip_player::brightness(),
-    );
+    let btn = button::init(b.spawner, b.button, button::Config::default());
+    let mut strip =
+        Strip::<NUM, { ws2812::rgbw_buf_len(NUM) }>::new(b.strip, Irqs, KIND, strip_player::brightness());
     let buttons = async {
         loop {
             match btn.next_event().await {

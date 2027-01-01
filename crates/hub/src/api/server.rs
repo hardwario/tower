@@ -29,7 +29,7 @@ use crate::mcp::{self, ErrorCode, McpError, McpHeader, McpServer, Reply};
 use crate::service::ServiceHandle;
 
 /// The largest request body: a JSON-RPC message is small; an MQTT payload of `mqtt_publish` is at
-/// most 64 KiB (`tower_mqtt::mqtt::MAX_PAYLOAD`), escaped in JSON.
+/// most 64 KiB (`tower_mqtt::link::MAX_PAYLOAD`), escaped in JSON.
 const BODY_LIMIT: usize = 256 * 1024;
 /// Calls in one JSON-RPC batch (the older protocol versions): each may wait for the gateway.
 const MAX_BATCH: usize = 32;

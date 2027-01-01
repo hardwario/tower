@@ -16,7 +16,7 @@ import type {
   FlashProgress,
   MqttMessage,
   Node,
-  PairingResult,
+  PairingEnd,
   PairingState,
   Saved,
   Settings,
@@ -27,7 +27,7 @@ import type {
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   /** Open the pairing window; resolves when it does (a join, the end, a cancel). */
-  startPairing: (windowS: number) => invoke<PairingResult>("start_pairing", { window_s: windowS }),
+  startPairing: (windowS: number) => invoke<PairingEnd>("start_pairing", { window_s: windowS }),
   cancelPairing: () => invoke<void>("cancel_pairing"),
   renameNode: (addr: string, name: string) => invoke<void>("rename_node", { addr, name }),
   removeNode: (addr: string) => invoke<void>("remove_node", { addr }),

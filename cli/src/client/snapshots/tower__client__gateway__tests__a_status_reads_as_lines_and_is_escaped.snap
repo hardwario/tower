@@ -1,0 +1,13 @@
+---
+source: cli/src/client/gateway.rs
+expression: "lines(&status, Some(&stats)).join(\"\\n\")"
+---
+state:     online
+addr:      0x0000c0de
+firmware:  radio_gateway\x1b[2J v1.2.0
+port:      /dev/ttyUSB0
+wire:      console 0x1111 radio 0x2222, MQTT schema 9
+nodes:     2
+uplinks:   40 in 2 h
+queued:    0
+radio:     -97 dBm on channel 1

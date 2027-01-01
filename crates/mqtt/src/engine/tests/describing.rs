@@ -43,13 +43,13 @@ impl Net {
             unreported: false,
             out: Vec::new(),
         };
-        let rows: Vec<u8> = nodes
+        let rows: Vec<Vec<u8>> = nodes
             .iter()
-            .flat_map(|(addr, table)| stored_record(*addr, &format!("n{addr:x}"), 0, *table))
+            .map(|(addr, table)| stored_record(*addr, &format!("n{addr:x}"), Class::Listening, *table))
             .collect();
         let start = net.e.start();
         let (req, _) = start.iter().find_map(sent_op).unwrap();
-        let out = reply(&mut net.e, req, MGMT_OK, &rows);
+        let out = reply_all(&mut net.e, req, &rows);
         net.carry(out);
         let out = net.e.handle(Input::MqttUp);
         net.carry(out);
@@ -71,8 +71,9 @@ impl Net {
                     .iter()
                     .find_map(|&b| dec.push(b).map(<[u8]>::to_vec))
                     .unwrap();
-                let (_, _, payload) = decode_frame(&inner).unwrap();
-                let req: tower_protocol::msg::MgmtRequest = postcard::from_bytes(payload).unwrap();
+                let Ok((_, Msg::MgmtRequest(req))) = decode_msg(&inner) else {
+                    panic!("not a management request");
+                };
                 match req.op {
                     MgmtOp::QueuePush { node_addr, data, .. } => {
                         self.item += 1;
@@ -83,14 +84,16 @@ impl Net {
                             _ => None,
                         };
                         let id = postcard::to_stdvec(&QueueId { item }).unwrap();
-                        todo.extend(reply(&mut self.e, req.req_id, MGMT_OK, &id));
+                        todo.extend(reply(&mut self.e, req.req_id, MgmtResult::Ok, &id));
                         if !self.unreported {
-                            todo.extend(self.e.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::Tx {
-                                dest: node_addr,
-                                item,
-                                outcome: mgmt::TX_DELIVERED,
-                                ack_rssi: None,
-                            }))));
+                            todo.extend(self.e.handle(Input::SerialFrame(SerialMsg::Gateway(
+                                GatewayEvent::Downlink {
+                                    node_addr,
+                                    item,
+                                    outcome: TxOutcome::Delivered,
+                                    ack_rssi: None,
+                                },
+                            ))));
                         }
                         if let Some(from) = from {
                             self.asked.push((node_addr, from));
@@ -100,13 +103,10 @@ impl Net {
                         }
                     }
                     MgmtOp::NodeList => {
-                        let row = |n: &NodeMirror| {
-                            stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.table)
-                        };
-                        let rows: Vec<u8> = self.e.nodes.iter().flat_map(row).collect();
-                        todo.extend(reply(&mut self.e, req.req_id, MGMT_OK, &rows));
+                        let rows = registry_of(&self.e);
+                        todo.extend(reply_all(&mut self.e, req.req_id, &rows));
                     }
-                    _ => todo.extend(reply(&mut self.e, req.req_id, MGMT_OK, &[])),
+                    _ => todo.extend(reply(&mut self.e, req.req_id, MgmtResult::Ok, &[])),
                 }
             }
             self.out.push(o);
@@ -167,12 +167,15 @@ impl Net {
 
 /// Values of the app with this table.
 fn values(table: u32, values: &[(u8, i32)]) -> NodeMsg<'static> {
-    report(table::mark(table), heapless::Vec::from_slice(values).unwrap())
+    report(
+        table::table_mark(table),
+        heapless::Vec::from_slice(values).unwrap(),
+    )
 }
 
 fn gust(table: u32, value: i32, count: u32) -> NodeMsg<'static> {
     NodeMsg::Event {
-        table: table::mark(table),
+        table_mark: table::table_mark(table),
         id: 19,
         value,
         count,
@@ -180,13 +183,16 @@ fn gust(table: u32, value: i32, count: u32) -> NodeMsg<'static> {
 }
 
 fn said(out: &[Output], what: &str) -> bool {
-    logs(out).iter().any(|l| l.contains(what))
+    logs(out).iter().any(|l| l.contains(what)) || sets(out).iter().any(|l| l.contains(what))
 }
 
+/// What was published of a state or a setting.
 fn value(out: &[Output], addr: u32, prop: &str) -> Vec<String> {
-    let topic = format!("tower/nodes/{}/state/{prop}", topics::node_hex(addr));
-    publishes(out, &topic)
+    let node = topics::node_hex(addr);
+    let of = |kind: &str| publishes(out, &format!("tower/nodes/{node}/{kind}/{prop}"));
+    of("state")
         .iter()
+        .chain(&of("setting"))
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect()
 }
@@ -203,7 +209,7 @@ fn an_app_of_ones_own_is_known_by_its_first_message() {
 
     let out = net.info(A, print);
     assert_eq!(net.asked, [(A, 0)]);
-    assert!(said(&out, "has an app this `tower` does not know"));
+    assert!(said(&out, "has an app this bridge does not know"));
     assert!(
         said(&out, "described itself: `first-message`, 5 properties"),
         "{:?}",
@@ -256,7 +262,7 @@ fn an_app_of_ones_own_is_known_by_its_first_message() {
     let out = net.input(mqtt_in("tower/nodes/0x0000ab12/set/valve", b"half-open"));
     assert!(said(&out, "set valve = half-open"), "{:?}", logs(&out));
     let out = net.input(mqtt_in("tower/nodes/0x0000ab12/set/valve", b"ajar"));
-    assert!(said(&out, "refusing set"), "{:?}", logs(&out));
+    assert!(said(&out, "set valve = ajar: not done"), "{:?}", logs(&out));
     assert_eq!(net.asked.len(), 1, "never asked again");
 }
 
@@ -305,7 +311,6 @@ fn a_table_goes_on_from_where_it_stopped() {
             name: format!("a-state-with-a-name-{i}"),
             ty: TypeDescription::Bool,
             access: Access::State,
-            default: String::new(),
         });
     }
     let mut net = Net::new(&[(A, NO_TABLE)], long.encode().unwrap());
@@ -441,7 +446,7 @@ fn a_restarted_bridge_asks_for_a_table_it_has_lost() {
     assert!(
         !out.iter()
             .filter_map(sent_op)
-            .any(|(_, op)| op.contains("NodeUpdate")),
+            .any(|(_, op)| matches!(op, MgmtOp::NodeUpdate { .. })),
         "the registry has it already"
     );
 }
@@ -516,13 +521,18 @@ fn a_table_survives_its_json() {
         );
         assert!(back.learn(t.fingerprint ^ 1).is_err());
     }
-    let words: BTreeSet<String> = payload::Table::from(own)
+    let words: Vec<String> = payload::Table::from(own)
         .props
         .iter()
-        .map(|p| p.access.clone())
+        .map(|p| format!("{:?}", p.access))
         .collect();
+    let words: BTreeSet<String> = words.into_iter().collect();
     assert_eq!(words.len(), 4, "{words:?}");
-    assert!(own.props.iter().any(|p| p.access == Access::Param));
+    assert!(
+        own.props
+            .iter()
+            .any(|p| matches!(p.access, Access::Setting { .. }))
+    );
 }
 
 /// The board was flashed with another app while no bridge ran: its `NodeInfo` went to a gateway without a
@@ -564,7 +574,7 @@ fn a_node_flashed_while_no_bridge_ran() {
     // And its sets carry the mark of its own table.
     let out = net.input(mqtt_in("tower/nodes/0x0000ab12/set/valve", b"open"));
     let set = NodeCmd::Set {
-        table: table::mark(print),
+        table_mark: table::table_mark(print),
         id: 17,
         value: 2,
     };
@@ -573,7 +583,7 @@ fn a_node_flashed_while_no_bridge_ran() {
     let sent = out
         .iter()
         .any(|o| matches!(o, Output::SerialSend(f) if f.windows(n - 1).any(|w| w == &env[..n - 1])));
-    assert!(sent || said(&out, "set valve = open queued"), "{:?}", logs(&out));
+    assert!(sent || said(&out, "set valve = open: queued"), "{:?}", logs(&out));
 }
 
 /// The sets on their way to an app that is gone are taken back.
@@ -582,15 +592,12 @@ fn the_sets_for_an_app_that_is_gone_are_dropped() {
     let mut net = Net::new(&[(A, table_of("thermostat"))], of_ones_own("sets-dropped"));
     net.unreported = true; // as of a node that sleeps
     let _ = net.input(mqtt_in("tower/nodes/0x0000ab12/set/setpoint", b"21.5"));
-    assert_eq!(net.e.nodes[0].props.queued.len(), 1);
+    assert_eq!(net.e.nodes[0].queue.queued.len(), 1);
     let print = net.table();
     let out = net.uplink(A, &values(print, &[(16, 1)]));
-    assert!(
-        said(&out, "1 waiting set(s) dropped (its app changed)"),
-        "{:?}",
-        logs(&out)
-    );
-    assert!(net.e.nodes[0].props.queued.iter().all(|q| q.set().is_none()));
+    let gone = "0x0000ab12: set setpoint = 21.5: not done: the node runs another app now";
+    assert_eq!(sets(&out), [gone]);
+    assert!(net.e.nodes[0].queue.queued.iter().all(|q| q.cmd.set().is_none()));
 }
 
 /// What one node sends spoils nothing of another with the same table: neither what it was not asked for
@@ -643,7 +650,7 @@ fn a_silent_node_does_not_keep_the_others_waiting() {
     assert_eq!(net.asked, [(A, 0), (B, 0)]);
     assert!(said(&out, "described itself"), "{:?}", logs(&out));
     assert!(
-        net.e.nodes.iter().all(|n| n.props.queued.is_empty()),
+        net.e.nodes.iter().all(|n| n.queue.queued.is_empty()),
         "what still waited for A is taken back"
     );
 }
@@ -656,7 +663,7 @@ fn a_lost_word_from_the_gateway_does_not_end_the_asking() {
     let print = net.table();
     (net.pieces, net.unreported) = (1, true);
     let _ = net.info(A, print);
-    assert!(net.e.nodes[0].props.queued.is_empty());
+    assert!(net.e.nodes[0].queue.queued.is_empty());
     net.pieces = 0;
     net.ticks(TABLE_RETRY_TICKS);
     let _ = net.uplink(A, &values(print, &[(16, 1)]));
@@ -693,7 +700,7 @@ fn one_version_after_another() {
     let print = net.table();
     let asked = net.asked.len();
     let out = net.info(A, print);
-    assert!(said(&out, "restart `tower gateway`"), "{:?}", logs(&out));
+    assert!(said(&out, "restart the bridge"), "{:?}", logs(&out));
     assert_eq!(value(&out, A, "wind"), [""]);
     assert_eq!(net.asked.len(), asked);
     let out = net.info(B, print);

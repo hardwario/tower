@@ -22,6 +22,7 @@
 //! Time is the caller's (`now_ms`): kernel style, host-testable.
 
 use heapless::Vec;
+use tower_protocol::props::Class;
 
 use crate::registry::CAPACITY;
 
@@ -82,7 +83,7 @@ struct Due {
     not_before_s: u32,
     unreached: u8,
     failed: u8,
-    listening: bool,
+    class: Class,
 }
 
 impl Due {
@@ -124,13 +125,13 @@ impl Renewals {
 
     /// `addr`'s key is to be renewed. Of a node that is in the list already this ends the pause.
     /// `false`: the list is full, which a registered node does not meet.
-    pub fn request(&mut self, addr: u32, listening: bool) -> bool {
+    pub fn request(&mut self, addr: u32, class: Class) -> bool {
         let due = Due {
             addr,
             not_before_s: 0,
             unreached: 0,
             failed: 0,
-            listening,
+            class,
         };
         match self.find(addr) {
             Some(d) => *d = due,
@@ -140,9 +141,9 @@ impl Renewals {
     }
 
     /// The node's class, as the host stores it.
-    pub fn set_listening(&mut self, addr: u32, listening: bool) {
+    pub fn set_class(&mut self, addr: u32, class: Class) {
         if let Some(d) = self.find(addr) {
-            d.listening = listening;
+            d.class = class;
         }
     }
 
@@ -193,7 +194,7 @@ impl Renewals {
         }
         self.due
             .iter()
-            .find(|d| d.listening && d.may_be_asked(now_ms))
+            .find(|d| d.class == Class::Listening && d.may_be_asked(now_ms))
             .map(|d| d.addr)
     }
 
@@ -274,7 +275,7 @@ mod tests {
     fn a_sleeping_node_is_asked_when_it_is_heard() {
         let mut r = Renewals::new();
         assert!(r.is_empty() && !r.heard(1, 0));
-        assert!(r.request(1, false));
+        assert!(r.request(1, Class::Sleeping));
         assert!(r.is_due(1) && !r.is_due(2) && !r.is_empty());
         assert_eq!(r.listening_due(0), None);
         assert!(!r.heard(2, 0), "another node");
@@ -292,13 +293,13 @@ mod tests {
     #[test]
     fn a_listening_node_is_asked_at_once() {
         let mut r = Renewals::new();
-        r.request(1, false);
-        r.request(2, true);
-        r.request(3, true);
+        r.request(1, Class::Sleeping);
+        r.request(2, Class::Listening);
+        r.request(3, Class::Listening);
         assert_eq!(r.listening_due(0), Some(2));
         r.unreached(2, 0);
         assert_eq!(r.listening_due(0), Some(3), "the next one meanwhile");
-        r.set_listening(3, false);
+        r.set_class(3, Class::Sleeping);
         assert_eq!(r.listening_due(0), None);
         assert_eq!(r.listening_due(2 * S), Some(2));
     }
@@ -306,8 +307,8 @@ mod tests {
     #[test]
     fn one_exchange_at_a_time() {
         let mut r = Renewals::new();
-        r.request(1, true);
-        r.request(2, true);
+        r.request(1, Class::Listening);
+        r.request(2, Class::Listening);
         assert_eq!(may(&r, 0), [(1, true), (2, true)]);
         r.asked(1, 0);
         assert_eq!(r.listening_due(0), None);
@@ -324,8 +325,8 @@ mod tests {
     #[test]
     fn only_the_awaited_node_ends_the_exchange() {
         let mut r = Renewals::new();
-        r.request(1, true);
-        r.request(2, true);
+        r.request(1, Class::Listening);
+        r.request(2, Class::Listening);
         r.asked(1, 0);
         r.ended(2, 0);
         r.forget(2);
@@ -337,7 +338,7 @@ mod tests {
     #[test]
     fn a_node_that_is_away_is_asked_as_soon_as_it_is_back() {
         let mut r = Renewals::new();
-        r.request(1, true);
+        r.request(1, Class::Listening);
         let mut now = 0;
         for pause in [2, 4, 8, 16, 32, 64, 64, 64] {
             r.unreached(1, now);
@@ -363,7 +364,7 @@ mod tests {
     #[test]
     fn a_node_that_never_finishes_is_asked_less_and_less() {
         let mut r = Renewals::new();
-        r.request(1, true);
+        r.request(1, Class::Listening);
         let mut now = 0;
         for pause in [10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600] {
             r.asked(1, now);
@@ -377,7 +378,7 @@ mod tests {
             r.ended(1, now);
         }
         assert!(!r.heard(1, now + 3599 * S));
-        assert!(r.request(1, true));
+        assert!(r.request(1, Class::Listening));
         assert!(r.heard(1, now));
         assert_eq!(may(&r, now).len(), 1, "one entry per node");
     }
@@ -386,9 +387,9 @@ mod tests {
     fn every_node_has_room() {
         let mut r = Renewals::new();
         for addr in 1..=CAPACITY as u32 {
-            assert!(r.request(addr, false));
+            assert!(r.request(addr, Class::Sleeping));
         }
-        assert!(r.request(3, true), "in the list already");
-        assert!(!r.request(100, false));
+        assert!(r.request(3, Class::Listening), "in the list already");
+        assert!(!r.request(100, Class::Sleeping));
     }
 }

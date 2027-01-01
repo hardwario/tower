@@ -16,22 +16,26 @@
 use embassy_executor::Spawner;
 use embassy_stm32::exti::{ExtiInput, InterruptHandler};
 use embassy_stm32::flash::Flash;
-use embassy_stm32::gpio::{Flex, Level, Output, Pull, Speed};
+use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::i2c::{Config as I2cConfig, I2c, Master};
 use embassy_stm32::mode::{Async, Blocking};
 use embassy_stm32::peripherals::{
-    DMA1_CH3, DMA1_CH6, DMA1_CH7, EXTI0, EXTI2, EXTI13, IWDG, PA0, PA1, PA15, PB0, PB2, PB3, PB4, PB5, PB7,
-    PB10, PB11, PB12, PB13, PB14, PB15, PC13, PH1, SPI1, SPI2, TIM2,
+    DMA1_CH6, DMA1_CH7, EXTI0, EXTI2, EXTI13, IWDG, PA0, PB0, PB2, PB10, PB11, PB12, PB13, PB14, PB15, PC13,
+    PH1, SPI2,
 };
 use embassy_stm32::rcc::{LsConfig, Sysclk};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Peri, Peripherals, bind_interrupts, interrupt};
 use embassy_time::Duration;
-use embedded_hal::i2c::{ErrorType, I2c as I2cTrait, Operation};
 use log::LevelFilter;
 
+use crate::drivers::atsha204a;
+use crate::drivers::lis2dh12::{self, Lis2dh12};
+use crate::drivers::tmp112::{self, Tmp112};
+use crate::drivers::ws2812::StripPins;
+use crate::i2c::I2cBus;
+use crate::radio::device::RadioPins;
 use crate::storage::{Nv, Storage};
-use crate::tmp112::{self, Tmp112};
 
 // PA8 (button), PA12 (VBUS_SENSE, r2 board only) and PA7 (SPIRIT1 nIRQ) are EXTI lines 8/12/7,
 // all on EXTI4_15, no line collision (PB6 accel INT1 is line 6, PC13 header INT line 13, also
@@ -50,44 +54,31 @@ bind_interrupts!(pub(crate) struct Irqs {
 /// `log::set_max_level`.
 const LOG_LEVEL: LevelFilter = LevelFilter::Trace;
 
-// I2C2 addresses of the always-on bus devices `Board::take` quiesces at boot.
-const ACCEL_ADDR: u8 = 0x19; // LIS2DH12 accelerometer (SA0 tied high)
-const LIS2DH12_CTRL_REG1: u8 = 0x20; // ODR/enable; 0x00 = power-down
-const ATSHA_ADDR: u8 = 0x64; // ATSHA204A crypto (word address 0x01 = Sleep)
-
-/// The board's shared I²C2 bus (blocking), wrapped in an [`AtshaGuard`] so every
-/// transaction automatically re-sleeps the ATSHA204A. This is the bus type the app
-/// receives (via [`Board::tmp112`] and `release()`).
-pub type GuardedI2c = AtshaGuard<I2c<'static, Blocking, Master>>;
-
-/// The board's TMP112 on the (ATSHA-guarded) I²C2 bus (blocking), in shutdown / one-shot mode.
-pub type Tmp112Sensor = Tmp112<GuardedI2c>;
+/// The board's I²C2 bus (blocking), every transaction followed by a Sleep for the ATSHA204A. An app
+/// has it as [`Board::i2c`].
+pub type GuardedI2c = atsha204a::Guard<I2c<'static, Blocking, Master>>;
 
 /// Ready-to-use board resources handed to an app by [`Board::take`].
 ///
-/// The console is already running and the [`tmp112`](Board::tmp112) sensor is in
-/// shutdown mode (call `oneshot()` to read). The remaining fields are the
-/// board's user peripherals; build the blocks you need from them.
+/// The console is already running, and the parts of the board that would draw current on their own are
+/// at rest. Build the blocks you need from these.
 pub struct Board {
     /// Task spawner for the running executor.
     pub spawner: Spawner,
-    /// TMP112 temperature sensor, shut down and ready for `oneshot()` reads.
-    pub tmp112: Tmp112Sensor,
-    /// On-board LED pin (PH1, active-high); pass to [`led::init`](crate::led::init).
+    /// The LED (PH1, lit by a high level): [`led::init`](crate::led::init).
     pub led: Peri<'static, PH1>,
-    /// On-board button (PA8, active-high, pull-down), EXTI-bound; pass to
-    /// [`button::init_exti`](crate::button::init_exti) with [`Polarity::ActiveHigh`](crate::button::Polarity::ActiveHigh).
+    /// The button (PA8, high while pressed): [`button::init`](crate::button::init).
     pub button: ExtiInput<'static, Async>,
-    /// WS2812 strip timer (TIM2); pass to [`strip::Strip::new`](crate::strip::Strip::new).
-    pub strip_tim: Peri<'static, TIM2>,
-    /// WS2812 strip data pin (PA1).
-    pub strip_data: Peri<'static, PA1>,
-    /// WS2812 strip DMA channel (DMA1_CH3).
-    pub strip_dma: Peri<'static, DMA1_CH3>,
-    /// LIS2DH12 accelerometer INT1 line (PB6, active-high, pull-down), EXTI-bound,
-    /// for the tilt/movement interrupt. The accelerometer shares the I²C2 bus
-    /// with the TMP112; reclaim it with [`tmp112`](Self::tmp112)`.release()`.
+    /// The I²C2 bus, a `Copy` handle that every driver on it takes: the board's own thermometer
+    /// ([`tmp112`], shut down: a reading is a one-shot) and accelerometer
+    /// ([`lis2dh12`], powered down), and the modules'.
+    pub i2c: I2cBus,
+    /// The accelerometer's interrupt line (INT1 on PB6), for tilts and movement.
     pub accel_int: ExtiInput<'static, Async>,
+    /// The LED strip's output: [`strip::Strip::new`](crate::strip::Strip::new).
+    pub strip: StripPins,
+    /// The SPIRIT1 radio: [`Spirit1::new`](crate::radio::Spirit1::new).
+    pub radio: RadioPins,
     /// The one shared key-value store over the data EEPROM; see [`storage`](crate::storage).
     /// `Copy`; hand the same handle to `Net`, the [`shell`](crate::shell), and the app at once
     /// (each call locks the one store).
@@ -98,27 +89,6 @@ pub struct Board {
     /// counting in STOP, so the feeder must pet it during idle (see the `watchdog` module).
     pub iwdg: Peri<'static, IWDG>,
 
-    // --- SPIRIT1 sub-GHz radio (SPSGRF module); see [`radio`](crate::radio). ---
-    /// SPIRIT1 shutdown pin (PB7). Has a 1 MΩ hardware pull-up so the part boots
-    /// into SHUTDOWN; the driver must drive it **low** to enable the radio.
-    pub radio_sdn: Peri<'static, PB7>,
-    /// SPIRIT1 SPI chip-select (PA15): **software-controlled** (≥2 µs setup), so
-    /// the radio driver owns it as a GPIO output, not the SPI peripheral's NSS.
-    pub radio_cs: Peri<'static, PA15>,
-    /// SPI1 peripheral for the radio bus (≤10 MHz, mode 0). Blocking; see the
-    /// `"spi"` feature note in Cargo.toml.
-    pub radio_spi: Peri<'static, SPI1>,
-    /// SPI1 SCLK (PB3).
-    pub radio_sck: Peri<'static, PB3>,
-    /// SPI1 MOSI (PB5).
-    pub radio_mosi: Peri<'static, PB5>,
-    /// SPI1 MISO (PB4).
-    pub radio_miso: Peri<'static, PB4>,
-    /// SPIRIT1 GPIO0 / nIRQ (PA7, active-low), EXTI line 7 (on the bound
-    /// `EXTI4_15` group); it wakes the driver on radio events. Pulled up so the
-    /// idle (de-asserted) level is defined before the SPIRIT1 drives it.
-    pub radio_irq: ExtiInput<'static, Async>,
-
     // --- The TOWER header's bus lines for plug-in modules (the LCD Module). ---
     /// The header SPI (SPI2 on P12..P15) and its DMA channels; see [`HeaderSpi`].
     pub header_spi: HeaderSpi,
@@ -127,7 +97,7 @@ pub struct Board {
     pub header_int: HeaderInt,
     /// The PIR Module's lines (header P8 and P9); see [`PirPins`].
     pub pir: PirPins,
-    /// Header P0 (PA0): the Power Module's relay ([`power_module::Relay`](crate::power_module::Relay)),
+    /// Header P0 (PA0): the Power Module's relay ([`power::Relay`](crate::modules::power::Relay)),
     /// or the Battery Module's voltage sense. Not configured at boot.
     pub header_p0: Peri<'static, PA0>,
 }
@@ -135,7 +105,7 @@ pub struct Board {
 /// The TOWER header's SPI bus: SPI2 on header pins P14 (PB13, SCK), P13 (PB15, MOSI), P12
 /// (PB14, MISO) and P15 (PB12, the shared chip select), with SPI2's DMA channels (TX on DMA1_CH7,
 /// RX on DMA1_CH6: CH4 and CH5 carry the console). Pass to
-/// [`lcd::init`](crate::lcd::init), or build an `Spi` with [`HeaderSpiIrqs`] as the DMA
+/// [`lcd::init`](crate::modules::lcd::init), or build an `Spi` with [`HeaderSpiIrqs`] as the DMA
 /// interrupt binding.
 pub struct HeaderSpi {
     pub spi: Peri<'static, SPI2>,
@@ -181,7 +151,7 @@ impl HeaderInt {
 /// The PIR Module's lines on the TOWER header: P8 (PB0) to the detector's SERIN input and P9 (PB2)
 /// to its DIRECT LINK output, or the other way round on the module's rev 1.1, so both come with
 /// their EXTI line for DIRECT LINK's motion interrupt. Pass to
-/// [`pir::Pir::new`](crate::pir::Pir::new). Not configured at boot: an app that doesn't use them
+/// [`pir::Pir::new`](crate::modules::pir::Pir::new). Not configured at boot: an app that doesn't use them
 /// leaves both pins in their reset (analog) state.
 pub struct PirPins {
     pub p8: Peri<'static, PB0>,
@@ -190,40 +160,10 @@ pub struct PirPins {
     pub exti_p9: Peri<'static, EXTI2>,
 }
 
-/// Boot indicator timings: the common HARDWARIO TOWER power-on signature every
-/// board plays before its application starts (driven by [`Board::boot_indicator`],
-/// called from the [`app!`](crate::app) macro). Total 3 s.
-const BOOT_SETTLE_MS: u64 = 500; // do nothing first; let the supply settle (a
-// battery can bounce on its contacts at insertion), so a brown-out during this
-// window re-runs cleanly rather than mid-application.
-const BOOT_ON_MS: u64 = 2000; // LED solid on: "powered, booting".
-const BOOT_TAIL_MS: u64 = 500; // LED off: a clear gap before the app takes the LED.
-
 impl Board {
-    /// Play the common TOWER power-on LED signature on the board LED (PH1,
-    /// active-high): **500 ms off → 2 s on → 500 ms off**, then return. Called by
-    /// the [`app!`](crate::app) macro after the SDK is up and before the app's
-    /// `run`, so every board (whatever the app) shows the same 3 s boot
-    /// indication. Borrows the LED pin for the duration and hands it back, so the
-    /// app still owns `board.led` for its own [`led::init`](crate::led::init).
-    ///
-    /// Async, not blocking: the awaits let the console come up and drain the boot
-    /// backlog during the signature (the `Hello`/boot logs are emitted meanwhile),
-    /// so only the *application* is delayed by the 3 s, not the host link.
-    pub async fn boot_indicator(&mut self) {
-        let mut led = Output::new(self.led.reborrow(), Level::Low, Speed::Low);
-        embassy_time::Timer::after_millis(BOOT_SETTLE_MS).await;
-        led.set_high();
-        embassy_time::Timer::after_millis(BOOT_ON_MS).await;
-        led.set_low();
-        embassy_time::Timer::after_millis(BOOT_TAIL_MS).await;
-        // `led` drops here → the pin is released back to `self.led` for the app.
-    }
-
-    /// Initialise the board and return its resources. Call once at start-up,
-    /// typically via [`app!`](crate::app). Performs the always-on setup: clocks,
-    /// the serial console, TMP112 shutdown, and **USB-aware power management**
-    /// (see below).
+    /// Initialise the board and return its resources; [`boot::start`](crate::rt::boot::start) calls it,
+    /// once. Performs the always-on setup: clocks, the serial console, TMP112 shutdown, and **USB-aware
+    /// power management** (see below).
     ///
     /// The USB-presence-gated [`console::manager`](crate::console::manager) is spawned
     /// automatically, so every app gets the same low-power policy without wiring it up:
@@ -272,58 +212,51 @@ impl Board {
         // one on a stuck bus. SMBus parts, which reset themselves, wait 25 to 35 ms.
         i2c_config.timeout = I2C_TIMEOUT;
         i2c_bus_clear(p.PB10.reborrow(), p.PB11.reborrow());
-        let i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB11, i2c_config);
+        let mut i2c = I2c::new_blocking(p.I2C2, p.PB10, p.PB11, i2c_config);
 
         // TMP112 → shutdown (one-shot) so it doesn't free-run.
-        let mut sensor = Tmp112::new(i2c, tmp112::ADDR_VPLUS);
-        let _ = sensor.shutdown();
-        let mut i2c = sensor.release(); // reclaim the bus for the rest of the hygiene
+        let _ = Tmp112::new(&mut i2c, tmp112::ADDR_VPLUS).shutdown();
 
         // LIS2DH12 accelerometer → power-down (CTRL_REG1 = 0x00). Its POR default is
         // already power-down (~0.5 µA), but a prior configuration can persist across a
         // warm reset, so force it; the board wires only the accel's INT line, never
         // configures the part.
-        let _ = i2c.blocking_write(ACCEL_ADDR, &[LIS2DH12_CTRL_REG1, 0x00]);
+        let _ = Lis2dh12::new(&mut i2c, lis2dh12::ADDR).shutdown();
 
         // An attached LCD Module keeps its state across an MCU reset (it is powered from the
         // header): a gesture sensor left running draws hundreds of µA, a display select left
         // asserted 330 µA. Park both, whatever app runs now (each step checks the chip first).
-        crate::lcd::park(&mut i2c);
+        crate::modules::lcd::park(&mut i2c);
 
         // ATSHA204A crypto → Sleep (the last raw bus op, since any I2C traffic can re-wake
-        // it). From here on the app's bus is [`AtshaGuard`]-wrapped, so every subsequent
+        // it). From here on the app's bus is wrapped in `atsha204a::Guard`, so every subsequent
         // transaction re-sleeps it automatically; no app has to remember.
-        atsha_sleep(&mut i2c);
-
-        // Re-wrap the (already shut-down) TMP112 on the ATSHA-guarded bus for the app.
-        let sensor = Tmp112::new(AtshaGuard::new(i2c), tmp112::ADDR_VPLUS);
+        atsha204a::sleep(&mut i2c);
 
         Board {
             spawner,
-            tmp112: sensor,
             led: p.PH1,
-            // The Core Module button is active-high (press drives PA8 high; the
-            // line is externally pulled down), so it uses a pull-down and
-            // `Polarity::ActiveHigh` at the app.
+            // The line is pulled down externally, and a press drives it high.
             button: ExtiInput::new(p.PA8, p.EXTI8, Pull::Down, Irqs),
-            strip_tim: p.TIM2,
-            strip_data: p.PA1,
-            strip_dma: p.DMA1_CH3,
+            i2c: I2cBus::share(atsha204a::Guard::new(i2c)),
             // LIS2DH12 INT1 (PB6): active-high push-pull, so pull-down + rising edge.
             accel_int: ExtiInput::new(p.PB6, p.EXTI6, Pull::Down, Irqs),
+            strip: StripPins {
+                timer: p.TIM2,
+                data: p.PA1,
+                dma: p.DMA1_CH3,
+            },
+            radio: RadioPins {
+                spi: p.SPI1,
+                sck: p.PB3,
+                mosi: p.PB5,
+                miso: p.PB4,
+                cs: p.PA15,
+                sdn: p.PB7,
+                irq: ExtiInput::new(p.PA7, p.EXTI7, Pull::Up, Irqs),
+            },
             kv: Nv::install(Storage::new(Flash::new_blocking(p.FLASH))),
             iwdg: p.IWDG,
-
-            // SPIRIT1 radio resources. The driver (`Spirit1::new`) builds the
-            // blocking SPI and drives SDN/CS itself; here we just hand over the
-            // raw peripherals and the EXTI-bound nIRQ line.
-            radio_sdn: p.PB7,
-            radio_cs: p.PA15,
-            radio_spi: p.SPI1,
-            radio_sck: p.PB3,
-            radio_mosi: p.PB5,
-            radio_miso: p.PB4,
-            radio_irq: ExtiInput::new(p.PA7, p.EXTI7, Pull::Up, Irqs),
 
             header_spi: HeaderSpi {
                 spi: p.SPI2,
@@ -355,13 +288,13 @@ impl Board {
 /// - **sysclk = HSI16 (16 MHz)**: fast enough for WS2812 PWM; only affects
 ///   run-mode current, STOP-mode idle is unchanged (clock off).
 /// - **RTC ← LSE** (32.768 kHz crystal): the STOP-mode timekeeper / wake source; the
-///   [`timebase`](crate::timebase) runs on the same crystal.
+///   [`timebase`](crate::rt::timebase) runs on the same crystal.
 /// - **debug clock gated in STOP** for real low-power current.
 pub fn init() -> Peripherals {
     // First of all (rev 1.3 board): a requested reboot into the ROM bootloader goes there now,
     // from the reset state; see `sysboot`.
     #[cfg(feature = "core-module-r1")]
-    crate::sysboot::on_boot();
+    crate::rt::sysboot::on_boot();
 
     // Snapshot RCC_CSR (RTC-domain state + hardware reset-cause flags) BEFORE embassy's clock
     // init touches it, then clear the sticky reset flags so every boot reports its own cause.
@@ -370,7 +303,7 @@ pub fn init() -> Peripherals {
     // the LSE/backup domain: every slow boot inherited a fully-matched domain + pin reset;
     // the proven cause is the EEPROM KV compaction CPU stall in init_session, ≈5.2 s, see
     // docs/firmware/storage.md. Kept: cheap, and reset-cause + domain state are generally useful.)
-    // Read it back with [`preinit_csr`]; `examples/lse_probe.rs` decodes and logs it each boot.
+    // Read it back with [`preinit_csr`]; `bench/lse_probe.rs` decodes and logs it each boot.
     let csr = embassy_stm32::pac::RCC.csr().read();
     PREINIT_CSR.store(csr.0, core::sync::atomic::Ordering::Relaxed);
     embassy_stm32::pac::RCC.csr().modify(|w| w.set_rmvf(true));
@@ -379,31 +312,10 @@ pub fn init() -> Peripherals {
     config.rcc.hsi = true;
     config.rcc.sys = Sysclk::HSI;
     config.rcc.ls = LsConfig::default_lse();
-    // LSE crystal drive strength, selectable per build (TOWER_FEATURES=lse-drive-…). Default =
-    // embassy's default_lse() = MediumHigh. Higher drive trades ~0.1-0.5 µA of STOP current
-    // for oscillation robustness. (Swept Low/MediumHigh/High on the bench 2026-07-05: drive
-    // has NO effect on the ~5.2 s bimodal-boot delay (that is the KV compaction stall), but
-    // the knob is kept for crystal-robustness experiments on marginal boards.)
-    #[cfg(any(
-        feature = "lse-drive-low",
-        feature = "lse-drive-medium-low",
-        feature = "lse-drive-high"
-    ))]
-    if let Some(lse) = &mut config.rcc.ls.lse {
-        #[cfg(feature = "lse-drive-low")]
-        {
-            lse.mode = embassy_stm32::rcc::LseMode::Oscillator(embassy_stm32::rcc::LseDrive::Low);
-        }
-        #[cfg(feature = "lse-drive-medium-low")]
-        {
-            lse.mode = embassy_stm32::rcc::LseMode::Oscillator(embassy_stm32::rcc::LseDrive::MediumLow);
-        }
-        #[cfg(feature = "lse-drive-high")]
-        {
-            lse.mode = embassy_stm32::rcc::LseMode::Oscillator(embassy_stm32::rcc::LseDrive::High);
-        }
-    }
-    // No HSI48 on the r2 board: only the RNG runs on it, and `trng_words` starts it for the draw.
+    // The LSE drive stays at `default_lse()`'s MediumHigh. (Swept Low/MediumHigh/High on the bench
+    // 2026-07-05: higher trades ~0.1-0.5 µA of STOP current for oscillation robustness, and has NO
+    // effect on the ~5.2 s bimodal-boot delay, which is the KV compaction stall.)
+    // No HSI48 on the r2 board: only the RNG runs on it, and `rng::trng_words` starts it for the draw.
     // (embassy's default is `Some`: it would start HSI48 and wait for it after every RTC wake, and
     // leave `EN_VREFINT` set, which keeps VREFINT on in STOP and is not allowed there with the
     // executor's `ULP`: RM0367, SYSCFG_CFGR3.)
@@ -421,7 +333,7 @@ pub fn init() -> Peripherals {
     }
     config.enable_debug_during_sleep = false;
     let p = embassy_stm32::init(config);
-    crate::timebase::init();
+    crate::rt::timebase::init();
     p
 }
 
@@ -472,7 +384,7 @@ pub fn unique_id() -> [u8; 12] {
 }
 
 /// Displays the unique ID as `XXXXXXXX-XXXXXXXX-XXXXXXXX`: the three words of
-/// [`unique_id_words`] in hex, `U_ID[31:0]` first (the `uid:` line of `system resource print` and
+/// [`unique_id_words`] in hex, `U_ID[31:0]` first (the `uid:` line of `system status` and
 /// the push button's pairing log line).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UniqueId(pub [u32; 3]);
@@ -495,232 +407,12 @@ impl core::fmt::Display for UniqueId {
 /// This unit's stable 32-bit radio address, derived from the STM32's 96-bit unique device ID
 /// ([`unique_id`]): CRC-32/IEEE over the ID, clamped to never be 0 (`0` is the "gateway not yet
 /// known" dest in the pairing JOIN_REQ, and the "unset / auto" sentinel of the
-/// [`shell` `addr` setting](crate::shell::radio_addr)). Collisions across a fleet
+/// [`addr` setting](crate::settings::ADDR)). Collisions across a fleet
 /// are birthday-bounded (~2⁻³² per pair), acceptable for network addressing; an
 /// operator can pin an explicit or random address instead (`system settings set addr`).
 pub fn unique_id32() -> u32 {
     let addr = tower_protocol::crc::crc32_ieee(&unique_id());
     if addr == 0 { 1 } else { addr }
-}
-
-/// Which entropy source served [`rand_u32`]; see [`rand_source`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RandSource {
-    /// The STM32L0 hardware TRNG (conditioned analog noise).
-    Trng,
-    /// The non-cryptographic software fallback ([`rand_u32_sw`]); the TRNG failed to come up.
-    Fallback,
-}
-
-impl RandSource {
-    /// Short label (`system resource print` `rng:` line, the `addr=random` reply).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RandSource::Trng => "TRNG",
-            RandSource::Fallback => "SW fallback",
-        }
-    }
-}
-
-/// Source of the most recent draw ([`rand_u32`], or [`trng_fill`]'s TRNG attempt): 0 = none
-/// yet, 1 = TRNG, 2 = fallback / TRNG unavailable.
-static RAND_SOURCE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-
-/// Which source the most recent [`rand_u32`] used, probing once (one discarded draw) if nothing
-/// has drawn yet. Lets a bench check prove the TRNG actually runs (`system resource print` →
-/// `rng: TRNG`) instead of silently living on the fallback.
-pub fn rand_source() -> RandSource {
-    use core::sync::atomic::Ordering::Relaxed;
-    if RAND_SOURCE.load(Relaxed) == 0 {
-        let _ = rand_u32();
-    }
-    match RAND_SOURCE.load(Relaxed) {
-        1 => RandSource::Trng,
-        _ => RandSource::Fallback,
-    }
-}
-
-/// A random `u32` from the STM32L0's hardware **TRNG** (analog-noise entropy source,
-/// RM0367 §21), falling back to the non-cryptographic [`rand_u32_sw`] (with a one-time `warn!`
-/// and [`rand_source`] reporting it) if the RNG can't be brought up, so the caller always gets a
-/// usable non-zero value. No `.await` inside, so it runs to completion without another task
-/// racing the RCC.
-///
-/// One-shot use only (minting a `system settings set addr=random`); the per-packet retransmit
-/// backoff in the net layer stays on its own cheap software PRNG. Network addresses are not
-/// secrets. Key material never comes from here: OTA pairing draws its X25519 ephemerals with
-/// [`trng_fill`], which has no fallback.
-pub fn rand_u32() -> u32 {
-    use core::sync::atomic::Ordering::Relaxed;
-    match rand_u32_trng() {
-        Some(x) => {
-            RAND_SOURCE.store(1, Relaxed);
-            x
-        }
-        None => {
-            if RAND_SOURCE.load(Relaxed) != 2 {
-                log::warn!(target: "rng", "TRNG unavailable, using the non-cryptographic fallback");
-            }
-            RAND_SOURCE.store(2, Relaxed);
-            rand_u32_sw()
-        }
-    }
-}
-
-/// Fill `out` from the hardware **TRNG only** (key material: the OTA-pairing X25519
-/// ephemerals). Never falls back to the software PRNG: `false` means the TRNG could not deliver
-/// (HSI48 never started, a clock error, a stall, or a failed continuous test) and `out` must not
-/// be used. Updates [`rand_source`]. Same bring-up / restore as [`rand_u32`] (see
-/// `trng_words`), one bring-up for the whole buffer; no `.await` inside.
-pub fn trng_fill(out: &mut [u8]) -> bool {
-    use core::sync::atomic::Ordering::Relaxed;
-    let mut ok = true;
-    for chunk in out.chunks_mut(16) {
-        let mut w = [0u32; 4];
-        let n = chunk.len().div_ceil(4);
-        ok &= trng_words(&mut w[..n]);
-        for (dst, word) in chunk.chunks_mut(4).zip(w) {
-            dst.copy_from_slice(&word.to_le_bytes()[..dst.len()]);
-        }
-        w = [0; 4];
-        core::hint::black_box(&w);
-        if !ok {
-            break;
-        }
-    }
-    if !ok {
-        out.fill(0);
-    }
-    RAND_SOURCE.store(if ok { 1 } else { 2 }, Relaxed);
-    ok
-}
-
-/// One conditioned word from the hardware RNG (non-zero, for an address), or `None` if it can't
-/// be brought up.
-fn rand_u32_trng() -> Option<u32> {
-    let mut w = [0u32];
-    (trng_words(&mut w) && w[0] != 0).then_some(w[0])
-}
-
-/// Fill `out` with conditioned words from the hardware RNG; `false` if it can't be brought up
-/// or a word fails the continuous test.
-///
-/// The L0's RNG is clocked from **HSI48**, and HSI48 only starts with the VREFINT reference routed
-/// to it (`SYSCFG_CFGR3.ENREF_HSI48`, which needs the SYSCFG clock). On the rev 1.3 board
-/// embassy's clock init has already done that (`init_hsi48`, for the USB console), on the r2 board
-/// nothing has (see [`init`]). So this function does the whole sequence itself, and snapshots +
-/// **restores** everything it touches (the SYSCFG clock, the `CFGR3` reference bits, HSI48 on/off,
-/// the `CLK48SEL` mux, the RNG clock): forcing HSI48 off would fight embassy's clock state, and
-/// leaving `EN_VREFINT` set would keep VREFINT on in STOP. After a STOP that VREFINT slept through
-/// (`PWR_CR.ULP`, see [`executor`](crate::executor)) it takes up to 3 ms to come back; the wait for
-/// HSI48 below covers that.
-///
-/// **Continuous test** (the FIPS 140-2 style "stuck output" check): a word equal to the one before
-/// it fails the whole draw. A healthy source repeats a 32-bit word with probability 2⁻³², and a
-/// stuck one must never feed a key.
-fn trng_words(out: &mut [u32]) -> bool {
-    use embassy_stm32::pac::rcc::vals::Clk48sel;
-    use embassy_stm32::pac::{RCC, RNG, SYSCFG};
-
-    let syscfg_was_on = RCC.apb2enr().read().syscfgen();
-    RCC.apb2enr().modify(|w| w.set_syscfgen(true));
-    let cfgr3_was = SYSCFG.cfgr3().read();
-    SYSCFG.cfgr3().modify(|w| {
-        w.set_enref_hsi48(true);
-        w.set_en_vrefint(true);
-    });
-    let hsi48_was_on = RCC.crrcr().read().hsi48on();
-    let clk48_was = RCC.ccipr().read().clk48sel();
-    RCC.crrcr().modify(|w| w.set_hsi48on(true));
-
-    let mut ok = false;
-    // Bounded wait for HSI48 (it also covers the VREFINT start-up when the reference was off).
-    let mut spins = 0u32;
-    let mut ready = true;
-    while !RCC.crrcr().read().hsi48rdy() {
-        spins += 1;
-        if spins > 100_000 {
-            ready = false;
-            break;
-        }
-    }
-    if ready {
-        RCC.ccipr().modify(|w| w.set_clk48sel(Clk48sel::HSI48));
-        RCC.ahbenr().modify(|w| w.set_rngen(true));
-        RNG.cr().write(|w| w.set_rngen(true)); // rngen=1, ie=0, ced=0 (clock-check on)
-
-        // Wait for each conditioned word. A seed error (SEIS) means "clear it, toss a word,
-        // retry"; a clock error (CEIS), a stall or a repeated word gives up (→ `false`).
-        let mut prev: Option<u32> = None;
-        let mut filled = 0;
-        'read: for _ in 0..64 + out.len() {
-            spins = 0;
-            loop {
-                let sr = RNG.sr().read();
-                if sr.ceis() {
-                    break 'read;
-                }
-                if sr.seis() {
-                    RNG.sr().modify(|w| w.set_seis(false));
-                    let _ = RNG.dr().read();
-                    prev = None; // the continuous test restarts after a reseed
-                    break; // retry the outer loop
-                }
-                if sr.drdy() {
-                    let w = RNG.dr().read();
-                    if prev == Some(w) {
-                        break 'read; // stuck output: fail the whole draw
-                    }
-                    prev = Some(w);
-                    out[filled] = w;
-                    filled += 1;
-                    if filled == out.len() {
-                        ok = true;
-                        break 'read;
-                    }
-                    break; // next word
-                }
-                spins += 1;
-                if spins > 100_000 {
-                    break 'read;
-                }
-            }
-        }
-        RNG.cr().write(|w| w.set_rngen(false));
-        RCC.ahbenr().modify(|w| w.set_rngen(false));
-    }
-
-    // Hand the clock tree back exactly as found (embassy's view of it stays true).
-    RCC.ccipr().modify(|w| w.set_clk48sel(clk48_was));
-    if !hsi48_was_on {
-        RCC.crrcr().modify(|w| w.set_hsi48on(false));
-    }
-    SYSCFG.cfgr3().modify(|w| {
-        w.set_enref_hsi48(cfgr3_was.enref_hsi48());
-        w.set_en_vrefint(cfgr3_was.en_vrefint());
-    });
-    if !syscfg_was_on {
-        RCC.apb2enr().modify(|w| w.set_syscfgen(false));
-    }
-    if !ok {
-        out.fill(0);
-    }
-    ok
-}
-
-/// Software fallback for [`rand_u32`], **not cryptographic**. Mixes the chip UID, the
-/// uptime tick, and a rolling internal state, then runs one xorshift step (host-tested in
-/// [`tower_shell::xorshift32_nonzero`], which forces the seed non-zero). Used only if
-/// the hardware TRNG is somehow unavailable (reported by [`rand_source`]); successive calls
-/// (and different units) diverge.
-fn rand_u32_sw() -> u32 {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static STATE: AtomicU32 = AtomicU32::new(0);
-    let seed =
-        STATE.load(Ordering::Relaxed) ^ unique_id32() ^ (embassy_time::Instant::now().as_ticks() as u32);
-    let x = tower_shell::xorshift32_nonzero(seed);
-    STATE.store(x, Ordering::Relaxed);
-    x
 }
 
 /// The longest an I²C2 transaction may take.
@@ -804,121 +496,5 @@ fn i2c_bus_clear(scl: Peri<'_, PB10>, sda: Peri<'_, PB11>) {
         embassy_time::block_for(HALF);
         sda.set_high();
         embassy_time::block_for(HALF);
-    }
-}
-
-/// Put the on-board **ATSHA204A** crypto (I²C 0x64) back to Sleep (word address `0x01`,
-/// idle ~30 nA). Awake it draws far more (up to ~200 µA idle), enough to dwarf the µA
-/// STOP-mode floor. **Assume any I²C transaction on the shared bus can wake it**, so it
-/// must be re-slept after *every* other transaction; the [`AtshaGuard`] bus wrapper does
-/// this automatically, so most code never calls this directly. NACK handling (incl. the
-/// just-woken case) is [`atsha_sleep_retry`]'s.
-///
-/// Also **learns whether the chip is fitted**: [`Board::take`] calls this right after bus
-/// traffic that is guaranteed to wake a fitted ATSHA (the TMP112 pointer write holds SDA low
-/// ~80 µs), so a Sleep that is NACKed even after the wake delay means "no ATSHA on this board
-/// variant", and the [`AtshaGuard`] then skips the delayed retry (and its ~3 ms busy-wait).
-pub fn atsha_sleep(i2c: &mut I2c<'static, Blocking, Master>) {
-    let acked = atsha_sleep_retry(i2c, true);
-    ATSHA_PRESENT.store(acked, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether an ATSHA204A answered the last explicit [`atsha_sleep`] (boot); `true` until then,
-/// so an unknown board errs on the side of the retry.
-static ATSHA_PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
-
-/// ATSHA204A wake-to-command delay (datasheet t_WHI = 2.5 ms) plus margin.
-pub(crate) const ATSHA_WAKE_DELAY: Duration = Duration::from_millis(3);
-
-/// Whether the board has an ATSHA204A (as learned at boot by [`atsha_sleep`]).
-pub(crate) fn atsha_fitted() -> bool {
-    ATSHA_PRESENT.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-/// One ATSHA204A Sleep attempt, no retry: whether it was ACKed. The shared bus
-/// ([`I2cBus::rest`](crate::i2c::I2cBus::rest)) waits out the wake delay asynchronously between
-/// two of these instead of the [`AtshaGuard`]'s busy-wait.
-pub(crate) fn atsha_sleep_once<B: I2cTrait>(bus: &mut B) -> bool {
-    bus.write(ATSHA_ADDR, &[0x01]).is_ok()
-}
-
-/// Send the ATSHA204A Sleep command, retrying **once after ~3 ms** if it is NACKed.
-///
-/// Why the retry: the ATSHA wakes on SDA held low for ≥ 60 µs (t_WLO), and ordinary traffic
-/// does that. At 100 kHz a `0x00` byte plus its ACK holds SDA low ~90 µs (the TMP112's pointer
-/// `0x00` before every temperature read, the boot LIS2DH12 `CTRL_REG1 = 0x00` write). A chip just
-/// woken that way ignores the bus for t_WHI = 2.5 ms, so a Sleep sent ~100 µs later is NACKed
-/// (indistinguishable from "already asleep"), and the chip idles awake until its own ~1.3 s
-/// watchdog (I_IDLE is hundreds of µA: at 1 read/min that is ~4 µA average, the whole 5.1 µA STOP
-/// floor again). Retrying after t_WHI lands the Sleep on a listening chip.
-///
-/// Cost: a ~3 ms busy-wait after every NACKed attempt, i.e. after most guarded transactions, since
-/// an asleep chip NACKs too (a NACKed address phase never wakes it: the address byte `0xC8` has
-/// no long zero run and no data byte follows). Boards without the chip skip it (`retry = false`,
-/// see [`atsha_sleep`]). Returns whether either attempt was ACKed (= a chip is fitted).
-/// **Needs a PPK2 trace to confirm** the wake + recovered µA on hardware (bench TODO).
-fn atsha_sleep_retry<B: I2cTrait>(bus: &mut B, retry: bool) -> bool {
-    use embedded_hal::i2c::{Error as _, ErrorKind};
-    match bus.write(ATSHA_ADDR, &[0x01]) {
-        Ok(()) => true,
-        Err(e) if retry && matches!(e.kind(), ErrorKind::NoAcknowledge(_)) => {
-            embassy_time::block_for(ATSHA_WAKE_DELAY);
-            bus.write(ATSHA_ADDR, &[0x01]).is_ok()
-        }
-        Err(_) => false,
-    }
-}
-
-/// I²C bus wrapper that re-sleeps the on-board **ATSHA204A** (0x64) after **every**
-/// transaction to another device. The ATSHA shares the I²C2 bus and, conservatively,
-/// *any* traffic can wake it into ~200 µA idle (its watchdog only auto-sleeps it ~1.3 s
-/// after a wake), which would dwarf the µA STOP-mode floor. Wrapping the bus makes the
-/// "re-sleep after each transaction" policy automatic, so the sensor drivers and apps
-/// can't forget it. Transactions addressed to the ATSHA itself are passed through
-/// untouched, so a deliberate crypto sequence still manages its own wake/sleep. The
-/// re-sleep retries once after the chip's wake delay ([`atsha_sleep_retry`]), adding a
-/// ~3 ms busy-wait to each guarded transaction on boards where the chip is fitted.
-///
-/// It implements [`embedded_hal::i2c::I2c`], so it drops in wherever a raw bus went (the
-/// [`Tmp112`] / [`Lis2dh12`](crate::lis2dh12::Lis2dh12) drivers are
-/// generic over it). Use [`into_inner`](Self::into_inner) for deliberate *unguarded*
-/// access (e.g. a raw bus scan).
-pub struct AtshaGuard<T> {
-    inner: T,
-}
-
-impl<T> AtshaGuard<T> {
-    /// Wrap `inner` so every non-ATSHA transaction is followed by an ATSHA sleep.
-    pub fn new(inner: T) -> Self {
-        Self { inner }
-    }
-
-    /// Unwrap and return the raw (unguarded) bus.
-    pub fn into_inner(self) -> T {
-        self.inner
-    }
-
-    /// The raw (unguarded) bus, borrowed: traffic through it does not re-sleep the ATSHA.
-    pub(crate) fn inner_mut(&mut self) -> &mut T {
-        &mut self.inner
-    }
-}
-
-impl<T: ErrorType> ErrorType for AtshaGuard<T> {
-    type Error = T::Error;
-}
-
-impl<T: I2cTrait> I2cTrait for AtshaGuard<T> {
-    fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), Self::Error> {
-        i2c_recover();
-        let r = self.inner.transaction(address, operations);
-        // Re-sleep the ATSHA after traffic to any *other* device. Issued on `inner`
-        // directly (never recurses through the guard); a NACK gets one delayed retry (the chip
-        // may have just been woken by this very transaction), then is ignored.
-        if address != ATSHA_ADDR {
-            let fitted = ATSHA_PRESENT.load(core::sync::atomic::Ordering::Relaxed);
-            let _ = atsha_sleep_retry(&mut self.inner, fitted);
-        }
-        r
     }
 }

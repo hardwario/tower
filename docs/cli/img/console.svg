@@ -113,22 +113,22 @@
 <text x="604.8" y="247.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="247.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="630.0" y="247.5" fill="#c09bf5" textLength="75.6" xml:space="preserve">heartbeat</text>
-<text x="705.6" y="247.5" fill="#92929e" textLength="25.2" xml:space="preserve"> = </text>
-<text x="730.8" y="247.5" fill="#46c55a" textLength="25.2" xml:space="preserve">900</text>
+<text x="705.6" y="247.5" fill="#92929e" textLength="16.8" xml:space="preserve">: </text>
+<text x="722.4" y="247.5" fill="#46c55a" textLength="25.2" xml:space="preserve">900</text>
 <text x="1100.4" y="247.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="265.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="265.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="265.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="630.0" y="265.5" fill="#c09bf5" textLength="109.2" xml:space="preserve">report-period</text>
-<text x="739.2" y="265.5" fill="#92929e" textLength="25.2" xml:space="preserve"> = </text>
-<text x="764.4" y="265.5" fill="#46c55a" textLength="16.8" xml:space="preserve">60</text>
+<text x="630.0" y="265.5" fill="#c09bf5" textLength="109.2" xml:space="preserve">sample-period</text>
+<text x="739.2" y="265.5" fill="#92929e" textLength="16.8" xml:space="preserve">: </text>
+<text x="756.0" y="265.5" fill="#46c55a" textLength="16.8" xml:space="preserve">60</text>
 <text x="1100.4" y="265.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="283.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="283.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="283.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="630.0" y="283.5" fill="#c09bf5" textLength="33.6" xml:space="preserve">band</text>
-<text x="663.6" y="283.5" fill="#92929e" textLength="25.2" xml:space="preserve"> = </text>
-<text x="688.8" y="283.5" fill="#46c55a" textLength="42.0" xml:space="preserve">eu868</text>
+<text x="663.6" y="283.5" fill="#92929e" textLength="16.8" xml:space="preserve">: </text>
+<text x="680.4" y="283.5" fill="#46c55a" textLength="42.0" xml:space="preserve">eu868</text>
 <text x="1100.4" y="283.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="301.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="301.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
@@ -151,7 +151,7 @@
 <text x="0.0" y="355.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="355.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="355.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="630.0" y="355.5" fill="#f07878" textLength="176.4" xml:space="preserve">✖ result 1: not found</text>
+<text x="630.0" y="355.5" fill="#f07878" textLength="92.4" xml:space="preserve">✖ not found</text>
 <text x="1100.4" y="355.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="373.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="373.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
@@ -168,53 +168,43 @@
 <text x="798.0" y="391.5" fill="#c09bf5" textLength="75.6" xml:space="preserve">heartbeat</text>
 <text x="873.6" y="391.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
 <text x="882.0" y="391.5" fill="#46c55a" textLength="25.2" xml:space="preserve">900</text>
-<text x="915.6" y="391.5" fill="#c09bf5" textLength="109.2" xml:space="preserve">report-period</text>
-<text x="1024.8" y="391.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="1033.2" y="391.5" fill="#46c55a" textLength="16.8" xml:space="preserve">60</text>
 <text x="1100.4" y="391.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="409.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="409.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="409.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="646.8" y="409.5" fill="#c09bf5" textLength="100.8" xml:space="preserve">report-delta</text>
-<text x="747.6" y="409.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="756.0" y="409.5" fill="#46c55a" textLength="33.6" xml:space="preserve">0.50</text>
-<text x="798.0" y="409.5" fill="#c09bf5" textLength="25.2" xml:space="preserve">led</text>
-<text x="823.2" y="409.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="831.6" y="409.5" fill="#46c55a" textLength="16.8" xml:space="preserve">on</text>
-<text x="856.8" y="409.5" fill="#c09bf5" textLength="75.6" xml:space="preserve">hold-time</text>
-<text x="932.4" y="409.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="940.8" y="409.5" fill="#46c55a" textLength="33.6" xml:space="preserve">1000</text>
-<text x="982.8" y="409.5" fill="#c09bf5" textLength="42.0" xml:space="preserve">accel</text>
-<text x="1024.8" y="409.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="1033.2" y="409.5" fill="#46c55a" textLength="50.4" xml:space="preserve">medium</text>
+<text x="630.0" y="409.5" fill="#5cc8d7" textLength="50.4" xml:space="preserve">system</text>
+<text x="688.8" y="409.5" fill="#5cc8d7" textLength="67.2" xml:space="preserve">settings</text>
+<text x="764.4" y="409.5" fill="#fab219" textLength="25.2" xml:space="preserve">set</text>
+<text x="798.0" y="409.5" fill="#c09bf5" textLength="109.2" xml:space="preserve">sample-period</text>
+<text x="907.2" y="409.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
+<text x="915.6" y="409.5" fill="#46c55a" textLength="16.8" xml:space="preserve">60</text>
 <text x="1100.4" y="409.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="427.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="427.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="427.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="646.8" y="427.5" fill="#c09bf5" textLength="109.2" xml:space="preserve">click-timeout</text>
-<text x="756.0" y="427.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="764.4" y="427.5" fill="#46c55a" textLength="25.2" xml:space="preserve">500</text>
+<text x="630.0" y="427.5" fill="#92929e" textLength="16.8" xml:space="preserve">❯ </text>
+<text x="646.8" y="427.5" fill="#5cc8d7" textLength="50.4" xml:space="preserve">system</text>
+<text x="705.6" y="427.5" fill="#5cc8d7" textLength="42.0" xml:space="preserve">crash</text>
+<text x="756.0" y="427.5" fill="#fab219" textLength="50.4" xml:space="preserve">status</text>
 <text x="1100.4" y="427.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="445.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="445.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="445.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<text x="630.0" y="445.5" fill="#5cc8d7" textLength="42.0" xml:space="preserve">radio</text>
-<text x="680.4" y="445.5" fill="#5cc8d7" textLength="67.2" xml:space="preserve">settings</text>
-<text x="756.0" y="445.5" fill="#fab219" textLength="25.2" xml:space="preserve">set</text>
-<text x="789.6" y="445.5" fill="#c09bf5" textLength="33.6" xml:space="preserve">band</text>
-<text x="823.2" y="445.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="831.6" y="445.5" fill="#46c55a" textLength="42.0" xml:space="preserve">eu868</text>
-<text x="882.0" y="445.5" fill="#c09bf5" textLength="58.8" xml:space="preserve">channel</text>
-<text x="940.8" y="445.5" fill="#92929e" textLength="8.4" xml:space="preserve">=</text>
-<text x="949.2" y="445.5" fill="#46c55a" textLength="8.4" xml:space="preserve">0</text>
+<text x="630.0" y="445.5" fill="#c09bf5" textLength="84.0" xml:space="preserve">last crash</text>
+<text x="714.0" y="445.5" fill="#92929e" textLength="16.8" xml:space="preserve">: </text>
+<text x="730.8" y="445.5" fill="#46c55a" textLength="42.0" xml:space="preserve">panic</text>
 <text x="1100.4" y="445.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="463.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="463.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="463.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="630.0" y="463.5" fill="#c09bf5" textLength="58.8" xml:space="preserve">message</text>
+<text x="688.8" y="463.5" fill="#92929e" textLength="16.8" xml:space="preserve">: </text>
+<text x="705.6" y="463.5" fill="#46c55a" textLength="369.6" xml:space="preserve">src/main.rs:41:9: the sensor on I2C1 did not</text>
 <text x="1100.4" y="463.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="481.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="481.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="481.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
+<text x="646.8" y="481.5" fill="#46c55a" textLength="394.8" xml:space="preserve">answer its address in 5 tries, one second apart</text>
 <text x="1100.4" y="481.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="499.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="499.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
@@ -235,24 +225,22 @@
 <text x="0.0" y="571.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="571.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="571.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<rect x="630.0" y="558.0" width="50.7" height="18.3" fill="#33333f"/>
-<text x="630.0" y="571.5" fill="#5cc8d7" textLength="50.4" xml:space="preserve"> info </text>
-<rect x="680.4" y="558.0" width="33.9" height="18.3" fill="#33333f"/>
-<rect x="714.0" y="558.0" width="84.3" height="18.3" fill="#5cc8d7"/>
-<text x="714.0" y="571.5" fill="#121216" font-weight="bold" textLength="84.0" xml:space="preserve"> settings </text>
+<rect x="630.0" y="558.0" width="67.5" height="18.3" fill="#33333f"/>
+<text x="630.0" y="571.5" fill="#fab219" textLength="67.2" xml:space="preserve"> status </text>
+<rect x="697.2" y="558.0" width="17.1" height="18.3" fill="#33333f"/>
+<rect x="714.0" y="558.0" width="67.5" height="18.3" fill="#5cc8d7"/>
+<text x="714.0" y="571.5" fill="#121216" font-weight="bold" textLength="67.2" xml:space="preserve"> eeprom </text>
+<rect x="781.2" y="558.0" width="17.1" height="18.3" fill="#33333f"/>
 <rect x="798.0" y="558.0" width="59.1" height="18.3" fill="#33333f"/>
-<text x="798.0" y="571.5" fill="#5cc8d7" textLength="58.8" xml:space="preserve"> stack </text>
-<rect x="856.8" y="558.0" width="25.5" height="18.3" fill="#33333f"/>
-<rect x="882.0" y="558.0" width="84.3" height="18.3" fill="#33333f"/>
-<text x="882.0" y="571.5" fill="#fab219" textLength="84.0" xml:space="preserve"> identity </text>
-<rect x="966.0" y="558.0" width="126.3" height="18.3" fill="#33333f"/>
+<text x="798.0" y="571.5" fill="#5cc8d7" textLength="58.8" xml:space="preserve"> crash </text>
+<rect x="856.8" y="558.0" width="235.5" height="18.3" fill="#33333f"/>
 <text x="1100.4" y="571.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
 <text x="0.0" y="589.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="604.8" y="589.5" fill="#474754" textLength="8.4" xml:space="preserve">│</text>
 <text x="613.2" y="589.5" fill="#6cabf0" textLength="8.4" xml:space="preserve">│</text>
-<rect x="630.0" y="576.0" width="151.5" height="18.3" fill="#33333f"/>
-<text x="630.0" y="589.5" fill="#5cc8d7" textLength="151.2" xml:space="preserve"> resource  eeprom </text>
-<rect x="781.2" y="576.0" width="17.1" height="18.3" fill="#33333f"/>
+<rect x="630.0" y="576.0" width="143.1" height="18.3" fill="#33333f"/>
+<text x="630.0" y="589.5" fill="#5cc8d7" textLength="142.8" xml:space="preserve"> settings  stack </text>
+<rect x="772.8" y="576.0" width="25.5" height="18.3" fill="#33333f"/>
 <rect x="798.0" y="576.0" width="67.5" height="18.3" fill="#33333f"/>
 <text x="798.0" y="589.5" fill="#fab219" textLength="67.2" xml:space="preserve"> reboot </text>
 <rect x="865.2" y="576.0" width="227.1" height="18.3" fill="#33333f"/>

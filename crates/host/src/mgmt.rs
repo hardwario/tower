@@ -1,18 +1,17 @@
-//! Host-side management-channel session helpers: issue one `MgmtRequest`
-//! over a [`Transport`] and reassemble its chunked `MgmtResponse`. Same
-//! transport-generic design as `session.rs` (testable over `MockPort`); shared by the
-//! `tower gateway` startup verification, the gateway engine's synchronous paths, and
-//! the cable-pairing client (`nodes add --port`, which drives a *node's* port).
+//! Host-side management-channel session helpers: issue one `MgmtRequest` over a [`Transport`] and put
+//! the frames of its answer together. Same transport-generic design as `session.rs` (testable over an
+//! in-memory port); shared by the gateway bridge's startup verification and its engine, the cable
+//! pairing (which drives a *node's* port) and the bench harness.
 //!
-//! Also home of the **owned** mirrors of the borrowed `tower_protocol::mgmt` reply
-//! records (the wire types borrow the frame buffer; everything above the transport
-//! wants owned data).
+//! Also home of the **owned** mirrors of the borrowed `tower_protocol::mgmt` records (the wire types
+//! borrow the frame buffer; what keeps one wants owned data).
 
 use std::time::{Duration, Instant};
 
-use tower_protocol::mgmt::{DeviceInfo, DeviceRole, MgmtOp, NodeEntry, QueueEntry};
+use tower_protocol::mgmt::{Band, DeviceInfo, DeviceRole, MgmtOp, MgmtResult, NodeEntry};
 use tower_protocol::msg::{MgmtRequest, MgmtResponse};
-use tower_protocol::{FrameDecoder, MAX_WIRE, MsgType, encode_frame};
+use tower_protocol::props::Class;
+use tower_protocol::{FrameDecoder, MAX_WIRE, Msg, MsgType, decode_payload, encode_frame};
 
 use crate::session::{LockstepGate, Mismatch, Transport, read_some};
 
@@ -20,13 +19,10 @@ use crate::session::{LockstepGate, Mismatch, Transport, read_some};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfoOwned {
     pub role: DeviceRole,
+    /// The device's own radio address.
     pub addr: u32,
-    pub band: u8,
+    pub band: Band,
     pub channel: u8,
-    pub node_capacity: u8,
-    pub node_count: u8,
-    pub provisioned: bool,
-    pub gw_addr: u32,
     pub firmware_name: String,
     /// The firmware version string, the same one `Hello` carries.
     pub firmware_version: String,
@@ -39,10 +35,6 @@ impl From<DeviceInfo<'_>> for DeviceInfoOwned {
             addr: d.addr,
             band: d.band,
             channel: d.channel,
-            node_capacity: d.node_capacity,
-            node_count: d.node_count,
-            provisioned: d.provisioned,
-            gw_addr: d.gw_addr,
             firmware_name: d.firmware_name.to_string(),
             firmware_version: d.firmware_version.to_string(),
         }
@@ -53,12 +45,13 @@ impl From<DeviceInfo<'_>> for DeviceInfoOwned {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeEntryOwned {
     pub addr: u32,
+    /// Empty: not named yet.
     pub name: String,
-    pub flags: u8,
+    pub class: Class,
     /// The table the registry stored (its `table::fingerprint`; `table::NO_TABLE` = none).
     pub table: u32,
-    pub last_seen: u32,
-    pub rssi: i8,
+    pub seen_s_ago: Option<u32>,
+    pub rssi: Option<i8>,
     pub uplinks: u32,
     pub queued: u8,
     /// The node's key is being replaced (`NodeEntry::renewing`).
@@ -70,9 +63,9 @@ impl From<NodeEntry<'_>> for NodeEntryOwned {
         Self {
             addr: e.addr,
             name: e.name.to_string(),
-            flags: e.flags,
+            class: e.class,
             table: e.table,
-            last_seen: e.last_seen,
+            seen_s_ago: e.seen_s_ago,
             rssi: e.rssi,
             uplinks: e.uplinks,
             queued: e.queued,
@@ -81,60 +74,82 @@ impl From<NodeEntry<'_>> for NodeEntryOwned {
     }
 }
 
-/// Owned `QueueEntry`: one pending downlink from `QueueList`. (Engine paths decode
-/// the borrowed records directly today; this owned mirror serves the HIL-style
-/// consumers and keeps the record set symmetric.)
-#[allow(dead_code)]
+/// Why an answer's records cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerError {
+    /// A frame of it was lost on the serial link: a record is missing, and nobody knows which.
+    Incomplete,
+    /// A record does not decode, or is not there.
+    Unreadable,
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Incomplete => "the device's answer arrived incomplete (a part was lost)",
+            Self::Unreadable => "the device's answer is unreadable",
+        })
+    }
+}
+
+impl std::error::Error for AnswerError {}
+
+/// A complete management answer: how the op ended, and its records (one a frame, still encoded).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueEntryOwned {
-    pub node_addr: u32,
-    pub item: u16,
-    pub age: u16,
-    pub ttl: u16,
-    pub data: Vec<u8>,
-}
-
-impl From<QueueEntry<'_>> for QueueEntryOwned {
-    fn from(e: QueueEntry<'_>) -> Self {
-        Self {
-            node_addr: e.node_addr,
-            item: e.item,
-            age: e.age,
-            ttl: e.ttl,
-            data: e.data.to_vec(),
-        }
-    }
-}
-
-/// Decode a reassembled record stream with repeated `take_from_bytes` (the chunked
-/// `MgmtResponse.data` contract). Stops at the first undecodable tail.
-pub fn parse_records<'a, T: serde::Deserialize<'a>>(mut data: &'a [u8]) -> Vec<T> {
-    let mut out = Vec::new();
-    while !data.is_empty() {
-        match postcard::take_from_bytes::<T>(data) {
-            Ok((rec, rest)) => {
-                out.push(rec);
-                data = rest;
-            }
-            Err(_) => break,
-        }
-    }
-    out
-}
-
-/// A complete management reply: the final `result` code plus the concatenated record
-/// stream (`data`), with the chunk-gap truncation flag (mirror of `session::Response`).
-#[derive(Debug)]
 pub struct MgmtReply {
-    pub result: u8,
-    pub data: Vec<u8>,
-    /// A chunk gap was seen; `data` is silently missing a middle piece.
-    #[allow(dead_code)] // read by tests + future strict callers; parity with session::Response
-    pub truncated: bool,
+    pub result: MgmtResult,
+    records: Vec<Vec<u8>>,
+    /// A frame was lost in the middle ([`AnswerError::Incomplete`]).
+    incomplete: bool,
+}
+
+impl MgmtReply {
+    /// Every record of the answer.
+    pub fn records<'a, T: serde::Deserialize<'a>>(&'a self) -> Result<Vec<T>, AnswerError> {
+        if self.incomplete {
+            return Err(AnswerError::Incomplete);
+        }
+        let decode = |r: &'a Vec<u8>| decode_payload(r).map_err(|_| AnswerError::Unreadable);
+        self.records.iter().map(decode).collect()
+    }
+
+    /// The one record of an op that answers with one.
+    pub fn record<'a, T: serde::Deserialize<'a>>(&'a self) -> Result<T, AnswerError> {
+        let mut records = self.records()?;
+        match records.len() {
+            1 => Ok(records.remove(0)),
+            _ => Err(AnswerError::Unreadable),
+        }
+    }
+}
+
+/// An answer on its way: its frames, put together.
+#[derive(Debug, Default)]
+pub struct MgmtAnswer {
+    records: Vec<Vec<u8>>,
+    next_chunk: u16,
+    incomplete: bool,
+}
+
+impl MgmtAnswer {
+    /// Take the next frame; the whole answer with its last one.
+    pub fn push(&mut self, chunk: u16, end: Option<MgmtResult>, data: &[u8]) -> Option<MgmtReply> {
+        self.incomplete |= chunk != self.next_chunk;
+        self.next_chunk = chunk.wrapping_add(1);
+        if !data.is_empty() {
+            self.records.push(data.to_vec());
+        }
+        end.map(|result| MgmtReply {
+            result,
+            records: std::mem::take(&mut self.records),
+            incomplete: self.incomplete,
+        })
+    }
 }
 
 /// The outcome of waiting for a management reply, tri-state like `session::ReadOutcome`
 /// so a lockstep mismatch is diagnosable (exit 125) instead of reading as a mute device.
+#[derive(Debug)]
 pub enum MgmtOutcome {
     Reply(MgmtReply),
     Timeout {
@@ -146,22 +161,17 @@ pub enum MgmtOutcome {
 }
 
 /// Encode one `MgmtRequest` frame (requests always fit a single frame).
-pub fn encode_mgmt(seq: u16, req_id: u16, op: &MgmtOp<'_>) -> Option<Vec<u8>> {
+pub fn encode_mgmt(seq: u16, req_id: u16, op: &MgmtOp<'_>) -> Result<Vec<u8>, tower_protocol::Error> {
     let mut buf = [0u8; MAX_WIRE];
-    let n = encode_frame(
-        MsgType::MgmtRequest,
-        seq,
-        &MgmtRequest {
-            req_id,
-            op: op.clone(),
-        },
-        &mut buf,
-    )
-    .ok()?;
-    Some(buf[..n].to_vec())
+    let request = MgmtRequest {
+        req_id,
+        op: op.clone(),
+    };
+    let n = encode_frame(MsgType::MgmtRequest, seq, &request, &mut buf)?;
+    Ok(buf[..n].to_vec())
 }
 
-/// Send `op` and reassemble its reply. `timeout` is an *idle* deadline (reset per
+/// Send `op` and put its answer together. `timeout` is an *idle* deadline (reset per
 /// matching chunk), like `session::read_response`. Non-matching frames (logs, uplinks,
 /// other req_ids) are ignored. NOT for delayed ops (`PairingOpen`/`JoinOpen` can answer
 /// up to their window later; the engine's event loop owns those).
@@ -173,17 +183,16 @@ pub fn mgmt_roundtrip(
     timeout: Duration,
 ) -> MgmtOutcome {
     let mut gate = LockstepGate::default();
-    let Some(frame) = encode_mgmt(0, req_id, op) else {
-        return MgmtOutcome::Timeout { mismatch: None };
+    let frame = match encode_mgmt(0, req_id, op) {
+        Ok(frame) => frame,
+        Err(e) => return MgmtOutcome::Failed(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
     };
     if let Err(e) = sp.write_all(&frame).and_then(|()| sp.flush()) {
         return MgmtOutcome::Failed(e);
     }
 
     let mut deadline = Instant::now() + timeout;
-    let mut data = Vec::new();
-    let mut next_chunk: u16 = 0;
-    let mut truncated = false;
+    let mut answer = MgmtAnswer::default();
     let mut buf = [0u8; 256];
     while Instant::now() < deadline {
         let nread = match read_some(sp, &mut buf) {
@@ -193,30 +202,21 @@ pub fn mgmt_roundtrip(
         for &b in &buf[..nread] {
             let Some(inner) = dec.push(b) else { continue };
             // Corrupt / version-rejected / foreign-schema frames are skipped (see `LockstepGate`).
-            let Some((mt, payload)) = gate.admit(inner) else {
+            let Some(Msg::MgmtResponse(MgmtResponse {
+                req_id: id,
+                chunk,
+                end,
+                data,
+            })) = gate.admit(inner)
+            else {
                 continue;
             };
-            if mt != MsgType::MgmtResponse {
-                continue;
-            }
-            let Ok(r) = postcard::from_bytes::<MgmtResponse>(payload) else {
-                continue;
-            };
-            if r.req_id != req_id {
+            if id != req_id {
                 continue;
             }
             deadline = Instant::now() + timeout;
-            if r.chunk != next_chunk {
-                truncated = true;
-            }
-            next_chunk = r.chunk.wrapping_add(1);
-            data.extend_from_slice(r.data);
-            if r.last {
-                return MgmtOutcome::Reply(MgmtReply {
-                    result: r.result,
-                    data,
-                    truncated,
-                });
+            if let Some(reply) = answer.push(chunk, end, data) {
+                return MgmtOutcome::Reply(reply);
             }
         }
     }
@@ -230,10 +230,13 @@ pub fn mgmt_roundtrip(
 /// (a wrong role answers honestly). Its reply frame carries this build's schema tag, or it is
 /// refused before decoding: a `DeviceInfo` that decodes is from a device built from this
 /// checkout.
+#[derive(Debug)]
 pub enum DescribeOutcome {
     Info(DeviceInfoOwned),
-    /// The device answered but refused (result code): malformed/unsupported.
-    Refused(u8),
+    /// The device answered but refused: its firmware has no management channel.
+    Refused(MgmtResult),
+    /// The device answered with something that is not a `DeviceInfo`.
+    Unreadable(AnswerError),
     /// A lockstep mismatch: the reply never came, but the device's frames carried another
     /// schema tag (it was built from another checkout). Exit 125 territory.
     Mismatch(Mismatch),
@@ -250,12 +253,10 @@ pub fn describe(
     timeout: Duration,
 ) -> DescribeOutcome {
     match mgmt_roundtrip(sp, dec, req_id, &MgmtOp::Describe, timeout) {
-        MgmtOutcome::Reply(r) if r.result == tower_protocol::mgmt::MGMT_OK => {
-            match postcard::from_bytes::<DeviceInfo>(&r.data) {
-                Ok(info) => DescribeOutcome::Info(DeviceInfoOwned::from(info)),
-                Err(_) => DescribeOutcome::Refused(u8::MAX),
-            }
-        }
+        MgmtOutcome::Reply(r) if r.result == MgmtResult::Ok => match r.record::<DeviceInfo>() {
+            Ok(info) => DescribeOutcome::Info(info.into()),
+            Err(e) => DescribeOutcome::Unreadable(e),
+        },
         MgmtOutcome::Reply(r) => DescribeOutcome::Refused(r.result),
         MgmtOutcome::Timeout { mismatch: Some(m) } => DescribeOutcome::Mismatch(m),
         MgmtOutcome::Timeout { mismatch: None } => DescribeOutcome::Timeout,
@@ -265,64 +266,19 @@ pub fn describe(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
-    use tower_protocol::decode_frame;
-    use tower_protocol::mgmt::{MGMT_OK, NodeEntry};
+    use crate::mock::MockPort;
+    use tower_protocol::decode_msg;
 
-    /// In-memory duplex transport (same contract as the CLI's MockPort: drained reads
-    /// return TimedOut like a real serial port).
-    struct Mock {
-        to_read: std::collections::VecDeque<u8>,
-        written: Vec<u8>,
-    }
-
-    impl Mock {
-        fn new() -> Self {
-            Self {
-                to_read: Default::default(),
-                written: Vec::new(),
-            }
-        }
-        fn feed(&mut self, bytes: &[u8]) {
-            self.to_read.extend(bytes.iter().copied());
-        }
-    }
-
-    impl Read for Mock {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.to_read.is_empty() {
-                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "drained"));
-            }
-            let n = buf.len().min(self.to_read.len());
-            for b in buf.iter_mut().take(n) {
-                *b = self.to_read.pop_front().unwrap();
-            }
-            Ok(n)
-        }
-    }
-
-    impl std::io::Write for Mock {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn mgmt_response_frame(req_id: u16, result: u8, chunk: u16, last: bool, data: &[u8]) -> Vec<u8> {
+    fn mgmt_response_frame(req_id: u16, chunk: u16, end: Option<MgmtResult>, data: &[u8]) -> Vec<u8> {
         let mut buf = [0u8; MAX_WIRE];
         let n = encode_frame(
             MsgType::MgmtResponse,
             chunk,
             &MgmtResponse {
                 req_id,
-                result,
                 chunk,
-                last,
+                end,
                 data,
             },
             &mut buf,
@@ -331,48 +287,78 @@ mod tests {
         buf[..n].to_vec()
     }
 
-    #[test]
-    fn roundtrip_reassembles_chunks() {
-        let mut m = Mock::new();
-        m.feed(&mgmt_response_frame(7, 0, 0, false, b"abc"));
-        m.feed(&mgmt_response_frame(7, MGMT_OK, 1, true, b"def"));
-        // A foreign req_id in between is ignored.
-        m.feed(&mgmt_response_frame(9, 1, 0, true, b"zzz"));
-        let mut dec = FrameDecoder::new();
-        match mgmt_roundtrip(&mut m, &mut dec, 7, &MgmtOp::NodeList, Duration::from_millis(300)) {
-            MgmtOutcome::Reply(r) => {
-                assert_eq!(r.result, MGMT_OK);
-                assert_eq!(r.data, b"abcdef");
-                assert!(!r.truncated);
-            }
-            _ => panic!("expected a reply"),
+    fn list(m: &mut MockPort, req_id: u16) -> MgmtReply {
+        let wait = Duration::from_millis(300);
+        match mgmt_roundtrip(m, &mut FrameDecoder::new(), req_id, &MgmtOp::NodeList, wait) {
+            MgmtOutcome::Reply(r) => r,
+            other => panic!("expected a reply, got {other:?}"),
         }
-        // The request went out as a MgmtRequest frame.
-        let mut dec2 = FrameDecoder::new();
-        let inner: Vec<u8> = m
-            .written
-            .iter()
-            .find_map(|&b| dec2.push(b).map(|s| s.to_vec()))
-            .expect("one request frame");
-        let (mt, _, _) = decode_frame(&inner).unwrap();
-        assert_eq!(mt, MsgType::MgmtRequest);
     }
 
     #[test]
-    fn chunk_gap_flags_truncated() {
-        let mut m = Mock::new();
-        m.feed(&mgmt_response_frame(3, 0, 0, false, b"a"));
-        m.feed(&mgmt_response_frame(3, MGMT_OK, 2, true, b"c")); // chunk 1 lost
+    fn an_answer_is_put_together_record_by_record() {
+        let a = NodeEntry {
+            addr: 1,
+            name: "a",
+            class: Class::Listening,
+            table: 0,
+            seen_s_ago: Some(5),
+            rssi: Some(-60),
+            uplinks: 2,
+            queued: 0,
+            renewing: false,
+        };
+        let b = NodeEntry {
+            addr: 2,
+            name: "b",
+            class: Class::Sleeping,
+            table: 3,
+            seen_s_ago: None,
+            rssi: None,
+            uplinks: 0,
+            queued: 1,
+            renewing: true,
+        };
+        let mut m = MockPort::default();
+        m.feed(mgmt_response_frame(7, 0, None, &postcard::to_stdvec(&a).unwrap()));
+        // A foreign req_id in between is ignored.
+        m.feed(mgmt_response_frame(9, 0, Some(MgmtResult::Busy), b"zzz"));
+        m.feed(mgmt_response_frame(7, 1, None, &postcard::to_stdvec(&b).unwrap()));
+        m.feed(mgmt_response_frame(7, 2, Some(MgmtResult::Ok), b""));
+        let reply = list(&mut m, 7);
+        assert_eq!(reply.result, MgmtResult::Ok);
+        assert_eq!(reply.records::<NodeEntry>().unwrap(), [a, b.clone()]);
+        // More than one record is not the one record of an op, nor does another type decode.
+        assert_eq!(reply.record::<NodeEntry>(), Err(AnswerError::Unreadable));
+        assert_eq!(reply.records::<DeviceInfo>().err(), Some(AnswerError::Unreadable));
+        let owned = NodeEntryOwned::from(b);
+        assert_eq!((owned.class, owned.table), (Class::Sleeping, 3));
+        // The request went out as a MgmtRequest frame.
         let mut dec = FrameDecoder::new();
-        match mgmt_roundtrip(&mut m, &mut dec, 3, &MgmtOp::NodeList, Duration::from_millis(300)) {
-            MgmtOutcome::Reply(r) => assert!(r.truncated),
-            _ => panic!("expected a reply"),
-        }
+        let inner: Vec<u8> = m
+            .written
+            .iter()
+            .find_map(|&b| dec.push(b).map(|s| s.to_vec()))
+            .expect("one request frame");
+        assert!(matches!(
+            decode_msg(&inner),
+            Ok((_, Msg::MgmtRequest(MgmtRequest { req_id: 7, .. })))
+        ));
+    }
+
+    #[test]
+    fn a_lost_chunk_makes_the_answer_unusable() {
+        let mut m = MockPort::default();
+        m.feed(mgmt_response_frame(3, 0, None, b"a"));
+        m.feed(mgmt_response_frame(3, 2, Some(MgmtResult::Ok), b"c")); // chunk 1 lost
+        let reply = list(&mut m, 3);
+        assert_eq!(reply.result, MgmtResult::Ok);
+        assert_eq!(reply.records::<NodeEntry>(), Err(AnswerError::Incomplete));
     }
 
     #[test]
     fn timeout_when_mute() {
-        let mut m = Mock::new();
+        let mut m = MockPort::default();
         let mut dec = FrameDecoder::new();
         match mgmt_roundtrip(&mut m, &mut dec, 1, &MgmtOp::Describe, Duration::from_millis(50)) {
             MgmtOutcome::Timeout { mismatch: None } => {}
@@ -380,16 +366,17 @@ mod tests {
         }
     }
 
+    const GATEWAY: DeviceRole = DeviceRole::Gateway {
+        capacity: 32,
+        nodes: 2,
+    };
+
     fn device_info_record() -> Vec<u8> {
         postcard::to_stdvec(&DeviceInfo {
-            role: DeviceRole::Gateway,
+            role: GATEWAY,
             addr: 0xAB12,
-            band: 0,
-            channel: 0,
-            node_capacity: 32,
-            node_count: 2,
-            provisioned: true,
-            gw_addr: 0xAB12,
+            band: Band::Us915,
+            channel: 1,
             firmware_name: "radio_gateway",
             firmware_version: "v0.1.0",
         })
@@ -399,13 +386,13 @@ mod tests {
     #[test]
     fn describe_decodes_device_info() {
         let rec = device_info_record();
-        let mut m = Mock::new();
-        m.feed(&mgmt_response_frame(1, MGMT_OK, 0, true, &rec));
+        let mut m = MockPort::default();
+        m.feed(mgmt_response_frame(1, 0, Some(MgmtResult::Ok), &rec));
         let mut dec = FrameDecoder::new();
         match describe(&mut m, &mut dec, 1, Duration::from_millis(300)) {
             DescribeOutcome::Info(d) => {
-                assert_eq!(d.role, DeviceRole::Gateway);
-                assert_eq!(d.addr, 0xAB12);
+                assert_eq!(d.role, GATEWAY);
+                assert_eq!((d.addr, d.band, d.channel), (0xAB12, Band::Us915, 1));
                 assert_eq!(d.firmware_name, "radio_gateway");
                 // The version too: the bridge's status does not need the boot Hello.
                 assert_eq!(d.firmware_version, "v0.1.0");
@@ -427,15 +414,14 @@ mod tests {
             0,
             &MgmtResponse {
                 req_id: 1,
-                result: MGMT_OK,
                 chunk: 0,
-                last: true,
+                end: Some(MgmtResult::Ok),
                 data: &device_info_record(),
             },
             &mut buf,
         )
         .unwrap();
-        let mut m = Mock::new();
+        let mut m = MockPort::default();
         m.feed(&buf[..n]);
         let mut dec = FrameDecoder::new();
         match describe(&mut m, &mut dec, 1, Duration::from_millis(300)) {
@@ -444,37 +430,21 @@ mod tests {
         }
     }
 
+    /// A device that answers and refuses, and one whose answer is no `DeviceInfo`, are told apart.
     #[test]
-    fn record_stream_parses() {
-        let a = NodeEntry {
-            addr: 1,
-            name: "a",
-            flags: 0,
-            table: 0,
-            last_seen: 5,
-            rssi: -60,
-            uplinks: 2,
-            queued: 0,
-            renewing: false,
+    fn describe_tells_a_refusal_from_an_unreadable_answer() {
+        let probe = |end, data: &[u8]| {
+            let mut m = MockPort::default();
+            m.feed(mgmt_response_frame(1, 0, Some(end), data));
+            describe(&mut m, &mut FrameDecoder::new(), 1, Duration::from_millis(300))
         };
-        let b = NodeEntry {
-            addr: 2,
-            name: "b",
-            flags: 1,
-            table: 3,
-            last_seen: u32::MAX,
-            rssi: i8::MAX,
-            uplinks: 0,
-            queued: 1,
-            renewing: true,
-        };
-        let mut stream = postcard::to_stdvec(&a).unwrap();
-        stream.extend(postcard::to_stdvec(&b).unwrap());
-        let parsed: Vec<NodeEntry> = parse_records(&stream);
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].addr, 1);
-        assert_eq!(parsed[1].name, "b");
-        let owned: Vec<NodeEntryOwned> = parsed.into_iter().map(Into::into).collect();
-        assert_eq!((owned[1].flags, owned[1].table), (1, 3));
+        assert!(matches!(
+            probe(MgmtResult::Unsupported, b""),
+            DescribeOutcome::Refused(MgmtResult::Unsupported)
+        ));
+        assert!(matches!(
+            probe(MgmtResult::Ok, b"?"),
+            DescribeOutcome::Unreadable(AnswerError::Unreadable)
+        ));
     }
 }

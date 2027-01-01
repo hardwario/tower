@@ -60,6 +60,19 @@ pub(crate) enum OutputMode {
     Json,
 }
 
+impl OutputMode {
+    /// `--json` wins; otherwise text, colored as `--color` says.
+    pub(crate) fn of(color: ColorMode, json: bool) -> Self {
+        if json {
+            OutputMode::Json
+        } else {
+            OutputMode::Text {
+                colors: color.enabled(),
+            }
+        }
+    }
+}
+
 // ---- shared line formatting (also used by the TUI) ----
 
 /// The uptime prefix `[   sss.mmm]` a Log line carries, from the device's microsecond clock.
@@ -384,9 +397,9 @@ fn emit_print(p: &Print, mode: OutputMode) {
 fn emit_dropped(d: &Dropped, mode: OutputMode) {
     match mode {
         OutputMode::Text { colors } => eprintln!(
-            "{} {} log frame(s) dropped (device queue full)",
+            "{} {} dropped (device queue full)",
             paint("⚠", 33, colors),
-            d.count
+            crate::ui::count(d.count as usize, "log frame")
         ),
         OutputMode::Json => println!("{{\"type\":\"dropped\",\"count\":{}}}", d.count),
     }

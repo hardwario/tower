@@ -11,7 +11,7 @@
 //! Module's parts, so a Humidity, Lux Meter or Barometer Tag works the same.
 //!
 //! **One uplink per round.** The sensors are read in the runtime's sampling round (every
-//! `report-period`, with the temperature) and the round's news travels in one uplink. A value is
+//! `sample-period`, with the temperature) and the round's news travels in one uplink. A value is
 //! news once it moved by its delta since it was last sent (`humidity-delta`, `pressure-delta`,
 //! `co2-delta`; `illuminance-delta` is a share of the reading, 1 lx at least), and everything
 //! goes again with the heartbeat.
@@ -27,11 +27,11 @@
 //! or the SHT30 of the second revision): the room's, away from the Core Module's own heat,
 //! which `temperature/system` (the Core Module's, as in every app) shows. The other sensors'
 //! own are reported as well (`temperature/hygrometer`, `temperature/barometer`,
-//! `temperature/co2`): there to compare and to diagnose. Each is held to `report-delta`. Only
+//! `temperature/co2`): there to compare and to diagnose. Each is held to `temperature-delta`. Only
 //! an SHT20's costs a measurement of its own (a second conversion, about 25 µC per round); the
 //! barometer's and the LP8's come with their readings.
 //!
-//! `climate print` (on the USB console and over the remote shell) shows the sensors found and
+//! `climate status` (on the USB console and over the remote shell) shows the sensors found and
 //! their last readings, every thermometer included.
 //!
 //!   just run app radio_climate
@@ -46,21 +46,20 @@ use critical_section::Mutex;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
-use tower::climate_module::{ClimateModule, Humidity, Parts, Readings};
-use tower::co2_module::{self, Co2Module};
 use tower::i2c::I2cBus;
+use tower::modules::climate::{ClimateModule, HumiditySensor, Parts, Readings};
+use tower::modules::co2::Co2Module;
+use tower::shell::ShellResult;
 use tower::{app, board::Board, shell, taf};
 use tower_protocol::props::{self, climate, common};
 
-const KIND: props::Kind = climate::KIND;
-static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
-static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
+static APP: taf::App = tower::taf_app!(climate::KIND);
 static COMMANDS: &[shell::Entry] = &[
-    taf::NODE_COMMANDS,
-    taf::BUTTON_COMMANDS,
+    taf::NODE_MENU,
+    taf::BUTTON_MENU,
     shell::Entry::menu(
         "climate",
-        &[shell::Entry::cmd("print", shell::Args::None, cmd_print)],
+        &[shell::Entry::cmd("status", shell::Args::None, cmd_status)],
     ),
 ];
 
@@ -79,7 +78,7 @@ const CO2_WITHHELD: u8 = 3;
 /// fail three measurements over and over.
 const CO2_LOOK_AGAIN: Duration = Duration::from_secs(600);
 
-/// What `climate print` shows: the sensors found and the last value of each.
+/// What `climate status` shows: the sensors found and the last value of each.
 #[derive(Clone, Copy)]
 struct Last {
     parts: Option<Parts>,
@@ -107,14 +106,14 @@ static LAST: Mutex<Cell<Last>> = Mutex::new(Cell::new(Last {
 
 /// The module has a thermometer of its own (`temperature/climate`): a TMP112, else an SHT30.
 fn has_thermometer(parts: Parts) -> bool {
-    parts.thermometer || parts.humidity == Humidity::Sht30
+    parts.thermometer || parts.humidity == Some(HumiditySensor::Sht30)
 }
 
 /// The humidity sensor's own temperature, unless `temperature/climate` is that very reading
 /// (an SHT30 on a module without a TMP112).
 fn hygrometer(r: &Readings, parts: Parts) -> Option<i32> {
     r.hygrometer_temperature
-        .filter(|_| parts.thermometer || parts.humidity != Humidity::Sht30)
+        .filter(|_| parts.thermometer || parts.humidity != Some(HumiditySensor::Sht30))
         .map(i32::from)
 }
 
@@ -127,17 +126,17 @@ fn update(f: impl FnOnce(&mut Last)) {
     });
 }
 
-/// `climate print`: the sensors found and their last readings.
-fn cmd_print(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
+/// `climate status`: the sensors found and their last readings.
+fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> ShellResult {
     let last = critical_section::with(|cs| LAST.borrow(cs).get());
     let Some(parts) = last.parts else {
-        let _ = write!(ctx, "no round yet");
-        return shell::Outcome::ok();
+        let _ = writeln!(ctx, "sensors: not looked for yet");
+        return ShellResult::Ok;
     };
     let co2 = if last.co2_fitted { ", CO2 Module" } else { "" };
     let _ = writeln!(ctx, "sensors: {parts}{co2}");
     let show = |ctx: &mut shell::Ctx<'_>, id: u8, value: Option<i32>| {
-        if let (Some(prop), Some(value)) = (KIND.prop(id), value) {
+        if let (Some(prop), Some(value)) = (APP.kind.prop(id), value) {
             let unit = match prop.ty {
                 props::Type::Number { unit, .. } => unit,
                 _ => "",
@@ -164,25 +163,21 @@ fn cmd_print(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> shell::Outcome {
         r.barometer_temperature.map(i32::from),
     );
     show(ctx, climate::TEMPERATURE_CO2, last.co2_temperature.map(i32::from));
-    shell::Outcome::ok()
+    ShellResult::Ok
 }
 
-fn seconds(id: u8, min: i32) -> Duration {
-    Duration::from_secs(taf::param(id).max(min) as u64)
-}
-
-fn co2_period() -> Duration {
-    seconds(climate::CO2_PERIOD, co2_module::MIN_PERIOD_S as i32)
+fn seconds(id: u8) -> Duration {
+    Duration::from_secs(taf::setting(id) as u64)
 }
 
 /// A delta setting's value as [`taf::report_delta`] takes it.
 fn delta(id: u8) -> u16 {
-    taf::param(id).clamp(0, i32::from(u16::MAX)) as u16
+    taf::setting(id) as u16
 }
 
 /// Report a round's readings, each with its delta.
 fn report(r: &Readings, parts: Parts) {
-    // The thermometers, each held to `report-delta` as the runtime holds the Core Module's
+    // The thermometers, each held to `temperature-delta` as the runtime holds the Core Module's
     // (`temperature/system`): the module's, and the humidity sensor's and the barometer's own.
     let thermometers = [
         (climate::TEMPERATURE_CLIMATE, r.temperature.map(i32::from)),
@@ -194,7 +189,7 @@ fn report(r: &Readings, parts: Parts) {
     ];
     for (id, value) in thermometers {
         if let Some(value) = value {
-            taf::report_delta(id, value, delta(common::REPORT_DELTA));
+            taf::report_delta(id, value, delta(common::TEMPERATURE_DELTA));
         }
     }
     if let Some(humidity) = r.humidity {
@@ -209,7 +204,7 @@ fn report(r: &Readings, parts: Parts) {
         // (what a report slot holds), a smaller share of a reading that large.
         let lux = lux as i32;
         let share =
-            (lux / 100 * taf::param(climate::ILLUMINANCE_DELTA)).clamp(LUX_DELTA_MIN, i32::from(u16::MAX));
+            (lux / 100 * taf::setting(climate::ILLUMINANCE_DELTA)).clamp(LUX_DELTA_MIN, i32::from(u16::MAX));
         taf::report_delta(climate::ILLUMINANCE, lux, share as u16);
     }
     if let Some(pressure) = r.pressure.filter(|p| (2000..=11000).contains(p)) {
@@ -227,7 +222,7 @@ fn parts_changed(before: Parts, now: Parts) {
     if has_thermometer(before) && !has_thermometer(now) {
         taf::forget(climate::TEMPERATURE_CLIMATE);
     }
-    if before.humidity != Humidity::None && now.humidity == Humidity::None {
+    if before.humidity.is_some() && now.humidity.is_none() {
         taf::forget(climate::HUMIDITY);
         taf::forget(climate::TEMPERATURE_HYGROMETER);
     }
@@ -248,7 +243,7 @@ async fn sensors(bus: I2cBus) {
     let mut climate = ClimateModule::new(bus);
     let mut co2: Option<Co2Module> = None;
     // The CO2 measurement's plan: when the next one is due, and (while the capacitor charges)
-    // when it is charged. The next round is expected a `report-period` after the last one.
+    // when it is charged. The next round is expected a `sample-period` after the last one.
     let mut co2_due = Instant::now();
     let mut co2_look_at = Instant::MIN;
     let mut charged_at: Option<Instant> = None;
@@ -260,7 +255,7 @@ async fn sensors(bus: I2cBus) {
             match (&co2, charged_at) {
                 (Some(module), None) => {
                     // The round the measurement runs in: the first one at or after `co2_due`.
-                    let period = seconds(common::REPORT_PERIOD, 5);
+                    let period = seconds(common::SAMPLE_PERIOD);
                     let mut round = round_at + period;
                     if round < co2_due {
                         let rounds = (co2_due - round).as_ticks().div_ceil(period.as_ticks());
@@ -272,7 +267,7 @@ async fn sensors(bus: I2cBus) {
                 _ => core::future::pending().await,
             }
         };
-        match select3(taf::round(), charge, taf::next_set()).await {
+        match select3(taf::round(), charge, taf::next_change()).await {
             Either3::First(round) => {
                 round_at = Instant::now();
                 let before = climate.parts();
@@ -289,7 +284,7 @@ async fn sensors(bus: I2cBus) {
                 // failed three times is dropped).
                 let measured = climate.parts();
                 // Every thermometer: an SHT20's own too (its second conversion).
-                let readings = climate.measure(true).await;
+                let readings = climate.measure().await;
                 if readings.pressure.is_some() {
                     pressure = readings.pressure;
                 }
@@ -308,11 +303,11 @@ async fn sensors(bus: I2cBus) {
                     charged_at = None;
                     match module.measure(pressure).await {
                         Ok(m) => {
-                            co2_due = round_at + co2_period();
+                            co2_due = round_at + seconds(climate::CO2_PERIOD);
                             taf::report_delta(
                                 climate::TEMPERATURE_CO2,
                                 i32::from(m.temperature),
-                                delta(common::REPORT_DELTA),
+                                delta(common::TEMPERATURE_DELTA),
                             );
                             update(|last| last.co2_temperature = Some(m.temperature));
                             match m.ppm() {
@@ -372,9 +367,13 @@ async fn sensors(bus: I2cBus) {
             // A setting changed (a delta, a period): they are read where they are used, and the
             // loop plans the charging again. A shorter `co2-period` holds from now on, not once
             // the old one is over.
-            Either3::Third((id, _)) => {
-                if id == climate::CO2_PERIOD {
-                    co2_due = co2_due.min(Instant::now() + co2_period());
+            Either3::Third(change) => {
+                if change
+                    == (taf::Change::Setting {
+                        id: climate::CO2_PERIOD,
+                    })
+                {
+                    co2_due = co2_due.min(Instant::now() + seconds(climate::CO2_PERIOD));
                 }
             }
         }
@@ -398,7 +397,7 @@ fn co2_gone(co2: &mut Option<Co2Module>, charged_at: &mut Option<Instant>) {
 async fn run(b: Board) {
     let base = tower::taf_base!(b);
     base.spawner.spawn(sensors(base.i2c).unwrap());
-    taf::run(base, &KIND, &SETTINGS, &TABLE).await
+    taf::run(base, &APP).await
 }
 
-app!(run, commands: COMMANDS, settings: &SETTINGS);
+app!(run, commands: COMMANDS, settings: APP.settings);

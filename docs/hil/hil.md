@@ -16,7 +16,7 @@ the example×role matrix) is documented in the firmware's
 ## Layout: where the firmware comes from
 
 The harness **builds the images it flashes** from the firmware workspace, by default its
-sibling **`../firmware`** in this repository (`firmware_dir()` in `src/lib.rs`), with that
+sibling **`../firmware`** in this repository (`firmware_dir()` in `src/firmware.rs`), with that
 directory's own `just build` recipes. To test images from another checkout:
 
 ```sh
@@ -65,21 +65,21 @@ node app; no bridge, the tests speak the management channel on both consoles):
 
 | Group | Node | What it holds |
 |-------|------|---------------|
-| `tests/gateway.rs` | `radio_button` | Cable provisioning, a click bridged as a typed uplink, a remote shell line through the downlink queue, the stats stream; the gateway's stack peak with a full registry |
-| `tests/listening.rs` | `radio_control` | A listening node takes a `set` and a remote shell line at once: queued to answered within 2.5 s. Its key is replaced within 20 s and the next command goes under the new one. It restarts five times with a command waiting for it, which is answered within 2.5 s of its first uplink (it may arrive before that). On `us915` also (with one restart): the node's first uplink within 100 s of its boot (it found the hop schedule), then 24 sets in a row, every hop channel used and the busiest within 150 ms of the mean airtime (`gateway status`) |
-| `tests/sleeping.rs` | `radio_button` | OTA pairing without hands (`PairingOpen` on the gateway, `JoinOpen` on the node: each names the other, the node registered as a sleeping one, its `Info` under the new key, though the next window opens the moment the gateway has the node); a `set` queued while the node sleeps waits for the node's own next uplink, goes out in its window and is confirmed by the settings report, within the node's longest silence (`heartbeat` 60 s + `report-period` 5 s for the run, put back afterwards); a new key asked for while it sleeps, in place after that next uplink; `node status` right after a reset names the node and its gateway |
-| `tests/rogue.rs` | `radio_control` | An attacker in range: a third board (`[rogue]` in the fixture, [bench.md](bench.md)) records a relay switched on and off, sends it again, sends forged variants of it, noise, pairing requests in the node's name with the gateway's window closed and open, and made-up acknowledgements. Nothing is accepted (no forged frame even authenticates), a real `set` works right after each attack, neither board restarts, replays and refused pairing requests are logged within their rate limit. With the Dongle on `us915` another test runs instead: one forged hop beacon while the node looks for the schedule, and the node still finds its gateway. Skipped, with a note, on a bench without that board |
+| `tests/gateway.rs` | `radio_button` | Cable provisioning, a click bridged as a typed uplink, a remote shell line through the downlink queue, the noise floor stream; the gateway's stack peak with a full registry |
+| `tests/listening.rs` | `radio_actuator` | A listening node takes a `set` and a remote shell line at once: queued to answered within 2.5 s. Its key is replaced within 20 s and the next command goes under the new one. It restarts five times with a command waiting for it, which is answered within 2.5 s of its first uplink (it may arrive before that). On `us915` also (with one restart): the node's first uplink within 100 s of its boot (it found the hop schedule), then 24 sets in a row, every hop channel used and the busiest within 150 ms of the mean airtime (`gateway status`) |
+| `tests/sleeping.rs` | `radio_button` | OTA pairing without hands (`PairingOpen` on the gateway, `JoinOpen` on the node: each names the other, the node registered as a sleeping one, its `Info` under the new key, though the next window opens the moment the gateway has the node); a `set` queued while the node sleeps waits for the node's own next uplink, goes out in its window and is confirmed by the settings report, within the node's longest silence (`heartbeat` 60 s + `sample-period` 5 s for the run, put back afterwards); a new key asked for while it sleeps, in place after that next uplink; `node status` right after a reset names the node and its gateway |
+| `tests/rogue.rs` | `radio_actuator` | An attacker in range: a third board (`[rogue]` in the fixture, [bench.md](bench.md)) records a relay switched on and off, sends it again, sends forged variants of it, noise, pairing requests in the node's name with the gateway's window closed and open, and made-up acknowledgements. Nothing is accepted (no forged frame even authenticates), a real `set` works right after each attack, neither board restarts, replays and refused pairing requests are logged within their rate limit. With the Dongle on `us915` another test runs instead: one forged hop beacon while the node looks for the schedule, and the node still finds its gateway. Skipped, with a note, on a bench without that board |
 
 One more group needs the Core alone, no Dongle (`bench_or_fail_core`): `tests/modules.rs`, the
 Core Module carrying a Climate, a CO2 and a Relay Module. `radio_climate` must find every sensor
 and read plausible values from each, a CO2 reading from the LP8 included (after the capacitor's
-first charge, a minute); `radio_control` must find the Relay Module, pulse its relay to the boot
-state and switch it back and forth with simulated clicks. `just bench` runs it with the rest, so
-a bench without the modules fails it: run the other groups by name there.
+first charge, a minute); `radio_actuator` must find the Relay Module, pulse its relay to the boot
+state and switch it back and forth with simulated clicks. `modules` under `[core]` in `hil.toml`
+says what is on the board: the test of a module that is not named there is skipped, with a note.
 
 One group alone: `cargo test --test sleeping -- --ignored --test-threads=1 --nocapture` in `hil/`.
 The band of these groups is the Dongle's: its `band` setting, which survives the flashing
-(`tower -d <dongle port> exec "system settings set band us915"`, or `eu868`), read with
+(`tower exec -d <dongle port> "system settings set band=us915"`, or `eu868`), read with
 `Describe` and handed to the node with its credentials. On `us915` a node is first heard up to 24 s
 after its boot (it has to find the hop schedule) and the groups wait for that; `rogue` has
 a test for each band (on `eu868` the attacker can listen on one channel).
@@ -94,5 +94,10 @@ schema mismatch would silently mis-decode the frames the tests assert on; with o
 that cannot happen at build time. It can still happen at run time against a board flashed from
 another checkout (or built from one via `TOWER_FIRMWARE_DIR`): every console frame carries the
 firmware's schema tag, and the harness fails fast on a foreign one ("the device's console frames
-carry schema tag ..."); rebuild and reflash from the same checkout. The reset pulses come from
-`tower-flasher` (`crates/flasher`), also by path.
+carry schema tag ..."); rebuild and reflash from the same checkout. Finding a port and the board behind
+it, opening it and the reset pulse are the host libraries' (`crates/host`, `crates/flasher`), the ones
+`tower` itself uses.
+
+The library is small: `bench` (the roster, identity, flashing), `firmware` (building an image),
+`console` (the decoded console, the shell, the management channel), `replies` (what the tests read out
+of the shell's answers) and `ppk2` (the current sidecar).

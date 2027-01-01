@@ -1,6 +1,8 @@
 //! Serial port wrapper: opens the bootloader UART (8-E-1) and drives RESET and
 //! BOOT0 (through the bridge's RTS/DTR lines) to enter the bootloader or run the
-//! application.
+//! application. Home of the one reset pulse of the host side ([`pulse_reset_into_app`],
+//! [`set_run_state`]): the console (`tower_host::port`) and the bench harness drive their own
+//! handles through it. And of the one reading of why a port did not open ([`OpenError`]).
 //!
 //! On the HARDWARIO TOWER Radio Dongle the FT231X drives NRST and BOOT0 through
 //! transistors, with a 1 µF cap on NRST so reset releases slowly. In raw
@@ -23,9 +25,7 @@ use crate::target;
 // Reset/BOOT0 timings for the HARDWARIO TOWER Radio Dongle (FT231X driving
 // NRST/BOOT0 through transistors, 1 µF cap on NRST). The (rts, dtr) values in
 // the sequences below are raw modem-line levels (true = line asserted); their
-// order matters because the cap slows the NRST edge. They are `pub` so callers
-// reconstructing the reset sequence over a foreign handle can reuse the exact
-// tuned delays (see [`Port::from_handle`]).
+// order matters because the cap slows the NRST edge.
 
 /// Run-baseline settle before asserting RESET in the bootloader-entry sequence.
 pub const BOOT_PRIME: Duration = Duration::from_millis(10);
@@ -51,6 +51,90 @@ pub const RUN_SETTLE: Duration = Duration::from_millis(50);
 /// Default read timeout for the bootloader protocol.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1000);
 
+/// Why a serial port did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenErrorKind {
+    /// Another program holds it.
+    Busy,
+    /// It is not there (unplugged, or a name that never was).
+    NotFound,
+    /// The user may not open it (on Linux, usually not in the group `dialout`).
+    Denied,
+    /// Anything else, as the system words it.
+    Other,
+}
+
+/// A serial port that did not open. Its text is the whole story (the port and the system's
+/// reason), so that no caller loses the reason by printing only the outermost error.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("opening {port}: {reason}")]
+pub struct OpenError {
+    pub port: String,
+    pub kind: OpenErrorKind,
+    pub reason: String,
+}
+
+impl OpenError {
+    /// What `serialport` says of a failed open of `port`, sorted.
+    pub fn new(port: &str, error: &serialport::Error) -> Self {
+        use serialport::ErrorKind as K;
+        let kind = match error.kind() {
+            // On Unix this kind is a held port alone: EBUSY from an exclusive open, or the advisory lock
+            // (flock) of a program that takes only that one (its text has no "busy" in it).
+            K::NoDevice if cfg!(unix) => OpenErrorKind::Busy,
+            // On Windows it is a held port ("Access is denied", in the system's language) and a missing
+            // one alike: the list of ports tells them apart.
+            K::NoDevice if is_listed(port) => OpenErrorKind::Busy,
+            K::NoDevice => OpenErrorKind::NotFound,
+            K::Io(io::ErrorKind::NotFound) => OpenErrorKind::NotFound,
+            K::Io(io::ErrorKind::PermissionDenied) => OpenErrorKind::Denied,
+            _ => OpenErrorKind::Other,
+        };
+        Self {
+            port: port.to_string(),
+            kind,
+            reason: error.to_string(),
+        }
+    }
+}
+
+fn is_listed(port: &str) -> bool {
+    let name = port.trim_start_matches(r"\\.\");
+    serialport::available_ports()
+        .is_ok_and(|ports| ports.iter().any(|p| p.port_name.eq_ignore_ascii_case(name)))
+}
+
+/// Drive RTS and DTR to the run state (both asserted) and let them settle: merely opening a port must
+/// not leave the chip held in reset by whatever level the bridge came up with.
+pub fn set_run_state(port: &mut dyn SerialPort) -> serialport::Result<()> {
+    port.write_request_to_send(true)?;
+    port.write_data_terminal_ready(true)?;
+    sleep(RUN_SETTLE);
+    Ok(())
+}
+
+/// Pulse RESET with BOOT0 low, so that the chip starts the application in its main flash. Returns as
+/// soon as RESET is released: the first byte of the boot is the caller's to read.
+///
+/// The input buffer is cleared while the chip is held in reset: what it sent before must not pass for
+/// the new boot's output, and cleared after the release, the first bytes of the boot would go with it.
+///
+/// A line write that fails with RESET still asserted does not leave the board in reset: the run state
+/// is restored (best effort) before the error is returned.
+pub fn pulse_reset_into_app(port: &mut dyn SerialPort) -> serialport::Result<()> {
+    let pulse = |port: &mut dyn SerialPort| {
+        port.write_request_to_send(true)?;
+        port.write_data_terminal_ready(false)?; // RESET asserted, BOOT0 low
+        sleep(RESET_PULSE);
+        let _ = port.clear(ClearBuffer::Input);
+        port.write_request_to_send(false) // RESET released -> boot main flash
+    };
+    pulse(port).inspect_err(|_| {
+        let _ = port.write_request_to_send(true);
+        let _ = port.write_data_terminal_ready(true);
+    })
+}
+
 pub struct Port {
     /// The bridge's latency timer, if this `Port` opened its handle itself and the system lets a
     /// program set it. Declared before `inner`: fields drop in this order, and the timer is put back
@@ -60,9 +144,7 @@ pub struct Port {
     /// Read timeout to restore on [`reset_timeout`](Port::reset_timeout).
     /// Captured the first time [`set_timeout`](Port::set_timeout) overrides the
     /// handle's timeout, so the engine's per-command overrides (e.g. the long
-    /// erase timeout) are rolled back to whatever the handle actually had
-    /// (notably a loaned handle's caller-configured timeout, see
-    /// [`from_handle`](Port::from_handle)) rather than to a hard-coded default.
+    /// erase timeout) are rolled back to whatever the handle actually had.
     saved_timeout: Option<Duration>,
 }
 
@@ -71,69 +153,37 @@ impl Port {
     /// bit, no flow control. RTS/DTR are immediately driven to the run state
     /// because USB-UART bridges assert both lines on open.
     pub fn open(path: &str) -> Result<Self> {
-        Self::open_with(path, target::BAUD, DataBits::Eight, Parity::Even, StopBits::One)
-    }
-
-    /// Open the port with a caller-specified frame format for general serial
-    /// I/O (e.g. the monitor). Like [`open`](Self::open) it drives RTS/DTR to
-    /// the run state `(T,T)` so the application keeps running rather than being
-    /// held in reset by whatever level the bridge asserts on open.
-    pub fn open_with(
-        path: &str,
-        baud: u32,
-        data_bits: DataBits,
-        parity: Parity,
-        stop_bits: StopBits,
-    ) -> Result<Self> {
-        let builder = serialport::new(path, baud)
-            .data_bits(data_bits)
-            .parity(parity)
-            .stop_bits(stop_bits)
+        let builder = serialport::new(path, target::BAUD)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::Even)
+            .stop_bits(StopBits::One)
             .flow_control(FlowControl::None)
             .timeout(DEFAULT_TIMEOUT);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let (inner, latency) = {
-            let port = builder.open_native()?;
+            let port = builder.open_native().map_err(|e| OpenError::new(path, &e))?;
             let latency = crate::latency::of(&port, path);
             (Box::new(port), Some(latency))
         };
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let (inner, latency) = (builder.open()?, None);
+        let (inner, latency) = (builder.open().map_err(|e| OpenError::new(path, &e))?, None);
         let mut port = Port {
             latency,
             inner,
             saved_timeout: None,
         };
-        port.set_lines(true, true)?;
-        sleep(RUN_SETTLE);
+        set_run_state(&mut *port.inner)?;
         Ok(port)
     }
 
-    /// Wrap an already-open serial handle so callers can drive the tuned
-    /// NRST/BOOT0 reset sequence (and the bootloader engine) without forking it.
-    ///
-    /// The caller is responsible for having opened the handle with the correct
-    /// frame format: the bootloader protocol needs [`target::BAUD`] 8-E-1
-    /// (see [`Port::open`]); a serial monitor picks its own format. Unlike
-    /// [`open`](Self::open) / [`open_with`](Self::open_with) this does **not**
-    /// drive the run-state lines or settle; it takes the handle exactly as
-    /// given.
-    ///
-    /// The handle's configured read timeout is likewise preserved: the engine
-    /// overrides it per command (e.g. the long erase timeout) but
-    /// [`reset_timeout`](Self::reset_timeout) restores *this* handle's timeout,
-    /// not a hard-coded default.
-    pub fn from_handle(inner: Box<dyn SerialPort>) -> Self {
+    /// A handle that is open already, as it is.
+    #[cfg(test)]
+    pub(crate) fn from_handle(inner: Box<dyn SerialPort>) -> Self {
         Port {
             latency: None,
             inner,
             saved_timeout: None,
         }
-    }
-
-    /// Consume the `Port` and return the underlying serial handle.
-    pub fn into_inner(self) -> Box<dyn SerialPort> {
-        self.inner
     }
 
     /// Override the read timeout, remembering the handle's current timeout the
@@ -148,9 +198,7 @@ impl Port {
 
     /// Restore the read timeout that was in effect before the last
     /// [`set_timeout`](Self::set_timeout) override (falling back to
-    /// [`DEFAULT_TIMEOUT`] if none was captured). Scoped rather than clobbering
-    /// with the global default, so a loaned handle's timeout survives the
-    /// engine's per-command overrides (see [`from_handle`](Self::from_handle)).
+    /// [`DEFAULT_TIMEOUT`] if none was captured).
     pub fn reset_timeout(&mut self) -> Result<()> {
         let restore = self.saved_timeout.take().unwrap_or(DEFAULT_TIMEOUT);
         self.inner.set_timeout(restore)?;
@@ -158,8 +206,8 @@ impl Port {
     }
 
     /// Have the USB bridge hand over short answers sooner, or as usual again (the `latency` module):
-    /// for a run of many short exchanges, like a flash. Best effort: without the setting (a handle
-    /// from [`from_handle`](Self::from_handle), another bridge) nothing changes.
+    /// for a run of many short exchanges, like a flash. Best effort: without the setting (another
+    /// bridge) nothing changes.
     pub(crate) fn set_quick_answers(&mut self, quick: bool) {
         if let Some(timer) = &mut self.latency {
             if quick {
@@ -236,38 +284,8 @@ impl Port {
     /// Pulse RESET with BOOT0 low so the chip boots the main flash application,
     /// then wait [`APP_BOOT`] for it to come up before returning.
     pub fn reset_into_app(&mut self) -> Result<()> {
-        self.reset_into_app_settle(APP_BOOT)
-    }
-
-    /// Like [`reset_into_app`](Self::reset_into_app) but returns as soon as
-    /// RESET is released, with no post-boot settle. Use when the caller manages
-    /// the wait itself (e.g. it immediately starts streaming the app's output
-    /// and wants the boot banner).
-    pub fn reset_into_app_no_settle(&mut self) -> Result<()> {
-        self.reset_into_app_settle(Duration::ZERO)
-    }
-
-    /// Pulse RESET with BOOT0 low so the chip boots the main flash application,
-    /// waiting `settle` after releasing RESET.
-    pub fn reset_into_app_settle(&mut self, settle: Duration) -> Result<()> {
-        // If a line write fails mid-pulse with RESET possibly still asserted,
-        // don't leave the device held in reset: best-effort restore the run
-        // state before surfacing the original error.
-        self.pulse_reset_into_app().inspect_err(|_| {
-            let _ = self.set_lines(true, true);
-        })?;
-        sleep(settle);
-        Ok(())
-    }
-
-    /// The RESET pulse of [`reset_into_app_settle`](Self::reset_into_app_settle),
-    /// split out so its caller can restore the run state if a line write fails
-    /// while NRST is asserted.
-    fn pulse_reset_into_app(&mut self) -> Result<()> {
-        self.set_rts(true)?;
-        self.set_dtr(false)?; // RESET asserted, BOOT0 low
-        sleep(RESET_PULSE);
-        self.set_rts(false)?; // RESET released -> boot main flash
+        pulse_reset_into_app(&mut *self.inner)?;
+        sleep(APP_BOOT);
         Ok(())
     }
 
@@ -330,43 +348,6 @@ impl Port {
         let mut b = [0u8; 1];
         self.read_exact_buf(&mut b, context)?;
         Ok(b[0])
-    }
-
-    /// Read whatever bytes are currently available, up to `buf.len()`. Returns
-    /// 0 on a read timeout (no data) instead of erroring, for streaming a port
-    /// where idle gaps are normal rather than a failure (e.g. the monitor).
-    ///
-    /// Note: a genuine `Ok(0)` from the OS (EOF / device unplugged) is reported
-    /// as [`Error::Disconnected`], not `Ok(0)`; otherwise a caller looping on
-    /// this would busy-spin at 100% CPU after a USB disconnect. Only a *timeout*
-    /// (the line is idle but still present) yields `Ok(0)`. See
-    /// [`read_stream`](Self::read_stream) for the monitor's read loop.
-    pub fn read_available(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.read_stream(buf, "reading serial port")
-    }
-
-    /// Streaming read for a serial monitor: `Ok(n>0)` for data, `Ok(0)` on an
-    /// idle-line timeout, and [`Error::Disconnected`] when the OS reports EOF
-    /// (an instantly-returning zero-byte read: the device was unplugged). This
-    /// last case is what stops the read loop from spinning after a disconnect.
-    pub fn read_stream(&mut self, buf: &mut [u8], context: &'static str) -> Result<usize> {
-        match self.inner.read(buf) {
-            Ok(0) => Err(Error::Disconnected { context }),
-            Ok(n) => Ok(n),
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(0),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(0),
-            // A closed/unplugged device surfaces as one of these on some
-            // platforms rather than a bare Ok(0).
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                Err(Error::Disconnected { context })
-            }
-            Err(e) => Err(e.into()),
-        }
     }
 }
 
@@ -609,29 +590,35 @@ pub(crate) mod tests {
         port
     }
 
-    /// The monitor's read: an idle line and a signal are no data, an unplugged device is an end
-    /// (or its loop would spin), everything else is an error.
+    /// A port that did not open says so whole, and why in a form the callers can act on.
     #[test]
-    fn a_stream_tells_an_idle_line_from_an_unplugged_device() {
-        use io::ErrorKind::*;
-        let read = |fault| {
-            let mut buf = [0u8; 4];
-            let n = faulty_port(fault).read_available(&mut buf)?;
-            Ok::<_, Error>(buf[..n].to_vec())
+    fn a_failed_open_is_sorted_by_its_reason() {
+        use serialport::ErrorKind as K;
+        let kind = |kind, text: &str| OpenError::new("/dev/gone", &serialport::Error::new(kind, text)).kind;
+        let busy = if cfg!(unix) {
+            OpenErrorKind::Busy
+        } else {
+            OpenErrorKind::NotFound
         };
-        for idle in [TimedOut, Interrupted] {
-            assert_eq!(read(Some(idle)).unwrap(), [], "{idle:?}");
-        }
-        for gone in [None, Some(BrokenPipe), Some(NotConnected), Some(UnexpectedEof)] {
-            let err = read(gone).unwrap_err();
-            assert!(matches!(err, Error::Disconnected { .. }), "{gone:?}: {err:?}");
-        }
-        assert!(matches!(read(Some(PermissionDenied)), Err(Error::Io(_))));
-
-        let mut port = fake_port(&[0x79]).0;
-        let mut buf = [0u8; 4];
-        assert_eq!(port.read_stream(&mut buf, "reading").unwrap(), 1);
-        assert_eq!(buf[0], 0x79);
+        assert_eq!(kind(K::NoDevice, "Device or resource busy"), busy);
+        assert_eq!(
+            kind(K::NoDevice, "Unable to acquire exclusive lock on serial port"),
+            busy
+        );
+        assert_eq!(
+            kind(K::Io(io::ErrorKind::NotFound), "No such file or directory"),
+            OpenErrorKind::NotFound
+        );
+        assert_eq!(
+            kind(K::Io(io::ErrorKind::PermissionDenied), "Permission denied"),
+            OpenErrorKind::Denied
+        );
+        assert_eq!(kind(K::Unknown, "Device not configured"), OpenErrorKind::Other);
+        let e = OpenError::new(
+            "/dev/x",
+            &serialport::Error::new(K::NoDevice, "Device or resource busy"),
+        );
+        assert_eq!(e.to_string(), "opening /dev/x: Device or resource busy");
     }
 
     /// An exact read goes on after a signal, and says what it waited for when nothing came.
@@ -765,20 +752,22 @@ pub(crate) mod tests {
     fn reset_into_app_line_sequence_is_pinned() {
         let (mut port, state) = device_port(FakeStm32::new(0x447, 192));
         port.reset_into_bootloader().unwrap();
-        port.reset_into_app_no_settle().unwrap();
+        port.reset_into_app().unwrap();
         let st = state.lock().unwrap();
         assert_eq!(
             st.lines[BOOTLOADER_ENTRY_LINES.len()..],
             [('R', true), ('D', false), ('R', false)]
         );
+        // What the chip sent before the reset is gone.
+        assert_eq!(st.cleared.last(), Some(&ClearBuffer::Input));
         assert!(st.device.as_ref().unwrap().running_app());
     }
 
-    /// C2: a loaned handle's configured timeout survives the engine's per-command
+    /// C2: the handle's own timeout survives the engine's per-command
     /// override: `reset_timeout` restores what `set_timeout` stashed, not the
     /// global `DEFAULT_TIMEOUT`.
     #[test]
-    fn reset_timeout_restores_the_loaned_handles_timeout() {
+    fn reset_timeout_restores_the_handles_own_timeout() {
         let caller_timeout = Duration::from_secs(7);
         let state = Arc::new(Mutex::new(FakeState {
             timeout: caller_timeout,
@@ -844,7 +833,7 @@ pub(crate) mod tests {
             ..Default::default()
         }));
         let mut port = port_with(state.clone());
-        let err = port.reset_into_app_no_settle().unwrap_err();
+        let err = port.reset_into_app().unwrap_err();
         assert!(matches!(err, Error::Serial(_)), "got {err:?}");
 
         let lines = &state.lock().unwrap().lines;

@@ -38,10 +38,10 @@ dev *args:
     npm run tauri -- dev {{args}}
 
 # The images the Devices page flashes, for a development build: the release's set, built from
-# this checkout into src-tauri/firmware/ (../tools/gui_firmware.py); names select a few.
+# this checkout into src-tauri/firmware/ (`just fw bundle`); names select a few.
 # Build the matched firmware set a development build of the app offers.
 firmware *names:
-    python3 ../tools/gui_firmware.py {{names}}
+    {{just_executable()}} -f ../firmware/justfile bundle src-tauri/firmware {{names}}
 
 # e.g. `just build --bundles app`. The release workflow builds the published installers.
 # Build the app's release bundle for this machine.

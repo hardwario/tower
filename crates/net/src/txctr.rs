@@ -1,5 +1,5 @@
-//! TX-counter reserve-ahead watermark + fail-closed nonce-safety kernel (moved from
-//! `firmware/src/radio/net/mod.rs`; docs/firmware/radio.md §Security model).
+//! TX-counter reserve-ahead watermark + fail-closed nonce-safety kernel
+//! (docs/firmware/radio.md, "Security model").
 //!
 //! The TX counter is the CCM nonce input, so the one invariant that must survive everything
 //! (including power loss mid-write) is: **a counter value is never used twice under one key**.
@@ -20,7 +20,7 @@
 //! async: a future dropped mid-flight (a `select(send, Timer)` timing out, a caller abandoning a
 //! bulk transfer) must not leave its counter unconsumed, or the next transfer re-reads it and
 //! seals a *different* plaintext under the same `(key, nonce)`: a full CCM break. Consuming
-//! "after the TX/ACK await" (the old shape of `fhss_send`/`afa_send`/bulk) was exactly that bug.
+//! "after the TX/ACK await" (the old shape of the hopping and bulk sends) was exactly that bug.
 //!
 //! **The counter is per device, keys move between devices.** The nonce is `src ‖ counter ‖ …`
 //! and the counter belongs to the device, not to a key, so a key that was used on one counter
@@ -74,10 +74,10 @@ impl TxCounter {
     /// at 1.
     ///
     /// **What counts as `prior_use`:** ANY persisted network-layer record other than the
-    /// watermark itself: the default-lane last-seen, *any* per-peer replay-lane record, the
+    /// watermark itself: the default-lane RX counter, *any* per-peer replay-lane record, the
     /// FHSS master epoch. Every one of them is written only by a `Net` that already ran its
     /// boot (which persists a watermark first), so its presence proves a watermark existed.
-    /// Counting only the default-lane last-seen (the original rule) left the guard dead in the
+    /// Counting only the default-lane RX counter (the original rule) left the guard dead in the
     /// product apps, which run on peer lanes alone (the gateway disables the default lane).
     /// It also counts the app's own word that it holds **stored keys** (a provisioning record,
     /// a non-empty registry): those are written once and early, while the watermark and the
@@ -474,7 +474,7 @@ mod tests {
 
     /// The cancellation model: a transfer that allocates and is then dropped (never transmits,
     /// never "advances afterwards") has still consumed its counter: the next transfer gets a
-    /// strictly greater one. This is the property `fhss_send`/`afa_send`/bulk violated when they
+    /// strictly greater one. This is the property the hopping and bulk sends violated when they
     /// advanced only after their TX/ACK awaits.
     #[test]
     fn alloc_consumes_even_if_the_transfer_is_abandoned() {

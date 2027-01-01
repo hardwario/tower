@@ -2,7 +2,7 @@
 //! to say (a reset pulse, the port auto-detect picked, a truncated response) is a `tracing`
 //! event, and this layer writes each one as the `[tower] <message>` line the CLI printed before
 //! the code moved into them. Only the `tower_*` crates' events at `info` and above are shown, so
-//! the tracing of a dependency (rumqttd logs through it) stays silent as it always was.
+//! the tracing of a dependency stays silent.
 
 use std::fmt::{self, Write as _};
 

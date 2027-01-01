@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use tower_flasher::dfu::{self, DeviceInfo};
 
-use tower_host::port;
+use tower_host::port::{self, PickError};
 
 /// How long a Core Module r1 rebooted into its bootloader may take to enumerate as the DFU
 /// device (the firmware waits ~30 ms after the line sequence, the ROM bootloader then starts USB).
@@ -90,7 +90,7 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
                     );
                     return Ok(Target::Dfu { device: only.clone() });
                 }
-                [] => crate::devices::pick_port(None).map_err(|e| e.context(MANUAL_DFU_HINT))?,
+                [] => serial_port()?,
                 several => bail!(
                     "several STM32 DFU bootloaders; pass -d/--device (one of: {})",
                     locations(several)
@@ -111,6 +111,14 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
         });
     }
     Ok(Target::Serial(path))
+}
+
+/// The serial port to flash over. With none there, a Core Module r1 may only wait to be put in DFU.
+fn serial_port() -> Result<String> {
+    crate::devices::pick_port(None).map_err(|e| match e.downcast_ref() {
+        Some(PickError::None) => e.context(MANUAL_DFU_HINT),
+        _ => e,
+    })
 }
 
 /// The DFU bootloaders attached, or none when USB cannot be enumerated (a container that was
@@ -208,7 +216,7 @@ fn console_back(path: &str) -> bool {
     loop {
         // The name again every time: a link is gone with the port, and may lead to another one after.
         let listed = port::listed_name(path);
-        if port::usb_ports().is_ok_and(|ports| ports.contains(&listed)) {
+        if port::usb_ports().is_ok_and(|ports| ports.iter().any(|p| p.name == listed)) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -223,7 +231,7 @@ fn console_back(path: &str) -> bool {
 /// sequence: an error past opening the port is returned as `Some` (the caller decides whether
 /// the board came back as wanted), only a failure to open it is an `Err`.
 pub(crate) fn request_bootloader(path: &str) -> Result<Option<tower_flasher::error::Error>> {
-    let mut sp = tower_flasher::port::Port::open(path).with_context(|| format!("opening {path}"))?;
+    let mut sp = tower_flasher::port::Port::open(path)?;
     Ok(sp.reset_into_bootloader().err())
 }
 

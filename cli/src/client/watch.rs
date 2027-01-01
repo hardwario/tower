@@ -4,17 +4,14 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use rumqttc::{Event as MqttEvent, Incoming, Publish, QoS};
+use anyhow::{Context, Result};
 use tower_host::term::sanitize_line;
-use tower_mqtt::client::take_table;
+use tower_mqtt::client::{Heard, Message, Session, take_table};
 use tower_mqtt::payload::{Node, PropEvent, State, Status};
 use tower_mqtt::topics::{self, Published};
 
-use super::Session;
-use crate::EXIT_OK;
 use crate::props::{plain, text, unit};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,17 +28,32 @@ struct Report<'a> {
     node: Option<&'a Node>,
     property: &'a str,
     value: &'a serde_json::Value,
-    /// An event's running count; `None` for a value.
-    count: Option<u32>,
+    what: What,
 }
 
-const CSV_HEADER: &str = "time,address,name,type,property,value,unit";
+/// What a report is, called as its topic is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum What {
+    State,
+    Setting,
+    /// With the node's running count of it.
+    Event(u32),
+}
+
+impl What {
+    fn name(self) -> &'static str {
+        match self {
+            Self::State => "state",
+            Self::Setting => "setting",
+            Self::Event(_) => "event",
+        }
+    }
+}
+
+/// `time` is this computer's, written out for the spreadsheet; the rest is called as in the JSON.
+const CSV_HEADER: &str = "time,addr,name,type,property,value,unit";
 
 impl Report<'_> {
-    fn kind(&self) -> &'static str {
-        if self.count.is_some() { "event" } else { "state" }
-    }
-
     fn line(&self, form: Form) -> String {
         let prop = self
             .node
@@ -70,12 +82,12 @@ impl Report<'_> {
                     "ts": self.ts,
                     "addr": addr,
                     "name": name,
-                    "type": self.kind(),
+                    "type": self.what.name(),
                     "property": self.property,
                     "value": self.value,
                     "unit": unit(prop),
                 });
-                if let Some(count) = self.count {
+                if let What::Event(count) = self.what {
                     report["count"] = count.into();
                 }
                 report.to_string()
@@ -89,7 +101,7 @@ impl Report<'_> {
                     "{},{addr},{},{},{},{value},{}",
                     time.format("%Y-%m-%d %H:%M:%S"),
                     field(name),
-                    self.kind(),
+                    self.what.name(),
                     field(self.property),
                     field(unit(prop))
                 )
@@ -123,19 +135,20 @@ struct Watch {
 impl Watch {
     /// The line to print for `p`; `None` for what is no news: a message that repeats the last one
     /// of its topic (a value the broker retained, given again after a reconnect; a redelivery).
-    fn hear(&mut self, p: &Publish) -> Option<String> {
+    fn hear(&mut self, p: &Message) -> Option<String> {
         if self.last.get(&p.topic).is_some_and(|last| *last == p.payload) {
             return None;
         }
-        self.last.insert(p.topic.clone(), p.payload.to_vec());
-        let report = |addr, property: &str, ts, value: &serde_json::Value, count| {
+        self.last.insert(p.topic.clone(), p.payload.clone());
+        let wanted = |addr| self.only.is_none_or(|only| only == addr);
+        let report = |addr, property: &str, ts, value: &serde_json::Value, what| {
             Report {
                 ts,
                 addr,
                 node: self.nodes.get(&addr),
                 property,
                 value,
-                count,
+                what,
             }
             .line(self.form)
         };
@@ -147,13 +160,23 @@ impl Watch {
                 };
                 None
             }
-            Published::State(addr, prop) if self.only.is_none_or(|only| only == addr) => {
+            Published::State(addr, prop) if wanted(addr) => {
                 let state: State = serde_json::from_slice(&p.payload).ok()?;
-                Some(report(addr, &prop, state.ts, &state.value, None))
+                Some(report(addr, &prop, state.ts, &state.value, What::State))
             }
-            Published::Event(addr, prop) if self.only.is_none_or(|only| only == addr) => {
+            Published::Setting(addr, prop) if wanted(addr) => {
+                let state: State = serde_json::from_slice(&p.payload).ok()?;
+                Some(report(addr, &prop, state.ts, &state.value, What::Setting))
+            }
+            Published::Event(addr, prop) if wanted(addr) => {
                 let event: PropEvent = serde_json::from_slice(&p.payload).ok()?;
-                Some(report(addr, &prop, event.ts, &event.value, Some(event.count)))
+                Some(report(
+                    addr,
+                    &prop,
+                    event.ts,
+                    &event.value,
+                    What::Event(event.count),
+                ))
             }
             // Of a node whose app the bridge did not know until now.
             Published::Table(_) => {
@@ -162,7 +185,7 @@ impl Watch {
             }
             Published::Status => {
                 let status: Status = serde_json::from_slice(&p.payload).ok()?;
-                eprintln!("[tower] the gateway is {}", sanitize_line(&status.state));
+                eprintln!("[tower] the gateway is {}", status.state.name());
                 None
             }
             _ => None,
@@ -170,21 +193,25 @@ impl Watch {
     }
 }
 
-pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<u8> {
-    let only = node.map(|node| s.resolve_node(node)).transpose()?;
+pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<()> {
+    let only = match node {
+        Some(node) => Some(s.find_node(node)?.0),
+        None => None,
+    };
+    let prefix = s.prefix().to_string();
     let nodes = match only {
-        Some(addr) => topics::node(&s.prefix, addr),
-        None => format!("{}nodes/+", s.prefix),
+        Some(addr) => topics::node(&prefix, addr),
+        None => format!("{prefix}nodes/+"),
     };
     let filters = [
         nodes.clone(),
         format!("{nodes}/state/#"),
+        format!("{nodes}/setting/#"),
         format!("{nodes}/event/+"),
-        topics::gateway_status(&s.prefix),
-        topics::table_filter(&s.prefix),
+        topics::gateway_status(&prefix),
     ];
     let mut watch = Watch {
-        prefix: s.prefix.clone(),
+        prefix,
         form,
         only,
         nodes: HashMap::new(),
@@ -197,56 +224,51 @@ pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<u8>
         done => done.map(|()| true).context("writing the report"),
     };
     if form == Form::Csv && !print(CSV_HEADER)? {
-        return Ok(EXIT_OK);
+        return Ok(());
     }
     // What the broker holds is from before: remembered, not printed.
     let registry = s.gather(&filters, |p| {
-        watch.last.insert(p.topic.clone(), p.payload.to_vec());
+        watch.last.insert(p.topic.clone(), p.payload.clone());
     })?;
     for node in registry {
         if let Some(addr) = topics::parse_node_hex(&node.addr) {
             watch.nodes.insert(addr, node);
         }
     }
-    if let Some(addr) = only.filter(|addr| !watch.nodes.contains_key(addr)) {
-        bail!("no node {} on this gateway", topics::node_hex(addr));
-    }
     eprintln!("[tower] watching; Ctrl-C ends it…");
     let mut lost = false;
     loop {
-        match s.connection.recv_timeout(Duration::from_secs(60)) {
-            Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => {
-                if let Some(line) = watch.hear(&p)
+        match s.listen(Instant::now() + Duration::from_secs(60)) {
+            Heard::Message(m) => {
+                if let Some(line) = watch.hear(&m)
                     && !print(&line)?
                 {
-                    return Ok(EXIT_OK);
+                    return Ok(());
                 }
             }
-            // The broker forgot the subscriptions with the old connection.
-            Ok(Ok(MqttEvent::Incoming(Incoming::ConnAck(_)))) => {
-                for filter in &filters {
-                    s.client.subscribe(filter, QoS::AtMostOnce)?;
-                }
-                eprintln!("[tower] connected again");
-                lost = false;
-            }
-            Ok(Ok(_)) => {}
-            // Polling on connects again.
-            Ok(Err(e)) => {
+            Heard::Silence => {}
+            // Listening on connects again.
+            Heard::Lost(why) => {
                 if !lost {
-                    eprintln!("[tower] broker connection lost, reconnecting: {e}");
+                    eprintln!(
+                        "[tower] broker connection lost, reconnecting: {}",
+                        sanitize_line(&why)
+                    );
                 }
                 lost = true;
                 std::thread::sleep(Duration::from_secs(1));
             }
-            Err(rumqttc::RecvTimeoutError::Timeout) => {}
-            Err(rumqttc::RecvTimeoutError::Disconnected) => bail!("the MQTT connection ended"),
+            Heard::Back => {
+                eprintln!("[tower] connected again");
+                lost = false;
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use tower_mqtt::payload::{Class, Health};
     use tower_mqtt::tables;
     use tower_protocol::table::Table;
 
@@ -264,9 +286,9 @@ mod tests {
             name: "=hall, \"north\"\x1b[2J".into(),
             kind: "climate".into(),
             table: table_of("climate"),
-            sleeping: true,
-            unnamed: false,
+            class: Class::Sleeping,
             last_seen: None,
+            health: Health::Unknown,
             rssi: None,
             uplinks: 0,
             queued: 0,
@@ -281,8 +303,12 @@ mod tests {
         }
     }
 
-    fn publish(topic: &str, payload: &str) -> Publish {
-        Publish::new(topic, QoS::AtLeastOnce, payload)
+    fn publish(topic: &str, payload: &str) -> Message {
+        Message {
+            topic: topic.into(),
+            payload: payload.into(),
+            retained: false,
+        }
     }
 
     /// The line without its time, which is this computer's.
@@ -312,6 +338,15 @@ mod tests {
                 .ends_with(",0x0000ab12,\"'=hall, \"\"north\"\"\\x1b[2J\",state,temperature/climate,21.5,°C")
         );
         assert!(csv.hear(&event).unwrap().ends_with(",event,button,click,"));
+        let setting = publish(
+            &format!("{NODE}/setting/sample-period"),
+            r#"{"value":60,"ts":1700000000}"#,
+        );
+        assert!(
+            csv.hear(&setting)
+                .unwrap()
+                .ends_with(",setting,sample-period,60,s")
+        );
         let json =
             |p| serde_json::from_str::<serde_json::Value>(&watch(Form::Json).hear(p).unwrap()).unwrap();
         assert_eq!(
@@ -354,14 +389,14 @@ mod tests {
             None
         );
         let lamp = format!(
-            r#"{{"addr":"0x0000cd34","name":"lamp","kind":"control","table":"{}","sleeping":false,"unnamed":false,"last_seen":0,"rssi":-60,"uplinks":1,"queued":0,"renewing":false}}"#,
-            table_of("control").unwrap()
+            r#"{{"addr":"0x0000cd34","name":"lamp","kind":"actuator","table":"{}","class":"listening","last_seen":null,"health":"good","rssi":-60,"uplinks":1,"queued":0,"renewing":false}}"#,
+            table_of("actuator").unwrap()
         );
         assert_eq!(watch.hear(&publish("tower/nodes/0x0000cd34", &lamp)), None);
         let line = untimed(watch.hear(&publish(
-            "tower/nodes/0x0000cd34/state/color",
-            r#"{"value":65280,"ts":1700000000}"#,
+            "tower/nodes/0x0000cd34/state/strip-color",
+            r##"{"value":"#00ff00","ts":1700000000}"##,
         )));
-        assert!(line.contains("lamp ") && line.ends_with("0x00ff00"), "{line}");
+        assert!(line.contains("lamp ") && line.ends_with("#00ff00"), "{line}");
     }
 }

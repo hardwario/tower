@@ -2,7 +2,7 @@
 //! `radio_gateway`, Core = `radio_button`. Exercises cable provisioning
 //! (typed mgmt frames on both consoles), the transparent uplink bridge (typed
 //! `Frame::Uplink` with a decodable `radio::NodeMsg`), the downlink queue with the
-//! ACK-pending delivery window (remote shell round-trip), and the RadioStat stream.
+//! ACK-pending delivery window (remote shell round-trip), and the stream of `GatewayEvent`s.
 //!
 //! The node's "finger" is its `button simulate <ms>` shell command; the bench has no
 //! actuator, and a simulated press runs the exact recognition + count/radio path a real
@@ -13,9 +13,13 @@
 
 use std::time::Duration;
 
-use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_text};
-use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, Provision, QueueId};
-use tower_protocol::props;
+use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_text, replies};
+use tower_host::mgmt::DeviceInfoOwned;
+use tower_protocol::mgmt::{
+    Band, DeviceRole, MgmtOp, MgmtResult, NodeEntry, Provision, Provisioned, QueueId, TxOutcome,
+};
+use tower_protocol::msg::GatewayEvent;
+use tower_protocol::props::{self, Class};
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 
 /// Build a product app (`just build app <name>`, TOWER_FEATURES explicitly empty) and flash it to
@@ -25,25 +29,16 @@ fn build_and_flash_app(bench: &Bench, role: Role, app: &str) -> Result<(), Strin
     bench.flash(role, &bin)
 }
 
-fn describe_full(console: &mut Console, req_id: u16) -> (DeviceRole, u32, u8, u8) {
-    // 10 s, not 4: this is the FIRST mgmt op after a reset, and a gateway with a full registry
-    // spends several seconds at boot arming one radio lane per node before its main loop drains
-    // mgmt, so a near-full store legitimately delays the reply past 4 s (the `tower` CLI uses the
-    // same generous window). A too-tight timeout here was a real cross-run flake when a prior test
-    // left phantom nodes in the registry. Later mgmt ops (below) run once the gateway is up, so
-    // they keep the tighter 4 s.
-    let (result, data) = console
-        .mgmt_roundtrip(req_id, &MgmtOp::Describe, Duration::from_secs(10))
-        .expect("Describe reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    // The reply decoded, so its frame carried this harness's schema tag (`Console` fails fast on
-    // another). It also carries the firmware version (so a host that missed the Hello learns it).
-    let info = postcard::from_bytes::<DeviceInfo>(&data).expect("DeviceInfo record");
+/// What the device says of itself. The reply decoded, so its frame carried this harness's schema tag
+/// (`Console` fails fast on another). It also carries the firmware version (so a host that missed the
+/// Hello learns it).
+fn describe(console: &mut Console) -> DeviceInfoOwned {
+    let info = console.describe(1).expect("Describe");
     assert!(
         !info.firmware_version.is_empty(),
-        "empty firmware_version in DeviceInfo"
+        "no firmware version in DeviceInfo"
     );
-    (info.role, info.addr, info.band, info.channel)
+    info
 }
 
 /// The whole product story, one flow: provision over the cable, bridge a simulated
@@ -66,49 +61,44 @@ fn gateway_bridges_push_button_end_to_end() {
     let _ = node.wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }));
     std::thread::sleep(Duration::from_millis(300)); // post-Hello boot-burst guard
 
-    // --- role probes (the same check `tower gateway` / `nodes add --port` gate on) ---
-    let (gw_role, gw_addr, band, channel) = describe_full(&mut gw, 1);
-    assert_eq!(gw_role, DeviceRole::Gateway);
-    let (node_role, node_addr, _, _) = describe_full(&mut node, 1);
-    assert_eq!(node_role, DeviceRole::Node);
+    // --- role probes (the same check `tower gateway` / `nodes add --cable` gate on) ---
+    let gateway = describe(&mut gw);
+    assert!(matches!(gateway.role, DeviceRole::Gateway { .. }));
+    let this = describe(&mut node);
+    assert!(matches!(this.role, DeviceRole::Node { .. }));
+    let node_addr = this.addr;
 
     // --- cable pairing: host-minted key, gateway-first registration, then Provision ---
-    // Fresh for every run, exactly like `tower nodes add --port`: the bench re-provisions the
+    // Fresh for every run, exactly like `tower nodes add --cable`: the bench re-provisions the
     // same node, often after an EEPROM wipe, and a fixed key would restart the node's TX counter
     // under it each time (the same `(key, src, counter)` nonces sealed over different payloads).
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).expect("no entropy source for the bench node key");
-    let (result, _) = gw
-        .mgmt_roundtrip(
-            2,
-            &MgmtOp::NodeAdd {
-                addr: node_addr,
-                key,
-                name: "bench",
-                flags: mgmt::NODE_FLAG_SLEEPING,
-                tx_floor: 0,
-                rx_floor: 0,
-            },
-            Duration::from_secs(4),
-        )
-        .expect("NodeAdd reply");
-    assert_eq!(result, mgmt::MGMT_OK, "gateway registers the node");
-
-    let (result, data) = node
-        .mgmt_roundtrip(
-            2,
-            &MgmtOp::Provision(Provision {
-                addr: None,
-                gw_addr,
-                key,
-                band,
-                channel,
-            }),
-            Duration::from_secs(4),
-        )
-        .expect("Provision reply");
-    assert_eq!(result, mgmt::MGMT_OK, "node accepts the credentials");
-    assert!(!data.is_empty(), "ProvisionAck record present");
+    gw.mgmt(
+        2,
+        &MgmtOp::NodeAdd {
+            addr: node_addr,
+            key,
+            name: "bench",
+            class: Class::Sleeping,
+            tx_floor: 0,
+            rx_floor: 0,
+        },
+    );
+    let provisioned = node.mgmt(
+        2,
+        &MgmtOp::Provision(Provision {
+            addr: None,
+            gw_addr: gateway.addr,
+            key,
+            band: gateway.band,
+            channel: gateway.channel,
+        }),
+    );
+    assert_eq!(
+        provisioned.record::<Provisioned>().expect("Provisioned record"),
+        Provisioned { addr: node_addr }
+    );
 
     // The node reboots into its new identity; wait for the fresh Hello.
     node.resync();
@@ -129,11 +119,11 @@ fn gateway_bridges_push_button_end_to_end() {
     // The node's first uplink (its `Info`). On US 915 it comes once the node has found the gateway's
     // hop schedule (up to 48 s, twice that when the first pass misses): a click before that waits
     // as long, and nothing is wrong.
-    let first_by = Duration::from_secs(if band == mgmt::BAND_US915 { 100 } else { 10 });
+    let first_by = Duration::from_secs(if gateway.band == Band::Us915 { 100 } else { 10 });
     let first = gw
         .wait_for(
             first_by,
-            |f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr),
+            |f| matches!(f, Frame::Uplink { node_addr: src, .. } if *src == node_addr),
         )
         .expect("gateway console read");
     assert!(first.is_some(), "the node's first uplink within {first_by:?}");
@@ -145,7 +135,7 @@ fn gateway_bridges_push_button_end_to_end() {
     node.send_shell(10, "button simulate 100").expect("sim click");
     let uplink = gw
         .wait_for(Duration::from_secs(10), |f| {
-            matches!(f, Frame::Uplink { src, data, .. }
+            matches!(f, Frame::Uplink { node_addr: src, data, .. }
                 if *src == node_addr
                 && matches!(radio::decode_node_msg(data), Ok(NodeMsg::Event { id: props::common::BUTTON, value: 2, count: 1, .. })))
         })
@@ -158,24 +148,20 @@ fn gateway_bridges_push_button_end_to_end() {
         &NodeCmd::Shell {
             epoch: 0x4849_4C00,
             cmd_id: 77,
-            line: "system settings get report-period",
+            line: "system settings get sample-period",
         },
         &mut env,
     )
     .expect("encode NodeCmd");
-    let (result, data) = gw
-        .mgmt_roundtrip(
-            3,
-            &MgmtOp::QueuePush {
-                node_addr,
-                ttl: 120,
-                data: &env[..n],
-            },
-            Duration::from_secs(4),
-        )
-        .expect("QueuePush reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    let item = postcard::from_bytes::<QueueId>(&data).expect("QueueId").item;
+    let pushed = gw.mgmt(
+        3,
+        &MgmtOp::QueuePush {
+            node_addr,
+            ttl_s: 120,
+            data: &env[..n],
+        },
+    );
+    let item = pushed.record::<QueueId>().expect("QueueId").item;
     assert_ne!(item, 0);
 
     // Wake the node: another simulated click. Its uplink's ACK carries the pending
@@ -183,8 +169,8 @@ fn gateway_bridges_push_button_end_to_end() {
     node.send_shell(11, "button simulate 100").expect("sim click #2");
     let delivered = gw
         .wait_for(Duration::from_secs(10), |f| {
-            matches!(f, Frame::Stat(tower_protocol::msg::RadioStat::Tx { item: i, outcome, .. })
-                if *i == item && *outcome == mgmt::TX_DELIVERED)
+            matches!(f, Frame::Gateway(GatewayEvent::Downlink { item: i, outcome, .. })
+                if *i == item && *outcome == TxOutcome::Delivered)
         })
         .expect("gateway console read");
     assert!(
@@ -194,9 +180,9 @@ fn gateway_bridges_push_button_end_to_end() {
 
     let reply = gw
         .wait_for(Duration::from_secs(10), |f| {
-            matches!(f, Frame::Uplink { src, data, .. }
+            matches!(f, Frame::Uplink { node_addr: src, data, .. }
                 if *src == node_addr
-                && matches!(radio::decode_node_msg(data), Ok(NodeMsg::Shell(c)) if c.cmd_id == 77 && c.last))
+                && matches!(radio::decode_node_msg(data), Ok(NodeMsg::Shell(c)) if c.cmd_id == 77 && c.end.is_some()))
         })
         .expect("gateway console read");
     assert!(reply.is_some(), "remote shell reply chunks bridged back");
@@ -204,7 +190,7 @@ fn gateway_bridges_push_button_end_to_end() {
     // --- ambient stats stream (default 1 Hz) ---
     let stat = gw
         .wait_for(Duration::from_secs(5), |f| {
-            matches!(f, Frame::Stat(tower_protocol::msg::RadioStat::Channel { .. }))
+            matches!(f, Frame::Gateway(GatewayEvent::ChannelRssi { .. }))
         })
         .expect("gateway console read");
     assert!(stat.is_some(), "channel RSSI stats flowing");
@@ -212,19 +198,12 @@ fn gateway_bridges_push_button_end_to_end() {
     assert_eq!(gw.seq_gaps(), 0, "no frames lost on the gateway console");
 }
 
-/// The byte count from a `system stack print` line beginning with `prefix` (e.g. `"used:"` in
-/// `"used: 7480 B (45.6%) peak high-water"` → `7480`). The number is the token after the prefix.
-fn stack_bytes(text: &str, prefix: &str) -> Option<u32> {
-    let line = text.lines().find(|l| l.trim_start().starts_with(prefix))?;
-    line.split_whitespace().nth(1)?.parse().ok()
-}
-
 /// Measured gateway stack **high-water** on its console-reachable deep paths, replacing the
 /// ~7.5 KB estimate in the budget (docs/firmware/gateway.md) with a bench number. Fills the node registry
 /// across all EEPROM buckets (each `NodeAdd` loads/rewrites one ~270 B bucket stack-local, the
 /// deepest registry-codec path, and can trigger a KV compaction flip), pushes downlink-queue
 /// items, and lists the whole registry (the mgmt-response chunking path over many entries), then
-/// reads `system stack print` (painted at boot by `stack::paint`) and asserts the peak stays
+/// reads `system stack status` (painted at boot by `stack::paint`) and asserts the peak stays
 /// under the 8 KB budget floor. Single board (the Dongle in the gateway role) so it is
 /// deterministic; the radio-bridge path is separately exercised by
 /// `gateway_bridges_push_button_end_to_end` (which reaches `net.send` on the same firmware).
@@ -241,8 +220,7 @@ fn gateway_stack_high_water_within_budget() {
     std::thread::sleep(Duration::from_millis(300)); // post-Hello boot-burst guard
 
     // Confirm the role (only a gateway answers Describe with role = Gateway).
-    let (role, _addr, _band, _channel) = describe_full(&mut gw, 1);
-    assert_eq!(role, DeviceRole::Gateway);
+    assert!(matches!(describe(&mut gw).role, DeviceRole::Gateway { .. }));
 
     // Fill the registry across all three buckets (6 records each): 14 > 2 buckets, so the bucket
     // pack/unpack codec runs repeatedly and the KV store fills enough to flip.
@@ -253,56 +231,43 @@ fn gateway_stack_high_water_within_budget() {
     let n = 14u32;
     let mut req = 10u16;
     for i in 0..n {
-        let (result, _) = gw
-            .mgmt_roundtrip(
-                req,
-                &MgmtOp::NodeAdd {
-                    addr: 0x1000_0000 + i,
-                    key,
-                    name: "n",
-                    flags: mgmt::NODE_FLAG_SLEEPING,
-                    tx_floor: 0,
-                    rx_floor: 0,
-                },
-                Duration::from_secs(6),
-            )
-            .expect("NodeAdd reply");
-        assert_eq!(result, mgmt::MGMT_OK, "NodeAdd {i} failed (capacity?)");
+        gw.mgmt(
+            req,
+            &MgmtOp::NodeAdd {
+                addr: 0x1000_0000 + i,
+                key,
+                name: "n",
+                class: Class::Sleeping,
+                tx_floor: 0,
+                rx_floor: 0,
+            },
+        );
         req += 1;
     }
 
     // Push a few downlink-queue items (the RAM queue-policy path).
     let env = [0u8; 8];
     for i in 0..4u32 {
-        let (result, _) = gw
-            .mgmt_roundtrip(
-                req,
-                &MgmtOp::QueuePush {
-                    node_addr: 0x1000_0000 + i,
-                    ttl: 60,
-                    data: &env,
-                },
-                Duration::from_secs(6),
-            )
-            .expect("QueuePush reply");
-        assert_eq!(result, mgmt::MGMT_OK, "QueuePush {i} failed");
+        gw.mgmt(
+            req,
+            &MgmtOp::QueuePush {
+                node_addr: 0x1000_0000 + i,
+                ttl_s: 60,
+                data: &env,
+            },
+        );
         req += 1;
     }
 
-    // List the whole registry: mgmt-response chunking over all N entries.
-    let (result, list) = gw
-        .mgmt_roundtrip(req, &MgmtOp::NodeList, Duration::from_secs(6))
-        .expect("NodeList reply");
-    assert_eq!(result, mgmt::MGMT_OK);
-    assert!(!list.is_empty(), "NodeList returned records");
+    // List the whole registry: a record a node over all N of them.
+    let list = gw.mgmt(req, &MgmtOp::NodeList);
+    let nodes = list.records::<NodeEntry>().expect("NodeList records").len();
+    assert!(nodes >= n as usize, "NodeList returned {nodes} nodes");
 
     // Read the measured stack high-water and hold it to the 8 KB budget floor.
-    let (result, text) = gw
-        .shell_roundtrip(200, "system stack print", Duration::from_secs(6))
-        .expect("stack print reply");
-    assert_eq!(result, 0, "stack print result code");
-    let used = stack_bytes(&text, "used:").unwrap_or_else(|| panic!("no 'used:' line in:\n{text}"));
-    let total = stack_bytes(&text, "stack:").unwrap_or(0);
+    let text = gw.shell(200, "system stack status");
+    let bytes = |name| replies::number(&text, name).unwrap_or_else(|| panic!("no {name:?} line in:\n{text}"));
+    let (used, total) = (bytes("used"), bytes("total"));
 
     eprintln!(
         "gateway stack high-water: {used} B used / {total} B total (after {n} NodeAdd + queue + NodeList)"
@@ -311,7 +276,7 @@ fn gateway_stack_high_water_within_budget() {
 
     // Best-effort cleanup BEFORE asserting: remove the nodes this test registered, so the
     // registry doesn't carry 14 phantoms into the next run (a near-full store slows the gateway's
-    // boot (see describe_full) and leaves only 2 of 16 slots). Deliberately NOT an EEPROM wipe:
+    // boot (see `Console::describe`) and leaves only 2 of 16 slots). Deliberately NOT an EEPROM wipe:
     // its reboot's boot burst trips the seq-gap check (tried, reverted). Queued items for these
     // addrs expire on their 60 s TTL.
     for i in 0..n {
@@ -323,13 +288,13 @@ fn gateway_stack_high_water_within_budget() {
             },
             Duration::from_secs(6),
         ) {
-            Ok((result, _)) if result == mgmt::MGMT_OK => {}
+            Ok(reply) if reply.result == MgmtResult::Ok => {}
             other => eprintln!("HIL: cleanup NodeRemove {i} → {other:?} (best-effort, continuing)"),
         }
     }
 
     assert!(
-        used < 8192,
+        used < 8192.0,
         "gateway stack high-water {used} B ≥ 8 KB budget floor: deep-path regression (total {total} B)"
     );
     assert_eq!(gaps, 0, "no frames lost on the gateway console");

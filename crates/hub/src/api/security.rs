@@ -9,6 +9,7 @@
 //! checked first, so such a page cannot use the server to try tokens either.
 
 use axum::http::{HeaderMap, StatusCode, header};
+use tower_mqtt::login::constant_time_eq;
 
 /// Why a request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,14 +71,6 @@ fn is_loopback_origin(origin: &str) -> bool {
             || host
                 .parse::<std::net::Ipv4Addr>()
                 .is_ok_and(|ip| ip.is_loopback()))
-}
-
-/// Compares without an early exit, so the time taken says nothing about the token.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Whether a request may proceed.

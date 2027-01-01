@@ -28,7 +28,8 @@ import type {
   LinkState,
   MqttMessage,
   Node,
-  PairingResult,
+  NodeClass,
+  PairingEnd,
   PairingState,
   Settings,
   Snapshot,
@@ -64,13 +65,16 @@ function link(): LinkState {
     case "failed":
       return { state: "failed", target: "127.0.0.1:1883", error: "Not authorized" };
     case "mismatch":
-      return { state: "schema_mismatch", theirs: 4, ours: 5 };
+      return { state: "schema_mismatch", theirs: 8, ours: 9 };
     default:
       return { state: "connected", target: "127.0.0.1:1883" };
   }
 }
 
-function node(num: number, kind: string, name: string, sleeping: boolean, silentS: number): Node {
+/** The `heartbeat` of every node here, in seconds. */
+const HEARTBEAT_S = 900;
+
+function node(num: number, kind: string, name: string, cls: NodeClass, silentS: number): Node {
   const heard = now() - silentS;
   return {
     addr: `0x${num.toString(16).padStart(8, "0")}`,
@@ -78,25 +82,25 @@ function node(num: number, kind: string, name: string, sleeping: boolean, silent
     name,
     kind,
     table: null,
-    sleeping,
-    unnamed: false,
-    last_seen: silentS,
+    class: cls,
+    last_seen: heard,
+    health: silentS <= 2 * HEARTBEAT_S ? "good" : silentS <= 4 * HEARTBEAT_S ? "late" : "lost",
     rssi: -58 - (num % 7) * 6,
     uplinks: 40 + (num % 13),
     queued: num === 0xab12 ? 1 : 0,
     renewing: false,
-    pending: [],
-    states: { heartbeat: { value: 900, ts: heard } },
+    queue: num === 0xab12 ? [{ ref: 1, state: "queued", kind: "set", prop: "setpoint", value: 21.5 }] : [],
+    states: { heartbeat: { value: HEARTBEAT_S, ts: heard } },
     heard_ts: heard,
   };
 }
 
 const ALL_NODES: Node[] = [
-  node(0xab10, "button", "kitchen", true, 3),
-  node(0xab11, "climate", "living room", true, 140),
-  node(0xab12, "thermostat", "bedroom", false, 25),
-  node(0xab13, "motion", "hallway", true, 2400),
-  node(0xab14, "control", "garage", false, 9000),
+  node(0xab10, "button", "kitchen", "sleeping", 3),
+  node(0xab11, "climate", "living room", "sleeping", 140),
+  node(0xab12, "thermostat", "bedroom", "listening", 25),
+  node(0xab13, "motion", "hallway", "sleeping", 2400),
+  node(0xab14, "actuator", "garage", "listening", 9000),
 ];
 let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? ALL_NODES.length));
 
@@ -150,14 +154,13 @@ function snapshot(): Snapshot {
     status: online
       ? {
           state: "online",
-          schema: 7,
-          gateway: "0x00a1b2c3",
+          schema: 9,
+          addr: "0x00a1b2c3",
           firmware: "radio_gateway",
           firmware_version: pkg.version,
           session_id: 7,
           wire: "f00d",
           serial_port: PORT,
-          serial_up: true,
         }
       : null,
     stats: online ? { uptime: 93784, nodes: nodes.length, uplinks: 1234, queued: 1, rssi: -101, channel: 3 } : null,
@@ -168,21 +171,21 @@ function snapshot(): Snapshot {
 
 /** The pairing window the mock runs: a countdown, then a join after 4 s. */
 let pairingTimer: ReturnType<typeof setInterval> | undefined;
-let pairingDone: ((r: PairingResult) => void) | undefined;
+let pairingDone: ((r: PairingEnd) => void) | undefined;
 
 function setPairing(p: PairingState) {
   pairing = p;
   void emit("pairing", p);
 }
 
-function endPairing(r: PairingResult) {
+function endPairing(r: PairingEnd) {
   clearInterval(pairingTimer);
   setPairing(r.joined ? { state: "idle", joined: r.joined } : { state: "idle" });
   pairingDone?.(r);
   pairingDone = undefined;
 }
 
-function startPairing(windowS: number): Promise<PairingResult> {
+function startPairing(windowS: number): Promise<PairingEnd> {
   let left = windowS;
   setPairing({ state: "open", remaining: left });
   pairingTimer = setInterval(() => {
@@ -191,7 +194,7 @@ function startPairing(windowS: number): Promise<PairingResult> {
       setPairing({ state: "open", remaining: left });
       return;
     }
-    nodes = [...nodes, node(0xcd34, "climate", "climate:0", true, 0)];
+    nodes = [...nodes, node(0xcd34, "climate", "climate:0", "sleeping", 0)];
     void emit("nodes", nodes);
     endPairing({ joined: "0x0000cd34" });
   }, 1000);
@@ -245,10 +248,13 @@ if (mqttMode !== "empty") {
   if (s.status) mqtt.push(mqttMessage("tower/gateway/status", JSON.stringify(s.status), { retained: true }));
   if (s.stats) mqtt.push(mqttMessage("tower/gateway/stats", JSON.stringify(s.stats), { retained: true }));
   for (const n of nodes) {
-    const { states: _states, heard_ts: _heard, addr_num: _num, pending: _pending, ...info } = n;
+    const { states: _states, heard_ts: _heard, addr_num: _num, queue, ...info } = n;
     mqtt.push(mqttMessage(`tower/nodes/${n.addr}`, JSON.stringify(info), { retained: true }));
+    if (queue.length) {
+      mqtt.push(mqttMessage(`tower/nodes/${n.addr}/queue`, JSON.stringify(queue), { retained: true }));
+    }
     mqtt.push(
-      mqttMessage(`tower/nodes/${n.addr}/state/heartbeat`, JSON.stringify({ value: 900, ts: now() }), {
+      mqttMessage(`tower/nodes/${n.addr}/setting/heartbeat`, JSON.stringify({ value: HEARTBEAT_S, ts: now() }), {
         retained: true,
       }),
     );
@@ -269,7 +275,7 @@ if (mqttMode !== "empty") {
       } else {
         const value = Math.round((20 + Math.sin(i / 3) * 2) * 10) / 10;
         pushMqtt(
-          mqttMessage(`tower/nodes/${n.addr}/state/temperature`, JSON.stringify({ value, ts: now() }), {
+          mqttMessage(`tower/nodes/${n.addr}/state/temperature/system`, JSON.stringify({ value, ts: now() }), {
             retained: true,
           }),
         );
@@ -307,7 +313,7 @@ const described: Record<string, Described> = {
 const IMAGES: FirmwareImage[] = [
   ["radio_button", 166_776],
   ["radio_climate", 168_460],
-  ["radio_control", 193_232],
+  ["radio_actuator", 193_232],
   ["radio_gateway", 145_984],
   ["radio_motion", 171_200],
   ["radio_thermostat", 191_440],
@@ -342,9 +348,14 @@ async function flash(port: string, image: string): Promise<null> {
     await step({ phase: "verify", done: Math.round((size * i) / 4), total: size });
   }
   await step({ phase: "starting" });
+  if (image === "blinky") {
+    // It has no radio, so nothing in it answers what it is.
+    described[port] = { state: "silent" };
+    return null;
+  }
   described[port] = image === "radio_gateway"
     ? { state: "tower", role: "gateway", firmware: image, version: pkg.version, addr: "0x00a1b2c3", provisioned: true, paired_to: null }
-    : { state: "tower", role: image === "blinky" ? "other" : "node", firmware: image, version: pkg.version, addr: "0x0000ee01", provisioned: false, paired_to: null };
+    : { state: "tower", role: "node", firmware: image, version: pkg.version, addr: "0x0000ee01", provisioned: false, paired_to: null };
   return null;
 }
 
@@ -365,7 +376,7 @@ mockIPC(
         const name = String(a.name);
         if (nodes.some((n) => n.name === name && n.addr !== a.addr))
           throw { code: "failed", message: `name "${name}" is already used` };
-        nodes = nodes.map((n) => (n.addr === a.addr ? { ...n, name, unnamed: false } : n));
+        nodes = nodes.map((n) => (n.addr === a.addr ? { ...n, name } : n));
         void emit("nodes", nodes);
         return null;
       }
@@ -420,7 +431,7 @@ mockIPC(
         if (d?.state !== "tower" || d.role !== "node") throw { code: "no_answer", message: "no answer" };
         await sleep(400);
         described[port] = { ...d, provisioned: true, paired_to: "0x00a1b2c3" };
-        nodes = [...nodes, node(Number(d.addr), d.firmware.replace("radio_", ""), String(a.name) || "node:0", true, 0)];
+        nodes = [...nodes, node(Number(d.addr), d.firmware.replace("radio_", ""), String(a.name) || "node:0", "sleeping", 0)];
         void emit("nodes", nodes);
         return d.addr;
       }

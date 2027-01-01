@@ -1,0 +1,4 @@
+# What ppk2d.py needs to drive a real PPK2 (docs/hil/bench.md):
+#   python3 -m venv hil/.venv && hil/.venv/bin/pip install -r hil/requirements.txt
+ppk2-api==0.9.2
+pyserial==3.5

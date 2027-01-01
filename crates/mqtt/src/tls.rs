@@ -1,39 +1,30 @@
-//! MQTT over TLS: where a client connects (`--mqtt [mqtts://]HOST[:PORT]`), the client's TLS
-//! connector (`tower nodes` / `tower net`, and `tower gateway --mqtt` toward an external broker),
-//! and the embedded broker's server identity (`tower gateway --broker-tls-identity`).
+//! MQTT over TLS: where a client connects ([`Endpoint`]), the client's TLS connector (our MQTT clients,
+//! and the bridge toward an external broker), and the embedded broker's server identity.
 //!
 //! Every TLS stack here is the platform's own, through native-tls: Security.framework on macOS,
 //! SChannel on Windows, OpenSSL on Linux (built from source and linked statically, so a release
-//! binary stays self-contained). rustls is deliberately absent: the rustls that rumqttc 0.25 /
-//! rumqttd 0.20 build against (0.22/0.23 with rustls-webpki 0.102) carries RustSec advisories,
-//! and `cargo audit` gates CI.
+//! binary stays self-contained). One stack for every connection, one kind of certificate file (PKCS#12),
+//! and the trust store the computer's owner looks after; rustls would be a second one.
 //!
 //! The rules, in one place:
-//! - a client trusts the OS roots plus any `--mqtt-ca` PEM roots, and ALWAYS checks that the
+//! - a client trusts the OS roots plus the CAs it is given ([`Server::ca`]), and ALWAYS checks that the
 //!   broker's certificate names the host it dials. There is no "insecure" switch: a self-signed
-//!   broker is trusted by handing its CA to `--mqtt-ca`, not by turning the checks off;
-//! - the PKCS#12 passwords come only from the environment (argv is visible in `ps`) and are never
-//!   printed;
+//!   broker is trusted by handing over its CA, not by turning the checks off;
+//! - a PKCS#12 password is passed in and never repeated in a message;
 //! - every file is read and validated at startup, so a wrong path or password fails before any
-//!   serial port is opened, with the flag's name in the message.
+//!   serial port is opened, with the file named in the message ([`ConfigError::File`]).
 
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
-use native_tls::{Certificate, Identity, TlsConnector};
+use native_tls::{Certificate, TlsConnector};
+
+use crate::config::{ConfigError, Identity, Server, TlsFile};
 
 /// The MQTT port without and with TLS (IANA: 1883 `mqtt`, 8883 `secure-mqtt`).
 pub const MQTT_PORT: u16 = 1883;
 pub const MQTTS_PORT: u16 = 8883;
 
-/// Env var for the password of `--mqtt-client-identity` (PKCS#12).
-pub const CLIENT_IDENTITY_PASSWORD_ENV: &str = "TOWER_MQTT_CLIENT_IDENTITY_PASSWORD";
-
-/// Env var for the password of `--broker-tls-identity` (PKCS#12).
-#[cfg(any(feature = "embedded-broker", test))]
-pub const BROKER_PASSWORD_ENV: &str = "TOWER_BROKER_TLS_PASSWORD";
-
-/// A parsed `--mqtt` value: host, port and whether the link is TLS.
+/// A parsed broker address: host, port and whether the link is TLS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub host: String,
@@ -41,50 +32,51 @@ pub struct Endpoint {
     pub tls: bool,
 }
 
-/// Parse `--mqtt`: `HOST`, `HOST:PORT`, `mqtt://HOST[:PORT]` (plain) or `mqtts://HOST[:PORT]`
-/// (TLS). `tls_flag` (`--mqtt-tls`) makes a scheme-less address TLS too. The default port follows
+/// Parse a broker's address: `HOST`, `HOST:PORT`, `mqtt://HOST[:PORT]` (plain) or `mqtts://HOST[:PORT]`
+/// (TLS). `tls_wanted` makes a scheme-less address TLS too. The default port follows
 /// the transport: 1883 plain, 8883 TLS. IPv6 literals take the bracketed form (`[::1]:8883`); a
 /// bare one (`::1`) is all host. Strict on purpose: a typo in the port is an error, not a silent
 /// fallback to the default.
-pub fn parse_endpoint(spec: &str, tls_flag: bool) -> std::result::Result<Endpoint, String> {
+pub fn parse_endpoint(spec: &str, tls_wanted: bool) -> Result<Endpoint, String> {
     let (tls, rest) = match spec.split_once("://") {
         Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
             "mqtts" => (true, rest),
-            "mqtt" if tls_flag => {
+            "mqtt" if tls_wanted => {
                 return Err(format!(
-                    "--mqtt {spec} is plain MQTT (mqtt://) but --mqtt-tls asks for TLS; use mqtts://"
+                    "{spec} is plain MQTT (mqtt://), and TLS is asked for; use mqtts://"
                 ));
             }
             "mqtt" => (false, rest),
             other => {
                 return Err(format!(
-                    "--mqtt: unsupported scheme \"{other}://\" (use mqtt:// or mqtts://)"
+                    "a broker's address starts with mqtt:// or mqtts://, not with \"{other}://\""
                 ));
             }
         },
-        None => (tls_flag, spec),
+        None => (tls_wanted, spec),
     };
     // Never echo an address that holds a login: it may carry a password.
     if rest.contains('@') {
-        let fix = "use --mqtt-user and the TOWER_MQTT_PASSWORD env var";
-        return Err(format!("--mqtt: the address must not hold a login; {fix}"));
+        return Err(
+            "the broker's address must not hold a login: give the user and the password apart".into(),
+        );
     }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     if rest.contains('/') {
         return Err(format!(
-            "--mqtt {spec}: a broker address is [mqtts://]HOST[:PORT], without a path"
+            "{spec}: a broker's address is [mqtts://]HOST[:PORT], without a path"
         ));
     }
     let default_port = if tls { MQTTS_PORT } else { MQTT_PORT };
-    let (host, port) = split_host_port(rest, default_port).map_err(|e| format!("--mqtt {spec}: {e}"))?;
+    let (host, port) = split_host_port(rest, default_port).map_err(|e| format!("{spec}: {e}"))?;
     if host.is_empty() {
-        return Err(format!("--mqtt {spec}: no host"));
+        return Err(format!("{spec}: no host"));
     }
     Ok(Endpoint { host, port, tls })
 }
 
 /// Split `HOST[:PORT]` (see [`parse_endpoint`]).
-fn split_host_port(s: &str, default_port: u16) -> std::result::Result<(String, u16), String> {
+fn split_host_port(s: &str, default_port: u16) -> Result<(String, u16), String> {
     if let Some(rest) = s.strip_prefix('[') {
         let (host, tail) = rest
             .split_once(']')
@@ -101,7 +93,7 @@ fn split_host_port(s: &str, default_port: u16) -> std::result::Result<(String, u
     }
 }
 
-fn parse_port(p: &str) -> std::result::Result<u16, String> {
+fn parse_port(p: &str) -> Result<u16, String> {
     p.parse::<u16>()
         .ok()
         .filter(|&n| n != 0)
@@ -130,87 +122,51 @@ impl Target {
     }
 }
 
-/// The client-side TLS flags, shared by `tower gateway --mqtt` and the client commands.
-pub struct ClientTlsFlags<'a> {
-    /// `--mqtt-tls`.
-    pub tls: bool,
-    /// `--mqtt-ca`: extra trusted roots (PEM).
-    pub ca: Option<&'a Path>,
-    /// `--mqtt-client-identity`: a certificate + key for mutual TLS (PKCS#12).
-    pub identity: Option<&'a Path>,
-}
-
-/// Resolve `--mqtt` and the TLS flags into a [`Target`], reading and validating the CA and
-/// identity files now (the identity's password from [`CLIENT_IDENTITY_PASSWORD_ENV`]).
-pub fn resolve_target(spec: &str, flags: &ClientTlsFlags) -> Result<Target> {
-    let password = match flags.identity {
-        Some(_) => env_password(CLIENT_IDENTITY_PASSWORD_ENV)?,
-        None => String::new(),
-    };
-    resolve_target_with(spec, flags, &password)
-}
-
-/// [`resolve_target`] with the identity password passed in (the tests' entry point: they must not
-/// touch the process environment).
-pub fn resolve_target_with(spec: &str, flags: &ClientTlsFlags, identity_password: &str) -> Result<Target> {
-    let ep = parse_endpoint(spec, flags.tls).map_err(anyhow::Error::msg)?;
-    if !ep.tls && (flags.ca.is_some() || flags.identity.is_some()) {
-        bail!(
-            "--mqtt-ca and --mqtt-client-identity apply to a TLS link: use --mqtt mqtts://HOST[:PORT] \
-             or add --mqtt-tls"
-        );
+/// What `server` names, its files read and validated.
+pub fn resolve(server: &Server) -> Result<Target, ConfigError> {
+    let Endpoint { host, port, tls } =
+        parse_endpoint(&server.address, server.tls).map_err(ConfigError::Address)?;
+    if !tls && (server.ca.is_some() || server.identity.is_some()) {
+        return Err(ConfigError::NotTls);
     }
-    let tls = if ep.tls {
-        Some(client_connector(flags.ca, flags.identity, identity_password)?)
-    } else {
-        None
-    };
-    Ok(Target {
-        host: ep.host,
-        port: ep.port,
-        tls,
-    })
+    let tls = tls
+        .then(|| client_connector(server.ca.as_deref(), server.identity.as_ref()))
+        .transpose()?;
+    Ok(Target { host, port, tls })
 }
 
 /// The client's TLS connector: the OS roots plus every certificate in `ca` (PEM), and the client
 /// identity for mutual TLS if one is given. native-tls's defaults stand: TLS 1.2 at least, chain
 /// AND hostname verification on.
-fn client_connector(
-    ca: Option<&Path>,
-    identity: Option<&Path>,
-    identity_password: &str,
-) -> Result<TlsConnector> {
+fn client_connector(ca: Option<&Path>, identity: Option<&Identity>) -> Result<TlsConnector, ConfigError> {
     let mut builder = TlsConnector::builder();
     if let Some(path) = ca {
         for cert in read_ca(path)? {
             builder.add_root_certificate(cert);
         }
     }
-    if let Some(path) = identity {
-        let id = load_identity(path, identity_password, CLIENT_IDENTITY_PASSWORD_ENV)
-            .with_context(|| format!("--mqtt-client-identity {}", path.display()))?;
-        builder.identity(id);
+    if let Some(identity) = identity {
+        builder.identity(load_identity(TlsFile::ClientIdentity, identity)?);
     }
-    builder.build().context("setting up the MQTT TLS client")
+    builder.build().map_err(|e| ConfigError::Tls(e.to_string()))
 }
 
-/// Read `--mqtt-ca`: every `CERTIFICATE` block of a PEM file (a bundle may hold several roots).
-fn read_ca(path: &Path) -> Result<Vec<Certificate>> {
-    let what = || format!("--mqtt-ca {}", path.display());
-    let pem = std::fs::read(path).with_context(what)?;
+/// Every `CERTIFICATE` block of a CA file (a bundle may hold several roots).
+fn read_ca(path: &Path) -> Result<Vec<Certificate>, ConfigError> {
+    let wrong = |why: String| ConfigError::file(TlsFile::Ca, path, why);
+    let pem = std::fs::read(path).map_err(|e| wrong(e.to_string()))?;
     let blocks = pem_certificates(&pem);
     if blocks.is_empty() {
-        bail!(
-            "{}: no PEM certificate (-----BEGIN CERTIFICATE-----) in the file",
-            what()
-        );
+        return Err(wrong(
+            "no PEM certificate (-----BEGIN CERTIFICATE-----) in the file".into(),
+        ));
     }
     blocks
         .iter()
         .enumerate()
         .map(|(i, block)| {
             Certificate::from_pem(block.as_bytes())
-                .with_context(|| format!("{}: certificate #{} is not valid", what(), i + 1))
+                .map_err(|e| wrong(format!("certificate #{} is not valid: {e}", i + 1)))
         })
         .collect()
 }
@@ -234,80 +190,75 @@ fn pem_certificates(pem: &[u8]) -> Vec<String> {
     out
 }
 
-/// A PKCS#12 password from the environment (unset = empty, which a password-less file needs).
-fn env_password(var: &str) -> Result<String> {
-    match std::env::var(var) {
-        Ok(p) => Ok(p),
-        Err(std::env::VarError::NotPresent) => Ok(String::new()),
-        Err(std::env::VarError::NotUnicode(_)) => bail!("{var} is not valid UTF-8"),
-    }
-}
-
-/// Load a PKCS#12 identity (certificate chain + private key). `password_env` only names the
-/// variable in the error; the password itself is never part of a message.
-fn load_identity(path: &Path, password: &str, password_env: &str) -> Result<Identity> {
-    let der = std::fs::read(path)?;
-    pkcs12_identity(&der, password).map_err(|e| {
-        anyhow!(
-            "not a usable PKCS#12 identity (a certificate with its private key), or the password in \
-             {password_env} is wrong: {e}"
-        )
+/// Load a PKCS#12 identity (certificate chain + private key).
+fn load_identity(what: TlsFile, identity: &Identity) -> Result<native_tls::Identity, ConfigError> {
+    let wrong = |why: String| ConfigError::file(what, &identity.path, why);
+    let der = std::fs::read(&identity.path).map_err(|e| wrong(e.to_string()))?;
+    pkcs12_identity(&der, &identity.password).map_err(|e| {
+        wrong(format!(
+            "not a usable PKCS#12 identity (a certificate with its private key), or its password is \
+             wrong: {e}"
+        ))
     })
 }
 
 /// `Identity::from_pkcs12`, minus a panic: native-tls's macOS backend panics ("Pkcs12 files must
 /// include an identity") on a PKCS#12 that holds no private key, e.g. a certificate exported on
 /// its own, where the other backends return an error. Catch it and report it like any other
-/// unusable file. On Apple targets the panic hook is muted for the call, so the operator sees one
-/// error line instead of a panic report. The hook is process-wide: this runs at startup, before
-/// the gateway or a client command starts any thread (in the test suite a concurrent test's
-/// panic inside that window would lose only its message, not its failure).
-fn pkcs12_identity(der: &[u8], password: &str) -> std::result::Result<Identity, String> {
-    #[cfg(target_vendor = "apple")]
-    let hook = {
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        hook
-    };
-    let result = std::panic::catch_unwind(|| Identity::from_pkcs12(der, password));
-    #[cfg(target_vendor = "apple")]
-    std::panic::set_hook(hook);
-    match result {
+/// unusable file, without a panic report ([`quietly`]).
+fn pkcs12_identity(der: &[u8], password: &str) -> Result<native_tls::Identity, String> {
+    match quietly(|| native_tls::Identity::from_pkcs12(der, password)) {
         Ok(Ok(id)) => Ok(id),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("the file holds no private key".into()),
     }
 }
 
-/// The embedded broker's TLS server identity, loaded: what its TLS front end
-/// (`super::tls_front`) serves. The file is read once, at startup, and the password is not kept:
+/// Run `f`, and catch a panic of it without the report that a panic prints. The panic hook belongs to
+/// the whole process, where other threads may panic for their own reasons: it is wrapped once, and is
+/// silent on a thread that is in here.
+fn quietly<T>(f: impl FnOnce() -> T + std::panic::UnwindSafe) -> std::thread::Result<T> {
+    use std::cell::Cell;
+    thread_local!(static QUIET: Cell<bool> = const { Cell::new(false) });
+    static WRAP: std::sync::Once = std::sync::Once::new();
+    WRAP.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            if !QUIET.get() {
+                report(panic);
+            }
+        }));
+    });
+    QUIET.set(true);
+    let result = std::panic::catch_unwind(f);
+    QUIET.set(false);
+    result
+}
+
+/// The embedded broker's TLS server identity, loaded: what its front end
+/// (`broker::front`) serves. The file is read once, at startup, and the password is not kept:
 /// the file may move afterwards, and a new certificate takes a restart (a per-connection reload
 /// would let every unauthenticated peer trigger a PKCS#12 decryption, and on Windows a key
 /// import).
-#[cfg(feature = "embedded-broker")]
 pub struct BrokerIdentity {
     pub acceptor: native_tls::TlsAcceptor,
 }
 
-/// Load and validate `--broker-tls-identity` (password from [`BROKER_PASSWORD_ENV`]).
-#[cfg(feature = "embedded-broker")]
-pub fn broker_identity(path: &Path) -> Result<BrokerIdentity> {
-    broker_identity_with(path, &env_password(BROKER_PASSWORD_ENV)?)
+impl BrokerIdentity {
+    /// Load it, validated the way the broker uses it: as a TLS server identity, not just a parseable
+    /// file. native-tls's defaults stand: TLS 1.2 at least, no client certificate requested.
+    pub fn load(identity: &Identity) -> Result<Self, ConfigError> {
+        let what = TlsFile::BrokerIdentity;
+        let id = load_identity(what, identity)?;
+        let acceptor = native_tls::TlsAcceptor::new(id).map_err(|e| {
+            let why = format!("not usable as a TLS server identity: {e}");
+            ConfigError::file(what, &identity.path, why)
+        })?;
+        Ok(Self { acceptor })
+    }
 }
 
-/// [`broker_identity`] with the password passed in (the tests' entry point). Validated the way
-/// the broker uses it: as a TLS server identity, not just a parseable file. native-tls's
-/// defaults stand: TLS 1.2 at least, no client certificate requested.
-#[cfg(feature = "embedded-broker")]
-pub fn broker_identity_with(path: &Path, password: &str) -> Result<BrokerIdentity> {
-    let what = || format!("--broker-tls-identity {}", path.display());
-    let id = load_identity(path, password, BROKER_PASSWORD_ENV).with_context(what)?;
-    let acceptor = native_tls::TlsAcceptor::new(id)
-        .with_context(|| format!("{}: not usable as a TLS server identity", what()))?;
-    Ok(BrokerIdentity { acceptor })
-}
-
-/// Is `host` (as given to `--mqtt`) this machine: `localhost` or a loopback IP literal? Names are
+/// Is `host` (as a person gave it) this machine: `localhost` or a loopback IP literal? Names are
 /// not resolved: anything else counts as the network.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
@@ -324,7 +275,7 @@ pub fn cleartext_login_warning(target: &Target, have_login: bool) -> Option<Stri
     (have_login && target.tls.is_none() && !is_loopback_host(&target.host)).then(|| {
         format!(
             "{} is plain MQTT: the login (and any node key a command adds or reveals) crosses the \
-             network in clear text; use mqtts:// or --mqtt-tls",
+             network in clear text; use mqtts://",
             target.url()
         )
     })
@@ -340,9 +291,9 @@ pub const PLAIN_TO_TLS_HINT: &str = "if the port speaks TLS, connect with mqtts:
 /// hint names everything a handshake needs from this side.
 pub fn handshake_hint(host: &str) -> String {
     format!(
-        " (the broker's certificate must chain to a trusted root, the OS roots or --mqtt-ca <PEM>, \
-         and name \"{host}\", the host --mqtt dials; the port must speak TLS; a broker that \
-         requires client certificates needs --mqtt-client-identity)"
+        " (the broker's certificate must chain to a trusted root, of the operating system or of the CA \
+         file given, and name \"{host}\", the host that is dialed; the port must speak TLS; a broker \
+         that asks its clients for a certificate needs one)"
     )
 }
 
@@ -361,13 +312,23 @@ pub mod test_pki {
         KeyUsagePurpose, date_time_ymd,
     };
 
+    use crate::config::Identity;
+
     /// The password of every PKCS#12 file here.
     pub const PASSWORD: &str = "test-only";
+
+    /// The identity in the PKCS#12 file at `path`.
+    pub fn identity(path: &Path) -> Identity {
+        Identity {
+            path: path.to_path_buf(),
+            password: PASSWORD.into(),
+        }
+    }
 
     /// The files, in a directory of their own that is removed on drop.
     pub struct Pki {
         dir: PathBuf,
-        /// The CA certificate (PEM), what `--mqtt-ca` takes.
+        /// The CA certificate (PEM).
         pub ca_pem: PathBuf,
         /// Server identity for `localhost` and `127.0.0.1`.
         pub server_p12: PathBuf,
@@ -499,7 +460,7 @@ mod tests {
         assert_eq!(p("mqtt://host", false), ep("host", 1883, false));
         assert_eq!(p("mqtts://host", false), ep("host", 8883, true));
         assert_eq!(p("MQTTS://host:9000/", false), ep("host", 9000, true));
-        // --mqtt-tls: a scheme-less address is TLS and defaults to 8883.
+        // TLS asked for: a scheme-less address is TLS and defaults to 8883.
         assert_eq!(p("host", true), ep("host", 8883, true));
         assert_eq!(p("host:1883", true), ep("host", 1883, true));
         assert_eq!(p("mqtts://host", true), ep("host", 8883, true));
@@ -513,8 +474,8 @@ mod tests {
     #[test]
     fn endpoint_errors_are_explicit() {
         let e = |s: &str, tls: bool| parse_endpoint(s, tls).unwrap_err();
-        assert!(e("mqtt://host", true).contains("--mqtt-tls"));
-        assert!(e("ws://host", false).contains("unsupported scheme"));
+        assert!(e("mqtt://host", true).contains("TLS is asked for"));
+        assert!(e("ws://host", false).contains("ws://"));
         assert!(e("host:99999", false).contains("invalid port"));
         assert!(e("host:0", false).contains("invalid port"));
         assert!(e("host:abc", false).contains("invalid port"));
@@ -523,7 +484,10 @@ mod tests {
         assert!(e("mqtts://host/tower", false).contains("without a path"));
         // A login in the URL is refused without echoing it.
         let m = e("mqtts://ops:s3cret@host", false);
-        assert!(m.contains("--mqtt-user") && !m.contains("s3cret"), "{m}");
+        assert!(
+            m.contains("must not hold a login") && !m.contains("s3cret"),
+            "{m}"
+        );
     }
 
     #[test]
@@ -595,86 +559,105 @@ mod tests {
         assert!(pem_certificates(b"\x30\x82\x01\x00 DER bytes").is_empty());
     }
 
-    fn flags<'a>(tls: bool, ca: Option<&'a Path>, identity: Option<&'a Path>) -> ClientTlsFlags<'a> {
-        ClientTlsFlags { tls, ca, identity }
+    fn server(address: &str, tls: bool, ca: Option<&Path>, identity: Option<Identity>) -> Server {
+        Server {
+            address: address.into(),
+            tls,
+            ca: ca.map(Into::into),
+            identity,
+        }
     }
 
     #[test]
     fn client_tls_config_construction() {
         let pki = test_pki::make();
         let ca = Some(pki.ca_pem.as_path());
-        let id = Some(pki.client_p12.as_path());
+        let id = || Some(test_pki::identity(&pki.client_p12));
 
-        // Plain MQTT: no connector, and the TLS-only flags are refused rather than ignored.
-        let t = resolve_target_with("broker.lan", &flags(false, None, None), "").unwrap();
+        // Plain MQTT: no connector, and what is for TLS only is refused rather than ignored.
+        let t = resolve(&server("broker.lan", false, None, None)).unwrap();
         assert!(t.tls.is_none());
-        let e = resolve_target_with("broker.lan", &flags(false, ca, None), "")
-            .err()
-            .unwrap();
-        assert!(e.to_string().contains("mqtts://"), "{e}");
-        assert!(resolve_target_with("mqtt://h", &flags(false, None, id), test_pki::PASSWORD).is_err());
+        let refused = |s| resolve(&s).err().expect("refused");
+        assert!(matches!(
+            refused(server("broker.lan", false, ca, None)),
+            ConfigError::NotTls
+        ));
+        assert!(matches!(
+            refused(server("mqtt://h", false, None, id())),
+            ConfigError::NotTls
+        ));
 
         // TLS with the OS roots only, with an extra CA, and with a client identity.
-        let t = resolve_target_with("mqtts://broker.lan", &flags(false, None, None), "").unwrap();
+        let t = resolve(&server("mqtts://broker.lan", false, None, None)).unwrap();
         assert!(t.tls.is_some() && t.port == MQTTS_PORT);
-        assert!(resolve_target_with("broker.lan", &flags(true, ca, None), "").is_ok());
-        assert!(resolve_target_with("broker.lan", &flags(true, ca, id), test_pki::PASSWORD).is_ok());
+        assert!(resolve(&server("broker.lan", true, ca, None)).is_ok());
+        assert!(resolve(&server("broker.lan", true, ca, id())).is_ok());
     }
 
     #[test]
-    fn unusable_files_fail_with_the_flag_named() {
+    fn unusable_files_are_named_and_no_password_is_repeated() {
         let pki = test_pki::make();
-        let err = |spec: &str, f: ClientTlsFlags, pw: &str| -> String {
-            format!(
-                "{:#}",
-                resolve_target_with(spec, &f, pw).err().expect("must fail")
-            )
+        let wrong = |ca: Option<&Path>, identity: Option<Identity>| {
+            let error = resolve(&server("mqtts://h", false, ca, identity))
+                .err()
+                .expect("must fail");
+            let text = error.to_string();
+            let ConfigError::File { what, path, .. } = error else {
+                panic!("{text}");
+            };
+            assert!(
+                text.contains(path.file_name().unwrap().to_str().unwrap()),
+                "{text}"
+            );
+            (what, text)
         };
         let missing = pki.ca_pem.with_file_name("missing.pem");
-        let m = err("mqtts://h", flags(false, Some(&missing), None), "");
-        assert!(m.contains("--mqtt-ca") && m.contains("missing.pem"), "{m}");
+        assert_eq!(wrong(Some(&missing), None).0, TlsFile::Ca);
         // A PKCS#12 is not a PEM CA.
-        let m = err("mqtts://h", flags(false, Some(&pki.server_p12), None), "");
+        let (_, m) = wrong(Some(&pki.server_p12), None);
         assert!(m.contains("no PEM certificate"), "{m}");
-        // Wrong password: named by its env var, never echoed.
-        let m = err(
-            "mqtts://h",
-            flags(false, None, Some(&pki.client_p12)),
-            "wrong-pass",
+        let (what, m) = wrong(
+            None,
+            Some(Identity {
+                path: pki.client_p12.clone(),
+                password: "wrong-pass".into(),
+            }),
         );
-        assert!(
-            m.contains("--mqtt-client-identity") && m.contains(CLIENT_IDENTITY_PASSWORD_ENV),
-            "{m}"
-        );
+        assert_eq!(what, TlsFile::ClientIdentity);
+        assert!(m.contains("its password is wrong"), "{m}");
         assert!(
             !m.contains("wrong-pass") && !m.contains(test_pki::PASSWORD),
             "{m}"
         );
         // A certificate without its key: an error, not a panic (native-tls on macOS panics).
-        let m = err(
-            "mqtts://h",
-            flags(false, None, Some(&pki.cert_only_p12)),
-            test_pki::PASSWORD,
-        );
-        assert!(m.contains("--mqtt-client-identity"), "{m}");
+        wrong(None, Some(test_pki::identity(&pki.cert_only_p12)));
         // Not a file at all.
-        let m = err("mqtts://h", flags(false, None, Some(&missing)), "");
-        assert!(m.contains("missing.pem"), "{m}");
+        wrong(None, Some(test_pki::identity(&missing)));
     }
 
-    #[cfg(feature = "embedded-broker")]
     #[test]
     fn broker_identity_is_validated_up_front() {
         let pki = test_pki::make();
-        assert!(broker_identity_with(&pki.server_p12, test_pki::PASSWORD).is_ok());
-        for (path, pw) in [
+        assert!(BrokerIdentity::load(&test_pki::identity(&pki.server_p12)).is_ok());
+        for (path, password) in [
             (&pki.server_p12, "wrong-pass"),
             (&pki.cert_only_p12, test_pki::PASSWORD),
             (&pki.ca_pem, test_pki::PASSWORD),
         ] {
-            let m = format!("{:#}", broker_identity_with(path, pw).err().expect("must fail"));
+            let identity = Identity {
+                path: path.clone(),
+                password: password.into(),
+            };
+            let error = BrokerIdentity::load(&identity).err().expect("must fail");
+            let m = error.to_string();
             assert!(
-                m.contains("--broker-tls-identity") && m.contains(BROKER_PASSWORD_ENV),
+                matches!(
+                    error,
+                    ConfigError::File {
+                        what: TlsFile::BrokerIdentity,
+                        ..
+                    }
+                ),
                 "{m}"
             );
             assert!(!m.contains("wrong-pass"), "{m}");

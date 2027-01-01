@@ -23,18 +23,19 @@ use std::time::{Duration, Instant};
 use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
 use tower_gateway::registry::CAPACITY;
 use tower_host::mgmt::DeviceInfoOwned;
-use tower_mqtt::engine::{Input, SerialMsg};
-use tower_mqtt::gateway::{Device, Gateway, GatewayConfig, StartError};
+use tower_mqtt::bridge::{Bridge, BridgeConfig, Device, StartError};
+use tower_mqtt::engine::{Input, SerialMsg, Uplink};
 use tower_mqtt::serial::Outbound;
 use tower_mqtt::topics;
 use tower_protocol::mgmt::{
-    self, DeviceInfo, DeviceRole, MgmtOp, NodeEntry, NodeKey, Paired, QueueEntry, QueueId,
+    Band, DeviceInfo, DeviceRole, MgmtOp, MgmtResult, NodeEntry, NodeKey, Paired, QueueEntry, QueueId,
+    TxOutcome,
 };
-use tower_protocol::msg::{MgmtRequest, RadioStat};
+use tower_protocol::msg::{GatewayEvent, ShellResponse, ShellResult};
 use tower_protocol::props::{self, Access, Class, Kind, Type};
-use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk};
+use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg};
 use tower_protocol::table::{NO_TABLE, Table};
-use tower_protocol::{FrameDecoder, MsgType, decode_frame};
+use tower_protocol::{FrameDecoder, Msg, decode_msg};
 
 use crate::error::Error;
 use crate::msg::Reply;
@@ -86,38 +87,39 @@ impl Pace {
     };
 }
 
-/// What the simulated dongle's `Describe` answers: the [`Gateway::start_on`] info.
-///
-/// [`Gateway::start_on`]: tower_mqtt::gateway::Gateway::start_on
+/// What the simulated dongle's `Describe` answers: the info of [`Bridge::start_on`].
 pub fn device_info(scenario: &Scenario) -> DeviceInfoOwned {
     DeviceInfoOwned {
-        role: DeviceRole::Gateway,
+        role: role(scenario.nodes.len()),
         addr: GATEWAY_ADDR,
-        band: mgmt::BAND_EU868,
+        band: Band::Eu868,
         channel: 0,
-        node_capacity: CAPACITY as u8,
-        node_count: scenario.nodes.len() as u8,
-        provisioned: true,
-        gw_addr: GATEWAY_ADDR,
         firmware_name: "radio_gateway".into(),
         firmware_version: "sim".into(),
+    }
+}
+
+fn role(nodes: usize) -> DeviceRole {
+    DeviceRole::Gateway {
+        capacity: CAPACITY as u8,
+        nodes: nodes as u8,
     }
 }
 
 /// A gateway on a dongle simulated from `scenario`, which nothing drives from outside: the
 /// scenario's own schedule and the requests over MQTT are all that happens to it. For
 /// `tower gateway --simulate`; the service starts its own (`supervisor`), to drive it.
-pub fn gateway(config: GatewayConfig, scenario: &Scenario) -> Result<Gateway, StartError> {
+pub fn gateway(config: &BridgeConfig, scenario: &Scenario) -> Result<Bridge, StartError> {
     let (_, commands) = std::sync::mpsc::channel();
     let dongle = Box::new(FakeDongle::new(scenario, commands));
-    Gateway::start_on(config, PORT.into(), dongle, device_info(scenario))
+    Bridge::start_on(config, PORT.into(), dongle, device_info(scenario))
 }
 
 /// One simulated node.
 struct Node {
     addr: u32,
     name: String,
-    flags: u8,
+    class: Class,
     /// The kind the registry stores (the host writes it once it has seen the `NodeInfo`).
     stored_table: u32,
     key: [u8; 16],
@@ -141,7 +143,7 @@ struct Node {
 
 impl Node {
     fn sleeping(&self) -> bool {
-        self.flags & mgmt::NODE_FLAG_SLEEPING != 0
+        self.class == Class::Sleeping
     }
 }
 
@@ -150,7 +152,7 @@ struct Item {
     id: u16,
     node: u32,
     data: Vec<u8>,
-    ttl: u16,
+    ttl_s: u16,
     queued: Instant,
     /// A listening node's delivery time.
     due: Option<Instant>,
@@ -163,7 +165,7 @@ struct Window {
     join_at: Option<Instant>,
 }
 
-/// The simulated dongle. [`FakeDongle::new`] it, then hand it to `Gateway::start_on`.
+/// The simulated dongle. [`FakeDongle::new`] it, then hand it to `Bridge::start_on`.
 pub struct FakeDongle {
     nodes: Vec<Node>,
     queue: Vec<Item>,
@@ -219,10 +221,7 @@ impl FakeDongle {
 
     fn add_setup(&mut self, setup: &NodeSetup, first: Instant) {
         let n = self.add_node(setup.addr, Some(setup.kind), first);
-        if !setup.name.is_empty() {
-            n.name = setup.name.clone();
-            n.flags &= !mgmt::NODE_FLAG_UNNAMED;
-        }
+        n.name = setup.name.clone();
         if let Some(rssi) = setup.rssi {
             n.rssi = rssi;
         }
@@ -242,7 +241,6 @@ impl FakeDongle {
     }
 
     fn add_node(&mut self, addr: u32, kind: Option<&'static Kind>, first: Instant) -> &mut Node {
-        let sleeping = kind.is_none_or(|k| k.class == Class::Sleeping);
         let mut key = [0u8; 16];
         for b in &mut key {
             *b = self.random() as u8;
@@ -252,7 +250,7 @@ impl FakeDongle {
         self.nodes.push(Node {
             addr,
             name: String::new(),
-            flags: mgmt::NODE_FLAG_UNNAMED | if sleeping { mgmt::NODE_FLAG_SLEEPING } else { 0 },
+            class: kind.map_or(Class::Sleeping, |k| k.class),
             stored_table: NO_TABLE,
             key,
             kind,
@@ -316,7 +314,7 @@ impl FakeDongle {
                 let i = self.index(node)?;
                 let kind = self.nodes[i].kind.ok_or("the node runs no app")?;
                 let prop = (kind.prop_named(&prop))
-                    .filter(|p| p.access != Access::LocalParam)
+                    .filter(|p| !matches!(p.access, Access::LocalSetting { .. }))
                     .ok_or_else(|| format!("no property {prop} of a {} node", kind.name))?;
                 let value = parse_value(prop, &value)?;
                 let msgs = if prop.access == Access::Event {
@@ -390,115 +388,107 @@ impl FakeDongle {
     /// Answer one management request.
     fn on_request(&mut self, req_id: u16, op: MgmtOp<'_>, out: &mut Vec<SerialMsg>) {
         let now = Instant::now();
-        let ok = |data: Vec<u8>| (mgmt::MGMT_OK, data);
-        let (result, data) = match op {
-            MgmtOp::Describe => ok(record(&DeviceInfo {
-                role: DeviceRole::Gateway,
+        let answer: Answer = match op {
+            MgmtOp::Describe => Ok(vec![record(&DeviceInfo {
+                role: role(self.nodes.len()),
                 addr: GATEWAY_ADDR,
-                band: mgmt::BAND_EU868,
+                band: Band::Eu868,
                 channel: 0,
-                node_capacity: CAPACITY as u8,
-                node_count: self.nodes.len() as u8,
-                provisioned: true,
-                gw_addr: GATEWAY_ADDR,
                 firmware_name: "radio_gateway",
                 firmware_version: "sim",
-            })),
-            MgmtOp::NodeList => {
-                let mut data = Vec::new();
-                for n in &self.nodes {
+            })]),
+            MgmtOp::NodeList => Ok(self
+                .nodes
+                .iter()
+                .map(|n| {
                     let queued = self.queue.iter().filter(|i| i.node == n.addr).count();
-                    data.extend(record(&NodeEntry {
+                    record(&NodeEntry {
                         addr: n.addr,
                         name: &n.name,
-                        flags: n.flags,
+                        class: n.class,
                         table: n.stored_table,
-                        last_seen: n
-                            .heard
-                            .map_or(mgmt::LAST_SEEN_NEVER, |t| now.duration_since(t).as_secs() as u32),
-                        rssi: if n.heard.is_some() {
-                            n.rssi
-                        } else {
-                            mgmt::RSSI_NONE
-                        },
+                        seen_s_ago: n.heard.map(|t| now.duration_since(t).as_secs() as u32),
+                        rssi: n.heard.map(|_| n.rssi),
                         uplinks: n.uplinks,
                         queued: queued.min(255) as u8,
                         renewing: n.renewing,
-                    }));
-                }
-                ok(data)
-            }
+                    })
+                })
+                .collect()),
             MgmtOp::NodeAdd {
                 addr,
                 key,
                 name,
-                flags,
+                class,
                 ..
             } => {
-                if self.nodes.iter().any(|n| n.addr == addr) {
-                    (mgmt::MGMT_BUSY, Vec::new())
-                } else if self.nodes.len() >= CAPACITY {
-                    (mgmt::MGMT_FULL, Vec::new())
+                // One that is registered gets the new record, as on the real dongle. Any other runs
+                // nothing here (cable pairing, a moved key): it stays in the registry, silent.
+                let known = self.nodes.iter().position(|n| n.addr == addr);
+                if known.is_none() && self.nodes.len() >= CAPACITY {
+                    Err(MgmtResult::Full)
                 } else {
-                    // A node installed by key (cable pairing, a moved key) runs nothing here: it
-                    // stays in the registry, silent.
-                    let n = self.add_node(addr, None, now);
+                    let n = match known {
+                        Some(i) => &mut self.nodes[i],
+                        None => self.add_node(addr, None, now),
+                    };
                     n.key = key;
                     n.name = name.to_string();
-                    n.flags = flags;
-                    ok(Vec::new())
+                    n.class = class;
+                    (n.stored_table, n.renewing) = (NO_TABLE, false);
+                    Ok(Vec::new())
                 }
             }
             MgmtOp::NodeRemove { addr } => match self.nodes.iter().position(|n| n.addr == addr) {
                 Some(i) => {
                     self.nodes.remove(i);
                     self.queue.retain(|item| item.node != addr);
-                    ok(Vec::new())
+                    Ok(Vec::new())
                 }
-                None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                None => Err(MgmtResult::NotFound),
             },
             MgmtOp::NodeUpdate {
                 addr,
                 name,
-                flags,
+                class,
                 table,
             } => match self.node_mut(addr) {
                 Some(n) => {
                     if let Some(name) = name {
                         n.name = name.to_string();
                     }
-                    if let Some(flags) = flags {
-                        n.flags = flags;
+                    if let Some(class) = class {
+                        n.class = class;
                     }
                     if let Some(table) = table {
                         n.stored_table = table;
                     }
-                    ok(Vec::new())
+                    Ok(Vec::new())
                 }
-                None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                None => Err(MgmtResult::NotFound),
             },
-            MgmtOp::NodeRevealKey { addr } => match self.nodes.iter().find(|n| n.addr == addr) {
-                Some(n) if n.renewing => (mgmt::MGMT_BUSY, Vec::new()),
-                Some(n) => ok(record(&NodeKey {
+            MgmtOp::NodeKeyReveal { addr } => match self.nodes.iter().find(|n| n.addr == addr) {
+                Some(n) if n.renewing => Err(MgmtResult::Busy),
+                Some(n) => Ok(vec![record(&NodeKey {
                     addr,
                     key: n.key,
                     tx_floor: 1,
                     rx_floor: n.counter,
-                })),
-                None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                })]),
+                None => Err(MgmtResult::NotFound),
             },
-            MgmtOp::NodeRenewKey { addr } => match self.node_mut(addr) {
+            MgmtOp::NodeKeyRenew { addr } => match self.node_mut(addr) {
                 Some(n) => {
                     n.renewing = true;
-                    ok(Vec::new())
+                    Ok(Vec::new())
                 }
-                None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                None => Err(MgmtResult::NotFound),
             },
-            MgmtOp::PairingOpen { window } => {
+            MgmtOp::PairingOpen { window_s } => {
                 if self.window.is_some() {
-                    (mgmt::MGMT_BUSY, Vec::new())
+                    Err(MgmtResult::Busy)
                 } else {
-                    let until = now + Duration::from_secs(window.into());
+                    let until = now + Duration::from_secs(window_s.into());
                     let join_at = now + self.pace.join_after;
                     self.window = Some(Window {
                         req_id,
@@ -511,23 +501,27 @@ impl FakeDongle {
             }
             MgmtOp::PairingCancel => {
                 if let Some(w) = self.window.take() {
-                    out.push(mgmt_reply(w.req_id, mgmt::MGMT_TIMEOUT, Vec::new()));
+                    self::answer(out, w.req_id, Err(MgmtResult::Timeout));
                 }
-                ok(Vec::new())
+                Ok(Vec::new())
             }
-            MgmtOp::QueuePush { node_addr, ttl, data } => {
+            MgmtOp::QueuePush {
+                node_addr,
+                ttl_s,
+                data,
+            } => {
                 match self
                     .nodes
                     .iter()
                     .find(|n| n.addr == node_addr)
                     .map(Node::sleeping)
                 {
-                    None => (mgmt::MGMT_NOT_FOUND, Vec::new()),
+                    None => Err(MgmtResult::NotFound),
                     Some(_)
                         if self.queue.len() >= QUEUE_CAP
                             || self.queue.iter().filter(|i| i.node == node_addr).count() >= PER_NODE_CAP =>
                     {
-                        (mgmt::MGMT_FULL, Vec::new())
+                        Err(MgmtResult::Full)
                     }
                     Some(sleeping) => {
                         let id = self.next_item;
@@ -536,46 +530,43 @@ impl FakeDongle {
                             id,
                             node: node_addr,
                             data: data.to_vec(),
-                            ttl,
+                            ttl_s,
                             queued: now,
                             due: (!sleeping).then_some(now + self.pace.listening_delivery),
                         });
-                        ok(record(&QueueId { item: id }))
+                        Ok(vec![record(&QueueId { item: id })])
                     }
                 }
             }
-            MgmtOp::QueueList { node_addr } => {
-                let mut data = Vec::new();
-                for item in self
-                    .queue
-                    .iter()
-                    .filter(|i| node_addr == 0 || i.node == node_addr)
-                {
-                    data.extend(record(&QueueEntry {
+            MgmtOp::QueueList { node_addr } => Ok(self
+                .queue
+                .iter()
+                .filter(|i| node_addr.is_none_or(|addr| i.node == addr))
+                .map(|item| {
+                    record(&QueueEntry {
                         node_addr: item.node,
                         item: item.id,
-                        age: now.duration_since(item.queued).as_secs().min(u16::MAX.into()) as u16,
-                        ttl: item.ttl,
+                        age_s: now.duration_since(item.queued).as_secs().min(u16::MAX.into()) as u16,
+                        ttl_s: item.ttl_s,
                         data: &item.data,
-                    }));
-                }
-                ok(data)
-            }
+                    })
+                })
+                .collect()),
             MgmtOp::QueueDrop { node_addr, item } => {
                 let before = self.queue.len();
                 self.queue
                     .retain(|i| !(i.node == node_addr && item.is_none_or(|id| id == i.id)));
                 if item.is_some() && self.queue.len() == before {
-                    (mgmt::MGMT_NOT_FOUND, Vec::new())
+                    Err(MgmtResult::NotFound)
                 } else {
-                    ok(Vec::new())
+                    Ok(Vec::new())
                 }
             }
-            MgmtOp::StatsConfig { .. } => ok(Vec::new()),
+            MgmtOp::RssiConfig { .. } => Ok(Vec::new()),
             // Node operations: a gateway does not serve them.
-            MgmtOp::Provision(_) | MgmtOp::JoinOpen { .. } => (mgmt::MGMT_UNSUPPORTED, Vec::new()),
+            MgmtOp::Provision(_) | MgmtOp::JoinOpen { .. } => Err(MgmtResult::Unsupported),
         };
-        out.push(mgmt_reply(req_id, result, data));
+        self::answer(out, req_id, answer);
     }
 
     /// The reset line: the dongle reboots (a new session, its RAM queue gone).
@@ -586,7 +577,7 @@ impl FakeDongle {
         for n in &mut self.nodes {
             n.renewing = false;
         }
-        // A reboot ends the window without an answer; the engine times the request out.
+        // A reboot ends the window without an answer, as on the real dongle.
         self.window = None;
         out.push(SerialMsg::Hello {
             firmware_name: "radio_gateway".into(),
@@ -604,28 +595,28 @@ impl FakeDongle {
                 let req_id = w.req_id;
                 self.window = None;
                 if self.nodes.len() >= CAPACITY {
-                    out.push(mgmt_reply(req_id, mgmt::MGMT_FULL, Vec::new()));
+                    answer(out, req_id, Err(MgmtResult::Full));
                 } else {
                     let addr = free_addr(&self.addrs());
                     self.add_node(addr, kind_named("button"), now + Duration::from_secs(2));
-                    out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr })));
+                    answer(out, req_id, Ok(vec![record(&Paired { addr })]));
                 }
             } else if w.until <= now {
                 let req_id = w.req_id;
                 self.window = None;
-                out.push(mgmt_reply(req_id, mgmt::MGMT_TIMEOUT, Vec::new()));
+                answer(out, req_id, Err(MgmtResult::Timeout));
             }
         }
         // Expired downlinks.
         let expired: Vec<(u32, u16)> = self
             .queue
             .iter()
-            .filter(|i| i.ttl != 0 && now.duration_since(i.queued) >= Duration::from_secs(i.ttl.into()))
+            .filter(|i| i.ttl_s != 0 && now.duration_since(i.queued) >= Duration::from_secs(i.ttl_s.into()))
             .map(|i| (i.node, i.id))
             .collect();
         for (node, id) in expired {
             self.queue.retain(|i| i.id != id);
-            out.push(tx(node, id, mgmt::TX_EXPIRED, None));
+            out.push(tx(node, id, TxOutcome::Expired, None));
         }
         // Listening nodes take theirs at once.
         let due: Vec<u16> = self
@@ -644,8 +635,8 @@ impl FakeDongle {
         }
         if self.next_ambient <= now {
             self.next_ambient = now + self.pace.ambient_every;
-            let rssi = -110 + (self.random() % 8) as i16;
-            out.push(SerialMsg::Stat(RadioStat::Channel { channel: 0, rssi }));
+            let rssi = -110 + (self.random() % 8) as i8;
+            out.push(SerialMsg::Gateway(GatewayEvent::ChannelRssi { channel: 0, rssi }));
         }
     }
 
@@ -699,19 +690,19 @@ impl FakeDongle {
         n.counter += 1;
         n.uplinks += 1;
         n.heard = Some(Instant::now());
-        out.push(SerialMsg::Uplink {
-            src: n.addr,
+        out.push(SerialMsg::Uplink(Uplink {
+            node_addr: n.addr,
             counter: n.counter,
-            rssi: i16::from(n.rssi.saturating_add(jitter)),
+            rssi: n.rssi.saturating_add(jitter),
             lqi: 30,
             data,
-        });
+        }));
         // The dongle asks a node for a new key when it hears it (docs/firmware/radio.md).
         if std::mem::take(&mut n.renewing) {
-            let node = n.addr;
+            let node_addr = n.addr;
             let key = std::array::from_fn(|_| self.random() as u8);
             self.nodes[i].key = key;
-            out.push(SerialMsg::Stat(RadioStat::KeyRenewed { node }));
+            out.push(SerialMsg::Gateway(GatewayEvent::KeyRenewed { node_addr }));
         }
     }
 
@@ -726,22 +717,26 @@ impl FakeDongle {
             return;
         };
         if self.nodes[i].offline {
-            out.push(tx(item.node, item.id, mgmt::TX_NOT_DELIVERED, None));
+            out.push(tx(item.node, item.id, TxOutcome::NotDelivered, None));
             return;
         }
         out.push(tx(
             item.node,
             item.id,
-            mgmt::TX_DELIVERED,
+            TxOutcome::Delivered,
             Some(self.nodes[i].rssi),
         ));
         let Ok(cmd) = radio::decode_node_cmd(&item.data) else {
             return;
         };
         let answer: Vec<Vec<u8>> = match cmd {
-            NodeCmd::Set { table, id, value } => {
+            NodeCmd::Set {
+                table_mark,
+                id,
+                value,
+            } => {
                 let kind = self.nodes[i].kind;
-                let valid = table == mark_of(kind)
+                let valid = table_mark == mark_of(kind)
                     && kind.and_then(|k| k.prop(id)).is_some_and(|p| p.ty.accepts(value));
                 if !valid {
                     return;
@@ -836,7 +831,7 @@ impl FakeDongle {
             }
         };
         envelope(&NodeMsg::Event {
-            table: mark_of(self.nodes[i].kind),
+            table_mark: mark_of(self.nodes[i].kind),
             id: prop,
             value,
             count,
@@ -856,10 +851,7 @@ impl Device for FakeDongle {
                 Ok(Outbound::Frame(frame)) => {
                     for &b in &frame {
                         let Some(inner) = dec.push(b) else { continue };
-                        let Ok((MsgType::MgmtRequest, _, payload)) = decode_frame(inner) else {
-                            continue;
-                        };
-                        if let Ok(req) = postcard::from_bytes::<MgmtRequest>(payload) {
+                        if let Ok((_, Msg::MgmtRequest(req))) = decode_msg(inner) {
                             self.on_request(req.req_id, req.op, &mut out);
                         }
                     }
@@ -886,31 +878,31 @@ impl Device for FakeDongle {
 /// What the firmware's `help` lists over the radio (`cmd_help` in `firmware/src/shell.rs`); a kind's
 /// own commands follow.
 const HELP: &str = "\
-system resource print\r
-system stack print\r
-system eeprom print\r
-system crash print\r
-system settings print\r
-system settings set <name>=<value>\r
-system settings get <name>\r
-system reboot\r
-export\r
-help\r
-node status\r
+system status
+system stack status
+system eeprom status
+system crash status
+system settings print
+system settings set <name>=<value>
+system settings get <name>
+system reboot
+export
+help
+node status
 ";
 
 /// A simulated node's shell: `help` is the real one's, any other command it lists is just
 /// acknowledged, and what no node knows is refused as a real one refuses it.
-fn shell(line: &str, kind: Option<&Kind>) -> (u8, String) {
+fn shell(line: &str, kind: Option<&Kind>) -> (ShellResult, String) {
     let own = match kind.map(|k| k.name) {
-        Some("climate") => "climate print\r\n",
-        Some("thermostat") => "thermostat program\r\nthermostat point\r\nlcd stats\r\nlcd dump\r\n",
+        Some("climate") => "climate status\n",
+        Some("thermostat") => "thermostat program\nthermostat point\nlcd status\nlcd dump\n",
         _ => "",
     };
     let known = format!("{HELP}{own}");
     let mut words = line.split_whitespace();
     if words.next() == Some("help") && words.next().is_none() {
-        return (0, known);
+        return (ShellResult::Ok, known);
     }
     // A command's words, without what it takes.
     let path = |command: &str| {
@@ -926,14 +918,17 @@ fn shell(line: &str, kind: Option<&Kind>) -> (u8, String) {
         .map(path)
         .any(|c| !c.is_empty() && asked.starts_with(&c));
     if hit {
-        (0, format!("{line}: ok (simulated)"))
+        (ShellResult::Ok, format!("{line}: ok (simulated)\n"))
     } else {
-        (1, "no such command (help lists them)".into())
+        (
+            ShellResult::NotFound,
+            "no such command (help lists them)\n".into(),
+        )
     }
 }
 
 /// An answer as the radio carries it: cut where a packet is full, as the firmware does.
-fn shell_chunks(cmd_id: u16, result: u8, text: &str) -> Vec<Vec<u8>> {
+fn shell_chunks(cmd_id: u16, result: ShellResult, text: &str) -> Vec<Vec<u8>> {
     let mut rest = text;
     let mut chunks = Vec::new();
     loop {
@@ -943,11 +938,10 @@ fn shell_chunks(cmd_id: u16, result: u8, text: &str) -> Vec<Vec<u8>> {
         }
         let (part, after) = rest.split_at(end);
         rest = after;
-        chunks.push(envelope(&NodeMsg::Shell(NodeShellChunk {
+        chunks.push(envelope(&NodeMsg::Shell(ShellResponse {
             cmd_id,
-            result,
             chunk: chunks.len() as u16,
-            last: rest.is_empty(),
+            end: rest.is_empty().then_some(result),
             text: part,
         })));
         if rest.is_empty() {
@@ -961,21 +955,33 @@ fn record<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_stdvec(value).unwrap_or_default()
 }
 
-/// A one-chunk management reply.
-fn mgmt_reply(req_id: u16, result: u8, data: Vec<u8>) -> SerialMsg {
-    SerialMsg::Mgmt {
-        req_id,
-        result,
-        chunk: 0,
-        last: true,
-        data,
+/// What a management request ends with: its records, or why it was refused.
+type Answer = Result<Vec<Vec<u8>>, MgmtResult>;
+
+/// Answer a management request as the dongle does: a frame per record, the last one with the result.
+fn answer(out: &mut Vec<SerialMsg>, req_id: u16, answer: Answer) {
+    let (result, mut records) = match answer {
+        Ok(records) => (MgmtResult::Ok, records),
+        Err(refused) => (refused, Vec::new()),
+    };
+    if records.is_empty() {
+        records.push(Vec::new());
+    }
+    let last = records.len() - 1;
+    for (i, data) in records.into_iter().enumerate() {
+        out.push(SerialMsg::Mgmt {
+            req_id,
+            chunk: i as u16,
+            end: (i == last).then_some(result),
+            data,
+        });
     }
 }
 
 /// The gateway's report of one TX attempt.
-fn tx(dest: u32, item: u16, outcome: u8, ack_rssi: Option<i8>) -> SerialMsg {
-    SerialMsg::Stat(RadioStat::Tx {
-        dest,
+fn tx(node_addr: u32, item: u16, outcome: TxOutcome, ack_rssi: Option<i8>) -> SerialMsg {
+    SerialMsg::Gateway(GatewayEvent::Downlink {
+        node_addr,
         item,
         outcome,
         ack_rssi,
@@ -1025,7 +1031,7 @@ fn info(kind: &Kind, node: &Node) -> Vec<u8> {
         firmware_version: "sim",
         session_id: node.session_id,
         table: table_of(kind).map_or(NO_TABLE, |t| t.fingerprint),
-        sleeping: kind.class == Class::Sleeping,
+        class: kind.class,
         wants_time: kind.time,
     }))
 }
@@ -1045,7 +1051,7 @@ fn reports(kind: Option<&Kind>, values: &[(u8, i32)]) -> Vec<Vec<u8>> {
                 let _ = v.push(entry);
             }
             envelope(&NodeMsg::Report {
-                table: mark_of(kind),
+                table_mark: mark_of(kind),
                 values: v,
             })
         })
@@ -1062,7 +1068,7 @@ fn set_value(values: &mut Vec<(u8, i32)>, id: u8, value: i32) {
 /// A kind's starting values: every state, control and setting, plausible for a room.
 fn initial_values(kind: &'static Kind) -> Vec<(u8, i32)> {
     kind.all()
-        .filter(|p| p.access != Access::Event && p.access != Access::LocalParam)
+        .filter(|p| !matches!(p.access, Access::Event | Access::LocalSetting { .. }))
         .map(|p| (p.id, initial(p)))
         .collect()
 }
@@ -1074,6 +1080,9 @@ fn initial(p: &props::Prop) -> i32 {
         } => ((v * 10f64.powi(i32::from(decimals))).round() as i32).clamp(min, max),
         _ => 0,
     };
+    if let Some(default) = p.access.default() {
+        return default;
+    }
     match p.name {
         n if n.starts_with("temperature/") => scaled(21.5),
         "humidity" => scaled(45.0),
@@ -1081,7 +1090,6 @@ fn initial(p: &props::Prop) -> i32 {
         "pressure" => scaled(985.0),
         "co2" => scaled(620.0),
         "setpoint" => scaled(21.0),
-        _ if !p.default.is_empty() => p.ty.parse(p.default).unwrap_or(0),
         _ => match p.ty {
             Type::Number { min, max, .. } => 0.clamp(min, max),
             _ => 0,
@@ -1093,24 +1101,28 @@ fn initial(p: &props::Prop) -> i32 {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+    use tower_host::mgmt::{MgmtAnswer, MgmtReply};
 
     /// A request frame as the engine sends it.
     fn request(req_id: u16, op: &MgmtOp<'_>) -> Outbound {
         Outbound::Frame(tower_host::mgmt::encode_mgmt(0, req_id, op).unwrap())
     }
 
-    fn reply_to(rx: &mpsc::Receiver<Input>, req_id: u16, within: Duration) -> (u8, Vec<u8>) {
+    /// The answer to request `req_id`: its result and its records.
+    fn reply_to(rx: &mpsc::Receiver<Input>, req_id: u16, within: Duration) -> MgmtReply {
+        let mut answer = MgmtAnswer::default();
         let until = Instant::now() + within;
         while let Ok(input) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             if let Input::SerialFrame(SerialMsg::Mgmt {
                 req_id: r,
-                result,
+                chunk,
+                end,
                 data,
-                ..
             }) = input
                 && r == req_id
+                && let Some(reply) = answer.push(chunk, end, &data)
             {
-                return (result, data);
+                return reply;
             }
         }
         panic!("no reply to request {req_id}");
@@ -1128,15 +1140,15 @@ mod tests {
     fn it_lists_a_node_of_every_kind_and_they_introduce_themselves() {
         let (tx, rx) = running();
         tx.send(request(1, &MgmtOp::NodeList)).unwrap();
-        let (result, data) = reply_to(&rx, 1, Duration::from_secs(2));
-        assert_eq!(result, mgmt::MGMT_OK);
-        let nodes: Vec<NodeEntry> = tower_host::mgmt::parse_records(&data);
+        let listed = reply_to(&rx, 1, Duration::from_secs(2));
+        assert_eq!(listed.result, MgmtResult::Ok);
+        let nodes: Vec<NodeEntry> = listed.records().unwrap();
         assert_eq!(nodes.len(), props::KINDS.len());
         // Every node sends its NodeInfo first.
         let mut introduced = std::collections::BTreeSet::new();
         let until = Instant::now() + Duration::from_secs(6);
         while introduced.len() < props::KINDS.len() && Instant::now() < until {
-            if let Ok(Input::SerialFrame(SerialMsg::Uplink { src, data, .. })) =
+            if let Ok(Input::SerialFrame(SerialMsg::Uplink(Uplink { node_addr, data, .. }))) =
                 rx.recv_timeout(Duration::from_millis(500))
                 && let Ok(NodeMsg::Info(info)) = radio::decode_node_msg(&data)
             {
@@ -1145,7 +1157,7 @@ mod tests {
                     .strip_prefix("radio_")
                     .and_then(Table::standard_named);
                 assert_eq!(kind.unwrap().fingerprint, info.table);
-                introduced.insert(src);
+                introduced.insert(node_addr);
             }
         }
         assert_eq!(introduced.len(), props::KINDS.len());
@@ -1154,20 +1166,26 @@ mod tests {
     #[test]
     fn a_pairing_window_joins_a_node_and_a_cancel_ends_one() {
         let (tx, rx) = running();
-        tx.send(request(7, &MgmtOp::PairingOpen { window: 30 })).unwrap();
-        tx.send(request(8, &MgmtOp::PairingOpen { window: 30 })).unwrap();
-        assert_eq!(reply_to(&rx, 8, Duration::from_secs(1)).0, mgmt::MGMT_BUSY);
-        let (result, data) = reply_to(&rx, 7, Pace::DEMO.join_after + Duration::from_secs(2));
-        assert_eq!(result, mgmt::MGMT_OK);
-        let paired: Paired = postcard::from_bytes(&data).unwrap();
+        tx.send(request(7, &MgmtOp::PairingOpen { window_s: 30 }))
+            .unwrap();
+        tx.send(request(8, &MgmtOp::PairingOpen { window_s: 30 }))
+            .unwrap();
+        assert_eq!(reply_to(&rx, 8, Duration::from_secs(1)).result, MgmtResult::Busy);
+        let joined = reply_to(&rx, 7, Pace::DEMO.join_after + Duration::from_secs(2));
+        assert_eq!(joined.result, MgmtResult::Ok);
+        let paired: Paired = joined.record().unwrap();
         tx.send(request(9, &MgmtOp::NodeList)).unwrap();
-        let listed = reply_to(&rx, 9, Duration::from_secs(1)).1;
-        let nodes: Vec<NodeEntry> = tower_host::mgmt::parse_records(&listed);
+        let listed = reply_to(&rx, 9, Duration::from_secs(1));
+        let nodes: Vec<NodeEntry> = listed.records().unwrap();
         assert!(nodes.iter().any(|n| n.addr == paired.addr));
-        tx.send(request(10, &MgmtOp::PairingOpen { window: 30 })).unwrap();
+        tx.send(request(10, &MgmtOp::PairingOpen { window_s: 30 }))
+            .unwrap();
         tx.send(request(11, &MgmtOp::PairingCancel)).unwrap();
-        assert_eq!(reply_to(&rx, 10, Duration::from_secs(1)).0, mgmt::MGMT_TIMEOUT);
-        assert_eq!(reply_to(&rx, 11, Duration::from_secs(1)).0, mgmt::MGMT_OK);
+        assert_eq!(
+            reply_to(&rx, 10, Duration::from_secs(1)).result,
+            MgmtResult::Timeout
+        );
+        assert_eq!(reply_to(&rx, 11, Duration::from_secs(1)).result, MgmtResult::Ok);
     }
 
     /// A renewal waits for the node's next uplink, its key is not told meanwhile, and it is another
@@ -1177,33 +1195,56 @@ mod tests {
         let (tx, rx) = running();
         let key = |req_id: u16| {
             let node = FIRST_NODE;
-            tx.send(request(req_id, &MgmtOp::NodeRevealKey { addr: node }))
+            tx.send(request(req_id, &MgmtOp::NodeKeyReveal { addr: node }))
                 .unwrap();
-            let (result, data) = reply_to(&rx, req_id, Duration::from_secs(2));
-            (result, postcard::from_bytes::<NodeKey>(&data).ok().map(|k| k.key))
+            let told = reply_to(&rx, req_id, Duration::from_secs(2));
+            (told.result, told.record::<NodeKey>().ok().map(|k| k.key))
         };
         let (_, old) = key(1);
-        tx.send(request(2, &MgmtOp::NodeRenewKey { addr: 0xFFFF }))
+        tx.send(request(2, &MgmtOp::NodeKeyRenew { addr: 0xFFFF }))
             .unwrap();
-        assert_eq!(reply_to(&rx, 2, Duration::from_secs(1)).0, mgmt::MGMT_NOT_FOUND);
-        tx.send(request(3, &MgmtOp::NodeRenewKey { addr: FIRST_NODE }))
+        assert_eq!(
+            reply_to(&rx, 2, Duration::from_secs(1)).result,
+            MgmtResult::NotFound
+        );
+        tx.send(request(3, &MgmtOp::NodeKeyRenew { addr: FIRST_NODE }))
             .unwrap();
-        assert_eq!(reply_to(&rx, 3, Duration::from_secs(1)).0, mgmt::MGMT_OK);
-        assert_eq!(key(4).0, mgmt::MGMT_BUSY);
+        assert_eq!(reply_to(&rx, 3, Duration::from_secs(1)).result, MgmtResult::Ok);
+        assert_eq!(key(4).0, MgmtResult::Busy);
         let until = Instant::now() + Pace::DEMO.sleeping_period + Duration::from_secs(5);
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left).expect("the renewal ends") {
-                Input::SerialFrame(SerialMsg::Stat(RadioStat::KeyRenewed { node })) => {
-                    assert_eq!(node, FIRST_NODE);
+                Input::SerialFrame(SerialMsg::Gateway(GatewayEvent::KeyRenewed { node_addr })) => {
+                    assert_eq!(node_addr, FIRST_NODE);
                     break;
                 }
                 _ => continue,
             }
         }
         let (result, new) = key(5);
-        assert_eq!(result, mgmt::MGMT_OK);
+        assert_eq!(result, MgmtResult::Ok);
         assert!(new.is_some() && new != old);
+    }
+
+    /// A node that is registered already is registered anew: cable pairing gives it another key.
+    #[test]
+    fn a_known_node_is_added_again() {
+        let (tx, rx) = running();
+        let add = MgmtOp::NodeAdd {
+            addr: FIRST_NODE,
+            key: [7; 16],
+            name: "again",
+            class: Class::Listening,
+            tx_floor: 0,
+            rx_floor: 0,
+        };
+        tx.send(request(1, &add)).unwrap();
+        assert_eq!(reply_to(&rx, 1, Duration::from_secs(1)).result, MgmtResult::Ok);
+        tx.send(request(2, &MgmtOp::NodeKeyReveal { addr: FIRST_NODE }))
+            .unwrap();
+        let told = reply_to(&rx, 2, Duration::from_secs(1));
+        assert_eq!(told.record::<NodeKey>().unwrap().key, [7; 16]);
     }
 
     /// `help` answers what the prompt of every front end promises, whole, over as many packets as it
@@ -1212,31 +1253,34 @@ mod tests {
     fn the_shell_answers_like_a_real_one() {
         let climate = kind_named("climate");
         let (result, help) = shell(" help ", climate);
-        assert_eq!(result, 0);
-        assert!(help.ends_with("node status\r\nclimate print\r\n"), "{help}");
-        assert_eq!(shell("system settings set led=on", climate).0, 0);
-        assert_eq!(shell("system settings", climate).0, 1);
+        assert_eq!(result, ShellResult::Ok);
+        assert!(help.ends_with("node status\nclimate status\n"), "{help}");
+        assert_eq!(shell("system settings set led=on", climate).0, ShellResult::Ok);
+        assert_eq!(shell("system settings", climate).0, ShellResult::NotFound);
         assert_eq!(
-            shell("climate print", climate),
-            (0, "climate print: ok (simulated)".into())
+            shell("climate status", climate),
+            (ShellResult::Ok, "climate status: ok (simulated)\n".into())
         );
-        assert_eq!(shell("climate print", kind_named("motion")).0, 1);
-        assert_eq!(shell("", None).0, 1);
+        assert_eq!(
+            shell("climate status", kind_named("motion")).0,
+            ShellResult::NotFound
+        );
+        assert_eq!(shell("", None).0, ShellResult::NotFound);
 
-        let chunks = shell_chunks(7, 0, &help);
+        let chunks = shell_chunks(7, ShellResult::Ok, &help);
         let mut whole = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
             let Ok(NodeMsg::Shell(c)) = radio::decode_node_msg(chunk) else {
                 panic!("not a shell chunk");
             };
-            assert_eq!((c.cmd_id, c.result, usize::from(c.chunk)), (7, 0, i));
-            assert_eq!(c.last, i + 1 == chunks.len());
+            assert_eq!((c.cmd_id, usize::from(c.chunk)), (7, i));
+            assert_eq!(c.end, (i + 1 == chunks.len()).then_some(ShellResult::Ok));
             assert!(c.text.len() <= radio::RADIO_SHELL_CHUNK);
             whole.push_str(c.text);
         }
         assert_eq!(whole, help);
         assert_eq!(
-            shell_chunks(1, 0, "").len(),
+            shell_chunks(1, ShellResult::Ok, "").len(),
             1,
             "an answer of nothing ends the command, too"
         );
@@ -1245,11 +1289,11 @@ mod tests {
     #[test]
     fn a_set_to_a_listening_node_comes_back_as_a_report() {
         let (tx, rx) = running();
-        let control = FIRST_NODE + props::KINDS.iter().position(|k| k.name == "control").unwrap() as u32;
+        let actuator = FIRST_NODE + props::KINDS.iter().position(|k| k.name == "actuator").unwrap() as u32;
         let mut cmd = [0u8; radio::MAX_RADIO_PAYLOAD];
-        let id = props::control::POWER_RELAY;
+        let id = props::actuator::POWER_RELAY;
         let set = NodeCmd::Set {
-            table: Table::standard_named("control").unwrap().mark(),
+            table_mark: Table::standard_named("actuator").unwrap().mark(),
             id,
             value: 1,
         };
@@ -1257,29 +1301,31 @@ mod tests {
         tx.send(request(
             3,
             &MgmtOp::QueuePush {
-                node_addr: control,
-                ttl: 60,
+                node_addr: actuator,
+                ttl_s: 60,
                 data: &cmd[..n],
             },
         ))
         .unwrap();
-        let (result, data) = reply_to(&rx, 3, Duration::from_secs(1));
-        assert_eq!(result, mgmt::MGMT_OK);
-        let item: QueueId = postcard::from_bytes(&data).unwrap();
+        let pushed = reply_to(&rx, 3, Duration::from_secs(1));
+        assert_eq!(pushed.result, MgmtResult::Ok);
+        let item: QueueId = pushed.record().unwrap();
         let (mut delivered, mut reported) = (false, false);
         let until = Instant::now() + Duration::from_secs(3);
         while !(delivered && reported) && Instant::now() < until {
             match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(Input::SerialFrame(SerialMsg::Stat(RadioStat::Tx {
-                    dest,
+                Ok(Input::SerialFrame(SerialMsg::Gateway(GatewayEvent::Downlink {
+                    node_addr,
                     item: i,
                     outcome,
                     ..
-                }))) if dest == control && i == item.item => {
-                    assert_eq!(outcome, mgmt::TX_DELIVERED);
+                }))) if node_addr == actuator && i == item.item => {
+                    assert_eq!(outcome, TxOutcome::Delivered);
                     delivered = true;
                 }
-                Ok(Input::SerialFrame(SerialMsg::Uplink { src, data, .. })) if src == control => {
+                Ok(Input::SerialFrame(SerialMsg::Uplink(Uplink { node_addr, data, .. })))
+                    if node_addr == actuator =>
+                {
                     if let Ok(NodeMsg::Report { values, .. }) = radio::decode_node_msg(&data)
                         && values.contains(&(id, 1))
                     {

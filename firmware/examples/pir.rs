@@ -1,4 +1,4 @@
-//! pir: motion events from the TOWER PIR Module ([`pir`](tower::pir) block).
+//! pir: motion events from the TOWER PIR Module ([`pir`](tower::modules::pir) block).
 //!
 //! The detector judges motion itself and wakes the MCU (out of STOP) only for an event: each one is
 //! logged as `motion #n` and flashed on the LED. A click on the board's button steps the
@@ -12,9 +12,8 @@
 #![no_main]
 
 use embassy_futures::select::{Either, select};
-use embassy_stm32::gpio::{Level, Output, Speed};
 use log::{error, info};
-use tower::pir::{self, Pir};
+use tower::modules::pir::{self, Pir};
 use tower::{app, board::Board, button, led};
 
 /// The click-selectable sensitivities: a name and the threshold (ADC counts of the band-pass
@@ -22,23 +21,9 @@ use tower::{app, board::Board, button, led};
 const LEVELS: [(&str, u8); 4] = [("low", 128), ("medium", 64), ("high", 32), ("very high", 16)];
 const START: usize = 2;
 
-static BTN_CH: button::ButtonChannel = button::ButtonChannel::new();
-static LED_CH: led::LedChannel = led::LedChannel::new();
-
 async fn run(b: Board) {
-    let led = led::init(
-        b.spawner,
-        Output::new(b.led, Level::Low, Speed::Low),
-        &LED_CH,
-        led::Polarity::ActiveHigh,
-    );
-    let btn = button::init_exti(
-        b.spawner,
-        b.button,
-        button::Polarity::ActiveHigh,
-        button::Config::default(),
-        &BTN_CH,
-    );
+    let led = led::init(b.spawner, b.led);
+    let btn = button::init(b.spawner, b.button, button::Config::default());
 
     let mut pir = Pir::new(b.pir);
     let mut level = START;

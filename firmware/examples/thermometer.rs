@@ -1,7 +1,7 @@
 //! thermometer: log the TMP112 temperature every 2 s.
 //!
-//! The console and the TMP112 (one-shot mode) are already set up by the board,
-//! so the app is just the read loop. Watch it with `tower logs`.
+//! The board has set up the console and the I2C bus the TMP112 is on, so the app is just the sensor
+//! and its read loop. Watch it with `tower logs`.
 //!
 //!   just flash example thermometer
 
@@ -10,18 +10,16 @@
 
 use embassy_time::Timer;
 use log::{error, info};
-use tower::{app, board::Board, tmp112};
+use tower::drivers::tmp112::{self, Tmp112};
+use tower::{app, board::Board};
+use tower_protocol::props::Fixed;
 
-async fn run(mut b: Board) {
+async fn run(b: Board) {
+    let mut tmp112 = Tmp112::new(b.i2c, tmp112::ADDR_VPLUS);
     loop {
-        match b.tmp112.oneshot().await {
-            Ok(raw) => {
-                let mc = tmp112::raw_to_millicelsius(raw);
-                let sign = if mc < 0 { "-" } else { "" };
-                // milli-degrees -> centi-degrees, rounded, for two decimal places.
-                let centi = (mc.unsigned_abs() + 5) / 10;
-                info!(target: "tmp112", "{}{}.{:02} °C", sign, centi / 100, centi % 100);
-            }
+        match tmp112.measure().await {
+            // Hundredths of a degree, shown with two decimals.
+            Ok(centi) => info!(target: "tmp112", "{} °C", Fixed(centi.into(), 2)),
             Err(e) => error!(target: "tmp112", "read failed (I2C {:?})", e),
         }
         Timer::after_secs(2).await;

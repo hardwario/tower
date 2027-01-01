@@ -1,6 +1,6 @@
 //! Why a call of the running service failed: the one error of every call of its handle.
 
-use tower_mqtt::topics;
+use tower_mqtt::{api, topics};
 
 use crate::devices::DeviceError;
 use crate::property::NotSettable;
@@ -17,8 +17,8 @@ pub enum Error {
     LinkLost,
     /// No answer from the gateway within the request's answer time.
     Timeout,
-    /// The gateway answered with an error (its text, docs/cli/mqtt-api.md's error table).
-    Refused(String),
+    /// The gateway answered with an error, in its words (docs/cli/mqtt-api.md, *Errors*).
+    Refused(api::Error),
     /// A request topic (`gateway/cmd`, `nodes/+/set/+`, `nodes/+/shell/req`) published retained:
     /// the bridge refuses it (docs/cli/mqtt-api.md).
     RetainForbidden,
@@ -51,7 +51,8 @@ pub enum Error {
 
 impl Error {
     /// The machine-readable code the window explains (`errors.<code>`); a board's failure has
-    /// its own ([`DeviceError::code`]).
+    /// its own ([`DeviceError::code`]). The gateway's refusals are one code here, which the window
+    /// has no words for, so it shows the gateway's own.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Stopped => "stopped",
@@ -95,9 +96,8 @@ impl std::fmt::Display for Error {
             Self::NotSettable { property, why } => write!(f, "'{property}' is {why}"),
             Self::SerialDown => f.write_str("the gateway's serial link to its dongle is down"),
             Self::SettingsChanged => f.write_str("the settings changed meanwhile; read them again"),
-            Self::Refused(text) | Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => {
-                f.write_str(text)
-            }
+            Self::Refused(e) => e.fmt(f),
+            Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => f.write_str(text),
             Self::Device(e) => e.fmt(f),
         }
     }
@@ -123,7 +123,7 @@ mod tests {
             (Error::LinkDown, "link_down"),
             (Error::LinkLost, "link_lost"),
             (Error::Timeout, "timeout"),
-            (Error::Refused(text()), "failed"),
+            (Error::Refused(api::ErrorCode::Full.into()), "failed"),
             (Error::RetainForbidden, "retain_forbidden"),
             (Error::Invalid(text()), "invalid"),
             (Error::UnknownNode(7), "unknown_node"),

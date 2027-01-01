@@ -1,7 +1,7 @@
 //! net_confirmed: confirmed delivery with ACK + retransmit (docs/firmware/radio.md).
 //!
-//!   TOWER_FEATURES=role-node    just flash example net_confirmed   # confirmed sender
-//!   TOWER_FEATURES=role-gateway just flash example net_confirmed   # receiver + auto-ACK
+//!   TOWER_FEATURES=role-node just flash example net_confirmed   # confirmed sender
+//!   just flash example net_confirmed                            # receiver + auto-ACK
 //!
 //! Node: sends a confirmed message every 2 s and reports `delivered` / `not delivered`
 //! with the latency. Gateway: receives, auto-ACKs, and logs each accepted message
@@ -30,15 +30,7 @@ const KEY: [u8; 16] = [
 ];
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = NODE_ADDR;
@@ -51,7 +43,7 @@ async fn run(b: Board) {
         NetConfig {
             addr,
             key: KEY,
-            band: Band::DEFAULT,
+            band: Band::Eu868,
             channel: 0,
             keys_stored: false,
         },
@@ -91,7 +83,7 @@ async fn node(net: &mut Net) -> ! {
                 warn!(target: "confirmed", "#{} not delivered, no ACK ({} ms)", seq, ms)
             }
             SendResult::Error(e) => warn!(target: "confirmed", "#{} failed: {e}", seq),
-            // Busy / DutyLimited; WrongMode/NotSynced only arise in AFA/FHSS modes (not plain send).
+            // Busy / DutyLimited; WrongMode / NotSynced only arise when the link hops.
             other => warn!(target: "confirmed", "#{} not sent: {other}", seq),
         }
         seq = seq.wrapping_add(1);

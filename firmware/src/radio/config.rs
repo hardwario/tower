@@ -25,85 +25,51 @@ pub const F_XO: u64 = 50_000_000;
 /// SYNT divider is scaled accordingly.
 const REFDIV: u64 = 2;
 
-/// Operating band. Both lie in the SPIRIT1 *high* VCO band (779-956 MHz), so they
-/// share the synthesizer band-select (B=6, BS=1) and every digital-domain setting
-/// (modulation, deviation, RX filter, IF); only the base frequency and channel
-/// spacing differ, derived from these accessors.
+/// Operating band (the wire's type: it is a setting and part of a pairing). Both bands lie in the
+/// SPIRIT1 *high* VCO band (779-956 MHz), so they share the synthesizer band-select (B=6, BS=1) and every
+/// digital-domain setting (modulation, deviation, RX filter, IF); only the base frequency differs.
 ///
 /// **Regulatory note:** EU 868 operation here respects the 1 % duty cycle (docs/firmware/radio.md).
-/// US 915 is provided for **test/development**: this is a ~216 kHz narrowband
+/// On US 915 a fixed channel is for **test/development**: this is a ~216 kHz narrowband
 /// signal, which is *not* FCC 15.247-compliant (that requires FHSS over ≥50
-/// channels or ≥500 kHz digital bandwidth). Use it on the bench, not in a product,
-/// without adding a compliant channel-hopping / wideband scheme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Band {
-    /// EU 868 MHz: base 868.1 MHz, 200 kHz spacing, ch0/1/2 = 868.1/868.3/868.5.
-    Eu868,
-    /// US 915 MHz (902-928 ISM): base 915.0 MHz, 200 kHz spacing,
-    /// ch0/1/2 = 915.0/915.2/915.4. Test/dev only (see the type-level note).
-    Us915,
+/// channels or ≥500 kHz digital bandwidth). A product there hops
+/// ([`Net::enable_fhss`](crate::radio::net::Net::enable_fhss), which the taf apps and the gateway do).
+pub use tower_protocol::mgmt::Band;
+
+/// Base (channel-0) carrier frequency in Hz. EU 868: ch0/1/2 = 868.1/868.3/868.5 MHz; US 915
+/// (902-928 ISM): ch0/1/2 = 915.0/915.2/915.4 MHz, test/dev only (see [`Band`]).
+const fn base_hz(band: Band) -> u64 {
+    match band {
+        Band::Eu868 => 868_100_000,
+        Band::Us915 => 915_000_000,
+    }
 }
 
-impl Band {
-    /// Band the examples come up on; they can retune at runtime with
-    /// [`Net::set_band`](crate::radio::net::Net::set_band) (a single binary supports
-    /// both bands: selection is a runtime decision, never a build flag).
-    pub const DEFAULT: Band = Band::Eu868;
-
-    /// Base (channel-0) carrier frequency in Hz.
-    pub const fn base_hz(self) -> u64 {
-        match self {
-            Band::Eu868 => 868_100_000,
-            Band::Us915 => 915_000_000,
-        }
-    }
-    /// Channel spacing in Hz. Must keep `CHSPACE = spacing·2^15/f_XO ≤ 255`
-    /// (≈389 kHz max at 50 MHz).
-    pub const fn spacing_hz(self) -> u64 {
-        match self {
-            Band::Eu868 | Band::Us915 => 200_000,
-        }
-    }
-    /// Synthesizer band-select divider B (Eq. 5). Both bands are high band → B=6.
-    const fn b_div(self) -> u64 {
-        match self {
-            Band::Eu868 | Band::Us915 => 6,
-        }
-    }
-    /// BS field value for SYNT0 (1 = high band).
-    const fn bs_field(self) -> u8 {
-        match self {
-            Band::Eu868 | Band::Us915 => 1,
-        }
-    }
-}
+/// Channel spacing in Hz, of both bands. Must keep `CHSPACE = spacing·2^15/f_XO ≤ 255`
+/// (≈389 kHz max at 50 MHz).
+const SPACING_HZ: u64 = 200_000;
+/// Synthesizer band-select divider B (Eq. 5): 6, the high band.
+const B_DIV: u64 = 6;
+/// BS field value for SYNT0 (1 = high band).
+const BS_FIELD: u8 = 1;
 
 /// Highest channel index of the duty-cycle channel plan (the wire's
-/// [`tower_protocol::mgmt::MAX_CHANNEL`]); [`apply`] and [`set_band`] refuse a higher one.
+/// [`tower_protocol::mgmt::MAX_CHANNEL`]); [`apply`] and [`tune`] refuse a higher one.
 pub const MAX_CHANNEL: u8 = tower_protocol::mgmt::MAX_CHANNEL;
 
 /// Full RF configuration for a network.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RfConfig {
     pub band: Band,
     /// Channel index (`0..=`[`MAX_CHANNEL`]). A node and its gateway must share one.
     pub channel: u8,
 }
 
-impl Default for RfConfig {
-    fn default() -> Self {
-        Self {
-            band: Band::Eu868,
-            channel: 0,
-        }
-    }
-}
-
 /// Per-reception signal quality (docs/firmware/radio.md).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SignalQuality {
     /// RSSI in dBm.
-    pub rssi: i16,
+    pub rssi: i8,
     /// Raw RSSI register value (0.5 dB/step).
     pub rssi_raw: u8,
     /// Link/packet quality indicator (the SPIRIT1's PQI).
@@ -117,33 +83,34 @@ pub struct SignalQuality {
 /// SPIRIT1 RSSI conversion offset: `dBm = raw/2 - 130` (datasheet §9.10.1).
 const RSSI_OFFSET_DBM: i16 = 130;
 
-/// Convert a raw RSSI register value to dBm.
-pub fn rssi_to_dbm(raw: u8) -> i16 {
-    (raw as i16) / 2 - RSSI_OFFSET_DBM
+/// Convert a raw RSSI register value to dBm. The register's two lowest values (-130 and -129 dBm, far
+/// under the noise floor) read as -128.
+pub fn rssi_to_dbm(raw: u8) -> i8 {
+    (i16::from(raw) / 2 - RSSI_OFFSET_DBM).max(i8::MIN.into()) as i8
 }
 
 /// Compute the 26-bit SYNT divider for a base frequency (Eq. 4):
 /// `SYNT = round(fbase · 2^18 · (B/2) · D / f_XO)`.
-fn synt_value(fbase_hz: u64, b_div: u64) -> u32 {
-    let num = fbase_hz * (1u64 << 18) * (b_div / 2) * REFDIV;
+fn synt_value(fbase_hz: u64) -> u32 {
+    let num = fbase_hz * (1u64 << 18) * (B_DIV / 2) * REFDIV;
     ((num + F_XO / 2) / F_XO) as u32
 }
 
 /// Pack the 26-bit SYNT divider for `f_hz` into the four SYNT3..SYNT0 bytes:
-/// `SYNT[25:0]` with `WCP[7:5]=0` and the band-select `bs` in `SYNT0[2:0]`.
-fn synt_bytes(f_hz: u64, b_div: u64, bs: u8) -> [u8; 4] {
-    let synt = synt_value(f_hz, b_div);
+/// `SYNT[25:0]` with `WCP[7:5]=0` and the band-select BS in `SYNT0[2:0]`.
+fn synt_bytes(f_hz: u64) -> [u8; 4] {
+    let synt = synt_value(f_hz);
     [
-        ((synt >> 21) & 0x1F) as u8,                // SYNT3: WCP[7:5]=0 | SYNT[25:21]
-        ((synt >> 13) & 0xFF) as u8,                // SYNT2: SYNT[20:13]
-        ((synt >> 5) & 0xFF) as u8,                 // SYNT1: SYNT[12:5]
-        (((synt & 0x1F) as u8) << 3) | (bs & 0x07), // SYNT0: SYNT[4:0] | BS
+        ((synt >> 21) & 0x1F) as u8,             // SYNT3: WCP[7:5]=0 | SYNT[25:21]
+        ((synt >> 13) & 0xFF) as u8,             // SYNT2: SYNT[20:13]
+        ((synt >> 5) & 0xFF) as u8,              // SYNT1: SYNT[12:5]
+        (((synt & 0x1F) as u8) << 3) | BS_FIELD, // SYNT0: SYNT[4:0] | BS
     ]
 }
 
 /// Write the band/channel-dependent synthesizer registers (SYNT3..0, CHSPACE,
 /// CHNUM): all a band switch needs to rewrite, since every other RF setting is
-/// band-independent. Shared by [`apply`] and [`set_band`].
+/// band-independent. Shared by [`apply`] and [`tune`].
 fn write_band_regs(spi: &mut Spirit1Spi, band: Band, channel: u8) -> Result<(), RadioError> {
     // The last line of defence: a stored setting written by another app (the data EEPROM
     // survives a reflash) once read back as channel 104, ~889 MHz, outside the EU band.
@@ -151,12 +118,9 @@ fn write_band_regs(spi: &mut Spirit1Spi, band: Band, channel: u8) -> Result<(), 
         return Err(RadioError::BadChannel(channel));
     }
     // Base frequency: pack SYNT[25:0] + WCP(0) + BS into SYNT3..SYNT0.
-    spi.write_regs(
-        regs::SYNT3,
-        &synt_bytes(band.base_hz(), band.b_div(), band.bs_field()),
-    )?;
+    spi.write_regs(regs::SYNT3, &synt_bytes(base_hz(band)))?;
     // Channel spacing (steps of f_XO/2^15) and channel number.
-    let chspace = ((band.spacing_hz() * (1u64 << 15) + F_XO / 2) / F_XO) as u8;
+    let chspace = ((SPACING_HZ * (1u64 << 15) + F_XO / 2) / F_XO) as u8;
     spi.write_reg(regs::CHSPACE, chspace)?;
     spi.write_reg(regs::CHNUM, channel)?;
     Ok(())
@@ -183,9 +147,8 @@ pub async fn set_pa_index(radio: &mut Spirit1, index: u8) -> Result<(), RadioErr
 /// to READY, rewrite only the synthesizer registers, and let the VCO recalibrate
 /// on the next TX/RX entry (auto-cal). All other RF settings are band-independent
 /// and untouched, so this is cheap. Prefer
-/// [`Net::set_band`](crate::radio::net::Net::set_band), which also moves the duty
-/// policy to match the band.
-pub async fn set_band(radio: &mut Spirit1, band: Band, channel: u8) -> Result<(), RadioError> {
+/// [`Net::tune`](crate::radio::net::Net::tune), which also keeps the band's access rules.
+pub async fn tune(radio: &mut Spirit1, band: Band, channel: u8) -> Result<(), RadioError> {
     radio.to_ready().await?;
     write_band_regs(radio.spi(), band, channel)
 }
@@ -193,41 +156,24 @@ pub async fn set_band(radio: &mut Spirit1, band: Band, channel: u8) -> Result<()
 /// Retune to an **arbitrary** carrier `f_hz` in the high VCO band (779-956 MHz) at
 /// runtime: bring the part to READY, write SYNT3..0 directly, and force `CHNUM = 0`
 /// so the carrier equals `f_hz` exactly (no CHSPACE offset). The VCO auto-recalibrates
-/// on the next TX/RX entry (same path [`set_band`] relies on). This is the per-hop /
-/// per-AFA-channel retune primitive used by the FHSS and LBT+AFA spectrum-access modes;
-/// it is cheap (one 4-byte SYNT burst + one CHNUM write). `f_hz` must be in 779-956 MHz
+/// on the next TX/RX entry (same path [`tune`] relies on). This is the per-hop retune of
+/// the FHSS; it is cheap (one 4-byte SYNT burst + one CHNUM write). `f_hz` must be in 779-956 MHz
 /// (the band the SPSGRF config is tuned for); callers own the channel-plan math.
 pub async fn set_freq_hz(radio: &mut Spirit1, f_hz: u64) -> Result<(), RadioError> {
     radio.to_ready().await?;
     let spi = radio.spi();
-    // B=6, BS=1 (high band), matches both Eu868/Us915 band-select.
-    spi.write_regs(regs::SYNT3, &synt_bytes(f_hz, 6, 1))?;
+    spi.write_regs(regs::SYNT3, &synt_bytes(f_hz))?;
     spi.write_reg(regs::CHNUM, 0)?;
     Ok(())
 }
 
-// --- EU 868 LBT+AFA channel plan (EN 300 220) -------------------------------
-// Listen-Before-Talk + Adaptive Frequency Agility lets EU operation relax the
-// 1 % duty limit in sub-bands that permit it. The whole set stays inside the
-// **865.0-868.6 MHz** sub-band (≈25 mW, 1 %-or-LBT+AFA) so the power/duty rule
-// never changes mid-set. (Exact min-channel count, LBT CCA time/threshold, and
-// off-time per EN 300 220-1 / ERC 70-03 are config to **verify** before any
-// product claim; these values are bench defaults that exercise the mechanism.)
-
-/// Number of EU AFA channels.
-pub const AFA_N: u8 = 8;
-/// AFA channel-0 carrier (Hz).
-pub const AFA_BASE_HZ: u64 = 865_200_000;
-/// AFA channel spacing (Hz). 400 kHz > the ~60-100 kHz occupied BW (non-overlapping).
-pub const AFA_SPACE_HZ: u64 = 400_000;
-
-/// Carrier (Hz) of AFA channel `k` (0..[`AFA_N`)): 865.2 + k·0.4 MHz, ≤ 868.0 MHz.
-pub const fn afa_freq_hz(k: u8) -> u64 {
-    AFA_BASE_HZ + (k as u64) * AFA_SPACE_HZ
-}
-
-// All AFA channels stay within the 865.0-868.6 MHz sub-band.
-const _: () = assert!(afa_freq_hz(AFA_N - 1) <= 868_600_000);
+// --- EU 868: why the duty cycle (EN 300 220) --------------------------------
+// The EU channels stay under the 1 % duty limit. The other access EN 300 220 permits in some
+// sub-bands, Listen-Before-Talk + Adaptive Frequency Agility, relaxes that limit; it is not
+// built. Whoever adds it: the whole channel set has to stay inside the **865.0-868.6 MHz**
+// sub-band (≈25 mW, 1 %-or-LBT+AFA) so the power/duty rule never changes mid-set, and the exact
+// min-channel count, LBT CCA time/threshold, and off-time per EN 300 220-1 / ERC 70-03 are to
+// **verify** before any product claim.
 
 // --- US 915 FHSS channel plan (FCC §15.247) ---------------------------------
 // Frequency hopping over the 902-928 MHz ISM band: ≥50 pseudo-random channels,

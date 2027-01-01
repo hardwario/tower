@@ -3,18 +3,17 @@
 use embassy_executor::Spawner;
 use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::flash::Flash;
-use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::i2c::{Error, I2c, Master};
 use embassy_stm32::mode::{Async, Blocking};
-use embassy_stm32::peripherals::{IWDG, PA15, PB3, PB4, PB5, PB7, PH1, SPI1};
+use embassy_stm32::peripherals::{IWDG, PH1};
 use embassy_stm32::{Peri, bind_interrupts};
-use embassy_time::Duration;
 use embedded_hal::i2c::{ErrorType, I2c as I2cTrait, Operation};
 use tower_sim::device;
 use tower_sim::link::pins;
 
+use crate::i2c::I2cBus;
+use crate::radio::RadioPins;
 use crate::storage::{Nv, Storage};
-use crate::tmp112::{self, Tmp112};
 
 bind_interrupts!(
     pub struct Irqs {}
@@ -44,31 +43,15 @@ impl I2cTrait for GuardedI2c {
 
 pub fn i2c_recover() {}
 
-pub const ATSHA_WAKE_DELAY: Duration = Duration::from_millis(3);
-
-pub fn atsha_fitted() -> bool {
-    false
-}
-
-pub fn atsha_sleep_once<B: I2cTrait>(_bus: &mut B) -> bool {
-    true
-}
-
 pub struct Board {
     pub spawner: Spawner,
-    pub tmp112: Tmp112<GuardedI2c>,
     pub led: Peri<'static, PH1>,
     pub button: ExtiInput<'static, Async>,
     pub accel_int: ExtiInput<'static, Async>,
     pub kv: Nv,
     pub iwdg: Peri<'static, IWDG>,
-    pub radio_sdn: Peri<'static, PB7>,
-    pub radio_cs: Peri<'static, PA15>,
-    pub radio_spi: Peri<'static, SPI1>,
-    pub radio_sck: Peri<'static, PB3>,
-    pub radio_mosi: Peri<'static, PB5>,
-    pub radio_miso: Peri<'static, PB4>,
-    pub radio_irq: ExtiInput<'static, Async>,
+    pub i2c: I2cBus,
+    pub radio: RadioPins,
 }
 
 impl Board {
@@ -86,29 +69,22 @@ impl Board {
         spawner.spawn(console.unwrap());
         Self {
             spawner,
-            tmp112: Tmp112::new(GuardedI2c::default(), tmp112::ADDR_VPLUS),
             led: Peri::take(),
             button: ExtiInput::on(pins::BUTTON),
             accel_int: ExtiInput::on(pins::ACCEL),
             kv: Nv::install(Storage::new(Flash::new_blocking(Peri::take()))),
             iwdg: Peri::take(),
-            radio_sdn: Peri::take(),
-            radio_cs: Peri::take(),
-            radio_spi: Peri::take(),
-            radio_sck: Peri::take(),
-            radio_mosi: Peri::take(),
-            radio_miso: Peri::take(),
-            radio_irq: ExtiInput::on(pins::RADIO_IRQ),
+            i2c: I2cBus::share(GuardedI2c::default()),
+            radio: RadioPins {
+                spi: Peri::take(),
+                sck: Peri::take(),
+                mosi: Peri::take(),
+                miso: Peri::take(),
+                cs: Peri::take(),
+                sdn: Peri::take(),
+                irq: ExtiInput::on(pins::RADIO_IRQ),
+            },
         }
-    }
-
-    pub async fn boot_indicator(&mut self) {
-        let mut led = Output::new(self.led.reborrow(), Level::Low, Speed::Low);
-        embassy_time::Timer::after_millis(500).await;
-        led.set_high();
-        embassy_time::Timer::after_millis(2000).await;
-        led.set_low();
-        embassy_time::Timer::after_millis(500).await;
     }
 }
 
@@ -142,27 +118,4 @@ impl core::fmt::Display for UniqueId {
 
 pub fn unique_id32() -> u32 {
     tower_protocol::crc::crc32_ieee(&unique_id()).max(1)
-}
-
-pub struct RandSource;
-
-impl RandSource {
-    pub fn as_str(self) -> &'static str {
-        "TRNG"
-    }
-}
-
-pub fn rand_source() -> RandSource {
-    RandSource
-}
-
-pub fn rand_u32() -> u32 {
-    (device::random() as u32).max(1)
-}
-
-pub fn trng_fill(out: &mut [u8]) -> bool {
-    for chunk in out.chunks_mut(8) {
-        chunk.copy_from_slice(&device::random().to_le_bytes()[..chunk.len()]);
-    }
-    true
 }

@@ -2,40 +2,38 @@
 //!
 //! A host drives a device with [`MgmtRequest`](crate::msg::MgmtRequest) frames
 //! (`{ req_id, op: MgmtOp }`; requests always fit a single frame). The device answers
-//! with one or more [`MgmtResponse`](crate::msg::MgmtResponse) chunks carrying the same
-//! `req_id`. The `data` fields of all chunks concatenate into a stream of postcard
-//! records whose type depends on the op; reassemble, then decode with repeated
-//! `postcard::take_from_bytes`. `result` is authoritative only on the `last` chunk;
-//! a non-[`MGMT_OK`] result carries no records.
+//! with one or more [`MgmtResponse`](crate::msg::MgmtResponse) frames carrying the same
+//! `req_id`, each with at most one postcard record, whose type depends on the op; the one that ends
+//! the answer says how it went ([`MgmtResult`]). Only an [`MgmtResult::Ok`] has records.
 //!
 //! | op               | served by | reply records       |
 //! |------------------|-----------|---------------------|
 //! | [`MgmtOp::Describe`]      | both      | one [`DeviceInfo`]  |
-//! | [`MgmtOp::NodeList`]      | gateway   | [`NodeEntry`] × N (chunked) |
+//! | [`MgmtOp::NodeList`]      | gateway   | [`NodeEntry`] × N   |
 //! | [`MgmtOp::NodeAdd`]       | gateway   | none                |
 //! | [`MgmtOp::NodeRemove`]    | gateway   | none                |
 //! | [`MgmtOp::NodeUpdate`]    | gateway   | none                |
-//! | [`MgmtOp::NodeRevealKey`] | gateway   | one [`NodeKey`]     |
-//! | [`MgmtOp::NodeRenewKey`]  | gateway   | none (the end: [`RadioStat::KeyRenewed`](crate::msg::RadioStat::KeyRenewed)) |
+//! | [`MgmtOp::NodeKeyReveal`] | gateway   | one [`NodeKey`]     |
+//! | [`MgmtOp::NodeKeyRenew`]  | gateway   | none (the end: [`GatewayEvent::KeyRenewed`](crate::msg::GatewayEvent::KeyRenewed)) |
 //! | [`MgmtOp::PairingOpen`]   | gateway   | one [`Paired`] (delayed; see below) |
 //! | [`MgmtOp::PairingCancel`] | gateway   | none                |
 //! | [`MgmtOp::QueuePush`]     | gateway   | one [`QueueId`]     |
-//! | [`MgmtOp::QueueList`]     | gateway   | [`QueueEntry`] × N (chunked) |
+//! | [`MgmtOp::QueueList`]     | gateway   | [`QueueEntry`] × N  |
 //! | [`MgmtOp::QueueDrop`]     | gateway   | none                |
-//! | [`MgmtOp::StatsConfig`]   | gateway   | none                |
-//! | [`MgmtOp::Provision`]     | node      | one [`ProvisionAck`] |
+//! | [`MgmtOp::RssiConfig`]    | gateway   | none                |
+//! | [`MgmtOp::Provision`]     | node      | one [`Provisioned`] |
 //! | [`MgmtOp::JoinOpen`]      | node      | one [`Joined`] (delayed) |
 //!
 //! **Role probing.** `Describe` doubles as the authoritative "is this a gateway?"
 //! check: a device answers with its [`DeviceRole`]; an op a device does not serve gets
-//! [`MGMT_UNSUPPORTED`]. This is stronger than matching `Hello.firmware_name`, which is
+//! [`MgmtResult::Unsupported`]. This is stronger than matching `Hello.firmware_name`, which is
 //! display-only. The [`DeviceInfo`] reply also carries the firmware name and version, so a host
 //! that attaches to an already-running device (and so never sees its boot `Hello`) can still
 //! report them; the reply's own frame header carries the schema tag, so the lockstep check
 //! needs nothing from the record.
 //!
 //! **Delayed responses.** `PairingOpen` / `JoinOpen` reply when their radio window
-//! *resolves*: a join commits, the window expires ([`MGMT_TIMEOUT`]), or it is
+//! *resolves*: a join commits, the window expires ([`MgmtResult::Timeout`]), or it is
 //! cancelled. That may be up to `window` seconds after the request, plus a tail: the
 //! gateway's window runs from the request's arrival and it answers a JOIN_REQ only while a
 //! whole handshake still fits, but its registry commit (and, for an expiry, its next loop
@@ -43,73 +41,118 @@
 //! node's `Joined` follows its commit round (a confirmed uplink under the new key, retried for
 //! up to ~20 s). A host waits the window plus such a slack, and treats an answer that still
 //! arrives after it gave up as real (a late `Paired` is a registered node). The `req_id`
-//! correlation makes this safe; a second open while one runs answers [`MGMT_BUSY`].
+//! correlation makes this safe; a second open while one runs answers [`MgmtResult::Busy`].
 //!
 //! **Who makes AES keys.** OTA pairing derives the link key on both ends by an X25519 key
 //! agreement (no key travels, in either direction). Over the cable the host mints it: device
 //! PRNGs here are deterministic and explicitly non-cryptographic, so the key travels
 //! host→device in `NodeAdd`/`Provision`, never the other way, except for the deliberate,
-//! explicit [`MgmtOp::NodeRevealKey`].
+//! explicit [`MgmtOp::NodeKeyReveal`].
 //!
-//! This enum set is **exhaustive**: postcard encodes variants by index, so appending an op is
+//! The enums are **exhaustive**: postcard encodes variants by index, so appending one is
 //! a schema change (it moves [`CONSOLE_TAG`](crate::CONSOLE_TAG); every end rebuilds from the
 //! same checkout).
+
+use core::fmt;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-// --- result codes (MgmtResponse.result) ---------------------------------------
+use crate::props::Class;
 
-/// Op succeeded; the documented reply records (if any) are in `data`.
-pub const MGMT_OK: u8 = 0;
-/// The device does not serve this op (e.g. `NodeList` asked of a node).
-pub const MGMT_UNSUPPORTED: u8 = 1;
-/// An argument failed validation (name too long, bad band, zero id, …).
-pub const MGMT_BAD_ARG: u8 = 2;
-/// The referenced node / queue item does not exist.
-pub const MGMT_NOT_FOUND: u8 = 3;
-/// Capacity exhausted (registry slots, queue pool, per-node queue depth).
-pub const MGMT_FULL: u8 = 4;
-/// A conflicting operation is in flight (e.g. a pairing window is already open).
-pub const MGMT_BUSY: u8 = 5;
-/// Persisting to EEPROM failed; nothing was committed.
-pub const MGMT_STORAGE: u8 = 6;
-/// A window op resolved without an event (pairing window expired unjoined).
-pub const MGMT_TIMEOUT: u8 = 7;
+/// How an op ended ([`MgmtResponse::end`](crate::msg::MgmtResponse::end)).
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MgmtResult {
+    /// The op succeeded; the documented records (if any) are in the answer.
+    Ok,
+    /// The device does not serve this op (e.g. `NodeList` asked of a node).
+    Unsupported,
+    /// An argument failed validation (a name too long, an address of zero, ...).
+    BadArgument,
+    /// The node or the queue item named does not exist.
+    NotFound,
+    /// Capacity exhausted (registry slots, queue pool, per-node queue depth).
+    Full,
+    /// A conflicting operation is in flight (e.g. a pairing window is already open).
+    Busy,
+    /// Persisting to EEPROM failed; nothing was committed.
+    Storage,
+    /// A window op resolved without an event (the pairing window expired unjoined).
+    Timeout,
+}
 
-// --- TX outcome codes (RadioStat::Tx.outcome) ----------------------------------
+impl fmt::Display for MgmtResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            MgmtResult::Ok => "ok",
+            MgmtResult::Unsupported => "not supported by this device",
+            MgmtResult::BadArgument => "bad argument",
+            MgmtResult::NotFound => "not found",
+            MgmtResult::Full => "capacity exhausted",
+            MgmtResult::Busy => "busy",
+            MgmtResult::Storage => "storage error",
+            MgmtResult::Timeout => "timed out",
+        })
+    }
+}
 
-/// Confirmed delivery: the node ACKed.
-pub const TX_DELIVERED: u8 = 0;
-/// All retransmissions exhausted without an ACK.
-pub const TX_NOT_DELIVERED: u8 = 1;
-/// Radio busy (CSMA / mode); will be retried on the node's next uplink.
-pub const TX_BUSY: u8 = 2;
-/// Blocked by the duty-cycle governor; retried later.
-pub const TX_DUTY_LIMITED: u8 = 3;
-/// Radio / crypto error.
-pub const TX_ERROR: u8 = 4;
-/// Queue item expired (TTL) with no acknowledged delivery: never transmitted, or transmitted
-/// with no ACK (the node may have run it).
-pub const TX_EXPIRED: u8 = 5;
+/// What became of one transmission of a downlink
+/// ([`GatewayEvent::Downlink`](crate::msg::GatewayEvent::Downlink)).
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TxOutcome {
+    /// Confirmed delivery: the node ACKed.
+    Delivered,
+    /// All retransmissions exhausted without an ACK.
+    NotDelivered,
+    /// Radio busy (CSMA / mode); will be retried on the node's next uplink.
+    Busy,
+    /// Blocked by the duty-cycle governor; retried later.
+    DutyLimited,
+    /// Radio / crypto error.
+    Error,
+    /// Queue item expired (TTL) with no acknowledged delivery: never transmitted, or transmitted
+    /// with no ACK (the node may have run it).
+    Expired,
+}
 
-// --- node entry flags -----------------------------------------------------------
+/// The radio band a network runs on. What it is on the air (frequencies, channels, the access rules)
+/// is the SDK's `tower::radio::config`.
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Band {
+    /// EU 868 MHz.
+    #[default]
+    Eu868,
+    /// US 915 MHz.
+    Us915,
+}
 
-/// The node is battery powered and sleeps between uplinks (downlinks are queued).
-pub const NODE_FLAG_SLEEPING: u8 = 1 << 0;
-/// The node has no operator-assigned name yet; the host may auto-name it from the
-/// first `NodeInfo` uplink (see the `radio` module) via [`MgmtOp::NodeUpdate`].
-pub const NODE_FLAG_UNNAMED: u8 = 1 << 1;
+impl Band {
+    /// Every band, in the order of the setting's values ([`props::BANDS`](crate::props::BANDS)).
+    pub const ALL: [Band; 2] = [Band::Eu868, Band::Us915];
 
-/// `NodeEntry.last_seen` when the node has not been heard since gateway boot.
-pub const LAST_SEEN_NEVER: u32 = u32::MAX;
-/// `NodeEntry.rssi` when no uplink RSSI has been captured yet.
-pub const RSSI_NONE: i8 = i8::MAX;
+    /// Its name, as the `band` setting has it: `eu868`, `us915`.
+    pub const fn name(self) -> &'static str {
+        crate::props::BANDS[self as usize]
+    }
 
-/// `Provision.band` / `DeviceInfo.band` values.
-pub const BAND_EU868: u8 = 0;
-pub const BAND_US915: u8 = 1;
-/// Highest radio channel index (`DeviceInfo.channel`, `Provision.channel`): duty-cycle mode
+    /// The band of a name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.name() == name)
+    }
+
+    /// The band of the `band` setting's value.
+    pub fn from_index(index: i32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+impl fmt::Display for Band {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Highest radio channel index ([`DeviceInfo::channel`], [`Provision::channel`]): duty-cycle mode
 /// uses channels `0..=MAX_CHANNEL`, a node and its gateway on the same one. A higher index would
 /// tune the synthesizer off the band's plan (channel 104 is ~889 MHz, outside EU 863-870 MHz).
 pub const MAX_CHANNEL: u8 = 2;
@@ -119,15 +162,14 @@ pub const MAX_NODE_NAME: usize = 16;
 
 // --- ops -------------------------------------------------------------------------
 
-/// One management operation. Variant order is the wire format (postcard encodes by
-/// variant index). Never reorder; appending is a wire change.
+/// One management operation.
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub enum MgmtOp<'a> {
     /// Identify the device: role, network parameters, firmware. Both roles.
     Describe,
-    /// Stream the registry as [`NodeEntry`] records. Gateway.
+    /// List the registry, a [`NodeEntry`] per node. Gateway.
     NodeList,
-    /// Install a node: persist `(addr, key, name, flags)` and start accepting its traffic.
+    /// Install a node: persist it and start accepting its traffic.
     /// Either a key the host just minted (cable pairing: it provisioned the node on its own
     /// serial port; both floors `0`) or a key moved from another gateway, with the two counter
     /// floors its [`NodeKey`] export carried: the CCM nonce is `src ‖ counter ‖ …` and the
@@ -136,11 +178,12 @@ pub enum MgmtOp<'a> {
     NodeAdd {
         addr: u32,
         key: [u8; 16],
+        /// Empty: the host names it once its first `NodeInfo` says what it is.
         name: &'a str,
-        flags: u8,
+        class: Class,
         /// Raise this gateway's own TX counter to at least this (durably) before the key is
         /// stored or used: the exporting gateway's [`NodeKey::tx_floor`]. `u32::MAX` (an unknown
-        /// history) is refused with [`MGMT_BAD_ARG`]: re-key that node instead.
+        /// history) is refused with [`MgmtResult::BadArgument`]: re-key that node instead.
         tx_floor: u32,
         /// Start the node's replay lane at this counter: the exporting gateway's
         /// [`NodeKey::rx_floor`], so the node's recorded frames do not replay into the new one.
@@ -152,46 +195,47 @@ pub enum MgmtOp<'a> {
     NodeUpdate {
         addr: u32,
         name: Option<&'a str>,
-        flags: Option<u8>,
+        class: Option<Class>,
         /// The node's table ([`NodeEntry::table`]), stored as given: the gateway never interprets it.
         table: Option<u32>,
     },
     /// Return the node's AES key as a [`NodeKey`] record (the only path that ever
-    /// discloses a stored key). [`MGMT_BUSY`] while a renewal of it is unfinished: the node may
+    /// discloses a stored key). [`MgmtResult::Busy`] while a renewal of it is unfinished: the node may
     /// have the old key or the new one. Gateway.
-    NodeRevealKey { addr: u32 },
+    NodeKeyReveal { addr: u32 },
     /// Have the node's AES key replaced over the air (docs/firmware/radio.md, "Key renewal"). The
     /// answer says that it is on the gateway's list, not that it is done: a sleeping node is asked
     /// after its next uplink, and one that is away when it is back. The end is a
-    /// [`RadioStat::KeyRenewed`](crate::msg::RadioStat::KeyRenewed); until then
+    /// [`GatewayEvent::KeyRenewed`](crate::msg::GatewayEvent::KeyRenewed); until then
     /// [`NodeEntry::renewing`] is set. The list is in RAM. Gateway.
-    NodeRenewKey { addr: u32 },
-    /// Open the OTA pairing window for `window` seconds (the link key is derived by the
-    /// pairing's X25519 key agreement). Replies (delayed) [`Paired`] or [`MGMT_TIMEOUT`].
+    NodeKeyRenew { addr: u32 },
+    /// Open the OTA pairing window for `window_s` seconds (the link key is derived by the
+    /// pairing's X25519 key agreement). Replies (delayed) [`Paired`] or [`MgmtResult::Timeout`].
     /// Gateway.
-    PairingOpen { window: u16 },
-    /// Close an open pairing window; its pending response resolves [`MGMT_TIMEOUT`].
+    PairingOpen { window_s: u16 },
+    /// Close an open pairing window; its pending response resolves [`MgmtResult::Timeout`].
     PairingCancel,
     /// Enqueue an opaque downlink (a `radio::NodeCmd` envelope built by the host)
     /// for delivery on the node's next uplink. Replies [`QueueId`]. Gateway.
     QueuePush {
         node_addr: u32,
-        ttl: u16,
+        ttl_s: u16,
         data: &'a [u8],
     },
-    /// Stream pending downlinks as [`QueueEntry`] records; `node_addr = 0` = all. Gateway.
-    QueueList { node_addr: u32 },
+    /// List the pending downlinks, a [`QueueEntry`] each: one node's, or all (`None`). Gateway.
+    QueueList { node_addr: Option<u32> },
     /// Drop one queued item (`Some(item)`) or a node's whole queue (`None`). Gateway.
     QueueDrop { node_addr: u32, item: Option<u16> },
-    /// Set the ambient channel-RSSI sampling cadence (`0` = off). RAM-only override
-    /// of the persisted `stats-period` setting. Gateway.
-    StatsConfig { channel_period_ms: u32 },
+    /// Set how often the gateway measures the RSSI of its channel
+    /// ([`GatewayEvent::ChannelRssi`](crate::msg::GatewayEvent::ChannelRssi)); `0` = never. RAM-only
+    /// override of the persisted `rssi-period` setting. Gateway.
+    RssiConfig { period_ms: u32 },
     /// Over-the-cable provisioning: persist the network credentials on a node.
     /// Node (served only while on USB, which is exactly the cable-pairing case).
     Provision(Provision),
-    /// Ask a node to run its OTA join for `window` seconds. Replies (delayed)
-    /// [`Joined`] or [`MGMT_TIMEOUT`]. Node.
-    JoinOpen { window: u16 },
+    /// Ask a node to run its OTA join for `window_s` seconds. Replies (delayed)
+    /// [`Joined`] or [`MgmtResult::Timeout`]. Node.
+    JoinOpen { window_s: u16 },
 }
 
 /// Network credentials installed on a node by [`MgmtOp::Provision`].
@@ -201,36 +245,35 @@ pub struct Provision {
     pub addr: Option<u32>,
     pub gw_addr: u32,
     pub key: [u8; 16],
-    /// [`BAND_EU868`] / [`BAND_US915`].
-    pub band: u8,
+    pub band: Band,
     pub channel: u8,
 }
 
-/// What kind of device answered [`MgmtOp::Describe`]. Variant order pinned by test.
+/// What kind of device answered [`MgmtOp::Describe`], with what only that kind has.
 #[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeviceRole {
-    Gateway,
-    Node,
-    Other,
+    Gateway {
+        /// Registry slots.
+        capacity: u8,
+        /// Registered nodes.
+        nodes: u8,
+    },
+    Node {
+        /// The gateway it is paired with: it has that gateway's address and a key.
+        gw_addr: Option<u32>,
+    },
 }
 
 /// Reply record for [`MgmtOp::Describe`].
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub struct DeviceInfo<'a> {
     pub role: DeviceRole,
-    /// The device's own radio address (a gateway's coordinator address; a node's own address).
+    /// The device's own radio address.
     pub addr: u32,
-    pub band: u8,
+    pub band: Band,
     pub channel: u8,
-    /// Registry slots (gateway); 0 on a node.
-    pub node_capacity: u8,
-    pub node_count: u8,
-    /// Node: has a persisted gateway + key; gateway: always `true`.
-    pub provisioned: bool,
-    /// Node: the gateway it is paired to (`0` = none); gateway: equals `addr`.
-    pub gw_addr: u32,
     pub firmware_name: &'a str,
-    /// The firmware version string (the same as `Hello.firmware_version`, e.g. `"v0.1.0"`),
+    /// The firmware version string (the same as `Hello.firmware_version`, e.g. `"v1.2.0"`),
     /// so a host that missed the boot `Hello` can still report it.
     pub firmware_version: &'a str,
 }
@@ -239,29 +282,29 @@ pub struct DeviceInfo<'a> {
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub struct NodeEntry<'a> {
     pub addr: u32,
-    /// ≤ [`MAX_NODE_NAME`] bytes; empty while [`NODE_FLAG_UNNAMED`].
+    /// ≤ [`MAX_NODE_NAME`] bytes; empty until the operator or the host names it.
     pub name: &'a str,
-    /// [`NODE_FLAG_SLEEPING`] | [`NODE_FLAG_UNNAMED`].
-    pub flags: u8,
+    /// Whether a downlink waits for the node's next uplink or goes out at once.
+    pub class: Class,
     /// The fingerprint of the node's property table ([`table`](crate::table)), which the host stored
     /// with [`MgmtOp::NodeUpdate`] when the node's `NodeInfo` named it, so a host that restarts knows
     /// it at once; [`NO_TABLE`](crate::table::NO_TABLE) until then (and after a pairing or a
     /// `NodeAdd`). Persisted in the registry, opaque to the gateway.
     pub table: u32,
-    /// Seconds since the last uplink; [`LAST_SEEN_NEVER`] = not since gateway boot.
+    /// Seconds since the last uplink; `None` = none since gateway boot.
     /// RAM-only on the device (per-uplink EEPROM writes would burn the part).
-    pub last_seen: u32,
-    /// Last uplink RSSI; [`RSSI_NONE`] = none captured yet.
-    pub rssi: i8,
+    pub seen_s_ago: Option<u32>,
+    /// RSSI of the last uplink; `None` = none since gateway boot.
+    pub rssi: Option<i8>,
     /// Uplinks since gateway boot.
     pub uplinks: u32,
     /// Downlink items currently queued for this node.
     pub queued: u8,
-    /// The node's key is to be renewed ([`MgmtOp::NodeRenewKey`]) or its new one is not proved yet.
+    /// The node's key is to be renewed ([`MgmtOp::NodeKeyRenew`]) or its new one is not proved yet.
     pub renewing: bool,
 }
 
-/// Reply record for [`MgmtOp::NodeRevealKey`]: the key plus the counter history that must
+/// Reply record for [`MgmtOp::NodeKeyReveal`]: the key plus the counter history that must
 /// travel with it, for a [`MgmtOp::NodeAdd`] on another gateway (or on this one after its store
 /// was lost). Both floors are a snapshot taken when the key was read: they cover only what had
 /// been sent until then, so read them from the live gateway at the moment its keys move, and
@@ -285,7 +328,7 @@ pub struct Paired {
 }
 
 /// Reply record for [`MgmtOp::QueuePush`]: the handle for `QueueDrop` and the
-/// `item` echoed in `RadioStat::Tx` reports. Monotonic from 1 per gateway boot.
+/// `item` echoed in `GatewayEvent::Downlink` reports. Monotonic from 1 per gateway boot.
 #[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct QueueId {
     pub item: u16,
@@ -296,14 +339,14 @@ pub struct QueueId {
 pub struct QueueEntry<'a> {
     pub node_addr: u32,
     pub item: u16,
-    pub age: u16,
-    pub ttl: u16,
+    pub age_s: u16,
+    pub ttl_s: u16,
     pub data: &'a [u8],
 }
 
 /// Reply record for [`MgmtOp::Provision`]: the node's effective radio address.
 #[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ProvisionAck {
+pub struct Provisioned {
     pub addr: u32,
 }
 

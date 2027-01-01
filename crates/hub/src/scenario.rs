@@ -7,8 +7,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
-use tower_gateway::registry::{CAPACITY, MAX_NAME};
+use tower_gateway::registry::CAPACITY;
+use tower_mqtt::payload::value_text;
 use tower_mqtt::topics;
+use tower_protocol::mgmt::MAX_NODE_NAME;
 use tower_protocol::props::{self, Access, Kind, Prop};
 
 use crate::simulate::{FIRST_NODE, GATEWAY_ADDR, Pace};
@@ -197,7 +199,7 @@ impl NodeSpec {
         for (name, value) in &self.values {
             let prop = kind
                 .prop_named(name)
-                .filter(|p| !matches!(p.access, Access::Event | Access::LocalParam))
+                .filter(|p| !matches!(p.access, Access::Event | Access::LocalSetting { .. }))
                 .ok_or_else(|| format!("values.{name}: no such property of a {} node", kind.name))?;
             values.push((
                 prop.id,
@@ -229,8 +231,8 @@ impl NodeSpec {
                 1 => self.name.clone(),
                 _ => format!("{} {}", self.name, i + 1),
             };
-            if name.len() > MAX_NAME {
-                return Err(format!("name: {name:?} is longer than {MAX_NAME} bytes"));
+            if name.len() > MAX_NODE_NAME {
+                return Err(format!("name: {name:?} is longer than {MAX_NODE_NAME} bytes"));
             }
             nodes.push(NodeSetup {
                 kind,
@@ -251,10 +253,7 @@ pub(crate) fn free_addr(taken: &[u32]) -> u32 {
 }
 
 pub(crate) fn parse_value(prop: &Prop, value: &serde_json::Value) -> Result<i32, String> {
-    let text = match value {
-        serde_json::Value::String(s) => s.clone(),
-        v => v.to_string(),
-    };
+    let text = value_text(value);
     prop.ty
         .parse(&text)
         .ok_or_else(|| format!("{text} is not a valid value"))

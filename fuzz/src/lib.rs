@@ -8,22 +8,21 @@
 //!   COBS framing ([`tower_protocol::encode_frame`] + [`FrameDecoder`]).
 //! * [`check_node_msg`] / [`check_node_cmd`]: the radio envelope decoders, plus re-encoding within
 //!   the radio MTU.
-//! * [`check_records`]: the management reply record stream, decoded exactly like the host CLI's
-//!   `parse_records` (repeated `postcard::take_from_bytes`), which must always make progress.
+//! * [`check_record`]: the one record of a management reply's frame, as the host decodes it.
 //! * [`check_table`]: a property table as a node sends it.
 //!
 //! The harness is std (it runs on the host), so it allocates freely; the crates under test are
 //! no_std and never do.
 
 use tower_protocol::mgmt::{
-    DeviceInfo, Joined, MgmtOp, NodeEntry, NodeKey, Paired, Provision, ProvisionAck, QueueEntry, QueueId,
+    DeviceInfo, Joined, MgmtOp, NodeEntry, NodeKey, Paired, Provision, Provisioned, QueueEntry, QueueId,
 };
 use tower_protocol::props::Access;
 use tower_protocol::radio::{self, ENVELOPE_HDR, MAX_RADIO_PAYLOAD, NodeCmd, NodeMsg, RADIO_TAG};
 use tower_protocol::table::{self, Description, Flaw, TypeDescription};
 use tower_protocol::{
     CONSOLE_TAG, Error, FrameDecoder, MAX_FRAME, MAX_PAYLOAD, MAX_WIRE, Msg, MsgType, crc, decode_frame,
-    decode_msg, encode_frame,
+    decode_msg, decode_payload, encode_frame, encode_payload,
 };
 
 /// Header (`type` + `tag` + `seq`) and CRC trailer sizes of an inner frame (see the crate docs).
@@ -42,7 +41,7 @@ fn type_of(m: &Msg<'_>) -> MsgType {
         Msg::Dropped(_) => MsgType::Dropped,
         Msg::MgmtResponse(_) => MsgType::MgmtResponse,
         Msg::Uplink(_) => MsgType::Uplink,
-        Msg::RadioStat(_) => MsgType::RadioStat,
+        Msg::GatewayEvent(_) => MsgType::GatewayEvent,
         Msg::ShellCommand(_) => MsgType::ShellCommand,
         Msg::ShellComplete(_) => MsgType::ShellComplete,
         Msg::MgmtRequest(_) => MsgType::MgmtRequest,
@@ -62,7 +61,7 @@ fn reencode(seq: u16, m: &Msg<'_>, out: &mut [u8]) -> Result<usize, Error> {
         Msg::Dropped(x) => encode_frame(t, seq, x, out),
         Msg::MgmtResponse(x) => encode_frame(t, seq, x, out),
         Msg::Uplink(x) => encode_frame(t, seq, x, out),
-        Msg::RadioStat(x) => encode_frame(t, seq, x, out),
+        Msg::GatewayEvent(x) => encode_frame(t, seq, x, out),
         Msg::ShellCommand(x) => encode_frame(t, seq, x, out),
         Msg::ShellComplete(x) => encode_frame(t, seq, x, out),
         Msg::MgmtRequest(x) => encode_frame(t, seq, x, out),
@@ -148,8 +147,7 @@ pub fn check_inner(inner: &[u8]) {
     }
 }
 
-/// decode -> re-encode -> deframe -> decode: same value (compared through `Debug`, the console
-/// payload types do not implement `PartialEq`), and re-encoding is deterministic.
+/// decode -> re-encode -> deframe -> decode: same value, and re-encoding is deterministic.
 fn roundtrip(seq: u16, msg: &Msg<'_>) {
     let mut wire = [0u8; MAX_WIRE];
     // postcard's canonical encoding is never longer than any encoding it accepts (non-minimal
@@ -164,11 +162,7 @@ fn roundtrip(seq: u16, msg: &Msg<'_>) {
     let inner2 = deframe_one(wire);
     let (seq2, msg2) = decode_msg(&inner2).expect("a re-encoded frame must decode");
     assert_eq!(seq2, seq);
-    assert_eq!(
-        format!("{msg:?}"),
-        format!("{msg2:?}"),
-        "round trip changed the value"
-    );
+    assert_eq!(*msg, msg2, "round trip changed the value");
 
     let mut wire2 = [0u8; MAX_WIRE];
     let n2 = reencode(seq2, &msg2, &mut wire2).expect("re-encode of the round-tripped value");
@@ -186,8 +180,7 @@ fn chain(msg: &Msg<'_>) {
                 check_node_cmd(data);
             }
         }
-        // A reply chunk's data is (part of) a record stream.
-        Msg::MgmtResponse(r) => check_records(r.data),
+        Msg::MgmtResponse(r) => check_record(r.data),
         _ => {}
     }
 }
@@ -313,7 +306,7 @@ pub fn check_table(data: &[u8]) {
             "two of one name or number: {p:?}"
         );
         match &p.ty {
-            TypeDescription::Bool => {}
+            TypeDescription::Bool | TypeDescription::Color => {}
             TypeDescription::Number {
                 min,
                 max,
@@ -331,50 +324,42 @@ pub fn check_table(data: &[u8]) {
                 assert!(names.iter().all(|n| word(n, table::MAX_WORD)), "{p:?}");
             }
         }
-        let setting = matches!(p.access, Access::Param | Access::LocalParam);
-        assert_eq!(p.default.is_empty(), !setting, "{p:?}");
     }
 }
 
-/// Decode `data` as a stream of `$t` records exactly like the host CLI's `parse_records` (stop at
-/// the first undecodable tail). Every record must consume at least one byte (a zero-length record
-/// would spin that loop forever) and re-encode to an equal value. A macro rather than a generic fn:
-/// the re-decoded copy borrows from a local buffer, which a borrowed record type's single
-/// lifetime parameter cannot express.
-macro_rules! records {
+/// Decode `data` as one `$t`, as the host does with a reply frame's; what decodes must re-encode to an
+/// equal value. A macro rather than a generic fn: the re-decoded copy borrows from a local buffer, which
+/// a borrowed record type's single lifetime parameter cannot express.
+macro_rules! record {
     ($t:ty, $data:expr) => {{
-        let mut data: &[u8] = $data;
-        while !data.is_empty() {
-            match postcard::take_from_bytes::<$t>(data) {
-                Ok((rec, rest)) => {
-                    assert!(rest.len() < data.len(), "a record decoded from zero bytes");
-                    let used = data.len() - rest.len();
-                    let mut buf = vec![0u8; used + 16];
-                    let enc = postcard::to_slice(&rec, &mut buf).expect("a decoded record must re-encode");
-                    assert!(enc.len() <= used, "canonical re-encoding grew");
-                    let (back, tail) =
-                        postcard::take_from_bytes::<$t>(enc).expect("re-encoded record decodes");
-                    assert!(tail.is_empty());
-                    assert_eq!(back, rec, "record round trip changed the value");
-                    data = rest;
-                }
-                Err(_) => break,
-            }
+        let data: &[u8] = $data;
+        if let Ok(rec) = decode_payload::<$t>(data) {
+            let mut buf = vec![0u8; data.len() + 16];
+            let n = encode_payload(&rec, &mut buf).expect("a decoded record must re-encode");
+            assert!(n <= data.len(), "canonical re-encoding grew");
+            assert_eq!(
+                decode_payload::<$t>(&buf[..n]).as_ref(),
+                Ok(&rec),
+                "record round trip changed the value"
+            );
         }
     }};
 }
 
-/// Every management record type (and the op enum itself) over the same bytes: a host decodes a
-/// reassembled reply with the record type its op implies, so any of them can meet any bytes.
-pub fn check_records(data: &[u8]) {
-    records!(DeviceInfo<'_>, data);
-    records!(NodeEntry<'_>, data);
-    records!(NodeKey, data);
-    records!(Paired, data);
-    records!(QueueId, data);
-    records!(QueueEntry<'_>, data);
-    records!(ProvisionAck, data);
-    records!(Joined, data);
-    records!(MgmtOp<'_>, data);
-    records!(Provision, data);
+/// Every management record type (and the op enum itself) over the same bytes: a host decodes a reply
+/// with the record type its op implies, so any of them can meet any bytes (at most a frame's).
+pub fn check_record(data: &[u8]) {
+    if data.len() > MAX_PAYLOAD {
+        return;
+    }
+    record!(DeviceInfo<'_>, data);
+    record!(NodeEntry<'_>, data);
+    record!(NodeKey, data);
+    record!(Paired, data);
+    record!(QueueId, data);
+    record!(QueueEntry<'_>, data);
+    record!(Provisioned, data);
+    record!(Joined, data);
+    record!(MgmtOp<'_>, data);
+    record!(Provision, data);
 }

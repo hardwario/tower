@@ -31,7 +31,7 @@ The three known confounders this sidecar is responsible for (see the low-power m
     without cycling.
  2. **Supply rail (pinned, not a knee artifact).** An early bench saw ~+200 µA at 3 V from a
     board/adapter consumer with an LED-like ~2 V knee; on the current bench the true DUT floor is
-    honest at both rails: 5.1 µA @ 1.8 V, 6.1 µA @ 3.0 V (examples/lowpower.rs; the ~1 µA rise is
+    honest at both rails: 5.1 µA @ 1.8 V, 6.1 µA @ 3.0 V (bench/lowpower.rs; the ~1 µA rise is
     ordinary CMOS leakage). The bench standardises on **1.8 V** so readings stay comparable and
     any such knee consumer stays dark. This sidecar refuses `on`/`cycle` outside (0, 3600] mV and
     the harness fixture pins `supply_mv = 1800`.
@@ -49,23 +49,27 @@ starts this sidecar at all: the power test is `#[ignore]`d and feature-gated. Th
 *policy* above is enforced identically on both backends: it lives in `Ppk2Base`, and each backend
 only supplies the raw hardware hooks.
 
-To use real hardware: `python3 -m venv hil/.venv && hil/.venv/bin/pip install ppk2-api pyserial`.
+To use real hardware: `python3 -m venv hil/.venv && hil/.venv/bin/pip install -r hil/requirements.txt`
+(the one script of the repository that needs packages; Python >= 3.11).
 The harness spawns plain `python3 ppk2d.py`; if `ppk2_api` isn't in that interpreter, this script
 re-execs into a sibling `./.venv` automatically (see `_ensure_deps`). Override the device port with
 `TOWER_PPK2_PORT` if auto-detection picks the wrong Nordic CDC.
 """
+
+from __future__ import annotations
 
 import importlib.util
 import json
 import os
 import sys
 import time
+from typing import Any, TextIO
 
 # The protocol channel (a private dup of the real stdout), set up by `_claim_stdout` in `main`.
-_proto = sys.stdout
+_proto: TextIO = sys.stdout
 
 # Why the real backend isn't available, collected for the startup error line.
-_dep_notes = []
+_dep_notes: list[str] = []
 
 # Sanity ceilings (mirror the Rust `PPK2_SANE_MAX_UA`).
 SANE_MAX_UA = 50_000.0  # >50 mA averaged => CDC desync (confounder #3), never a valid STOP floor.
@@ -86,34 +90,34 @@ class Ppk2Base:
     supply ceiling, the cycle-before-measure rule, and the CDC-desync rejection identically for the
     real PPK2 and the stub."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.on = False
         self.mv = 0
         self.cycled_since_measure = False
 
     # --- hardware hooks (overridden per backend) ---
-    def _hw_on(self, mv):
+    def _hw_on(self, mv: int) -> None:
         raise NotImplementedError
 
-    def _hw_off(self):
+    def _hw_off(self) -> None:
         raise NotImplementedError
 
-    def _hw_samples_ua(self, ms):
+    def _hw_samples_ua(self, ms: int) -> list[float]:
         raise NotImplementedError
 
     # --- policy (shared) ---
-    def set_on(self, mv):
+    def set_on(self, mv: int) -> None:
         if mv <= 0 or mv > MAX_SUPPLY_MV:
             raise ValueError(f"supply {mv} mV out of range (0, {MAX_SUPPLY_MV}]; see confounder #2")
         self._hw_on(mv)
         self.on = True
         self.mv = mv
 
-    def set_off(self):
+    def set_off(self) -> None:
         self._hw_off()
         self.on = False
 
-    def cycle(self, mv):
+    def cycle(self, mv: int) -> None:
         # Confounder #1: a clean power cycle clears the debug-domain residual current. Always the
         # preamble to a measurement.
         self.set_off()
@@ -121,7 +125,7 @@ class Ppk2Base:
         self.set_on(mv)
         self.cycled_since_measure = True
 
-    def measure(self, ms):
+    def measure(self, ms: int) -> tuple[float, float, int]:
         """Sample for `ms` and return (median_ua, mean_ua, n). BOTH statistics, because they answer
         different questions: the MEDIAN is the quiescent STOP floor (robust to the brief periodic
         wake spikes: the ~500 ms console VBUS poll), the MEAN is the true average draw (what a
@@ -154,13 +158,13 @@ class Ppk2Stub(Ppk2Base):
     For deliberate plumbing runs ONLY (`TOWER_PPK2_STUB=1`), never an automatic fallback, because
     its fake ~12 µA is indistinguishable from a passing measurement."""
 
-    def _hw_on(self, mv):
+    def _hw_on(self, mv: int) -> None:
         pass
 
-    def _hw_off(self):
+    def _hw_off(self) -> None:
         pass
 
-    def _hw_samples_ua(self, ms):
+    def _hw_samples_ua(self, ms: int) -> list[float]:
         return [12.0] * max(1, int(ms))
 
 
@@ -168,7 +172,7 @@ class Ppk2Real(Ppk2Base):
     """Drives a physical PPK2 via `ppk2-api` in source-measure mode (the PPK2 both supplies the DUT
     and measures its current)."""
 
-    def __init__(self, port):
+    def __init__(self, port: str) -> None:
         from ppk2_api.ppk2_api import PPK2_API
 
         self.ppk2 = PPK2_API(port)
@@ -187,7 +191,7 @@ class Ppk2Real(Ppk2Base):
         # Drain any leftover measurement stream: a prior sidecar that died mid-measure (e.g. a
         # harness panic) leaves the device streaming, and those BINARY sample bytes make the
         # metadata read's utf-8 decode throw (`invalid start byte`). Read+discard until quiet.
-        ser = getattr(self.ppk2, "ser", None)
+        ser: Any = getattr(self.ppk2, "ser", None)
         if ser is not None:
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
@@ -208,7 +212,7 @@ class Ppk2Real(Ppk2Base):
                     break
             except Exception:
                 # residual binary in the read: flush what's buffered and retry
-                if ser is not None and getattr(ser, "in_waiting", 0):
+                if ser is not None and getattr(ser, "in_waiting", 0) > 0:
                     ser.read(ser.in_waiting)
         if not loaded:
             # Release the port before giving up: a PPK2 presents two CDC endpoints on ONE physical
@@ -227,7 +231,7 @@ class Ppk2Real(Ppk2Base):
         self.ppk2.use_source_meter()   # source-measure: PPK2 powers the DUT and meters it
         super().__init__()
 
-    def _hw_on(self, mv):
+    def _hw_on(self, mv: int) -> None:
         # Power the DUT but do NOT start the measurement stream here. The caller settles (lets the
         # firmware reach STOP) for seconds after `on`/`cycle`, and if the PPK2 were streaming during
         # that gap the un-drained OS serial buffer would overflow, permanently desyncing the 4-byte
@@ -236,7 +240,7 @@ class Ppk2Real(Ppk2Base):
         self.ppk2.set_source_voltage(int(mv))
         self.ppk2.toggle_DUT_power("ON")
 
-    def _hw_off(self):
+    def _hw_off(self) -> None:
         try:
             if self._measuring:
                 self.ppk2.stop_measuring()
@@ -244,7 +248,7 @@ class Ppk2Real(Ppk2Base):
         finally:
             self.ppk2.toggle_DUT_power("OFF")
 
-    def _hw_samples_ua(self, ms):
+    def _hw_samples_ua(self, ms: int) -> list[float]:
         # Start a FRESH measurement stream and read it CONTINUOUSLY: this is the whole ballgame.
         # Two hard-won rules, both learned by watching a live ~20 µA board read as garbage:
         #  (1) NEVER let the stream run un-drained. If start_measuring() is left running across the
@@ -261,8 +265,8 @@ class Ppk2Real(Ppk2Base):
         #      so a stale remainder would glue old bytes onto the new stream's first sample and the
         #      second `avg` could start misaligned.
         # Returns the raw sample list; `Ppk2Base.measure` filters it and computes median + mean.
-        ser = getattr(self.ppk2, "ser", None)
-        if ser is not None and getattr(ser, "in_waiting", 0):
+        ser: Any = getattr(self.ppk2, "ser", None)
+        if ser is not None and getattr(ser, "in_waiting", 0) > 0:
             ser.read(ser.in_waiting)          # clear residue BEFORE the stream starts (raw ok here)
         if hasattr(self.ppk2, "remainder"):
             self.ppk2.remainder = {"sequence": b"", "len": 0}
@@ -275,7 +279,7 @@ class Ppk2Real(Ppk2Base):
                 if data:
                     self.ppk2.get_samples(data)
                 time.sleep(0.002)
-            raw = []
+            raw: list[float] = []
             deadline = time.monotonic() + ms / 1000.0
             while time.monotonic() < deadline:
                 data = self.ppk2.get_data()
@@ -289,13 +293,13 @@ class Ppk2Real(Ppk2Base):
         return raw
 
 
-def _ppk2_candidates():
+def _ppk2_candidates() -> list[str]:
     """Ordered candidate serial devices for the PPK2. A PPK2 exposes **two** CDC endpoints (both
     carry its Nordic VID) but only one speaks the measurement protocol, so this returns every match
     and the caller tries each until one initialises. Order: an explicit `TOWER_PPK2_PORT` first,
     then a pyserial scan filtered to the Nordic VID/PID (precise: never returns a J-Link), then
     ppk2-api's own (unfiltered) enumerator as a last resort. De-duplicated, order preserved."""
-    out = []
+    out: list[str] = []
     env = os.environ.get("TOWER_PPK2_PORT")
     if env:
         out.append(env)
@@ -312,11 +316,10 @@ def _ppk2_candidates():
             out.append(f[0] if isinstance(f, (list, tuple)) else f)
     except Exception:
         pass
-    seen = set()
-    return [p for p in out if not (p in seen or seen.add(p))]
+    return list(dict.fromkeys(out))
 
 
-def _ensure_deps():
+def _ensure_deps() -> None:
     """If `ppk2_api` isn't importable in this interpreter but a sibling `./.venv` has it, re-exec
     into that venv's python. This lets the Rust harness keep spawning plain `python3 ppk2d.py`
     while the real-hardware deps live in an uncommitted, gitignored venv. Otherwise records WHY in
@@ -332,7 +335,7 @@ def _ensure_deps():
         return
     if os.environ.get("_PPK2D_REEXEC"):
         _dep_notes.append(f"`ppk2_api` is not installed in the venv ({sys.executable}); "
-                          "run hil/.venv/bin/pip install ppk2-api pyserial")
+                          "run hil/.venv/bin/pip install -r hil/requirements.txt")
         return
     here = os.path.dirname(os.path.abspath(__file__))
     venv_py = os.path.join(here, ".venv", "bin", "python3")
@@ -342,14 +345,14 @@ def _ensure_deps():
     if os.path.lexists(venv_py):
         _dep_notes.append(f"{venv_py} is a dangling symlink (Python upgraded since the venv was "
                           "made?); recreate it: rm -rf hil/.venv && python3 -m venv hil/.venv && "
-                          "hil/.venv/bin/pip install ppk2-api pyserial")
+                          "hil/.venv/bin/pip install -r hil/requirements.txt")
     else:
         _dep_notes.append(f"`ppk2_api` is not importable by {sys.executable} and there is no "
                           "hil/.venv; python3 -m venv hil/.venv && hil/.venv/bin/pip install "
-                          "ppk2-api pyserial")
+                          "-r hil/requirements.txt")
 
 
-def _claim_stdout():
+def _claim_stdout() -> None:
     """Keep a private duplicate of the real stdout as the protocol channel, then point fd 1 (and
     `sys.stdout`) at stderr, so a stray `print` (`ppk2-api`'s "Measurement outside of range!")
     lands in the log instead of desyncing the line-JSON replies. Call AFTER `_ensure_deps` (an exec
@@ -361,12 +364,12 @@ def _claim_stdout():
     sys.stdout = sys.stderr
 
 
-def _reply(obj):
+def _reply(obj: dict[str, object]) -> None:
     _proto.write(json.dumps(obj) + "\n")
     _proto.flush()
 
 
-def make_device():
+def make_device() -> tuple[Ppk2Base, str, str | None]:
     """Pick the backend: a real PPK2 (trying each candidate CDC endpoint until one
     initialises; a PPK2 presents two) or, ONLY with `TOWER_PPK2_STUB=1`, the modelled stub. Returns
     `(device, backend, port)`; raises with every reason collected when neither applies. The choice
@@ -392,7 +395,7 @@ def make_device():
                        " (the modelled stub is opt-in only: TOWER_PPK2_STUB=1)")
 
 
-def main():
+def main() -> None:
     _ensure_deps()
     _claim_stdout()
     try:
@@ -405,6 +408,7 @@ def main():
         line = line.strip()
         if not line:
             continue
+        reply: dict[str, object]
         try:
             req = json.loads(line)
             cmd = req.get("cmd")

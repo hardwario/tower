@@ -1,4 +1,4 @@
-//! Key renewal kernel: how a paired node and its gateway replace their link key (TASKS.md, D37;
+//! Key renewal kernel: how a paired node and its gateway replace their link key (docs/decisions.md, D37;
 //! docs/firmware/radio.md "Key renewal"). The firmware moves the frames and writes the EEPROM; what
 //! a frame says and which key is good for what is decided here.
 //!

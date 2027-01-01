@@ -10,7 +10,9 @@ use tower_mqtt::engine::{MqttDir, MqttMsg};
 use tower_mqtt::topics;
 use tower_protocol::props::Access;
 
-use super::values::{self, Health};
+use tower_mqtt::payload::{Class, Command, Health, QueueState};
+
+use super::values;
 use super::{App, Node, Pane, Places, chart};
 use crate::history::SEARCH_HINT;
 use crate::ui::{self, Key, ShellLine, theme};
@@ -105,8 +107,8 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
         let seconds = app.pairing.as_ref().and_then(|p| p.remaining).unwrap_or(0);
         left.extend([chip(format!("PAIRING {seconds} s")), Span::raw("  ")]);
     }
-    if app.nodes.iter().any(|n| app.health(n) == Health::Lost) {
-        let lost = app.nodes.iter().filter(|n| app.health(n) == Health::Lost).count();
+    if app.nodes.iter().any(|n| n.view.health == Health::Lost) {
+        let lost = app.nodes.iter().filter(|n| n.view.health == Health::Lost).count();
         let text = format!("{} silent for long", ui::count(lost, "node"));
         left.push(Span::styled(text, Style::new().fg(t.bad)));
     }
@@ -126,7 +128,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 /// The keys that work where the focus is.
 fn draw_key_bar(f: &mut Frame, app: &mut App, area: Rect) {
     let node = app.selected_node().is_some();
-    let waiting = app.selected_node().is_some_and(|n| n.waiting() > 0);
+    let waiting = app.selected_node().is_some_and(|n| n.view.queued > 0);
     let enter = |label: &str| Key::new("Enter", label, KeyCode::Enter);
     let letter = |cap: &'static str, label: &str| {
         Key::new(
@@ -259,7 +261,7 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     let mut header = vec!["", "NAME"];
     let mut widths = vec![Constraint::Length(1), Constraint::Fill(1)];
     if kind {
-        header.push("TYPE");
+        header.push("KIND");
         widths.push(Constraint::Length(10));
     }
     if reading {
@@ -267,7 +269,7 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         widths.push(Constraint::Length(8));
     }
     if address {
-        header.push("ADDRESS");
+        header.push("ADDR");
         widths.push(Constraint::Length(10));
     }
     header.extend(["SIGNAL", "HEARD"]);
@@ -278,13 +280,12 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
         .iter()
         .map(|n| {
             let mut name = vec![Span::styled(n.title(), t.strong())];
-            let waiting = n.waiting();
+            let waiting = n.view.queued;
             if waiting > 0 {
                 name.push(Span::styled(format!(" ↓{waiting}"), Style::new().fg(t.warn)));
             }
-            let health = app.health(n);
             let mut cells = vec![
-                Cell::from(Span::styled(health.mark(), Style::new().fg(health.color()))),
+                Cell::from(health_sign(n.view.health)),
                 Cell::from(Line::from(name)),
             ];
             if kind {
@@ -304,9 +305,7 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
             cells.push(Cell::from(Line::from(ui::signal_spans(
                 n.view.rssi.map(i16::from),
             ))));
-            let heard = n
-                .heard
-                .map_or_else(|| "not yet".into(), |h| ui::ago(h.elapsed().as_secs()));
+            let heard = n.silent((app.now)()).map_or_else(|| "not yet".into(), ui::ago);
             cells.push(Cell::from(Span::styled(heard, t.soft())));
             TableRow::new(cells)
         })
@@ -327,6 +326,14 @@ fn draw_nodes(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
             .nodes
             .push((Rect::new(inner.x, y, inner.width, 1), n.addr()));
     }
+}
+
+/// How a node is doing, in one sign.
+fn health_sign(health: Health) -> Span<'static> {
+    Span::styled(
+        values::health_mark(health),
+        Style::new().fg(values::health_color(health)),
+    )
 }
 
 fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>>) {
@@ -363,8 +370,8 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
         app.value = rows.first().map(|r| r.name.clone());
     }
     let Some(node) = app.selected_node() else { return };
-    let health = app.health(node);
-    let state = match (health, node.heard.map(|h| h.elapsed().as_secs())) {
+    let health = node.view.health;
+    let state = match (health, node.silent((app.now)())) {
         (Health::Unknown, _) | (_, None) => "Not heard since the gateway started".to_string(),
         (Health::Good, Some(s)) if s <= 1 => "Reporting, heard now".into(),
         (Health::Good, Some(s)) => format!("Reporting, heard {} ago", ui::ago(s)),
@@ -372,13 +379,14 @@ fn draw_values(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static
         (Health::Lost, Some(s)) => format!("Silent for {}", ui::ago(s)),
     };
     let mut head = vec![Line::from(vec![
-        Span::styled(format!("{} ", health.mark()), Style::new().fg(health.color())),
+        health_sign(health),
+        Span::raw(" "),
         Span::styled(state, t.text()),
     ])];
-    let waiting = node.waiting();
+    let waiting = node.view.queued as usize;
     if waiting > 0 {
         let what = ui::count(waiting, "command");
-        let when = if node.view.sleeping {
+        let when = if node.view.class == Class::Sleeping {
             "for its next report"
         } else {
             "to be sent"
@@ -504,7 +512,10 @@ fn value_line(
     }
     let note = if selected && row.settable() {
         "  Enter changes it"
-    } else if row.prop.is_some_and(|p| p.access == Access::LocalParam) {
+    } else if row
+        .prop
+        .is_some_and(|p| matches!(p.access, Access::LocalSetting { .. }))
+    {
         "  over USB only"
     } else {
         ""
@@ -582,20 +593,27 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     // The commands on their way, then the prompt, from the bottom up.
     let waiting: Vec<Line<'static>> = node
         .view
-        .pending
+        .queue
         .iter()
-        .map(|p| {
-            Line::from(vec![
+        .filter_map(|entry| {
+            let Command::Shell { line, .. } = &entry.what else {
+                return None;
+            };
+            let how = match entry.state {
+                QueueState::Delivered => "  sent, no answer yet",
+                QueueState::Waiting | QueueState::Queued => "  waiting",
+            };
+            Some(Line::from(vec![
                 Span::styled("↓ ", Style::new().fg(t.warn)),
-                Span::styled(p.line.clone(), Style::new().fg(t.warn)),
-                Span::styled("  waiting", t.muted()),
-            ])
+                Span::styled(line.clone(), Style::new().fg(t.warn)),
+                Span::styled(how, t.muted()),
+            ]))
         })
         .collect();
-    let hint = match (&app.prompt.search, node.view.sleeping) {
+    let hint = match (&app.prompt.search, node.view.class) {
         (Some(_), _) => SEARCH_HINT,
-        (None, true) => "The node sleeps: a command runs when it reports next.",
-        (None, false) => "",
+        (None, Class::Sleeping) => "The node sleeps: a command runs when it reports next.",
+        (None, Class::Listening) => "",
     };
     if let Some(badge) = app.dialogs.get(&addr).and_then(ui::Feed::badge) {
         block = block.title_bottom(badge);

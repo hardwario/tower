@@ -61,7 +61,7 @@ USB: the supported setup is a **data-only** FTDI adapter (no VBUS line), which m
   measures the current.
 - Supply is pinned at **1.8 V** (`hil.toml` `[ppk2] supply_mv = 1800`). On this bench the true
   floor is honest at both rails: **5.1 µA @ 1.8 V, 6.1 µA @ 3.0 V** (firmware
-  `examples/lowpower.rs`; the ~1 µA rise is ordinary CMOS leakage). One pinned rail keeps runs
+  `bench/lowpower.rs`; the ~1 µA rise is ordinary CMOS leakage). One pinned rail keeps runs
   comparable, and keeps dark any board/adapter consumer with an LED-like ~2 V knee (an earlier
   rig read ~+200 µA at 3 V from one).
 - **No VBUS on the Core's USB.** The supported power topology is a PPK2-powered Core whose FTDI
@@ -84,7 +84,7 @@ just hil check        # at the repo root: compile-check every group incl. power,
 #  - tower  (just install-cli at the repo root, or a v* release archive)
 #  - just   (https://just.systems)
 #  - probe-rs (power group only): cargo install probe-rs-tools
-#  - python3 (power group only; runs the ppk2d.py sidecar)
+#  - python3 >= 3.11 (the ppk2d.py sidecar, power group only)
 
 # Linux only: the serialport crate needs
 sudo apt-get install -y libudev-dev pkg-config
@@ -103,8 +103,8 @@ directory in this repository), override with `TOWER_FIRMWARE_DIR`.
 > (a believable fake ~12 µA). The stub runs only on explicit opt-in, `TOWER_PPK2_STUB=1`,
 > for plumbing work. CI never starts the sidecar. To enable real measurement, create the
 > sibling venv the sidecar auto-execs into:
-> `python3 -m venv .venv && .venv/bin/pip install ppk2-api pyserial` (in `hil/`; it's
-> gitignored; recreate it after a Python upgrade).
+> `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt` (in `hil/`; the
+> venv is gitignored; recreate it after a Python upgrade).
 
 ## Roster (`hil.toml`)
 
@@ -122,6 +122,11 @@ other device that `tower flash` would erase), and one board resolving into both 
 board by its exact USB serial (`usb_serial = "…"` under `[core]`/`[dongle]`) to make it immune
 to re-enumeration, to break a tie, or to vouch for a board on a third-party adapter.
 
+**The modules** plugged onto the Core Module are declared too: `modules = ["climate", "co2",
+"relay"]` under `[core]`, those that are there. The test of a module that is not named is skipped and
+says so; the test of one that is named fails when the module does not answer (a loose module is a
+fault of the bench, not a reason to pass).
+
 **Another bench** (a second desk, no Radio Dongle at hand) gets a file of its own, named by the
 `TOWER_HIL_FIXTURE` variable; the committed `hil.toml` stays the main bench's. Two Core Modules are
 enough for the radio groups: the second one takes the Dongle's place with `core_module = true`,
@@ -132,6 +137,7 @@ but the serial number tells the slots apart):
 [core]
 serial = "/dev/cu.usbserial-140"
 usb_serial = "hio-core-module-<id of the first>"
+modules = ["climate"]
 
 [dongle]
 serial = "/dev/cu.usbserial-2120"
@@ -148,7 +154,7 @@ TOWER_HIL_FIXTURE=~/bench-home.toml just hil bench
 
 **A third board, the attacker** (`tests/rogue.rs`): any other TOWER board with the same radio, pinned
 by its serial number. `features` is for a Core Module r1.x, which needs an image of its own; leave it
-out for every other board. The group flashes `examples/net_rogue.rs` to it; without a `[rogue]`
+out for every other board. The group flashes `bench/net_rogue.rs` to it; without a `[rogue]`
 entry the group is skipped.
 
 ```toml
@@ -199,7 +205,7 @@ Every number the power group reports has these handled; if you measure by hand, 
 3. **PPK2 CDC desync**: concurrent SWD traffic corrupts the PPK2 byte stream into tens-of-mA
    garbage. Never sample mid-flash; readings above 50 mA are rejected as noise.
 
-Reference floor on this bench (firmware `examples/lowpower.rs`, PPK2 median, no VBUS):
+Reference floor on this bench (firmware `bench/lowpower.rs`, PPK2 median, no VBUS):
 **5.1 µA @ 1.8 V** with the PPK2 the only thing attached (6.1 µA @ 3.0 V); **19.8 µA** with
 the J-Link left connected: its SWD debug-domain parasitic adds ~14.7 µA even in STOP. The
 power test asserts the median in [1, 50) µA and the mean (floor plus the ~500 ms console

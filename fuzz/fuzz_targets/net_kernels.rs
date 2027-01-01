@@ -270,8 +270,8 @@ fn check_replay(period: u8, ops: &[LaneOp]) {
                     }
                 }
             }
-            ReplayVerdict::Retransmit => assert_eq!(counter, lane.last_seen()),
-            ReplayVerdict::Replay => assert!(counter == 0 || counter < lane.last_seen()),
+            ReplayVerdict::Retransmit => assert_eq!(counter, lane.rx_counter()),
+            ReplayVerdict::Replay => assert!(counter == 0 || counter < lane.rx_counter()),
         }
     }
 }
@@ -312,7 +312,9 @@ fn check_assign(addr: u32, kcvs: [u32; 2], records: &[Option<(u32, u32, u32)>], 
             !got.fresh && got.seen == seen,
             "the peer's own lane was not restored"
         );
-        assert!(records[got.index].is_some_and(|r| (r.addr, r.seen) == (addr, seen) && kcvs.contains(&r.kcv)));
+        assert!(
+            records[got.index].is_some_and(|r| (r.addr, r.seen) == (addr, seen) && kcvs.contains(&r.kcv))
+        );
         return;
     }
     assert!(got.fresh && got.seen == 0);

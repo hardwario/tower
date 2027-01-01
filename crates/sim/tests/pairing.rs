@@ -29,7 +29,7 @@ fn run(number: u64) -> Result<(), String> {
     let app = if random.percent(50) {
         App::Button
     } else {
-        App::Control
+        App::Actuator
     };
     let mut net = Network::new(number, us915, &[app]);
     let node = net.nodes[0].id;
@@ -55,7 +55,7 @@ fn run(number: u64) -> Result<(), String> {
             net.w.run(SECOND);
             removed = Some(net.w.heard.len());
         }
-        net.w.ask(net.gateway, MgmtOp::PairingOpen { window: 30 });
+        net.w.ask(net.gateway, MgmtOp::PairingOpen { window_s: 30 });
         net.w.run(random.below(3_000) * MS);
         net.w.shell(node, "node pair");
         // The two find each other within seconds, and the uplink that decides it follows.
@@ -120,7 +120,7 @@ fn run_other(number: u64) -> Result<(), String> {
     let app = if random.percent(50) {
         App::Button
     } else {
-        App::Control
+        App::Actuator
     };
     let mut net = Network::new(number, us915, &[app]);
     let node = net.nodes[0].id;
@@ -139,7 +139,7 @@ fn run_other(number: u64) -> Result<(), String> {
 
     let loss = [0, 20, 50, 80][random.below(4) as usize];
     let resets = random.percent(50);
-    net.w.ask(second, MgmtOp::PairingOpen { window: 30 });
+    net.w.ask(second, MgmtOp::PairingOpen { window_s: 30 });
     net.w.run(200 * MS);
     net.w.shell(node, "node pair");
     // The faults begin anywhere in the exchange, which is over within a second or so (the time the boards

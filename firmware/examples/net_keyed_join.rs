@@ -1,8 +1,8 @@
 //! net_keyed_join: the keyed join (E4) under a per-node key the host already holds
 //! (docs/firmware/radio.md "Keyed join").
 //!
-//!   TOWER_FEATURES=role-gateway just flash example net_keyed_join   # host: knows the node
-//!   TOWER_FEATURES=role-node    just flash example net_keyed_join   # joiner: has the key
+//!   just flash example net_keyed_join                            # host: knows the node
+//!   TOWER_FEATURES=role-node just flash example net_keyed_join   # joiner: has the key
 //!
 //! Both ends hold the same per-node key already: provisioned by cable (`Provision` on the node,
 //! `NodeAdd` on the gateway) or in the factory, or imported by a replacement gateway from the
@@ -12,7 +12,7 @@
 //!
 //! The joiner repeats the join every 5 s, each time on a fresh TX counter (the echo the host
 //! returns is that counter, so it proves the response is fresh), then sends one confirmed
-//! uplink. Duty mode only: under LBT+AFA or FHSS `join_keyed` returns `WrongMode`. A refused
+//! uplink. Duty mode only: under FHSS `join_keyed` returns `WrongMode`. A refused
 //! request (wrong key, stale counter, switched off) leaves the host's `net` log with a
 //! rate-limited `keyed join from … refused: <reason>` line and the joiner with `no host
 //! answered` (docs/firmware/test-plan.md J1b).
@@ -41,15 +41,7 @@ const NODE_KEY: [u8; 16] = [
 ];
 
 async fn run(b: Board) {
-    let radio = Spirit1::new(
-        b.radio_spi,
-        b.radio_sck,
-        b.radio_mosi,
-        b.radio_miso,
-        b.radio_cs,
-        b.radio_sdn,
-        b.radio_irq,
-    );
+    let radio = Spirit1::new(b.radio);
 
     #[cfg(feature = "role-node")]
     let addr = NODE_ADDR;
@@ -62,7 +54,7 @@ async fn run(b: Board) {
         NetConfig {
             addr,
             key: NODE_KEY,
-            band: Band::DEFAULT,
+            band: Band::Eu868,
             channel: 0,
             keys_stored: false,
         },

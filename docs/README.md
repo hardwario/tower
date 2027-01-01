@@ -1,17 +1,19 @@
 # TOWER documentation
 
 All of TOWER's documentation, by component, mirroring the code. The repository's
-[README](../README.md) has the quick start; [TASKS.md](../TASKS.md) holds the open work and the
-decisions.
+[README](../README.md) has the quick start; [TASKS.md](../TASKS.md) holds the open work.
 
 **New to TOWER?** [Getting started](getting-started.md) leads from a kit on the table to its values
 on your screen and in MQTT.
+
+**New to the code?** [The architecture](architecture.md): the parts, the data flow, who owns what, where a
+change goes. [Decisions](decisions.md): what the maintainer decided, and why.
 
 ## Firmware (`firmware/`)
 
 | Guide | What it covers |
 |---|---|
-| [SDK](firmware/sdk.md) | Start here: quick start, the module layout, LED indication, low power, examples and apps, building and flashing |
+| [SDK](firmware/sdk.md) | Start here: quick start, the module layout, LED indication, low power, the examples, bench programs and apps, building and flashing |
 | [Console](firmware/console.md) | The framed host link (logs, events, the shell), logging style, the Core Module r1 native USB |
 | [Radio](firmware/radio.md) | The SPIRIT1 stack: the secured network layer, pairing, node classes, spectrum rules (EU 868, US 915) |
 | [Storage](firmware/storage.md) | The power-loss-safe EEPROM key-value store, wear, compaction |
@@ -23,7 +25,7 @@ on your screen and in MQTT.
 | [Modules](firmware/modules.md) | The Climate, CO2 and Relay Modules: their parts, drivers, timing and power |
 | [Simulation](firmware/simulation.md) | The gateway and nodes on the computer: the firmware's own code in a simulated radio network, random faults, how to read a failing run |
 | [Test plan](firmware/test-plan.md) | The hardware validation suite: every subsystem's pass signals and edge cases |
-| [Hardware test scripts](firmware/hwtest.md) | `firmware/tools/hwtest/`; recorded runs in [`results/`](firmware/results/) |
+| [Recorded test runs](firmware/results/) | One file per run on the boards, by date |
 
 ## Host (`cli/`, `crates/host`, `crates/mqtt`, `crates/hub`, `crates/rules`)
 
@@ -34,7 +36,7 @@ on your screen and in MQTT.
 | [MQTT API](cli/mqtt-api.md) | The topics and payloads of `tower gateway` |
 | [MCP server](mcp.md) | TOWER Playground's MCP endpoint for AI assistants and tests: turning it on, access, the tools |
 
-## GUI (`gui/`: a skeleton, the pages to come)
+## TOWER Playground (`gui/`)
 
 | Guide | What it covers |
 |---|---|

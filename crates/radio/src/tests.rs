@@ -70,14 +70,14 @@ fn refill_split_equals_single_over_many_shapes() {
 /// The bucket never exceeds its cap regardless of how much wall-clock is credited.
 #[test]
 fn refill_never_exceeds_cap() {
-    let mut g = DutyGovernor::new(FHSS_DWELL_BURST_MS, FHSS_PERMIL);
+    let mut g = DutyGovernor::new(100, 10);
     // Full already; credit a huge span.
     g.refill_ms(u32::MAX);
-    assert_eq!(g.budget_ms(), FHSS_DWELL_BURST_MS);
+    assert_eq!(g.budget_ms(), 100);
     // Consume a little, over-refill again, still clamped.
     assert!(g.try_consume(40));
     g.refill_ms(1_000_000);
-    assert_eq!(g.budget_ms(), FHSS_DWELL_BURST_MS);
+    assert_eq!(g.budget_ms(), 100);
 }
 
 /// `try_consume` boundary: succeeds iff the request fits the current budget, and decrements
@@ -105,7 +105,7 @@ fn hop_channel_is_perfect_permutation() {
     for seed in 0u32..5000 {
         let mut seen = [false; FHSS_N];
         for i in 0..FHSS_N as u8 {
-            let ch = hop_channel::<FHSS_N>(seed, 0, i);
+            let ch = hop_channel::<FHSS_N>(seed, i);
             assert!((ch as usize) < FHSS_N, "channel {ch} out of range (seed {seed})");
             assert!(
                 !seen[ch as usize],
@@ -117,12 +117,10 @@ fn hop_channel_is_perfect_permutation() {
     }
 }
 
-/// The §15.247 compliance property the fixed-permutation fix guarantees: since the permutation
-/// is cycle-invariant, a given channel occupies the **same slot offset every cycle**, so its
-/// successive on-air visits are exactly `FHSS_N · FHSS_SLOT_MS` apart. That spacing must exceed
-/// the 20 s occupancy window (so a channel is tuned at most once per window). We assert, over a
-/// large seed sweep, that (a) the permutation is identical across cycles and (b) the resulting
-/// inter-visit spacing is the full cycle and strictly greater than 20 000 ms.
+/// The §15.247 compliance property of the fixed permutation: a channel has the **same slot offset
+/// in every cycle**, so its successive on-air visits are exactly `FHSS_N · FHSS_SLOT_MS` apart. That
+/// spacing must exceed the 20 s occupancy window (so a channel is tuned at most once per window).
+/// Over a large seed sweep, along the absolute slots of three cycles, as the firmware counts them.
 #[test]
 fn hop_channel_fixed_across_cycles_bounds_occupancy() {
     let cycle_ms = FHSS_N as u64 * FHSS_SLOT_MS;
@@ -131,43 +129,28 @@ fn hop_channel_fixed_across_cycles_bounds_occupancy() {
         "cycle {cycle_ms} ms must exceed the 20 s window (compliance invariant)"
     );
 
-    for seed in 0u32..8000 {
-        // Build the reference (cycle 0) permutation and each channel's slot offset within it.
-        let mut slot_of_channel = [usize::MAX; FHSS_N];
-        for i in 0..FHSS_N as u8 {
-            let ch = hop_channel::<FHSS_N>(seed, 0, i) as usize;
-            slot_of_channel[ch] = i as usize;
-        }
-
-        // Check several later cycles land the same permutation → the same slot for each channel.
-        for &cycle in &[1u32, 2, 7, 100, 4321] {
-            for i in 0..FHSS_N as u8 {
-                assert_eq!(
-                    hop_channel::<FHSS_N>(seed, cycle, i),
-                    hop_channel::<FHSS_N>(seed, 0, i),
-                    "permutation changed across cycles (seed {seed}, slot {i}); would break §15.247 spacing"
+    for seed in 0u32..2000 {
+        let mut last_visit = [None; FHSS_N];
+        for slot in 0..3 * FHSS_N as u64 {
+            let ch = hop_channel::<FHSS_N>(seed, (slot % FHSS_N as u64) as u8) as usize;
+            let t = slot * FHSS_SLOT_MS;
+            if let Some(before) = last_visit[ch].replace(t) {
+                assert_eq!(t - before, cycle_ms);
+                assert!(
+                    t - before > FHSS_WINDOW_MS as u64,
+                    "channel {ch} visited twice inside the 20 s window (seed {seed})"
                 );
             }
         }
-
-        // Successive visits of any channel are exactly one cycle apart, > the 20 s window.
-        for (ch, &slot) in slot_of_channel.iter().enumerate() {
-            assert_ne!(slot, usize::MAX, "channel {ch} never scheduled (seed {seed})");
-            // Absolute slot in cycle c is c·FHSS_N + slot; the on-air time is that ·FHSS_SLOT_MS.
-            let t0 = slot as u64 * FHSS_SLOT_MS;
-            let t1 = (FHSS_N + slot) as u64 * FHSS_SLOT_MS;
-            let spacing = t1 - t0;
-            assert_eq!(spacing, cycle_ms);
-            assert!(
-                spacing > FHSS_WINDOW_MS as u64,
-                "channel {ch} visited twice inside the 20 s window (seed {seed})"
-            );
-        }
+        assert!(
+            last_visit.iter().all(Option::is_some),
+            "a channel was never scheduled (seed {seed})"
+        );
     }
 }
 
 /// A listening node's downlink goes out in the hop slot that is current when the host queued
-/// it, on that slot's channel (the firmware's `Net::fhss_master_slot`), never on a channel of
+/// it, on that slot's channel (the firmware's `Net::fhss_master_tick`), never on a channel of
 /// its own. Two things follow for §15.247, and are pinned here.
 ///
 /// The occupancy bound stays the schedule's: the most a master transmits in one slot (its
@@ -204,8 +187,7 @@ fn downlinks_in_the_current_slot_keep_the_dwell_bound_and_use_the_channels_evenl
         x ^= x << 5;
         t_ms += 500 + u64::from(x % 59_500);
         let slot = t_ms / FHSS_SLOT_MS + 1;
-        let cycle = (slot / FHSS_N as u64) as u32;
-        let ch = hop_channel::<FHSS_N>(SEED, cycle, (slot % FHSS_N as u64) as u8);
+        let ch = hop_channel::<FHSS_N>(SEED, (slot % FHSS_N as u64) as u8);
         sent[ch as usize] += 1;
         commands += 1;
     }
@@ -231,7 +213,7 @@ fn downlinks_in_the_current_slot_keep_the_dwell_bound_and_use_the_channels_evenl
 }
 
 /// The hop sequence itself, pinned: both ends of a US 915 link compute it from the seed, so a
-/// gateway and a node built from different versions of this function would never meet again
+/// gateway and a node built with different forms of this function would never meet again
 /// outside the rendezvous channel. The properties above (a perfect permutation, the same every
 /// cycle) hold for any shuffle; these values hold this one. A change here is a decision.
 #[test]
@@ -239,7 +221,7 @@ fn hop_channel_sequence_is_pinned() {
     let head = |seed: u32| -> [u8; 10] {
         let mut v = [0u8; 10];
         for i in 0..10u8 {
-            v[i as usize] = hop_channel::<FHSS_N>(seed, 0, i);
+            v[i as usize] = hop_channel::<FHSS_N>(seed, i);
         }
         v
     };
@@ -247,15 +229,15 @@ fn hop_channel_sequence_is_pinned() {
     assert_eq!(head(0xDEAD_BEEF), [40, 37, 63, 58, 77, 64, 47, 78, 57, 46]);
     assert_eq!(head(0x4EBB_5A77), [28, 77, 39, 73, 42, 43, 40, 8, 20, 69]);
     // The last slot of the cycle too (the shuffle's first swap).
-    assert_eq!(hop_channel::<FHSS_N>(1, 0, 79), 49);
-    assert_eq!(hop_channel::<FHSS_N>(0xDEAD_BEEF, 0, 79), 71);
+    assert_eq!(hop_channel::<FHSS_N>(1, 79), 49);
+    assert_eq!(hop_channel::<FHSS_N>(0xDEAD_BEEF, 79), 71);
     // A seed of 0 would stall the xorshift: it stands for a fixed non-zero one.
     assert_eq!(head(0), [19, 78, 7, 25, 67, 30, 41, 65, 17, 21]);
     assert_eq!(head(0), head(0xA5A5_A5A5));
     // And a short sequence in full.
     let mut small = [0u8; 8];
     for i in 0..8u8 {
-        small[i as usize] = hop_channel::<8>(7, 0, i);
+        small[i as usize] = hop_channel::<8>(7, i);
     }
     assert_eq!(small, [5, 2, 4, 3, 6, 1, 0, 7]);
 }
@@ -326,29 +308,6 @@ fn frame_toa_total_for_any_length() {
         // The fuzzer's input.
         assert_eq!(frame_toa_ms(17_582_054_044_766_043_904), u32::MAX);
     }
-}
-
-// --- uplink backoff (a sleeping node whose gateway is gone) ------------------------------
-
-/// No miss: the configured period. Each miss doubles it, up to the heartbeat cap, and it never
-/// overflows however many misses pile up.
-#[test]
-fn uplink_backoff_doubles_to_the_cap() {
-    assert_eq!(uplink_backoff_s(60, 900, 0), 60);
-    assert_eq!(uplink_backoff_s(60, 900, 1), 120);
-    assert_eq!(uplink_backoff_s(60, 900, 3), 480);
-    assert_eq!(uplink_backoff_s(60, 900, 4), 900);
-    assert_eq!(uplink_backoff_s(60, 900, 255), 900);
-    assert_eq!(uplink_backoff_s(u64::MAX / 2, u64::MAX, 255), u64::MAX);
-}
-
-/// A cap below the period (heartbeat shorter than the measuring period) never shortens the
-/// period itself, and a zero period still waits a second.
-#[test]
-fn uplink_backoff_never_below_the_period() {
-    assert_eq!(uplink_backoff_s(300, 60, 0), 300);
-    assert_eq!(uplink_backoff_s(300, 60, 5), 300);
-    assert_eq!(uplink_backoff_s(0, 0, 0), 1);
 }
 
 // --- retry backoff of a confirmed frame -----------------------------------------------------
@@ -441,23 +400,4 @@ fn two_nodes_that_collide_get_through_with_the_wide_spread() {
         quick <= 45,
         "{quick} %: then the wide spread is not worth its delay"
     );
-}
-
-#[test]
-fn a_lost_round_goes_again_soon_then_ever_later() {
-    for (repeats, from, to) in [
-        (0, 3_000, 9_000),
-        (1, 9_000, 27_000),
-        (2, 27_000, 81_000),
-        (8, 19_683_000, 59_049_000),
-        (9, 28_800_000, 86_400_000),
-        (255, 28_800_000, 86_400_000),
-    ] {
-        let spread = to - from;
-        assert_eq!(repeat_after_ms(repeats, 0), from);
-        assert_eq!(repeat_after_ms(repeats, spread), to);
-        assert_eq!(repeat_after_ms(repeats, spread + 1), from);
-        let any = repeat_after_ms(repeats, u32::MAX);
-        assert!((from..=to).contains(&any), "{repeats}: {any}");
-    }
 }

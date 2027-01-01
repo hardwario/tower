@@ -120,12 +120,27 @@ const STATE_POLL_TRIES: u32 = 100;
 /// worst-case time-on-air of a full 96-byte frame (≈44.6 ms; it includes preamble + sync, so
 /// it over-covers the post-sync remainder of ≈41 ms) plus 10 ms of IRQ/SPI/executor latency.
 /// Applied at most **once** per `rx` call, so a caller's window can stretch by at most this.
-pub const SYNC_HOLD: Duration = Duration::from_millis(super::duty::frame_toa_ms(MAX_FRAME) as u64 + 10);
+pub const SYNC_HOLD: Duration = Duration::from_millis(tower_radio::frame_toa_ms(MAX_FRAME) as u64 + 10);
 
 /// Minimum time in RX before an RX-timeout's latched RSSI counts as an ambient-channel sample
 /// (the RSSI filter needs to settle after RX entry: the same 20 ms [`Spirit1::rssi_sample`]
 /// waits).
 const RSSI_SETTLE: Duration = Duration::from_millis(20);
+
+/// The SPIRIT1's lines on the Core Module ([`Board::radio`](crate::board::Board::radio)).
+pub struct RadioPins {
+    pub spi: Peri<'static, SPI1>,
+    pub sck: Peri<'static, PB3>,
+    pub mosi: Peri<'static, PB5>,
+    pub miso: Peri<'static, PB4>,
+    /// The chip select, **software-controlled** (≥ 2 µs setup): a GPIO output, not the SPI's NSS.
+    pub cs: Peri<'static, PA15>,
+    /// Shutdown. A 1 MΩ pull-up keeps the chip in SHUTDOWN until the driver drives it **low**.
+    pub sdn: Peri<'static, PB7>,
+    /// The chip's GPIO0, its interrupt (active low), which wakes the driver. Pulled up, so that the idle
+    /// level is defined before the chip drives it.
+    pub irq: ExtiInput<'static, Async>,
+}
 
 /// The SPIRIT1 transceiver: SPI transport, the SDN pin, and the nIRQ EXTI line
 /// (PA7, active-low) used to await TX/RX completion without busy-polling.
@@ -139,24 +154,14 @@ pub struct Spirit1 {
 }
 
 impl Spirit1 {
-    /// Build the handle from the board's raw radio resources. The SDN pin starts
+    /// Take the radio's lines. The SDN pin starts
     /// **high** (the part stays in SHUTDOWN); call [`exit_shutdown`](Self::exit_shutdown)
     /// to enable it.
-    pub fn new(
-        spi: Peri<'static, SPI1>,
-        sck: Peri<'static, PB3>,
-        mosi: Peri<'static, PB5>,
-        miso: Peri<'static, PB4>,
-        cs: Peri<'static, PA15>,
-        sdn: Peri<'static, PB7>,
-        irq: ExtiInput<'static, Async>,
-    ) -> Self {
-        let spi = Spirit1Spi::new(spi, sck, mosi, miso, cs);
-        let sdn = Output::new(sdn, Level::High, Speed::Low);
+    pub fn new(pins: RadioPins) -> Self {
         Self {
-            spi,
-            sdn,
-            irq,
+            spi: Spirit1Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.cs),
+            sdn: Output::new(pins.sdn, Level::High, Speed::Low),
+            irq: pins.irq,
             idle_rssi: None,
         }
     }

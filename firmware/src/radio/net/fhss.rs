@@ -15,7 +15,7 @@
 //! (docs/firmware/radio.md, "Node classes") follows the schedule all the time, receiving on each
 //! slot's channel between its own sends ([`Net::fhss_node_listen`]), and the master sends it a
 //! queued downlink in the current slot, after the slot's uplinks had their turn
-//! ([`Net::fhss_master_slot`]). The plan of such a slot is the `tower_net::slot` kernel's.
+//! ([`Net::fhss_master_tick`]). The plan of such a slot is the `tower_net::slot` kernel's.
 //!
 //! **Compliance (sized for margin, not the limit):** 80 channels × 300 ms slot →
 //! cycle 24 s > 20 s. The hop permutation is **fixed across cycles** (see
@@ -32,7 +32,7 @@
 
 use embassy_time::{Duration, Instant, Timer};
 
-use crate::clock;
+use crate::rt::clock;
 // The beacon-epoch acceptance machine (the two-beacon acquisition consistency guard, the one
 // beacon a tracking node takes, the miss/rescan rule) lives in the host-testable
 // `tower_net::epoch` kernel, together with its tuning constants
@@ -49,14 +49,13 @@ use tower_net::epoch::{
 use tower_net::slot::{MIN_SLICE_MS, SEND_AT_MS, listen_slice_ms};
 
 use super::{
-    ACK_TURNAROUND, ACK_WINDOW, Access, KEY_FHSS_EPOCH, NS_NET, Net, Received, SendResult, TX_TIMEOUT,
-    read_u32,
+    ACK_TURNAROUND, ACK_WINDOW, KEY_FHSS_EPOCH, NS_NET, Net, Received, SendResult, TX_TIMEOUT, read_u32,
 };
 use crate::radio::ccm::TAG_LEN;
 use crate::radio::config::{self, Band, FHSS_N, FHSS_RENDEZVOUS_CH, fhss_freq_hz};
 use crate::radio::device::RadioError;
-use crate::radio::duty;
-use crate::radio::frame::{self, FrameType, HDR_LEN, Header, MAX_FRAME, MAX_PAYLOAD};
+use crate::radio::frame::{self, FrameType, HDR_LEN, Header, MAX_FRAME};
+use tower_radio::frame_toa_ms;
 
 /// Slot length (ms). Cycle = `FHSS_N · FHSS_SLOT_MS`; must exceed 20 s so each
 /// channel is tuned at most once per compliance window (see module docs).
@@ -71,9 +70,9 @@ const GUARD: Duration = Duration::from_millis(10);
 /// writes, housekeeping) runs before the next boundary instead of across it. A loop that ran past
 /// the boundary skipped that slot (no beacon, no listening): a product gateway beaconed only ~85 %
 /// of its slots with a 10 ms margin, and a node scanning for two consecutive passes over the
-/// rendezvous channel lost a whole 24 s cycle per skipped pass. [`Net::fhss_send`]'s slot-straddle
-/// rule keeps the same margin, so no exchange runs into the master's cut (and a sender's wait for
-/// an ACK that does not come ends there too, [`Net::fhss_ack_window`]).
+/// rendezvous channel lost a whole 24 s cycle per skipped pass. The slot-straddle rule of a send
+/// ([`Net::fhss_slot_for`]) keeps the same margin, so no exchange runs into the master's cut (and a
+/// sender's wait for an ACK that does not come ends there too, [`Net::fhss_ack_window`]).
 const MASTER_LOOP_BUDGET: Duration = Duration::from_millis(40);
 /// Node RX window for the per-slot beacon: opened `GUARD` early, so it spans
 /// `[boundary − GUARD, boundary − GUARD + BEACON_RX_MS]`, generously covering the
@@ -116,15 +115,14 @@ const SLOT_CUT_MS: u64 = FHSS_SLOT_MS - GUARD.as_millis() - MASTER_LOOP_BUDGET.a
 /// receiver then takes the frame to its end), and a margin over the 45 ms or so that makes.
 const ACK_MIN_WAIT: Duration = Duration::from_millis(70);
 /// Room a full-length confirmed exchange needs before the cut: the frame, the receiver's
-/// turnaround, its ACK (the arithmetic of [`Net::fhss_send`]'s slot-straddle rule).
-const FULL_EXCHANGE_MS: u64 =
-    duty::frame_toa_ms(MAX_FRAME) as u64 + ACK_TURNAROUND.as_millis() + beacon_toa_ms();
+/// turnaround, its ACK (the arithmetic of [`Net::fhss_slot_for`]).
+const FULL_EXCHANGE_MS: u64 = frame_toa_ms(MAX_FRAME) as u64 + ACK_TURNAROUND.as_millis() + beacon_toa_ms();
 
 // The listening node's slot plan (`tower_net::slot`) against this slot. The master sends such a
 // node a frame of its own `SEND_AT_MS` into the slot, on the slot's channel, so the frame adds
 // neither a channel nor a transmission outside the slot's dwell. Two things make that time work:
 // a full-length exchange started then (20 ms allowed for the code before the transmission) ends
-// before the cut, so `fhss_send`'s slot-straddle rule always lets it out;
+// before the cut, so the slot-straddle rule (`fhss_slot_for`) always lets it out;
 const _: () = assert!(SEND_AT_MS as u64 + 20 + FULL_EXCHANGE_MS <= SLOT_CUT_MS);
 // and a tracking node that missed the slot's beacon has left its beacon window (opened a guard
 // early) and armed a slice before it, so a lost beacon does not cost the downlink too.
@@ -163,7 +161,7 @@ pub struct FhssConfig {
 /// A point in crystal time (ms, [`clock::now_ms`]): the slot clock's timebase, one counter through
 /// every sleep. A sleeping node's prediction bridges minutes, which the LSE crystal (±20 ppm) can and
 /// HSI16 could not (±1 %, 2500 ppm between two boards measured). Waits are embassy timers, on the same
-/// crystal ([`timebase`](crate::timebase)), each shorter than a slot ([`wait_until`]).
+/// crystal ([`timebase`](crate::rt::timebase)), each shorter than a slot ([`wait_until`]).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Lse(u64);
 
@@ -203,12 +201,13 @@ async fn wait_until(t: Lse) {
     }
 }
 
-/// FHSS runtime state, held on [`Net`] (inert unless `access == Fhss`).
+/// The state of US 915 hopping, held on [`Net`].
 pub(crate) struct Fhss {
     role: FhssRole,
-    /// FHSS was enabled (and may be suspended for a fixed-channel exchange, see
-    /// [`Net::fhss_suspend`]).
+    /// Hopping was enabled, and may be suspended for a fixed-channel exchange ([`Net::fhss_suspend`]).
     enabled: bool,
+    /// Enabled and not suspended: whatever goes on the air goes by the hop schedule.
+    pub(super) active: bool,
     seed: u32,
     /// The network key beacons are sealed / opened under ([`FhssConfig::network_key`]).
     key: [u8; 16],
@@ -249,6 +248,7 @@ impl Fhss {
         Self {
             role: FhssRole::Node,
             enabled: false,
+            active: false,
             seed: 0,
             key: [0; 16],
             state: FhssState::Scanning,
@@ -279,40 +279,36 @@ pub struct NodeSlot {
     pub got_beacon: bool,
 }
 
-/// Channel for slot index `i` (0..[`FHSS_N`)) of `cycle` under `seed`: a seeded
+/// Channel for slot index `i` (0..[`FHSS_N`)) of a cycle under `seed`: a seeded
 /// Fisher-Yates shuffle of `0..FHSS_N` → a perfect permutation (every channel exactly
 /// once ⇒ equal use, by construction), deterministic at both ends.
 ///
-/// The permutation is **fixed across cycles**: it is seeded from `seed` alone and does
-/// **not** mix in `cycle`. This is a §15.247 compliance requirement, not a stylistic
+/// The permutation is **fixed across cycles**: it is seeded from `seed` alone, and the cycle
+/// has no say in it. This is a §15.247 compliance requirement, not a stylistic
 /// choice: a fresh per-cycle shuffle gives *no* minimum spacing across a cycle boundary,
 /// so a channel could fall in the last slot of one cycle and the first slot of the next
 /// (~300 ms apart) and thus be occupied twice inside a single 20 s averaging window,
 /// exceeding the 0.4 s/20 s per-channel limit. With one fixed permutation every channel
 /// recurs at the *same* slot offset each cycle, exactly one cycle
 /// (`FHSS_N · FHSS_SLOT_MS` = 24 s > 20 s) apart, so it is tuned at most once per window
-/// by construction. `cycle` is kept in the signature (both ends still pass it) for
-/// call-site symmetry with the slot decomposition and to leave room for a future
-/// schedule that re-keys per cycle *without* reintroducing the adjacency hazard.
+/// by construction.
 #[must_use]
-pub fn hop_channel(seed: u32, cycle: u32, i: u8) -> u8 {
-    // The permutation math lives in the host-testable `tower_radio` leaf crate (generic
-    // over the channel count), where the perfect-permutation + fixed-cycle-spacing §15.247
-    // properties are unit-tested; here we just bind it to this radio's `FHSS_N`. No behavioural
-    // change: the algorithm (seeded xorshift32 Fisher-Yates, cycle-invariant) is identical.
-    tower_radio::hop_channel::<{ FHSS_N as usize }>(seed, cycle, i)
+pub fn hop_channel(seed: u32, i: u8) -> u8 {
+    // The permutation is `tower_radio`'s, where the perfect-permutation and fixed-cycle-spacing
+    // §15.247 properties are unit-tested; here it is bound to this radio's `FHSS_N`.
+    tower_radio::hop_channel::<{ FHSS_N as usize }>(seed, i)
 }
 
 /// Beacon time-on-air (ms): a sealed beacon is HDR_LEN + payload + tag bytes.
 const fn beacon_toa_ms() -> u64 {
-    duty::frame_toa_ms(HDR_LEN + BEACON_PL_LEN + TAG_LEN) as u64
+    frame_toa_ms(HDR_LEN + BEACON_PL_LEN + TAG_LEN) as u64
 }
 
 impl<const P: usize> Net<P> {
-    /// Enable US 915 FHSS at runtime (mutually exclusive with other access modes).
+    /// Hop on US 915 from now on: every send goes by the schedule.
     /// `Master` starts the free-running hop clock now; `Node` starts Scanning. The
     /// seed defaults to a key-derived value so both ends agree without sending it.
-    pub async fn enable_fhss(&mut self, role: FhssRole, cfg: FhssConfig) -> Result<(), RadioError> {
+    pub fn enable_fhss(&mut self, role: FhssRole, cfg: FhssConfig) {
         let key = cfg.network_key.unwrap_or(self.default_key);
         let seed = if cfg.seed != 0 {
             cfg.seed
@@ -321,11 +317,12 @@ impl<const P: usize> Net<P> {
         };
         self.fhss.role = role;
         self.fhss.enabled = true;
+        self.fhss.active = true;
         self.fhss.seed = seed;
         self.fhss.key = key;
         self.fhss.candidate = None;
         self.fhss.airtime_ms = [0; FHSS_N as usize];
-        self.access = Access::Fhss;
+        self.band = Band::Us915; // where the schedule tunes the radio
         match role {
             FhssRole::Master => {
                 // Bump + persist the monotonic epoch, so that no node takes a beacon of this
@@ -348,43 +345,42 @@ impl<const P: usize> Net<P> {
                 self.fhss.tuned = u32::MAX;
             }
         }
-        Ok(())
     }
 
-    /// Leave FHSS → plain duty mode. The caller selects the next band via `set_band`.
-    pub async fn disable_fhss(&mut self) -> Result<(), RadioError> {
-        self.access = Access::Duty;
+    /// Stop hopping. The radio stays where the schedule left it: [`tune`](Self::tune) it next.
+    pub fn disable_fhss(&mut self) {
         self.fhss.enabled = false;
-        self.set_band(Band::Eu868, 0).await // with the band's duty governor
+        self.fhss.active = false;
     }
 
     /// Step out of hopping for a short fixed-channel exchange (OTA pairing on US 915, at
-    /// §15.249 power: see [`Net::set_tx_power`]): plain duty mode on `band` channel 0, which on
-    /// US 915 is the rendezvous carrier (915.0 MHz, [`FHSS_RENDEZVOUS_CH`]). The hop state is
+    /// §15.249 power: see [`Net::set_tx_power`]), on channel 0, which is the rendezvous carrier
+    /// (915.0 MHz, [`FHSS_RENDEZVOUS_CH`]). The hop state is
     /// kept: the master's clock runs on, and [`fhss_resume`](Self::fhss_resume) carries on with
-    /// the same schedule, so nodes that were asleep meanwhile still find it by prediction. No-op
-    /// unless FHSS is enabled and active.
-    pub async fn fhss_suspend(&mut self, band: Band) -> Result<(), RadioError> {
-        if !self.fhss.enabled || self.access != Access::Fhss {
+    /// the same schedule, so nodes that were asleep meanwhile still find it by prediction. Without
+    /// hopping it does nothing.
+    pub async fn fhss_suspend(&mut self) -> Result<(), RadioError> {
+        if !self.fhss.active {
             return Ok(());
         }
-        self.access = Access::Duty;
-        self.set_band(band, 0).await
+        self.fhss.active = false;
+        self.tune(Band::Us915, 0).await
     }
 
     /// Back to hopping after [`fhss_suspend`](Self::fhss_suspend). The next tick retunes (a
     /// listening node's next slice ticks first: the radio is tuned for no slot now).
     pub fn fhss_resume(&mut self) {
         if self.fhss.enabled {
-            self.access = Access::Fhss;
+            self.fhss.active = true;
             self.fhss.tuned = u32::MAX;
         }
     }
 
-    /// Whether FHSS is enabled (active, or suspended by [`fhss_suspend`](Self::fhss_suspend)).
+    /// Whether sends go by the hop schedule now: hopping is enabled and not
+    /// [suspended](Self::fhss_suspend).
     #[must_use]
-    pub fn fhss_enabled(&self) -> bool {
-        self.fhss.enabled
+    pub fn hopping(&self) -> bool {
+        self.fhss.active
     }
 
     /// Time left in the current slot's active window (to its end less the guard): how long a
@@ -446,7 +442,7 @@ impl<const P: usize> Net<P> {
 
     /// Channel for slot `slot_abs` under `seed`.
     fn fhss_channel_for(seed: u32, slot_abs: u32) -> u8 {
-        hop_channel(seed, slot_abs / FHSS_N as u32, (slot_abs % FHSS_N as u32) as u8)
+        hop_channel(seed, (slot_abs % FHSS_N as u32) as u8)
     }
 
     /// Current absolute slot index from the anchor `(slot, time)` at `now`
@@ -465,26 +461,19 @@ impl<const P: usize> Net<P> {
     /// guard, beacon exactly at the slot boundary, then listen the rest of the slot
     /// for an uplink (decoded + auto-ACKed via [`recv`](Self::recv)). Call in a loop.
     ///
-    /// Returns `None` if FHSS master mode is not active (no clock anchor), e.g. called
-    /// before `enable_fhss(FhssRole::Master, …)` or on a node-role `Net`. This mirrors the
-    /// typed refusal of [`send`](Self::send) (`WrongMode`) / [`fhss_send`](Self::fhss_send)
-    /// (`NotSynced`) rather than panicking the device on API misuse.
-    pub async fn fhss_master_tick(&mut self) -> Option<MasterSlot> {
-        self.fhss_master_slot(false).await
-    }
-
-    /// **Master:** one slot, as [`fhss_master_tick`](Self::fhss_master_tick), or with `to_send`
-    /// one in which the master has a frame of its own for a node that listens on the schedule all
+    /// With `to_send` the master has a frame of its own for a node that listens on the schedule all
     /// the time (a listening node's queued downlink, docs/firmware/radio.md "Node classes"). Then
     /// it listens only until [`SEND_AT_MS`] into the slot and returns at that time: an uplink
     /// that followed the beacon has started by then and is received to its end and ACKed
     /// (`received`: the master's frame waits for the next slot); with nothing received the
-    /// caller [`fhss_send`](Self::fhss_send)s now, on this slot's channel. The node is well
+    /// caller [`send`](Self::send)s now, on this slot's channel. The node is well
     /// inside a receive slice at that time, whenever it began listening
     /// (`tower_net::slot`), and the exchange ends inside the slot (checked at compile time
     /// above), so the slot keeps its one channel and its dwell: per-channel occupancy stays
     /// bounded by the schedule, and the frames spread over the channels as their slots do.
-    pub async fn fhss_master_slot(&mut self, to_send: bool) -> Option<MasterSlot> {
+    ///
+    /// `None` on a device that is not hopping as the master.
+    pub async fn fhss_master_tick(&mut self, to_send: bool) -> Option<MasterSlot> {
         if self.fhss.role != FhssRole::Master {
             return None;
         }
@@ -502,7 +491,7 @@ impl<const P: usize> Net<P> {
 
         // Listen for the rest of the slot's active window for an uplink. (`rx` lets a frame whose
         // sync word arrived before `listen_until` finish, at most `device::SYNC_HOLD` ≈ 55 ms
-        // past it. A node never starts a frame that late: `fhss_send`'s slot-straddle rule makes
+        // past it. A node never starts a frame that late: the slot-straddle rule (`fhss_slot_for`) makes
         // its DATA + turnaround + ACK end ≥ GUARD before the slot does, so legitimate uplinks are
         // complete well inside the window and only a foreign frame can stretch it. The existing
         // ACK path (turnaround + ACK after a late frame) already had a comparable tail.)
@@ -545,8 +534,7 @@ impl<const P: usize> Net<P> {
     /// epoch) is the anchor dropped and the node falls back to parking on the fixed
     /// rendezvous channel (the gateway's permutation sweeps onto it once per cycle).
     /// After this returns Synced with `got_beacon`, the gateway is listening on
-    /// `channel` for the rest of the slot, so the caller may
-    /// [`fhss_send`](Self::fhss_send) now.
+    /// `channel` for the rest of the slot, so the caller may [`send`](Self::send) now.
     pub async fn fhss_node_tick(&mut self) -> NodeSlot {
         let seed = self.fhss.seed;
 
@@ -651,8 +639,9 @@ impl<const P: usize> Net<P> {
             return scanning;
         };
         // The hold/lock decision (the two-beacon consistency guard) is the gate's
-        // ([`EpochGate::offer_scanning`]; see the kernel docs for the full argument). We measure the elapsed wall-time since the held candidate in
-        // whole slots and keep its time here (the kernel is time-free).
+        // ([`EpochGate::offer_scanning`]; see the kernel docs for the full argument). We measure the
+        // elapsed wall-time since the held candidate in whole slots and keep its time here (the kernel is
+        // time-free).
         let boundary = Self::fhss_boundary(t_rx);
         let elapsed_slots = self
             .fhss
@@ -699,100 +688,39 @@ impl<const P: usize> Net<P> {
         self.fhss.state = FhssState::Scanning;
     }
 
-    /// **Node:** send one frame on the *current* slot's channel (call right after a
-    /// Synced [`fhss_node_tick`](Self::fhss_node_tick): the gateway is listening on
-    /// that channel). Refuses (`DutyLimited`) if the slot has too little time left for
-    /// the exchange (slot-straddle rule), or `NotSynced` if not locked. Per-channel
-    /// occupancy is bounded structurally (the hop schedule), so no airtime governor
-    /// gates the TX; consumed airtime is recorded for the compliance histogram. One
-    /// TX counter is consumed.
-    pub fn fhss_send(&mut self, dest: u32, data: &[u8], confirmed: bool) -> impl Future<Output = SendResult> {
-        self.fhss_send_frame(dest, data, if confirmed { frame::flags::CONFIRMED } else { 0 })
+    /// The current slot, for a frame `toa` ms long: a node's right after the beacon it heard, when the
+    /// gateway is listening on that channel; the master's own. A frame goes out only if all of its
+    /// exchange (the receiver's turnaround and its ACK too, if `confirmed`) ends before the slot's
+    /// active window does (the slot-straddle rule). Occupancy is bounded by that and the schedule, so
+    /// no airtime governor has a say.
+    pub(super) fn fhss_slot_for(&self, toa: u32, confirmed: bool) -> Result<u32, SendResult> {
+        let Some(anchor) = self.fhss.anchor.filter(|_| self.fhss.state == FhssState::Synced) else {
+            return Err(SendResult::NotSynced);
+        };
+        let now = Lse::now();
+        let slot = Self::fhss_cur_slot(anchor, now);
+        let room = Self::fhss_slot_start(anchor, slot + 1).saturating_duration_since(now);
+        let answer = if confirmed {
+            ACK_TURNAROUND.as_millis() + beacon_toa_ms()
+        } else {
+            0
+        };
+        let need = toa as u64 + answer + GUARD.as_millis() + MASTER_LOOP_BUDGET.as_millis();
+        if room.as_millis() < need {
+            return Err(SendResult::SlotOver);
+        }
+        Ok(slot)
     }
 
-    /// [`fhss_send`](Self::fhss_send) with the header's `flags` ([`frame::flags`]).
-    pub(crate) async fn fhss_send_frame(&mut self, dest: u32, data: &[u8], flags: u8) -> SendResult {
-        let confirmed = flags & frame::flags::CONFIRMED != 0;
-        // As in `send`: an earlier send's ACK must not answer for this one. (A stale pending
-        // flag held a node in receive for a downlink nobody announced.)
-        self.last_ack = None;
-        if self.txc.locked() {
-            return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
-        }
-        if self.access != Access::Fhss {
-            return SendResult::WrongMode;
-        }
-        if self.fhss.state != FhssState::Synced {
-            return SendResult::NotSynced;
-        }
-        if data.len() > MAX_PAYLOAD {
-            return SendResult::Error(RadioError::TooLong);
-        }
-        if !self.may_send_to(dest) {
-            return SendResult::Error(RadioError::NotRegistered); // registered peers only
-        }
-        let anchor = match self.fhss.anchor {
-            Some(a) => a,
-            None => return SendResult::NotSynced,
-        };
-
-        // Slot-straddle rule: only transmit if data (+ACK turnaround +ACK) + GUARD
-        // finishes before this slot's active window ends. Checked BEFORE the counter is
-        // allocated (the sealed length is fixed: header + payload + tag), so a "no room, retry
-        // next slot" refusal burns no counter.
-        let n = HDR_LEN + data.len() + TAG_LEN;
-        let now = Lse::now();
-        let cur = Self::fhss_cur_slot(anchor, now);
-        let ch = Self::fhss_channel_for(self.fhss.seed, cur);
-        let slot_end = Self::fhss_slot_start(anchor, cur + 1);
-        let room = slot_end.saturating_duration_since(now);
-        let data_toa = duty::frame_toa_ms(n) as u64;
-        let need = if confirmed {
-            data_toa + 20 + beacon_toa_ms()
-        } else {
-            data_toa
-        } + GUARD.as_millis()
-            + MASTER_LOOP_BUDGET.as_millis();
-        if room.as_millis() < need {
-            return SendResult::DutyLimited; // no room this slot; caller retries next slot
-        }
-
-        // Consumed now, before the retune/TX/ACK awaits (see `Net::alloc_counter`): this used
-        // to advance only after the ACK wait, so a cancelled fhss_send left the counter for the
-        // next transfer to seal a different payload under the same nonce.
-        let Some(counter) = self.alloc_counter() else {
-            return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
-        };
-        let key = self.key_for(dest);
-        let hdr = Header {
-            frame_type: FrameType::Data,
-            flags,
-            src: self.addr,
-            dest,
-            counter,
-            bulk_index: None,
-        };
-        let mut buf = [0u8; MAX_FRAME];
-        let n = match frame::seal_frame(&mut self.ccm, &key, &hdr, data, &mut buf) {
-            Ok(n) => n,
-            Err(_) => return SendResult::Error(RadioError::TooLong),
-        };
-
+    /// Tune the radio to the channel of `slot`, to send `toa` ms there: recorded for the compliance
+    /// histogram.
+    pub(super) async fn fhss_tune(&mut self, slot: u32, toa: u32) {
+        let ch = Self::fhss_channel_for(self.fhss.seed, slot);
         let _ = config::set_freq_hz(&mut self.radio, fhss_freq_hz(ch)).await;
         self.fhss.cur_channel = ch;
-        self.fhss.tuned = cur;
-        self.fhss.airtime_ms[ch as usize] =
-            self.fhss.airtime_ms[ch as usize].saturating_add(duty::frame_toa_ms(n) as u16);
-        match self.radio.tx(&buf[..n], false, TX_TIMEOUT).await {
-            // Unconfirmed → delivered once sent; confirmed → wait for the ACK (to the slot's cut
-            // at the latest, `fhss_ack_window`).
-            Ok(()) if !confirmed || self.await_ack(dest, counter).await => SendResult::Delivered,
-            Ok(()) => {
-                self.unanswered(dest);
-                SendResult::NotDelivered
-            }
-            Err(e) => SendResult::Error(e),
-        }
+        self.fhss.tuned = slot;
+        let airtime = &mut self.fhss.airtime_ms[ch as usize];
+        *airtime = airtime.saturating_add(toa as u16);
     }
 
     /// How long a hopping sender waits for its ACK: [`ACK_WINDOW`], or to the slot's cut if that
@@ -801,12 +729,11 @@ impl<const P: usize> Net<P> {
     /// not there (a listening node's downlink goes out unasked) ran into the next slot and
     /// skipped its beacon. An ACK that does come is heard: a frame sent early in the slot (an
     /// uplink after the beacon, a listening node's downlink at its send time) leaves more than
-    /// the minimum before the cut, and one that [`fhss_send`](Self::fhss_send)'s slot-straddle
-    /// rule let out late (the rule counts the receiver's turnaround and the ACK, not the time a
-    /// node takes to persist its replay lane first) is waited for that minimum, past the cut if
-    /// it must be. Read by `await_ack` itself, not passed to it: an argument would be kept in
-    /// its future, which is part of every node app's largest await chain (docs/firmware/taf.md,
-    /// "RAM").
+    /// the minimum before the cut, and one that the slot-straddle rule
+    /// ([`fhss_slot_for`](Self::fhss_slot_for)) let out late (the rule counts the receiver's turnaround and
+    /// the ACK, not the time a node takes to persist its replay lane first) is waited for that minimum,
+    /// past the cut if it must be. Read by `await_ack` itself, not passed to it: an argument would be kept
+    /// in its future, which is part of every node app's largest await chain (docs/firmware/taf.md, "RAM").
     pub(super) fn fhss_ack_window(&self) -> Duration {
         self.fhss_left_to(SLOT_CUT_MS as u32)
             .max(ACK_MIN_WAIT)
@@ -815,7 +742,7 @@ impl<const P: usize> Net<P> {
 
     /// **Node, listening class:** one receive slice on the schedule's current channel. Called in
     /// a loop between the node's own sends (which keep following the schedule themselves,
-    /// [`fhss_node_tick`](Self::fhss_node_tick) then [`fhss_send`](Self::fhss_send)), it keeps
+    /// [`fhss_node_tick`](Self::fhss_node_tick) then [`send`](Self::send)), it keeps
     /// the node on its gateway's hop schedule all the time: when the slot is over it hops
     /// (`fhss_node_tick`: the next slot's channel, re-aligned on its beacon, a missed beacon
     /// ridden through by prediction) and listens on. So the node hears a frame the gateway sends
@@ -855,11 +782,12 @@ impl<const P: usize> Net<P> {
         listen_slice_ms(into, SLOT_CUT_MS as u32, hold)
     }
 
-    /// **Node:** back off before retrying an unacknowledged [`fhss_send`](Self::fhss_send): let a
+    /// **Node:** back off before the next attempt at an unacknowledged [`send`](Self::send): let a
     /// random 0..=3 slots pass before the first `retry`, 0..=7 before a later one (ticking, so the
     /// clock stays aligned). Nodes synced to one schedule all send right after the slot's beacon,
     /// so two with something to say in the same slot collide, and would collide again on every
-    /// retry, as after a gateway restart when every node locks onto the same rendezvous pass. (In duty mode: [`set_retry_spread`](Self::set_retry_spread).)
+    /// retry, as after a gateway restart when every node locks onto the same rendezvous pass. (Without hopping:
+    /// [`set_retry_spread`](Self::set_retry_spread).)
     pub async fn fhss_retry_backoff(&mut self, retry: u8) {
         let most = if retry <= 1 { 4 } else { 8 };
         for _ in 0..self.rand_u32() % most {
@@ -925,7 +853,7 @@ impl<const P: usize> Net<P> {
         let key = self.fhss.key;
         if let Ok(n) = frame::seal_frame(&mut self.ccm, &key, &hdr, &pl, &mut buf) {
             self.fhss.airtime_ms[ch as usize] =
-                self.fhss.airtime_ms[ch as usize].saturating_add(duty::frame_toa_ms(n) as u16);
+                self.fhss.airtime_ms[ch as usize].saturating_add(frame_toa_ms(n) as u16);
             wait_until(t_start).await;
             let _ = self.radio.tx(&buf[..n], false, TX_TIMEOUT).await;
         }

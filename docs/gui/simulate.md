@@ -29,7 +29,7 @@ fields below, so a misspelt field is an error. Examples are in [`gui/simulate/`]
 ```yaml
 pace: demo                 # demo (default), fast, or {sleeping_period_ms: 2000, ...}
 nodes:
-  - kind: climate          # a kind of the property tables: button, climate, control, motion, thermostat
+  - kind: climate          # a kind of the property tables: actuator, button, climate, motion, thermostat
     count: 3               # default 1
     name: Kitchen          # with a count: "Kitchen 1", "Kitchen 2", ...; none: unnamed
     addr: "0x51570201"     # default: the first free from 0x51570101; with a count, consecutive

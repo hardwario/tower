@@ -9,7 +9,6 @@
   import Icon from "./lib/components/Icon.svelte";
   import PrefsSwitcher from "./lib/components/PrefsSwitcher.svelte";
   import StatusPill from "./lib/components/StatusPill.svelte";
-  import { health } from "./lib/format";
   import { fill, plural, t } from "./lib/i18n/index.svelte";
   import { live } from "./lib/live.svelte";
   import { theme } from "./lib/theme.svelte";
@@ -61,11 +60,7 @@
   });
 
   /** Nodes silent for over four heartbeats: the count on the Nodes entry. */
-  const lost = $derived.by(() => {
-    void live.tick;
-    const now = Date.now() / 1000;
-    return live.nodes.filter((n) => health(n, now) === "lost").length;
-  });
+  const lost = $derived(live.nodes.filter((n) => n.health === "lost").length);
   const current = $derived(TABS.find((x) => x.key === tab) ?? TABS[1]);
 </script>
 

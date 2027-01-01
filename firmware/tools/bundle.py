@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""The product firmware set: what a release ships as `tower-firmware-<version>.zip`, built into a folder.
+
+    just fw bundle <dir>                     the set, with its README.md, LICENSE and notices
+    just fw bundle <dir> radio_button ...    only these images
+
+IMAGES is the one list of the set. The release workflow packs this folder, and a development build of
+TOWER Playground offers what `just gui firmware` builds with the same recipe. `just lists` holds the
+documents that name the images against it (tools/lists.py).
+
+Called by the justfile, which passes the apps built at opt-level "z" and exports the flags every image
+is built with. The images are for the Core Module r2 and the Radio Dongle, one for each: raw
+binaries, as `tower flash` takes them. Python >= 3.11, standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+FIRMWARE = Path(__file__).resolve().parent.parent
+ROOT = FIRMWARE.parent
+TARGET = FIRMWARE / (os.environ.get("CARGO_TARGET_DIR") or "target") / "thumbv6m-none-eabi"
+
+# name: what it is, for the README.md of the archive. `blinky` is an example, the rest are apps.
+IMAGES: dict[str, str] = {
+    "radio_gateway": "the gateway (Radio Dongle)",
+    "radio_button": "the push-button node (Core Module)",
+    "radio_climate": "the climate node (Core Module; Climate Module, CO2 Module)",
+    "radio_motion": "the motion node (Core Module, PIR Module)",
+    "radio_actuator": "the relay and LED strip node (Core Module; Power Module, Relay Module)",
+    "radio_thermostat": "the thermostat node (Core Module; LCD Module)",
+    "blinky": "the LED blink example",
+}
+EXAMPLES = {"blinky"}
+
+README = """\
+# TOWER firmware {version}
+
+Raw images for `tower flash <image>.bin`, the `tower` binary of the same release:
+
+{images}
+
+The node images are for the Core Module r2. For a Core Module r1, build from the tag with the
+`core-module-r1` feature (docs/firmware/console.md, "Core Module rev 1.3 (native USB)").
+
+In https://github.com/hardwario/tower, docs/getting-started.md leads from the boards to their
+values, docs/firmware/taf.md describes the nodes and docs/firmware/gateway.md the gateway.
+
+The images are MIT-licensed (`LICENSE`) and contain software by others, listed with its licenses in
+`THIRD-PARTY-NOTICES.md`.
+"""
+
+
+def run(*command: str | Path) -> None:
+    print("+", " ".join(map(str, command)), flush=True)
+    code = subprocess.run([str(c) for c in command], cwd=FIRMWARE).returncode
+    if code != 0:
+        sys.exit(code)
+
+
+def output(*command: str | Path) -> str:
+    return subprocess.run(
+        [str(c) for c in command], cwd=FIRMWARE, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def objcopy() -> Path:
+    """The toolchain's own (the `llvm-tools` component), so nothing else has to be installed."""
+    tools = Path(output("rustc", "--print", "sysroot")) / "lib/rustlib" / output("rustc", "--print", "host-tuple")
+    found = shutil.which("llvm-objcopy", path=str(tools / "bin"))
+    if found is None:
+        sys.exit(f"bundle: no llvm-objcopy in {tools / 'bin'} (rustup component add llvm-tools)")
+    return Path(found)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="just fw bundle", description="Build the product firmware set.")
+    parser.add_argument("--z-apps", default="", help="the apps built with the profile release-z")
+    parser.add_argument("--from", dest="base", type=Path, default=Path.cwd(), help="what `dir` is relative to")
+    parser.add_argument("dir", type=Path)
+    parser.add_argument("names", nargs="*", metavar="name", help="only these images")
+    args = parser.parse_args(argv)
+    if unknown := sorted(set(args.names) - IMAGES.keys()):
+        parser.error(f"not in the set: {', '.join(unknown)} (it has {', '.join(IMAGES)})")
+    names = [n for n in IMAGES if not args.names or n in args.names]
+    folder = args.base / args.dir
+    at_z = [n for n in names if n in args.z_apps.split()]
+    at_s = [n for n in names if n not in at_z]
+
+    # One cargo run a profile: cargo links the images in parallel.
+    for profile, images in (("release", at_s), ("release-z", at_z)):
+        if images:
+            select = [w for n in images for w in ("--example" if n in EXAMPLES else "--bin", n)]
+            run("cargo", "build", "--locked", "--profile", profile, *select)
+    # The gate on exactly these images: enough stack, and no absolute source path left.
+    apps = [f"{n}@release-z" if n in at_z else n for n in names if n not in EXAMPLES]
+    if apps:
+        run(sys.executable, "tools/check_ram_budget.py", *apps)
+
+    folder.mkdir(parents=True, exist_ok=True)
+    tool = objcopy()
+    for name in names:
+        elf = TARGET / ("release-z" if name in at_z else "release")
+        elf = elf / "examples" / name if name in EXAMPLES else elf / name
+        run(tool, "-O", "binary", elf, folder / f"{name}.bin")
+    if not args.names:
+        version = output(sys.executable, ROOT / "tools/version.py")
+        listed = "\n".join(f"- `{n}.bin`: {what}" for n, what in IMAGES.items())
+        (folder / "README.md").write_text(README.format(version=version, images=listed), encoding="utf-8")
+        shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
+        shutil.copyfile(FIRMWARE / "THIRD-PARTY-NOTICES.md", folder / "THIRD-PARTY-NOTICES.md")
+    print(f"{len(names)} images in {folder}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -8,11 +8,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
+use tower_mqtt::api::request::PAIRING_WINDOW_DEFAULT_S;
 use tower_mqtt::payload::Pairing;
 use tower_mqtt::topics;
 use tower_protocol::props::Type;
 
-use super::{App, Modal, PAIRING_WINDOW, values};
+use super::{App, Modal, values};
 use crate::ui::{self, Dialog, Field, Key, Tone, theme};
 
 /// A revealed key hides itself after this many seconds.
@@ -273,7 +274,7 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
                     plain("Connect the node's USB cable to this computer now."),
                     plain("It is paired as soon as it shows up."),
                     Line::default(),
-                    ui::bar(left as f64 / PAIRING_WINDOW as f64, WIDTH - 6),
+                    ui::bar(left as f64 / f64::from(PAIRING_WINDOW_DEFAULT_S), WIDTH - 6),
                     quiet(format!("{} waiting, {left} s left", ui::spinner(app.tick))),
                 ],
                 vec![esc("Cancel")],
@@ -348,13 +349,13 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
             }
             for (i, (what, text)) in waits.iter().enumerate() {
                 list.push((lines.len(), i));
-                lines.push(ui::choice(text.clone(), Some(*what) == *chosen, WIDTH - 6));
+                lines.push(ui::choice(text.clone(), Some(what) == chosen.as_ref(), WIDTH - 6));
             }
             let mut keys = vec![esc("Close")];
             if !waits.is_empty() {
                 keys.insert(0, select());
             }
-            if waits.iter().any(|(what, _)| Some(*what) == *chosen) {
+            if waits.iter().any(|(what, _)| Some(what) == chosen.as_ref()) {
                 keys.insert(0, Key::new("X", "Take it back", KeyCode::Char('x')));
             }
             dialog(
@@ -418,11 +419,9 @@ fn content(app: &App, modal: &Modal) -> (Dialog, Vec<(usize, usize)>) {
         } => {
             let mut strip = field.draw(20);
             // A colour is seen, not read.
-            if values::is_color(prop)
-                && let Some(rgb) = values::parse(prop, field.text())
-            {
+            if let Some(rgb) = values::color_of(Some(prop), field.text()) {
                 strip.push_span("  ");
-                strip.push_span(values::swatch(rgb as u32));
+                strip.push_span(values::swatch(rgb));
             }
             let lines = vec![
                 plain(format!("On {}:", app.name_of(*node))),
@@ -452,7 +451,7 @@ fn ota_lines(app: &App) -> Vec<Line<'static>> {
     let Some(left) = app
         .pairing
         .as_ref()
-        .filter(|p| p.state == "open")
+        .filter(|p| p.is_open())
         .map(|p| p.remaining.unwrap_or(0))
     else {
         return vec![quiet(format!(
@@ -474,7 +473,7 @@ fn ota_lines(app: &App) -> Vec<Line<'static>> {
         step(1, "Hold the node's button for 5 s, until its LED flashes fast."),
         step(2, "Let go. It joins within a few seconds."),
         Line::default(),
-        ui::bar(left as f64 / PAIRING_WINDOW as f64, WIDTH - 6),
+        ui::bar(left as f64 / f64::from(PAIRING_WINDOW_DEFAULT_S), WIDTH - 6),
         quiet(format!(
             "{} listening for a node, {left} s left",
             ui::spinner(app.tick)

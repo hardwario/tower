@@ -5,22 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "HARDWARIO TOWER host CLI (`tower`): decodes the framed serial console of the TOWER firmware, flashes over the UART bootloader, and bridges the radio network to MQTT."
 
 [[bin]]
 name = "tower"
 path = "src/main.rs"
-
-[features]
-# The embedded MQTT broker (`tower gateway --broker`, the zero-config default), forwarded to
-# tower-mqtt, where it lives; here it gates the broker's flags. Default-on; opt out
-# (`--no-default-features`) if rumqttd's dependency weight ever hurts a build target;
-# external-broker mode (`--mqtt`) keeps working without it.
-default = ["embedded-broker", "simulate"]
-embedded-broker = ["tower-mqtt/embedded-broker"]
-# `tower gateway --simulate`. The simulated dongle lives in tower-hub, which brings the embedded
-# broker with it.
-simulate = ["dep:tower-hub", "embedded-broker"]
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
@@ -32,6 +22,7 @@ rustyline = "19"
 # no estimate from the text's width matches it.
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 anyhow.workspace = true
+thiserror.workspace = true
 # Flash/erase progress bars (tower-flasher is UI-free and reports `Progress` events).
 indicatif = "0.18"
 chrono.workspace = true
@@ -39,9 +30,6 @@ chrono.workspace = true
 # a host binary; the no-alloc discipline is the firmware's constraint, not ours).
 postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
-# The client commands read the broker's stream themselves (`nodes`); never rustls (the workspace
-# dependency says why).
-rumqttc.workspace = true
 serde_json.workspace = true
 # The correlation id of a shell request sent over MQTT (`nodes shell`).
 uuid.workspace = true
@@ -53,11 +41,13 @@ tower-flasher.workspace = true
 # The console's host side (port, session, mgmt, terminal-safe text, the data folder),
 # crates/host, shared with TOWER Playground.
 tower-host.workspace = true
-# The MQTT bridge, the embedded broker and the RPC client (crates/mqtt), shared with TOWER
-# Playground.
+# The MQTT bridge, the embedded broker and the session of its clients (crates/mqtt), shared with
+# TOWER Playground.
 tower-mqtt.workspace = true
 # The simulated dongle of `tower gateway --simulate` (crates/hub): the app's own.
-tower-hub = { workspace = true, optional = true }
+tower-hub.workspace = true
+# `tower gateway --service` ends in order when it is told to. `termination`: a SIGTERM (systemd, launchd) too.
+ctrlc = { version = "3.5", features = ["termination"] }
 # The libraries' notices are tracing events; `main` renders them as `[tower] ...` on stderr.
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -84,3 +74,6 @@ insta.workspace = true
 # into an EPIPE that our print!/println! calls unwrap into a panic. Restoring SIG_DFL makes
 # the process die quietly on the signal, matching every other Unix CLI.
 libc = "0.2"
+
+[lints]
+workspace = true

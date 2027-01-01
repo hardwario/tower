@@ -1,17 +1,16 @@
-# Release the one release line (TASKS.md, D23) on a `vX.Y.Z` tag: TOWER Playground (gui/, package
-# tower-gui) for macOS, Linux and Windows, the `tower` CLI (cli/, package tower-cli) for every
-# platform, and the product firmware built from the same commit. All three are a matched set: a
-# program and firmware from other sources refuse each other's frames (the schema tags), and the
-# app downloads `tower-firmware-v<its version>.zip` from its own release, so that name is stable.
+# Release the one release line (docs/decisions.md, D23) on a `vX.Y.Z` tag: TOWER Playground (gui/,
+# package tower-gui) for macOS, Linux and Windows, the `tower` CLI (cli/, package tower-cli) for
+# every platform, and the product firmware built from the same commit. All three are a matched set:
+# a program and firmware from other sources refuse each other's frames (the schema tags).
 #
 # The other crates are internal path dependencies with no releases or tags of their own.
 #
 # Dry run: start the workflow by hand on main (Actions > Release > Run workflow, or `gh workflow
-# run release.yml --ref main`). It runs the checks and every build and uploads the results as
-# workflow artifacts, but skips the tag gate, signs nothing (the `signing` environment admits only
-# release tags) and publishes nothing. Tags are immutable here, so a build or a signature that
-# fails after tagging burns the version for both programs: dry-run a release first whenever the
-# build or its dependencies changed.
+# run release.yml --ref main`). It runs every build and uploads the results as workflow artifacts,
+# but skips the tag gate, signs nothing (the `signing` environment admits only release tags) and
+# publishes nothing. The tests are ci.yml's: a tag is released only if they passed on its commit.
+# Tags are immutable here, so a build or a signature that fails after tagging burns the version for
+# both programs: dry-run a release first whenever the build or its dependencies changed.
 #
 # Signing (tag runs only, in the `signing` environment): Developer ID, hardened runtime and
 # notarization for the macOS app, its dmg and the universal `tower`; Azure Artifact Signing
@@ -45,19 +44,18 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # MUST equal `channel` in rust-toolchain.toml (ci.yml's `audit` job enforces it).
-  RUST_TOOLCHAIN: "1.101.0"
 
 # Every action is pinned to a full commit SHA (the comment names the release), bumped with a
 # 7-day cooldown. No build cache anywhere: a cache saved under a tag is never reused, and a
 # release should not restore one.
 jobs:
-  # Gate 1: only a tag that names a commit already on main, whose CI went green, may release:
+  # The gate: only a tag that names a commit already on main, whose CI went green, may release:
   # pushing a tag must not be a way to ship an unreviewed or red commit.
   verify:
     name: Verify tag (version, on main, CI green)
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     permissions:
       contents: read
       actions: read # read the CI workflow's runs for the tagged commit
@@ -67,18 +65,10 @@ jobs:
           fetch-depth: 0 # full history + origin/main for the ancestry check
           persist-credentials: false
 
-      # tower-cli and tower-gui inherit the workspace's version (`[workspace.package]` in the root
-      # Cargo.toml); the app's npm project carries it too (gui/src/repo.test.ts holds them equal).
-      - name: Verify tag matches the workspace and the app's versions
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          cargo_ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          npm_ver="$(python3 -c 'import json; print(json.load(open("gui/package.json"))["version"])')"
-          echo "tag=$tag  cargo=$cargo_ver  npm=$npm_ver"
-          if [ "$tag" != "$cargo_ver" ] || [ "$tag" != "$npm_ver" ]; then
-            echo "::error::Tag v$tag does not match the workspace version $cargo_ver (Cargo.toml) and the app's $npm_ver (gui/package.json)"
-            exit 1
-          fi
+      # The workspace's version (the CLI and the app inherit it), the firmware's and the app's npm
+      # project's: one number, and the tag's.
+      - name: Verify the tag names the version
+        run: python3 tools/version.py --check
 
       - name: Verify the tagged commit is on main
         run: |
@@ -119,61 +109,18 @@ jobs:
             sleep 30
           done
 
-  # Gate 2: on the exact tagged tree, the host workspace's fmt, clippy and tests, and the app's
-  # checks (the front end, the notices, clippy and the tests of tower-gui), on the release's
-  # Linux runner.
-  checks:
-    name: fmt + clippy + test (workspace and app)
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install libudev and the WebView's libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libudev-dev pkg-config libwebkit2gtk-4.1-dev librsvg2-dev patchelf
-      - name: Install Rust (rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --exclude tower-gui --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --workspace --exclude tower-gui --locked
-      - name: The app's front end (check, tests, bundle, notices)
-        working-directory: gui
-        run: |
-          npm ci
-          npm run check
-          npm test
-          npm run build
-      - name: Third-party notices up to date
-        run: python3 tools/notices.py --check
-      - name: Clippy + test (tower-gui)
-        run: |
-          cargo clippy -p tower-gui --all-targets --locked -- -D warnings
-          cargo test -p tower-gui --locked
-
   # The `tower` CLI, an archive per platform (macOS one universal binary). The Linux archives are
   # final here; the macOS and Windows folders go to the sign jobs, which sign, pack and checksum
   # them (a dry run leaves them unsigned as workflow artifacts).
   build-cli:
     name: CLI (${{ matrix.target }})
-    needs: [verify, checks]
+    needs: verify
     # A dry run skips `verify`; a skipped need would otherwise skip this job too.
     if: >-
-      ${{ !cancelled() && needs.checks.result == 'success' &&
-          (needs.verify.result == 'success' ||
-           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+      ${{ !cancelled() && (needs.verify.result == 'success' ||
+          (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -193,10 +140,11 @@ jobs:
           - target: universal-apple-darwin
             os: macos-latest
             cross: false
-            rust-targets: aarch64-apple-darwin, x86_64-apple-darwin
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             cross: false
+            rust-targets: x86_64-pc-windows-msvc
     defaults:
       run:
         shell: bash
@@ -205,14 +153,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # rust-toolchain.toml's components + targets are installed too, so rustup never has to
-      # auto-install anything when cargo reads it.
-      - name: Install Rust (rust-toolchain.toml pin + target)
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.rust-targets || matrix.target }}, thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      # For the targets this machine builds itself; a cross image has its own.
+      - name: Install the macOS and Windows targets
+        if: matrix.rust-targets
+        run: rustup target add ${{ matrix.rust-targets }}
 
       # The Linux builds get libudev and the vendored OpenSSL's perl + make inside the cross
       # images (the root Cross.toml).
@@ -272,18 +218,13 @@ jobs:
           if ($crt) { Write-Error "tower.exe depends on the C runtime: $crt"; exit 1 }
 
       # Archive name = tag + target, e.g. tower-cli-v1.3.0-aarch64-unknown-linux-gnu.tar.gz (a dry
-      # run: the workspace's version and the commit, tower-cli-1.2.0-c4eb3a7-..., as build-gui.yml).
+      # run: the version and the commit, tower-cli-1.3.0-c4eb3a7-...; tools/version.py).
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            v="$GITHUB_REF_NAME"
-          else
-            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-${GITHUB_SHA::7}"
-          fi
-          name="tower-cli-$v-${TARGET}"
+          name="tower-cli-$(python3 tools/version.py)-${TARGET}"
           mkdir -p "out/$name"
           cp docs/cli/cli.md "out/$name/README.md"
           cp LICENSE THIRD-PARTY-NOTICES.md "out/$name/"
@@ -313,11 +254,10 @@ jobs:
   # The build is build-gui.yml, which nightly.yml runs every night too.
   build-gui:
     name: App
-    needs: [verify, checks]
+    needs: verify
     if: >-
-      ${{ !cancelled() && needs.checks.result == 'success' &&
-          (needs.verify.result == 'success' ||
-           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+      ${{ !cancelled() && (needs.verify.result == 'success' ||
+          (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
     uses: ./.github/workflows/build-gui.yml
 
   # The product firmware from the same commit, as raw images for `tower flash`: the matched set
@@ -325,93 +265,33 @@ jobs:
   # embedded toolchain.
   firmware:
     name: Build firmware images
-    needs: [verify, checks]
+    needs: verify
     if: >-
-      ${{ !cancelled() && needs.checks.result == 'success' &&
-          (needs.verify.result == 'success' ||
-           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+      ${{ !cancelled() && (needs.verify.result == 'success' ||
+          (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust (rust-toolchain.toml pin) + thumbv6m
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: thumbv6m-none-eabi
-          components: rustfmt, clippy, llvm-tools
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
       - name: Install flip-link (the firmware linker)
         run: cargo install --locked --version 0.1.12 flip-link
-      # Inside firmware/, so its .cargo/config.toml (target + flip-link) applies. The images are
-      # what `just fw build app <name>` makes (objcopy -O binary of the release ELF).
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      # The set is the recipe's (firmware/tools/bundle.py): which images, how each is built, the RAM
+      # budget of exactly these, the README.md and the licences.
       - name: Build + package
-        shell: bash
-        working-directory: firmware
         run: |
-          # Each app at its profile, as `just fw build` does: `z_apps` (firmware/justfile) at
-          # opt-level "z" (profile release-z), the rest at "s" (TASKS.md, D14).
-          apps=(radio_button radio_motion radio_control radio_gateway)
-          z_apps=(radio_climate radio_thermostat)
-          examples=(blinky)
-          # Relative source paths in the images, as the justfile exports them (its `_registry` and
-          # `_root`; TASKS.md, T32): about 2 KB per image, and the same size wherever built.
-          registry="${CARGO_HOME:-$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/"
-          root="$(cd .. && pwd)"
-          export CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS="--remap-path-prefix=$registry= --remap-path-prefix=$root/="
-          args=()
-          for a in "${apps[@]}"; do args+=(--bin "$a"); done
-          for e in "${examples[@]}"; do args+=(--example "$e"); done
-          cargo build --locked --release "${args[@]}"
-          z_args=()
-          for a in "${z_apps[@]}"; do z_args+=(--bin "$a"); done
-          cargo build --locked --profile release-z "${z_args[@]}"
-          # The budget gate on exactly these images: RAM floor, and no absolute source path left.
-          budget=("${apps[@]}")
-          for a in "${z_apps[@]}"; do budget+=("$a@release-z"); done
-          python3 tools/check_ram_budget.py "${budget[@]}"
-          objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy"
-          # The tag in a release; a dry run: the workspace's version and the commit, as build-gui.yml.
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            v="$GITHUB_REF_NAME"
-          else
-            v="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ../Cargo.toml)-${GITHUB_SHA::7}"
-          fi
-          staging="tower-firmware-$v"
-          mkdir "../$staging"
-          for a in "${apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/$a" "../$staging/$a.bin"; done
-          for a in "${z_apps[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release-z/$a" "../$staging/$a.bin"; done
-          for e in "${examples[@]}"; do "$objcopy" -O binary "target/thumbv6m-none-eabi/release/examples/$e" "../$staging/$e.bin"; done
-          cp ../LICENSE THIRD-PARTY-NOTICES.md "../$staging/"
-          cat > "../$staging/README.md" <<EOF
-          # TOWER firmware $v
-
-          Raw images for \`tower flash <image>.bin\` (the \`tower\` binary of the same release; TOWER
-          Playground of the same release reads this archive and flashes them too):
-
-          - \`radio_button.bin\`: the push-button node (Core Module)
-          - \`radio_climate.bin\`: the climate node (Core Module; Climate Module, CO2 Module)
-          - \`radio_motion.bin\`: the motion node (Core Module, PIR Module)
-          - \`radio_control.bin\`: the relay and LED strip node (Core Module; Power Module, Relay Module)
-          - \`radio_thermostat.bin\`: the thermostat node (Core Module)
-          - \`radio_gateway.bin\`: the gateway (Radio Dongle)
-          - \`blinky.bin\`: the LED blink example
-
-          The node images are for the Core Module r2. For a Core Module r1, build from the tag
-          with the \`core-module-r1\` feature (docs/firmware/console.md, "Core Module rev 1.3 (native
-          USB)").
-
-          In https://github.com/hardwario/tower, docs/getting-started.md leads from the boards to
-          their values, docs/firmware/taf.md describes the nodes and docs/firmware/gateway.md the
-          gateway.
-
-          The images are MIT-licensed (\`LICENSE\`) and contain software by others, listed with its
-          licenses in \`THIRD-PARTY-NOTICES.md\`.
-          EOF
-          cd ..
-          zip -qr "$staging.zip" "$staging"
-          sha256sum "$staging.zip" > "$staging.zip.sha256"
-          ls -l "$staging"
+          folder="tower-firmware-$(python3 tools/version.py)"
+          just fw bundle "$folder"
+          zip -qr "$folder.zip" "$folder"
+          sha256sum "$folder.zip" > "$folder.zip.sha256"
+          ls -l "$folder"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware
@@ -431,6 +311,7 @@ jobs:
     # never published.
     if: github.ref_type == 'tag'
     runs-on: windows-latest
+    timeout-minutes: 60
     environment: signing
     permissions:
       id-token: write
@@ -516,6 +397,7 @@ jobs:
     needs: [build-cli, build-gui]
     if: github.ref_type == 'tag'
     runs-on: macos-latest
+    timeout-minutes: 60
     environment: signing
     permissions:
       contents: read
@@ -640,6 +522,7 @@ jobs:
     # Only a pushed tag: a dry run started on a tag must not replace the assets of its release.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write # create the release + upload assets
       id-token: write # OIDC token for the Sigstore signing certificate
@@ -727,7 +610,7 @@ jobs:
 
             ### TOWER Playground
             The desktop app: pair nodes to the Radio Dongle, watch what they report, run rules
-            on it, bridge it to MQTT and flash the firmware.
+            on it and bridge it to MQTT.
 
             | Platform | File |
             |----------|------|
@@ -758,9 +641,9 @@ jobs:
             ### Firmware
             `tower-firmware-${{ github.ref_name }}.zip` holds the product firmware: the radio
             nodes for the Core Module r2 (`radio_button.bin`, `radio_climate.bin`,
-            `radio_motion.bin`, `radio_control.bin`, `radio_thermostat.bin`), the gateway
-            (`radio_gateway.bin`) and `blinky.bin`. Flash them with `tower flash
-            radio_button.bin` or from TOWER Playground.
+            `radio_motion.bin`, `radio_actuator.bin`, `radio_thermostat.bin`), the gateway
+            (`radio_gateway.bin`) and `blinky.bin`. Unpack it and flash an image with `tower flash
+            radio_button.bin`.
 
             ### Verify
             The macOS app, dmg and CLI are signed with HARDWARIO's Developer ID and notarized;

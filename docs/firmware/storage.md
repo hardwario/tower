@@ -7,14 +7,15 @@ covers the layout, how it wears, what the SDK writes and how often, the tuning k
 rules an app should follow so the EEPROM lasts the product's life.
 
 > **Status: implemented and hardware-verified.** The store, the wear telemetry
-> (`system eeprom print`), and the boot-loop backoff all run on the Core Module. The
+> (`system eeprom status`), and the boot-loop backoff all run on the Core Module. The
 > background maintenance task (incremental compaction, below) is implemented and host-tested;
 > its stall-slicing numbers are datasheet/bench-derived but not yet re-verified on the bench.
 
 ## The store
 
-- One store over the whole data EEPROM, namespaced so subsystems can't collide: `NS_NET`
-  (radio), `NS_SYS` (console session), `NS_SHELL` (settings), `NS_APP` (yours). Take a
+- One store over the whole data EEPROM, namespaced so subsystems can't collide: `NS_NET` (radio),
+  `NS_SYS` (console session), `NS_SETTINGS` (the settings), `NS_NODE` (a taf node's pairing),
+  `NS_GATEWAY` (the gateway's node registry), `NS_STRIP` (the strip player), `NS_APP` (yours). Take a
   scoped view with `b.kv.scope(NS_APP)`; every get/set is then keyed by an 8-bit local.
 - Records are `[tag(2) | len(2) | crc(4) | value | pad]`; values up to `MAX_VALUE` (256 B). The
   pad (0 to 3 zero bytes, outside the CRC) rounds every record up to whole 32-bit words, so a
@@ -70,7 +71,7 @@ rules an app should follow so the EEPROM lasts the product's life.
 - **Stale error flags.** embassy-stm32 (0.6) checks the `FLASH_SR` error flags after each
   EEPROM program but clears them only after a program that succeeded, and its unlock does not
   clear them: one failed program used to fail every later one until a reset (bench 2026-11-09, a
-  `radio_control` node with its strip running lost every write for the rest of its uptime). The
+  `radio_actuator` node with its strip running lost every write for the rest of its uptime). The
   storage clears the flags before each program, and retries a failed program once after logging
   it (`storage: EEPROM program at 0x... failed (SR 0x...)`, the flags tell the cause).
   Upstream fixed it after 0.6.0 (embassy-rs/embassy#7307, the unified flash driver: its L0
@@ -137,7 +138,7 @@ Residual stall budget:
 | Steady state (default `app!`: maintenance task running) | ~14 ms slices; commit slice ~tens of ms |
 | Sync fallback, dead half pre-blanked (store filled mid-flip / no proactive room) | ≤ ~2.6 s (copy pass only; the blank pass reads-and-skips) |
 | Sync fallback, maintenance never ran (custom entry without the task) | ~5.2 s (blank + copy), as before |
-| Factory wipe (`system eeprom wipe confirm`, `examples/kv_wipe.rs`) | ~2.6 s (dead half pre-blanked) / ~5.2 s |
+| Factory wipe (`system eeprom wipe confirm`, `bench/kv_wipe.rs`) | ~2.6 s (dead half pre-blanked) / ~5.2 s |
 
 **Watchdog across a stall.** The executor (and with it the IWDG feeder task) is frozen for
 the whole of a synchronous run, so the storage layer reloads an armed IWDG after every EEPROM
@@ -196,7 +197,7 @@ order of:
 100,000 flips × ~3 KB ≈ 3 × 10⁸ bytes ≈ 2 × 10⁷ small (12 to 16 B) records
 ```
 
-Treat **~10⁷ writes** as the working budget. `system eeprom print` reports the live flip count
+Treat **~10⁷ writes** as the working budget. `system eeprom status` reports the live flip count
 against `FLIP_BUDGET`.
 
 ## What the SDK writes, and how often
@@ -207,10 +208,10 @@ The SDK is deliberately frugal (nothing writes per radio message):
 |---|---|---|
 | TX-counter watermark (`NS_NET`) | reserve-ahead: once per `RESERVE` = 1024 sends, and once at boot | amortized to ~nothing |
 | Per-lane last-seen (`NS_NET`) | lazy: once per `P` = 32 *accepted receives* on a lane (every accept on a sleeping node: `set_lane_persist_period(1)`) | **∝ RX traffic** |
-| Registry format marker (`NS_APP`, gateway) | once, on a fresh store (never rewritten per boot) | once |
+| Registry format marker (`NS_GATEWAY`) | once, on a fresh store (never rewritten per boot) | once |
 | Session id (`NS_SYS`) | once per boot (suppressed while boot-looping) | ∝ boots |
 | FHSS epoch (`NS_NET`) | once per gateway (master) boot | ∝ gateway boots |
-| Settings (`NS_SHELL`) | on an explicit setting change | user-driven, rare |
+| Settings (`NS_SETTINGS`) | on an explicit setting change | user-driven, rare |
 
 For a typical sensor node this is a handful of writes per day → decades. The one path that
 scales with load is a **busy gateway's last-seen** persistence (see `P` below).
@@ -239,7 +240,7 @@ stamped once on a fresh store, not on every boot).
 
 ## Wear telemetry
 
-`system eeprom print` (or `Nv::flip_generation()` / `free_bytes()` / `live_bytes()` /
+`system eeprom status` (or `Nv::flip_generation()` / `free_bytes()` / `live_bytes()` /
 `dead_half_blank()`):
 
 ```
@@ -252,20 +253,20 @@ resets: 1
 ```
 
 `flips` is the store's lifetime compaction count (the persisted superblock generation) against
-`FLIP_BUDGET`; proactive background flips count here too. They trigger at the 528 B threshold
-rather than at full, so each flip absorbs ~2.5 KB of appends instead of ~3 KB: a ~20 % higher
-flip rate, well inside the conservative budget (the gauge already under-reports true life ~2×). `live` is the packed size of the
-latest record per key; `free` the appendable room left in the active half (a flip reclaims
-`used − live`); `dead-half blanked` reports whether maintenance has pre-blanked the inactive
-half (the next flip then skips its blank pass). `resets` is the current consecutive-fast-reset
-run (see below). Reading it is a pure EEPROM **read**; polling telemetry adds no wear.
+`FLIP_BUDGET`; proactive background flips count here too. They trigger at the 528 B threshold rather
+than at full, so each flip absorbs ~2.5 KB of appends instead of ~3 KB: a ~20 % higher flip rate, well
+inside the conservative budget (the gauge already under-reports true life ~2×). `live` is the packed
+size of the latest record per key; `free` the appendable room left in the active half (a flip reclaims
+`used − live`); `dead-half blanked` reports whether maintenance has pre-blanked the inactive half (the
+next flip then skips its blank pass). `resets` is the current consecutive-fast-reset run (see below).
+Reading it is a pure EEPROM **read**; polling telemetry adds no wear.
 
 ## Factory reset (wipe)
 
-`system eeprom wipe confirm` (USB console only; refused over the radio remote shell with
-`R_DENIED`) and the `kv_wipe` example drop **every** key: pairing keys, peer tables, replay
-lanes, the TX watermark, settings, the session counter. (To remove one key, use
-`kv.delete(key)`; the wipe is the whole-device reset.)
+`system eeprom wipe confirm` (USB console only; refused over the radio remote shell: `Denied`) and the
+`kv_wipe` example drop **every** key: pairing keys, peer tables, replay lanes, the TX watermark,
+settings, the session counter. (To remove one key, use `kv.delete(key)`; the wipe is the whole-device
+reset.)
 
 It is a **flip to an empty live set** (`tower_kv::wipe` / `storage::factory_wipe`), using the
 compaction flip's own commit discipline:
@@ -317,4 +318,4 @@ The store is for configuration and slowly-changing state, not a scratchpad or a 
   a table on the stack. A write of one more is refused (`TooManyKeys`) and changes nothing; an update
   or a deletion always goes.
 - **Batch related fields** into one record rather than writing several keys in a burst.
-- Check `system eeprom print` during development to see how fast a workload is spending flips.
+- Check `system eeprom status` during development to see how fast a workload is spending flips.

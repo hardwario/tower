@@ -3,25 +3,8 @@
 //! configurable prefix (default `tower/`); node topics address nodes by **fixed hex
 //! addr** (`nodes/0x0000ab12/…`); names are mutable metadata and live only in payloads.
 //! The human reference (every topic, payload and RPC op) is `docs/cli/mqtt-api.md`; keep it in step.
-//!
-//! | topic (under prefix)            | dir | retain | payload (`payload.rs`)        |
-//! |---------------------------------|-----|--------|-------------------------------|
-//! | `gateway/status`                | gw→ | yes+LWT| `Status`                      |
-//! | `gateway/stats`                 | gw→ | yes    | `Stats`                       |
-//! | `gateway/pairing`               | gw→ | yes    | `Pairing`                     |
-//! | `gateway/cmd`                   | →gw | no     | `RpcRequest`                  |
-//! | `gateway/rsp/{id}`              | gw→ | no     | `RpcResponse` (clients share the `gateway/rsp/+` filter) |
-//! | `nodes/{addr}`                    | gw→ | yes    | `Node` (empty = removed)      |
-//! | `nodes/{addr}/state/{prop}`       | gw→ | yes    | `State` (a property's value)  |
-//! | `nodes/{addr}/event/{prop}`       | gw→ | no     | `PropEvent`                   |
-//! | `nodes/{addr}/set/{prop}`         | →gw | no     | a value (see `payload::parse_set`) |
-//! | `nodes/{addr}/uplink`             | gw→ | no     | `UplinkDebug`                 |
-//! | `nodes/{addr}/shell/req`          | →gw | no     | `ShellReq`                    |
-//! | `nodes/{addr}/shell/rsp`          | gw→ | no     | `ShellRsp`                    |
-//! | `nodes/{addr}/shell/pending`      | gw→ | yes    | `[PendingEntry]` (queue mirror)|
-//! | `tables/{fingerprint}`            | gw→ | yes    | `Table` (what a node of it has) |
-//! | `radio/rssi`                    | gw→ | no     | `RadioRssi`                   |
-//! | `radio/rx` / `radio/tx`         | gw→ | no     | `RadioRx` / `RadioTx`         |
+
+use tower_protocol::props::{Access, Prop};
 
 /// Normalize a user-supplied prefix: trailing `/` guaranteed, empty allowed ("" = no
 /// prefix). `tower` and `tower/` both become `tower/`.
@@ -34,17 +17,27 @@ pub fn normalize_prefix(prefix: &str) -> String {
     }
 }
 
-/// Refuse a prefix that cannot form valid topics: the MQTT wildcards `+`/`#` are illegal in a
-/// publish topic (every publish would be refused) and a NUL is illegal anywhere.
+/// Whether `topic` can be published to: MQTT takes none that is empty, or has a wildcard or a NUL.
+pub fn is_publishable(topic: &str) -> bool {
+    !topic.is_empty() && !topic.contains(['+', '#', '\0'])
+}
+
+/// Refuse a prefix that cannot form valid topics, and a `$` at its head, which marks a broker's own
+/// topics (no `#` subscription sees them).
 pub fn check_prefix(prefix: &str) -> Result<(), String> {
-    if prefix.contains(['+', '#', '\0']) {
-        Err(format!(
-            "invalid MQTT topic prefix \"{}\": `+`, `#` and NUL are not allowed",
-            prefix.escape_debug()
-        ))
+    let why = if prefix.is_empty() {
+        return Ok(());
+    } else if prefix.starts_with('$') {
+        "topics that start with `$` are the broker's own"
+    } else if !is_publishable(prefix) {
+        "a topic has no wildcard (`+`, `#`) and no NUL"
     } else {
-        Ok(())
-    }
+        return Ok(());
+    };
+    Err(format!(
+        "invalid MQTT topic prefix \"{}\": {why}",
+        prefix.escape_debug()
+    ))
 }
 
 /// Canonical hex form of a node addr, as used in topics: `0x` + 8 lowercase hex digits. (A table's
@@ -56,10 +49,8 @@ pub fn node_hex(addr: u32) -> String {
 /// Parse the canonical hex form (strict: exactly what [`node_hex`] emits, case-insensitive).
 pub fn parse_node_hex(s: &str) -> Option<u32> {
     let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
-    if hex.len() != 8 {
-        return None;
-    }
-    u32::from_str_radix(hex, 16).ok()
+    let digits = hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()); // no sign
+    digits.then(|| u32::from_str_radix(hex, 16).ok()).flatten()
 }
 
 pub fn gateway_status(prefix: &str) -> String {
@@ -77,10 +68,8 @@ pub fn gateway_cmd(prefix: &str) -> String {
 pub fn gateway_rsp(prefix: &str, rpc_id: &str) -> String {
     format!("{prefix}gateway/rsp/{rpc_id}")
 }
-/// The ONE response filter every client shares (`gateway/rsp/+`), correlating by id. A
-/// per-RPC `gateway/rsp/{uuid}` subscription would cost the embedded broker a fresh commit
-/// log per call that rumqttd never frees on unsubscribe: unbounded growth for a long-lived
-/// broker. One shared filter = one bounded log.
+/// The one response filter of every client (`gateway/rsp/+`), which matches the responses by their id. It is
+/// subscribed once, when the link comes up, so no response can be faster than its subscription.
 pub fn gateway_rsp_filter(prefix: &str) -> String {
     format!("{prefix}gateway/rsp/+")
 }
@@ -99,10 +88,23 @@ pub fn table(prefix: &str, fingerprint: u32) -> String {
 pub fn table_filter(prefix: &str) -> String {
     format!("{prefix}tables/+")
 }
-/// A property's retained value (`nodes/{addr}/state/{prop}`), named by the node's table
+/// The retained value of a state or a control (`nodes/{addr}/state/{prop}`), named by the node's table
 /// (`tower_protocol::table`).
 pub fn node_state(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/state/{prop}", node_hex(addr))
+}
+/// The retained value of a setting (`nodes/{addr}/setting/{prop}`).
+pub fn node_setting(prefix: &str, addr: u32, prop: &str) -> String {
+    format!("{prefix}nodes/{}/setting/{prop}", node_hex(addr))
+}
+/// Where the value of `prop` is published: an event's, a setting's, or a state's (a control's too).
+pub fn node_prop(prefix: &str, addr: u32, prop: &Prop) -> String {
+    let topic = match prop.access {
+        Access::Event => node_event,
+        Access::Setting { .. } | Access::LocalSetting { .. } => node_setting,
+        Access::State | Access::Control => node_state,
+    };
+    topic(prefix, addr, prop.name)
 }
 /// An event property (`nodes/{addr}/event/{prop}`).
 pub fn node_event(prefix: &str, addr: u32, prop: &str) -> String {
@@ -111,6 +113,10 @@ pub fn node_event(prefix: &str, addr: u32, prop: &str) -> String {
 /// A client's set of the property `prop` of `addr` (`nodes/{addr}/set/{prop}`).
 pub fn node_set(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/set/{prop}", node_hex(addr))
+}
+/// Why a set of the property `prop` of `addr` will not reach the node (`nodes/{addr}/rejected/{prop}`).
+pub fn node_rejected(prefix: &str, addr: u32, prop: &str) -> String {
+    format!("{prefix}nodes/{}/rejected/{prop}", node_hex(addr))
 }
 /// The gateway's property-command subscription (`nodes/+/set/+`).
 pub fn set_filter(prefix: &str) -> String {
@@ -129,20 +135,18 @@ pub fn node_shell_req(prefix: &str, addr: u32) -> String {
 pub fn node_shell_rsp(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/shell/rsp", node_hex(addr))
 }
-pub fn node_shell_pending(prefix: &str, addr: u32) -> String {
-    format!("{prefix}nodes/{}/shell/pending", node_hex(addr))
+/// The commands on their way to `addr` (`nodes/{addr}/queue`).
+pub fn node_queue(prefix: &str, addr: u32) -> String {
+    format!("{prefix}nodes/{}/queue", node_hex(addr))
 }
 pub fn radio_rssi(prefix: &str) -> String {
     format!("{prefix}radio/rssi")
-}
-pub fn radio_rx(prefix: &str) -> String {
-    format!("{prefix}radio/rx")
 }
 pub fn radio_tx(prefix: &str) -> String {
     format!("{prefix}radio/tx")
 }
 
-/// Pure radio diagnostics (`radio/rssi|rx|tx` and the raw `nodes/{addr}/uplink` debug feed):
+/// Pure radio diagnostics (`radio/rssi|tx` and the raw `nodes/{addr}/uplink` debug feed):
 /// high-rate, superseded within a second, worthless once stale. The publisher drops these
 /// first when the broker link is down or backlogged; events, replies and retained state are
 /// never in this class.
@@ -193,7 +197,7 @@ pub fn classify(prefix: &str, topic: &str) -> Inbound {
     if let Some(tail) = rest.strip_prefix("nodes/")
         && let Some((hex, prop)) = tail.split_once("/set/")
         && let Some(addr) = parse_node_hex(hex)
-        && !prop.is_empty()
+        && is_publishable(prop) // a refused one is published under `rejected/`
         && !prop.contains('/')
     {
         return Inbound::Set(addr, prop.to_string());
@@ -205,7 +209,6 @@ pub fn classify(prefix: &str, topic: &str) -> Inbound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radio {
     Rssi,
-    Rx,
     Tx,
 }
 
@@ -222,17 +225,21 @@ pub enum Published {
     Pairing,
     /// `gateway/cmd`: a client's RPC request.
     Cmd,
-    /// `gateway/rsp/{id}`: the response to request `id`.
+    /// `gateway/rsp/{id}`: [`api::Response`](crate::api::Response) to request `id`.
     Rsp(String),
     /// `nodes/{addr}`: [`payload::Node`](crate::payload::Node); an empty payload = removed.
     Node(u32),
-    /// `nodes/{addr}/state/{prop}`: a property's retained value; `prop` may be grouped
+    /// `nodes/{addr}/state/{prop}`: a state's or a control's retained value; `prop` may be grouped
     /// (`temperature/system`); an empty payload = gone.
     State(u32, String),
+    /// `nodes/{addr}/setting/{prop}`: a setting's retained value; an empty payload = gone.
+    Setting(u32, String),
     /// `nodes/{addr}/event/{prop}`: [`payload::PropEvent`](crate::payload::PropEvent).
     Event(u32, String),
     /// `nodes/{addr}/set/{prop}`: a client's set.
     Set(u32, String),
+    /// `nodes/{addr}/rejected/{prop}`: [`payload::Rejected`](crate::payload::Rejected).
+    Rejected(u32, String),
     /// `nodes/{addr}/uplink`: the raw envelope (diagnostic).
     Uplink(u32),
     /// `nodes/{addr}/key-renewed`: [`payload::KeyRenewed`](crate::payload::KeyRenewed).
@@ -241,11 +248,12 @@ pub enum Published {
     ShellReq(u32),
     /// `nodes/{addr}/shell/rsp`: a response chunk.
     ShellRsp(u32),
-    /// `nodes/{addr}/shell/pending`: the node's queue mirror.
-    ShellPending(u32),
+    /// `nodes/{addr}/queue`: [`payload::Queued`](crate::payload::Queued), a list of them; an empty
+    /// payload = the node was removed.
+    Queue(u32),
     /// `tables/{fingerprint}`: [`payload::Table`](crate::payload::Table).
     Table(u32),
-    /// `radio/rssi|rx|tx`.
+    /// `radio/rssi|tx`.
     Radio(Radio),
     /// Not a topic of the tree (another prefix, a malformed address, an unknown level).
     Other,
@@ -265,7 +273,6 @@ pub fn classify_published(prefix: &str, topic: &str) -> Published {
         "gateway/pairing" => return Published::Pairing,
         "gateway/cmd" => return Published::Cmd,
         "radio/rssi" => return Published::Radio(Radio::Rssi),
-        "radio/rx" => return Published::Radio(Radio::Rx),
         "radio/tx" => return Published::Radio(Radio::Tx),
         _ => {}
     }
@@ -294,14 +301,16 @@ pub fn classify_published(prefix: &str, topic: &str) -> Published {
         "key-renewed" => Published::KeyRenewed(addr),
         "shell/req" => Published::ShellReq(addr),
         "shell/rsp" => Published::ShellRsp(addr),
-        "shell/pending" => Published::ShellPending(addr),
+        "queue" => Published::Queue(addr),
         _ => match sub.split_once('/') {
             Some(("state", prop))
                 if one(prop) || prop.split_once('/').is_some_and(|(a, b)| one(a) && one(b)) =>
             {
                 Published::State(addr, prop.to_string())
             }
+            Some(("setting", prop)) if one(prop) => Published::Setting(addr, prop.to_string()),
             Some(("event", prop)) if one(prop) => Published::Event(addr, prop.to_string()),
+            Some(("rejected", prop)) if one(prop) => Published::Rejected(addr, prop.to_string()),
             Some(("set", prop)) if one(prop) => Published::Set(addr, prop.to_string()),
             _ => Published::Other,
         },
@@ -311,6 +320,7 @@ pub fn classify_published(prefix: &str, topic: &str) -> Published {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower_protocol::props;
 
     #[test]
     fn every_topic_of_the_tree_is_classified() {
@@ -332,6 +342,14 @@ mod tests {
             Published::State(0xAB12, "setpoint".into())
         );
         assert_eq!(
+            c(&format!("nodes/{a}/setting/heartbeat")),
+            Published::Setting(0xAB12, "heartbeat".into())
+        );
+        assert_eq!(
+            c(&format!("nodes/{a}/rejected/setpoint")),
+            Published::Rejected(0xAB12, "setpoint".into())
+        );
+        assert_eq!(
             c(&format!("nodes/{a}/event/button")),
             Published::Event(0xAB12, "button".into())
         );
@@ -346,14 +364,10 @@ mod tests {
         );
         assert_eq!(c(&format!("nodes/{a}/shell/req")), Published::ShellReq(0xAB12));
         assert_eq!(c(&format!("nodes/{a}/shell/rsp")), Published::ShellRsp(0xAB12));
-        assert_eq!(
-            c(&format!("nodes/{a}/shell/pending")),
-            Published::ShellPending(0xAB12)
-        );
+        assert_eq!(c(&format!("nodes/{a}/queue")), Published::Queue(0xAB12));
         assert_eq!(c("tables/0x1234abcd"), Published::Table(0x1234_ABCD));
         assert_eq!(c(&table("", 7)), Published::Table(7));
         assert_eq!(c("radio/rssi"), Published::Radio(Radio::Rssi));
-        assert_eq!(c("radio/rx"), Published::Radio(Radio::Rx));
         assert_eq!(c("radio/tx"), Published::Radio(Radio::Tx));
         // What is not of the tree.
         for rel in [
@@ -365,9 +379,10 @@ mod tests {
             &format!("nodes/{a}/state/"),
             &format!("nodes/{a}/state/a/b/c"),
             &format!("nodes/{a}/event/a/b"),
+            &format!("nodes/{a}/setting/a/b"),
             &format!("nodes/{a}/set/a/b"),
             &format!("nodes/{a}/other"),
-            "radio/other",
+            "radio/rx",
         ] {
             assert_eq!(c(rel), Published::Other, "{rel}");
         }
@@ -406,6 +421,16 @@ mod tests {
         assert_eq!(node_shell_req(p, 0xAB), "tower/nodes/0x000000ab/shell/req");
         assert_eq!(node_set(p, 0xAB, "led"), "tower/nodes/0x000000ab/set/led");
         assert_eq!(gateway_rsp(p, "xyz"), "tower/gateway/rsp/xyz");
+        // A property is where its access says.
+        let common = |name| props::COMMON.iter().find(|p| p.name == name).unwrap();
+        for (name, topic) in [
+            ("temperature/system", "nodes/0x000000ab/state/temperature/system"),
+            ("heartbeat", "nodes/0x000000ab/setting/heartbeat"),
+            ("band", "nodes/0x000000ab/setting/band"),
+            ("button", "nodes/0x000000ab/event/button"),
+        ] {
+            assert_eq!(node_prop("", 0xAB, common(name)), topic);
+        }
         // No prefix works too (empty prefix = broker root).
         assert_eq!(gateway_cmd(""), "gateway/cmd");
     }
@@ -428,6 +453,8 @@ mod tests {
         assert!(check_prefix("").is_ok());
         assert!(check_prefix("a/+/").is_err());
         assert!(check_prefix("a/#").is_err());
+        assert!(check_prefix("$SYS/").is_err());
+        assert!(check_prefix("čidla/").is_ok());
         assert_eq!(gateway_rsp_filter("tower/"), "tower/gateway/rsp/+");
         assert_eq!(shell_req_filter("tower/"), "tower/nodes/+/shell/req");
     }
@@ -464,6 +491,9 @@ mod tests {
             classify(p, "tower/nodes/0x0000ab12/set/temperature/system"),
             Inbound::Other
         );
-        assert_eq!(classify(p, "tower/nodes/0x0000ab12/set/"), Inbound::Other);
+        for no_prop in ["", "a+b", "#", "a\0"] {
+            let topic = format!("tower/nodes/0x0000ab12/set/{no_prop}");
+            assert_eq!(classify(p, &topic), Inbound::Other, "{topic:?}");
+        }
     }
 }

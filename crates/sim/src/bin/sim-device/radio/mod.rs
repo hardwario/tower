@@ -10,10 +10,9 @@ pub mod config;
 pub mod device;
 #[path = "../../../../../../firmware/src/radio/duty.rs"]
 pub mod duty;
-#[path = "../../../../../../firmware/src/radio/frame.rs"]
-pub mod frame;
 #[path = "../../../../../../firmware/src/radio/net/mod.rs"]
 pub mod net;
 pub mod spi;
 
-pub use device::{RadioError, Spirit1};
+pub use device::{RadioError, RadioPins, Spirit1};
+pub use tower_radio::frame;

@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tower_mqtt::api::request::PAIRING_WINDOW_S;
 use tower_mqtt::topics;
 
 use super::error::ToolError;
-use crate::PairingWindow;
 use crate::state::NodeState;
 
 /// One parameter of a tool's input schema.
@@ -171,8 +171,8 @@ pub(super) const GATEWAY_LOG_LIMIT: Int<u64> = Int {
 /// `start_pairing`: how long the window stays open, within the bridge's bounds.
 pub(super) const PAIRING_WINDOW: Int<u64> = Int {
     name: "window_s",
-    min: PairingWindow::MIN_S,
-    max: Some(PairingWindow::MAX_S),
+    min: *PAIRING_WINDOW_S.start() as u64,
+    max: Some(*PAIRING_WINDOW_S.end() as u64),
     default: 120,
     description: "How long the window stays open, seconds",
     beyond: Beyond::Clamp,
@@ -306,49 +306,40 @@ pub(super) struct PublishArgs {
     pub retain: Option<bool>,
 }
 
-/// The node `key` names: its address (`0x0000ab12`, or the 8 hex digits without `0x`), its name
-/// in either Unicode form (a name typed on macOS may come decomposed, `n` and a caron for `ň`),
-/// or, when no name matches exactly, the one node whose name matches when case is ignored.
+/// The node `key` names: its address (`0x0000ab12`, or the 8 hex digits without `0x`, which a name may
+/// also be), its name in either Unicode form (a name typed on macOS may come decomposed, `n` and a
+/// caron for `ň`), or, when no name matches exactly, the one node whose name matches when case is
+/// ignored.
 pub(super) fn find_node<'a>(
     nodes: &'a BTreeMap<u32, NodeState>,
     key: &str,
 ) -> Result<&'a NodeState, ToolError> {
     let key = key.trim();
     let shown = |n: &NodeState| format!("{} ({})", n.node.name, n.node.addr);
-    let hex = topics::parse_node_hex(key).or_else(|| {
-        (key.len() == 8)
-            .then(|| u32::from_str_radix(key, 16).ok())
-            .flatten()
-    });
-    if let Some(addr) = hex {
-        if let Some(node) = nodes.get(&addr) {
-            return Ok(node);
-        }
-    } else {
-        let wanted = nfc(key);
-        if let Some(node) = nodes.values().find(|n| nfc(&n.node.name) == wanted) {
-            return Ok(node);
-        }
-        let folded = wanted.to_lowercase();
-        let close: Vec<&NodeState> = nodes
-            .values()
-            .filter(|n| nfc(&n.node.name).to_lowercase() == folded)
-            .collect();
-        match close[..] {
-            [only] => return Ok(only),
-            [] => {}
-            _ => {
-                return Err(ToolError::AmbiguousNode {
-                    key: key.to_string(),
-                    matches: close.into_iter().map(shown).collect(),
-                });
-            }
-        }
+    let addr = topics::parse_node_hex(key).or_else(|| topics::parse_node_hex(&format!("0x{key}")));
+    if let Some(node) = addr.and_then(|addr| nodes.get(&addr)) {
+        return Ok(node);
     }
-    Err(ToolError::NoSuchNode {
-        key: key.to_string(),
-        known: nodes.values().map(shown).collect(),
-    })
+    let wanted = nfc(key);
+    if let Some(node) = nodes.values().find(|n| nfc(&n.node.name) == wanted) {
+        return Ok(node);
+    }
+    let folded = wanted.to_lowercase();
+    let close: Vec<&NodeState> = nodes
+        .values()
+        .filter(|n| nfc(&n.node.name).to_lowercase() == folded)
+        .collect();
+    match close[..] {
+        [only] => Ok(only),
+        [] => Err(ToolError::NoSuchNode {
+            key: key.to_string(),
+            known: nodes.values().map(shown).collect(),
+        }),
+        _ => Err(ToolError::AmbiguousNode {
+            key: key.to_string(),
+            matches: close.into_iter().map(shown).collect(),
+        }),
+    }
 }
 
 fn nfc(name: &str) -> String {
@@ -410,16 +401,16 @@ mod tests {
                 name: name.into(),
                 kind: "button".into(),
                 table: None,
-                sleeping: true,
-                unnamed: false,
+                class: payload::Class::Sleeping,
                 last_seen: None,
+                health: payload::Health::Unknown,
                 rssi: None,
                 uplinks: 0,
                 queued: 0,
                 renewing: false,
             },
             addr_num: addr,
-            pending: Vec::new(),
+            queue: Vec::new(),
             states: BTreeMap::new(),
             heard_ts: None,
         };
@@ -429,6 +420,9 @@ mod tests {
         // Without `0x`, in another case, in the decomposed form.
         assert_eq!(find_node(&nodes, "00000002").unwrap().addr_num, 2);
         assert_eq!(find_node(&nodes, "Hall").unwrap().addr_num, 1);
+        // A name that reads like an address.
+        let named = BTreeMap::from([(1, node(1, "deadbeef"))]);
+        assert_eq!(find_node(&named, "deadbeef").unwrap().addr_num, 1);
         let nodes = BTreeMap::from([
             (1, node(1, "hall")),
             (2, node(2, "kuchyň")),

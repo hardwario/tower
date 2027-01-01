@@ -1,0 +1,151 @@
+# The long searches for what the fixed tests do not know, once a week and on demand
+# (docs/test-strategy.md). Each is a recipe anybody can run (`just sim`, `just fuzz`, `just mutants`):
+#
+# - sim: the simulated radio network (crates/sim, docs/firmware/simulation.md) with other random
+#   faults every week. A failing run is named by its number, which makes the same run again on any
+#   computer (`just sim 1 <number>`).
+# - fuzz: coverage-guided fuzzing of the shared crates (fuzz/: cargo-fuzz + libFuzzer, see
+#   docs/fuzzing.md), 10 minutes per target from the seeds (fuzz/seeds/<target>, and `just fuzz-seeds`). A
+#   crash, a hang (-timeout) or an out-of-memory fails that target's job and uploads
+#   fuzz/artifacts/<target>/ (the reproducer: `cargo +nightly fuzz run <target> <file>`, then `tmin`,
+#   then a regression unit test in the owning crate). cargo-fuzz needs a nightly toolchain; the rest
+#   of the repository is pinned to stable.
+# - mutants: mutation testing (cargo-mutants) of the crates the firmware decides with, and of the
+#   flasher: the code is changed one small piece at a time and the crate's tests are run on each
+#   change. A job fails when a mutant SURVIVES (no test noticed the change) and uploads the results
+#   (`missed.txt`, the diffs, the logs); the mutants known to change nothing are listed, with the
+#   reason, in .cargo/mutants.toml.
+#
+# Supply chain as in ci.yml: actions pinned to full commit SHAs, a read-only token, no persisted
+# credentials, cargo-fuzz and cargo-mutants installed at an exact version from their own lockfiles,
+# and every build held to a committed lockfile (the fuzz crate's with `cargo fetch --locked` first,
+# because cargo-fuzz itself has no `--locked`; the mutants' in .cargo/mutants.toml).
+
+name: Weekly
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per fuzz target
+        type: number
+        default: 600
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_FUZZ_VERSION: "0.13.2"
+  CARGO_MUTANTS_VERSION: "27.1.0"
+
+jobs:
+  sim:
+    name: simulated radio network
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 1500 runs of every test
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: just sim 1500 "$((RUN_NUMBER * 100000))"
+
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [protocol_frames, protocol_radio, protocol_table, kv_store, shell_kernels, radio_kernels, net_kernels]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      - name: Install Rust nightly (the fuzz targets)
+        run: rustup toolchain install nightly --profile minimal
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          key: ${{ matrix.target }}
+      - name: Install cargo-fuzz
+        run: cargo install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
+      - name: Hold the fuzz crate to fuzz/Cargo.lock
+        run: cargo +nightly fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_PER_TARGET: ${{ inputs.seconds || 600 }}
+        run: just fuzz "$TARGET" "$SECONDS_PER_TARGET"
+      - name: Upload the crash reproducer
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+
+  mutants:
+    name: mutants tower-${{ matrix.crate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [net, kv, protocol, gateway, radio, shell, taf, modules, hmi, strip, flasher]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mutants-${{ matrix.crate }}
+      - name: Install libudev (serialport, the flasher's serial ports)
+        if: matrix.crate == 'flasher'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - name: Install cargo-mutants
+        run: cargo install --locked --version "$CARGO_MUTANTS_VERSION" cargo-mutants
+      - name: Mutation-test tower-${{ matrix.crate }}
+        env:
+          CRATE: ${{ matrix.crate }}
+          # Two mutants at a time on the runner's four cores: each test run is itself parallel, and the
+          # timeout that catches a hanging mutant is measured on an unloaded run.
+          CARGO_MUTANTS_JOBS: "2"
+        run: just mutants "$CRATE"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.crate }}
+          path: target/mutants/${{ matrix.crate }}/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 14
