@@ -46,12 +46,13 @@ use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 use tower::led::{self, LedChannel, Pattern, Polarity, Step};
-use tower::radio::Spirit1;
+use tower::outlined::Outlined;
 use tower::radio::config::{self, Band};
 use tower::radio::net::{
     Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, RetrySpread, SendResult,
     gateway_network_key, key_agreement, peer_addr_valid, trng_ephemeral,
 };
+use tower::radio::{RadioError, Spirit1};
 use tower::storage::{
     self, APP_GATEWAY_BUCKETS, APP_GATEWAY_BUCKETS_MAX, APP_GATEWAY_FORMAT, APP_GATEWAY_HOURS, NS_APP,
     NS_SHELL, Nv, Scoped,
@@ -226,18 +227,26 @@ const DOWNLINK_REPS: u8 = 2;
 const DONE_WAIT: Duration = Duration::from_secs(3);
 /// The step of the gateway's own time, the hours it runs ([`RunHours`]): one EEPROM write each.
 const HOUR: Duration = Duration::from_secs(3600);
-/// US 915: how long the gateway stays on the pairing carrier after a commit, so the new node's
-/// commit uplinks (confirmed NodeInfo, retried for up to ~25 s) are ACKed before it hops again.
+/// How long the gateway listens for the new node after a commit, so its commit uplinks (confirmed
+/// NodeInfo, retried for up to ~25 s) are ACKed: on US 915 it stays on the pairing carrier for them
+/// before it hops again.
 const COMMIT_GRACE: Duration = Duration::from_secs(30);
 /// And how long after such an uplink: long enough for the next attempt, should the ACK be lost
 /// (`COMMIT_RETRY_MS` after the rest of this one), and no longer: a node that got it looks for the
 /// schedule at once, for 28 s, and every other node hears no beacon meanwhile.
 const COMMIT_LINGER: Duration = Duration::from_secs(5);
 
-/// US 915, just after a pairing committed: still on the pairing carrier, for the new node.
+/// How long the next pairing window waits for that, at the most. In a window the gateway answers no
+/// uplink, so one opened right after a pairing (nodes added in a row) would leave the new node without
+/// its ACK, and it would discard a key the gateway has. Long enough for three of its attempts.
+const COMMIT_HOLD: Duration = Duration::from_secs(10);
+
+/// Just after a pairing committed: listening for the new node (US 915: still on the pairing carrier).
 struct CommitGrace {
     node: u32,
-    /// Back to hopping then...
+    /// A pairing window that was opened meanwhile begins then ([`COMMIT_HOLD`]), or at `until`.
+    hold: Instant,
+    /// Back to normal then (US 915: to hopping)...
     until: Instant,
     /// ...which [`COMMIT_LINGER`] never moves past this.
     latest: Instant,
@@ -606,6 +615,48 @@ fn read_band_setting(kv: Nv) -> Band {
     }
 }
 
+/// Install every registered node into the peer table, bucket-at-a-time, and say how many. CAPACITY ==
+/// MAX_PEERS is pinned above, so a refusal here is a real invariant break: a node the registry holds
+/// but the radio won't decrypt for. Say so instead of going mute. A node whose key renewal was not
+/// finished may have either of two keys, and goes back on the list of the nodes to renew.
+///
+/// Not inlined: its buckets would be room the main loop's stack frame keeps for good.
+#[inline(never)]
+fn install_nodes(net: &mut Net, buckets: &EepromBuckets, renewal: &mut KeyRenewal, kv: Nv) -> u32 {
+    let mut node_count = 0u32;
+    for i in 0..registry::BUCKETS {
+        for rec in registry::load(buckets, i).iter() {
+            let next = registry::next_key(buckets, rec.addr).unwrap_or_else(|_| {
+                warn!(target: "gateway", "node 0x{:08x}: new key not readable (EEPROM)", rec.addr);
+                None
+            });
+            if !net.restore_peer(rec.addr, &rec.key, next) {
+                warn!(target: "gateway", "node 0x{:08x} not in the peer table, its frames will not decrypt", rec.addr);
+            }
+            if next.is_some() {
+                renewal.nodes.request(rec.addr, is_listening(rec.flags));
+            }
+            node_count += 1;
+        }
+    }
+    renewal.find_old_keys(buckets);
+    // Of a key that was replaced or removed right before the power went.
+    kv.erase_old_link_keys();
+    node_count
+}
+
+/// Bring the radio up in the place where it stays: moved there by the main loop's own code, the 1 KB of
+/// it would be room in that loop's stack frame for good (see [`Outlined`]).
+async fn start_radio(
+    place: &mut Option<Net>,
+    radio: Spirit1,
+    kv: Nv,
+    cfg: NetConfig,
+) -> Result<(), RadioError> {
+    *place = Some(Net::new(radio, kv, cfg).await?);
+    Ok(())
+}
+
 async fn run(b: Board) {
     // Hardware safety net: a hung gateway takes the whole network down; reset it rather than
     // waiting for someone to notice. 26 s is the longest nominal timeout (embassy's 32 kHz LSI
@@ -692,7 +743,9 @@ async fn run(b: Board) {
         b.radio_sdn,
         b.radio_irq,
     );
-    let mut net = match Net::new(
+    let mut place = None;
+    let started = Outlined(start_radio(
+        &mut place,
         radio,
         kv,
         NetConfig {
@@ -708,11 +761,12 @@ async fn run(b: Board) {
             // too, even though it reads as empty here (`writable` off).
             keys_stored: foreign_format || storage::radio_keys_stored(kv),
         },
-    )
-    .await
-    {
-        Ok(n) => n,
-        Err(e) => {
+    ))
+    .await;
+    let net = match (started, &mut place) {
+        (Ok(()), Some(net)) => net,
+        (started, _) => {
+            let e = started.err().unwrap_or(RadioError::Timeout);
             log::error!(target: "gateway", "radio init failed ({e}), gateway down");
             // Park, still checking in: the watchdog's liveness gate is armed, and a reset would
             // only boot into the same failure every ~30 s, each boot filing a crash record that
@@ -731,34 +785,12 @@ async fn run(b: Board) {
     net.set_retry_spread(RetrySpread::Quick);
     net.set_keyed_join(read_bool_setting(kv, SET_KEYED_JOIN, true));
 
-    // Install every registered node into the peer table, bucket-at-a-time. CAPACITY ==
-    // MAX_PEERS is pinned above, so a refusal here is a real invariant break: a node
-    // the registry holds but the radio won't decrypt for. Say so instead of going mute.
-    // (Skipped under the format guard: those buckets must not be interpreted.)
-    // A node whose key renewal was not finished may have either of two keys, and goes back on the list
-    // of the nodes to renew.
-    let mut node_count = 0u32;
     let mut renewal = KeyRenewal::new(app_kv);
-    if !foreign_format {
-        for i in 0..registry::BUCKETS {
-            for rec in registry::load(&buckets, i).iter() {
-                let next = registry::next_key(&buckets, rec.addr).unwrap_or_else(|_| {
-                    warn!(target: "gateway", "node 0x{:08x}: new key not readable (EEPROM)", rec.addr);
-                    None
-                });
-                if !net.restore_peer(rec.addr, &rec.key, next) {
-                    warn!(target: "gateway", "node 0x{:08x} not in the peer table, its frames will not decrypt", rec.addr);
-                }
-                if next.is_some() {
-                    renewal.nodes.request(rec.addr, is_listening(rec.flags));
-                }
-                node_count += 1;
-            }
-        }
-        renewal.find_old_keys(&buckets);
-        // Of a key that was replaced or removed right before the power went.
-        kv.erase_old_link_keys();
-    }
+    let node_count = if foreign_format {
+        0 // (those buckets must not be interpreted)
+    } else {
+        install_nodes(net, &buckets, &mut renewal, kv)
+    };
     STAT_NODES.store(node_count, Ordering::Relaxed);
 
     info!(
@@ -819,9 +851,9 @@ async fn run(b: Board) {
             let Ok(req) = postcard::from_bytes::<MgmtRequest>(payload) else {
                 continue;
             };
-            handle_mgmt(
+            Outlined(handle_mgmt(
                 req,
-                &mut net,
+                net,
                 &mut buckets,
                 &mut queue,
                 &mut stats,
@@ -832,19 +864,24 @@ async fn run(b: Board) {
                 band,
                 channel,
                 &led,
-            )
+            ))
             .await;
         }
         // A second check-in: the requests above (a PairingOpen's ephemeral, an EEPROM compaction
         // inside a registry write) and the pairing slice below must not add up in one stretch.
         watchdog::checkin();
 
-        renewal.prepare(&mut net, &queue, &buckets);
+        renewal.prepare(net, &queue, &buckets);
         let now_ms = Instant::now().as_millis();
 
         // 2. Radio: either a pairing-window slice or a receive slice; the two share
         //    the one radio, and pairing mode is explicit + short-lived.
-        if let Some(sess) = pairing.as_mut() {
+        let now = Instant::now();
+        let committing = grace.as_ref().is_some_and(|g| now < g.until.min(g.hold));
+        if let Some(sess) = pairing
+            .as_mut()
+            .filter(|sess| !committing || now >= sess.host.window_end())
+        {
             if hopping && !parked {
                 // US 915: OTA pairing is a fixed-channel exchange, so it runs off the hop schedule,
                 // on the rendezvous carrier (915.0 MHz) at FCC §15.249 power, which needs no
@@ -884,27 +921,33 @@ async fn run(b: Board) {
                     led.set_background(Some(HEARTBEAT));
                     pairing = None;
                     let node = peer.addr;
-                    commit_pairing(peer, req_id, &mut net, &mut buckets, renewal.hours.day()).await;
-                    if hopping {
-                        let latest = Instant::now() + COMMIT_GRACE;
-                        grace = Some(CommitGrace {
-                            node,
-                            until: latest,
-                            latest,
-                        });
-                    }
+                    Outlined(commit_pairing(
+                        peer,
+                        req_id,
+                        net,
+                        &mut buckets,
+                        renewal.hours.day(),
+                    ))
+                    .await;
+                    let now = Instant::now();
+                    grace = Some(CommitGrace {
+                        node,
+                        hold: now + COMMIT_HOLD,
+                        until: now + COMMIT_GRACE,
+                        latest: now + COMMIT_GRACE,
+                    });
                 }
             }
         } else if let Some(g) = grace.as_mut().filter(|g| Instant::now() < g.until) {
-            // US 915, just after a pairing committed: the new node's commit uplinks (confirmed, on
-            // the same fixed carrier at the same low power) still need their ACK here.
+            // Just after a pairing committed: the new node's commit uplinks still need their ACK (US 915:
+            // here, on the same fixed carrier at the same low power).
             if let Some(rx) = net.recv(RECV_SLICE).await {
                 if rx.src == g.node {
                     g.until = g.latest.min(Instant::now() + COMMIT_LINGER);
                 }
                 on_uplink(
                     &rx,
-                    &mut net,
+                    net,
                     &mut buckets,
                     &mut stats,
                     &mut queue,
@@ -938,7 +981,7 @@ async fn run(b: Board) {
                 if let Some(rx) = slot.received {
                     on_uplink(
                         &rx,
-                        &mut net,
+                        net,
                         &mut buckets,
                         &mut stats,
                         &mut queue,
@@ -948,18 +991,18 @@ async fn run(b: Board) {
                     .await;
                     listen_backoff.clear(rx.src);
                 } else if renewal.done.is_some() {
-                    renewal.send_done(&mut net, &mut listen_backoff).await;
+                    renewal.send_done(net, &mut listen_backoff).await;
                 } else if let Some(node) = listener {
-                    deliver_listening(&mut net, &mut queue, &mut listen_backoff, node, now_ms).await;
+                    deliver_listening(net, &mut queue, &mut listen_backoff, node, now_ms).await;
                 } else if let Some(node) = to_ask {
-                    renewal.ask(&mut net, node).await;
+                    renewal.ask(net, node).await;
                 }
             }
         } else if let Some(rx) = net.recv(RECV_SLICE).await {
             // 3. One authenticated uplink.
             on_uplink(
                 &rx,
-                &mut net,
+                net,
                 &mut buckets,
                 &mut stats,
                 &mut queue,
@@ -977,15 +1020,15 @@ async fn run(b: Board) {
         //     nor keep the radio out of receive.
         if pairing.is_none() && !hopping {
             if renewal.done.is_some() {
-                renewal.send_done(&mut net, &mut listen_backoff).await;
+                renewal.send_done(net, &mut listen_backoff).await;
             } else if let Some(node) = listener_due(&queue, &mut listen_backoff, &renewal) {
-                deliver_listening(&mut net, &mut queue, &mut listen_backoff, node, now_ms).await;
+                deliver_listening(net, &mut queue, &mut listen_backoff, node, now_ms).await;
             } else if let Some(node) = renewal.listener() {
-                renewal.ask(&mut net, node).await;
+                renewal.ask(net, node).await;
             }
         }
         // A node that took a frame under its new key proved it, like one that sent one.
-        renewal.renewed(&mut net, &mut buckets).await;
+        renewal.renewed(net, &mut buckets).await;
 
         // A registered node's keyed join (E4) was answered inside recv(): nothing to
         // install (its key and lane already are), just say so.

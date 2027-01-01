@@ -20,11 +20,31 @@ use core::fmt;
 /// The first id of an app's own properties; [`COMMON`] uses the ids below.
 pub const APP_BASE: u8 = 16;
 
-/// The shell settings key of a [`Access::Param`] / [`Access::LocalParam`] property: `0x20 + id`
-/// (the shell reserves `0x00..=0x0F`; `0x10..=0x1F` stay free for non-taf apps). Derived, so two
-/// properties can never alias one stored setting.
-pub const fn setting_key(id: u8) -> u8 {
-    0x20 + id
+/// The shell settings key of a [`Access::Param`] / [`Access::LocalParam`] property (the shell
+/// reserves `0x00..=0x0F`; `0x10..=0x1F` stay free for non-taf apps): `0x20 + id` for a common one,
+/// and for an app's own one of the 16 keys of its kind, from `0x20 + 16 * kind.id` on. Derived, so
+/// two properties can never alias one stored setting. That holds between kinds, too: the store
+/// outlives a reflash, and a board flashed with another app must not take the old one's
+/// `sensitivity` for its `relay-boot`.
+pub const fn setting_key(kind: &Kind, id: u8) -> u8 {
+    if id < APP_BASE {
+        return 0x20 + id;
+    }
+    assert!(
+        kind.id >= 1 && kind.id <= 13 && id < 2 * APP_BASE,
+        "a kind with settings of its own has an id of 1 to 13, and they have ids of 16 to 31"
+    );
+    0x20 + 16 * kind.id + (id - APP_BASE)
+}
+
+/// The property id of a setting of [`setting_key`]'s, whichever kind it belongs to. Of another key (the
+/// shell's own) an id that no property has.
+pub const fn setting_id(key: u8) -> u8 {
+    if key < 0x30 {
+        key.wrapping_sub(0x20)
+    } else {
+        APP_BASE + key % 16
+    }
 }
 
 /// What a property's `i32` value means.

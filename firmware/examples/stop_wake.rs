@@ -173,7 +173,8 @@ async fn run(b: Board) {
         } else {
             error!(target: "stop", "no STOP, or a wake that lost its event or ran on another clock, FAIL");
         }
-        Timer::after_secs(5).await;
+        // The raw frames go out past the SDK's duty governor: this keeps them under 1 % (EN 300 220).
+        Timer::after_secs(15).await;
     }
 }
 

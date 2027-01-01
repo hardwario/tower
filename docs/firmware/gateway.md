@@ -186,10 +186,10 @@ on that slot's channel, and the downlink window is the rest of that slot.
   commit, until 5 s after the node's last commit uplink (30 s at the most), then hops again on the
   same clock. Cable pairing is unchanged (the
   `channel` it copies is not used on `us915`).
-- **The first uplink after pairing or a reboot** waits for the schedule: two passes over the
-  rendezvous channel, 24 to 48 s of receive. One send scans for at most one 24 s cycle (the main
-  loop waits meanwhile: button events queue, up to 16), so acquisition may finish on the next
-  send; a management request on the cable ends a scan at once.
+- **The first uplink after pairing, a reboot or a restart of the gateway** waits for the schedule:
+  up to 24 s of receive, until the gateway passes the rendezvous channel. One send scans for 28 s
+  (the main loop waits meanwhile: button events queue, up to 16). A management request on the cable
+  ends a scan at once, and so does a button held for a second.
 - **Afterwards** an uplink goes out within one slot (about 0.3 s), even after a long sleep: the
   node predicts the schedule on the crystal clock, widening its beacon window by the drift since
   its last beacon, and re-anchors (receive only) 15 min after its last beacon if it has sent
@@ -198,7 +198,7 @@ on that slot's channel, and the downlink window is the rest of that slot.
 - **A listening node** (`radio_control`) pairs the same way and then stays on the schedule,
   receiving on each slot's channel, so its commands reach it in the current slot
   (docs/firmware/radio.md, "A listening node on the schedule"). Its loop finds the schedule
-  itself (`node: hop schedule locked`, 24 to 48 s after a pairing, a reboot or a gateway
+  itself (`node: hop schedule locked`, up to 24 s after a pairing, a reboot or a gateway
   restart) and its uplinks wait until then.
 
 ### Radio duty and backoff
@@ -425,7 +425,9 @@ send to.
   docs/firmware/radio.md) is ACKed and forwarded like any uplink. While a window is open the gateway listens
   only for pairing frames (registered nodes' uplinks wait for the window to end; a node retries
   them like any unacknowledged uplink), which is why a window closes as soon as it served its
-  purpose. A JOIN_REQ is answered only while a whole handshake (~1.0 s) still fits before the
+  purpose. For the same reason a window opened right after a pairing (nodes added in a row) begins only
+  when the node before it has its ACK, 5 s after that node's uplink or 10 s after its pairing at the
+  latest; the window still ends when the host expects it to. A JOIN_REQ is answered only while a whole handshake (~1.0 s) still fits before the
   window's end (`net: pairing: join request from 0x… refused: the window closes before a
   handshake could finish`), so no node is committed after the host was told the window expired. A commit can
   still take a few seconds past the window (its registry write may absorb a synchronous EEPROM
@@ -475,7 +477,7 @@ flip-link splits the 20 KB SRAM into **statics at the top** (`.data`/`.bss`/`.un
 **stack below** them, so a stack overflow faults below the RAM base instead of silently corrupting
 `.bss`. Everything an app keeps *resident* eats the statics half and shrinks the stack half:
 
-| App | Statics | Stack budget | Measured peak (SWD stack-paint, 2026-07-11) |
+| App | Statics | Stack budget | Peak, SWD stack-paint, 2026-07-11 (newer: below) |
 |---|---:|---:|---|
 | `radio_button` | ~10.8 KB | ~9.4 KB | **~6.8 KB** (radio-send + button + KV; stable under compaction churn) |
 | `radio_gateway` | ~11.4 KB | ~8.6 KB | ~3.3 KB console-idle; deep registry/mgmt paths not bench-driveable standalone, **est. ~7.5 KB** |
@@ -498,8 +500,10 @@ needs more, raise the floor *and re-measure the high-water mark on hardware*, do
 and `system stack print` reports how much was overwritten. The HIL test
 `gateway_stack_high_water_within_budget` drives the deepest console-reachable paths (fill the
 registry across all EEPROM buckets → the ~270 B bucket-codec local + a KV flip, push queue items,
-list the whole registry → mgmt chunking) and reads it back: **7360 B of 8960 B** on the bench
-(2026-07-12), under the 8 KB floor with ~1600 B to spare, confirming the earlier ~7.5 KB estimate.
+list the whole registry → mgmt chunking) and reads it back: **5,764 B of 10,160 B** (2027-01-01).
+Before that day's change it was 8,372 B, over the test's 8 KB limit: the main loop's frame alone was
+4,640 B, as the compiler kept in it what the start and the management requests need for a moment.
+They have frames of their own now (`Outlined`, taf.md, "RAM") and the loop's is 1,464 B.
 The radio-bridge path (`net.send`) is exercised by `gateway_bridges_push_button_end_to_end`.
 
 ---

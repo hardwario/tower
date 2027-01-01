@@ -60,6 +60,7 @@ pub mod led;
 pub mod lis2dh12;
 pub mod mpl3115a2;
 pub mod opt3001;
+pub mod outlined;
 pub mod pir;
 pub mod power;
 pub mod power_module;

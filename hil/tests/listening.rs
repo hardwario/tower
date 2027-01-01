@@ -34,9 +34,9 @@ const LISTEN_BUDGET: Duration = Duration::from_millis(2500);
 /// A key renewal, asked to proved. The bench measures about 1.9 s on EU 868, most of it the two
 /// boards' key agreements; the budget has room for a second exchange after a lost message.
 const RENEW_BUDGET: Duration = Duration::from_secs(20);
-/// US 915: a provisioned node's boot to its first uplink. It needs two passes of the gateway over
-/// the rendezvous channel, a hop cycle (24 s) apart, the first up to a cycle away; the budget has
-/// room for one pass it does not hear.
+/// US 915: a provisioned node's boot to its first uplink. It needs a pass of the gateway over the
+/// rendezvous channel, up to a hop cycle (24 s) away; the budget has room for passes it does not
+/// hear.
 const LOCK_BUDGET: Duration = Duration::from_secs(100);
 /// EU 868: the node's boot to its first uplink.
 const BOOT_BUDGET: Duration = Duration::from_secs(20);
@@ -142,25 +142,41 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
         value: 1,
     };
     let item = queue_for(gw, 30 + round, node_addr, &set, 120);
-    let up = gw
-        .wait_for(
-            up_by,
-            |f| matches!(f, Frame::Uplink { src, .. } if *src == node_addr),
-        )
-        .expect("gateway console read");
+    // The node listens for a moment before its first uplink, so the command can arrive even before that.
+    let t0 = Instant::now();
+    let (mut up, mut delivered, mut reported) = (None, None, None);
+    while delivered.is_none() || reported.is_none() {
+        let by = up.map_or(up_by, |up| up + LISTEN_BUDGET);
+        let Some(frame) = gw
+            .next(by.saturating_sub(t0.elapsed()))
+            .expect("gateway console read")
+        else {
+            break;
+        };
+        match &frame {
+            Frame::Stat(RadioStat::Tx { item: i, outcome, .. }) if *i == item => {
+                if *outcome == mgmt::TX_DELIVERED {
+                    delivered = Some(t0.elapsed());
+                } else {
+                    println!("restart {round}: outcome {outcome} at {:?}", t0.elapsed());
+                }
+            }
+            Frame::Uplink { src, data, .. } if *src == node_addr => {
+                up.get_or_insert(t0.elapsed());
+                if let Ok(NodeMsg::Report(items)) = radio::decode_node_msg(data)
+                    && items.contains(&(control::POWER_RELAY, 1))
+                {
+                    reported = Some(t0.elapsed());
+                }
+            }
+            _ => {}
+        }
+    }
+    println!("restart {round}: first uplink {up:?}, delivered {delivered:?}, reported {reported:?}");
     assert!(
         up.is_some(),
         "restart {round}: the node's first uplink within {up_by:?}"
     );
-    let (delivered, reported) = await_round_trip(
-        gw,
-        Instant::now(),
-        item,
-        node_addr,
-        LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 1))),
-    );
-    println!("restart {round}: after the first uplink delivered {delivered:?}, reported {reported:?}");
     assert!(
         delivered.is_some() && reported.is_some(),
         "restart {round}: the waiting command answered within {LISTEN_BUDGET:?} of the node's first uplink"

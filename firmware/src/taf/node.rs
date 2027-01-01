@@ -5,9 +5,7 @@
 //! uplink backoff, the US 915 hop-schedule handling. What was the button app's own (its events,
 //! its sensors) is the app's task now; everything else is here, the same for every app.
 
-use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use core::task::{Context, Poll};
 
 use embassy_futures::select::{Either4, select4};
 use embassy_stm32::gpio::{Level, Output, Speed};
@@ -26,6 +24,7 @@ use tower_protocol::{MsgType, decode_frame};
 
 use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, SET_OPEN, WAKE};
 use crate::board::UniqueId;
+use crate::outlined::Outlined;
 use crate::radio::Spirit1;
 use crate::radio::config::{self, Band};
 use crate::radio::frame::flags;
@@ -133,9 +132,14 @@ static LISTENING: AtomicBool = AtomicBool::new(false);
 /// slices are cut by the hop slot's plan, `tower_net::slot`: about as long, up to 80 ms for the
 /// one over the gateway's send time, and placed in the slot.)
 const LISTEN_SLICE: Duration = Duration::from_millis(50);
-/// Hop-slot ticks one send may spend scanning for the schedule (US 915): ~28 s.
+/// Hop-slot ticks one send may spend scanning for the schedule (US 915): ~28 s, a hop cycle (in which
+/// the gateway passes the rendezvous channel once) and some.
 const FHSS_SCAN_TICKS: u16 = 80;
-/// Slots in a row a synced send may miss the beacon before it gives up.
+/// Ticks of a scan (350 ms each) with the button down after which it ends: that is no click but a hold,
+/// and the pairing hold needs the loop back before it is over (5 s).
+const FHSS_SCAN_HELD: u8 = 3;
+/// Slots in a row a send may miss the beacon before it gives up, or, on a sleeping node, takes it that
+/// the gateway restarted meanwhile and has another schedule.
 const FHSS_MISSED_BEACONS: u8 = 8;
 /// A hopping node re-anchors this long after its last beacon with nothing to send.
 const FHSS_RESYNC: Duration = Duration::from_secs(900);
@@ -229,7 +233,10 @@ pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) 
     // Polled in a stack frame of its own, too: what the start needs on the stack (the radio's
     // bring-up, the store's reads) would otherwise be room the loop's frame keeps for good, under
     // everything the node ever does (measured in `radio_control`: 3.5 KB, not 2.1 KB).
-    let mut node = Outlined(start(base, kind, settings)).await;
+    // And written where it stays, as a returned `Node` would pass through this frame.
+    let mut place = None;
+    Outlined(start(&mut place, base, kind, settings)).await;
+    let Some(node) = &mut place else { unreachable!() };
     if kind.class == Class::Listening {
         node.listen().await
     } else {
@@ -237,22 +244,8 @@ pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) 
     }
 }
 
-/// A future polled in a stack frame of its own, which is gone between its polls and after it: the
-/// compiler otherwise puts its poll, and all that poll has on the stack, into the caller's frame.
-struct Outlined<F>(F);
-
-impl<F: Future> Future for Outlined<F> {
-    type Output = F::Output;
-
-    #[inline(never)]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        // SAFETY: the pin is projected to the only field, which is never moved out.
-        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
-    }
-}
-
 /// Bring the node up: watchdog, LED, button, radio, the provisioned gateway.
-async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) -> Node {
+async fn start(place: &mut Option<Node>, base: Base, kind: &'static Kind, settings: &'static [Setting]) {
     // A wedged unit resets itself instead of dying in the field (26 s: the longest nominal
     // timeout, so the feeder's wakes stay rare on a battery node).
     watchdog::enable(base.iwdg, base.spawner, Duration::from_secs(26));
@@ -367,7 +360,7 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
         let _ = net.sleep().await;
     }
 
-    let mut node = Node {
+    let node = place.insert(Node {
         net,
         btn,
         led,
@@ -395,7 +388,7 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
         locked: false,
         renewal_due: None,
         pair_due: None,
-    };
+    });
     node.paired_changed();
     match node.provision {
         Some(p) => info!(target: "node", "0x{:08x} paired with gateway 0x{:08x}", addr, p.gw_addr),
@@ -411,7 +404,6 @@ async fn start(base: Base, kind: &'static Kind, settings: &'static [Setting]) ->
     if node.btn.is_some_and(|b| b.is_pressed()) {
         node.on_press();
     }
-    node
 }
 
 impl Node {
@@ -655,7 +647,10 @@ impl Node {
             self.cue_until = None;
             self.led.set_background(None);
         } else {
-            self.gesture = Some((now, Held::Pair));
+            // From the press itself: a send that looks for the hop schedule (US 915) keeps the loop, and
+            // the news of it, for another second.
+            let held = self.btn.and_then(|b| b.pressed_for()).unwrap_or_default();
+            self.gesture = Some((now.checked_sub(held).unwrap_or(now), Held::Pair));
         }
     }
 
@@ -992,13 +987,16 @@ impl Node {
             } else {
                 RetrySpread::Quick
             });
+        // A hold ends a scan for the hop schedule (US 915): the one that may become a pairing, or one
+        // that begins meanwhile. Not a button that has been down for longer: it may never come up.
+        let btn = self.btn.filter(|b| self.gesture.is_some() || !b.is_pressed());
         let result = {
             let mut buf = [0u8; MAX_RADIO_PAYLOAD];
             let Ok(n) = encode_node_msg(msg, &mut buf) else {
                 warn!(target: "node", "uplink not encoded");
                 return false;
             };
-            radio_send(&mut self.net, gw, &buf[..n], flags::CONFIRMED, reps).await
+            radio_send(&mut self.net, btn, gw, &buf[..n], flags::CONFIRMED, reps).await
         };
         let delivered = matches!(result, SendResult::Delivered);
         if delivered {
@@ -1170,7 +1168,7 @@ impl Node {
                     // Confirmed by the settings report (all of them, after the downlinks), not
                     // through a report slot: a setting in a slot would be resent from there,
                     // stale, once the console changed it, and would take a slot a state needs.
-                    super::setting_changed(props::setting_key(id));
+                    super::setting_changed(props::setting_key(self.kind, id));
                 } else {
                     warn!(target: "node", "set {} not stored", prop.name);
                 }
@@ -1316,7 +1314,7 @@ impl Node {
         let mut buf = [0u8; renewal::MAX_LEN];
         let n = message.encode(&mut buf);
         const FLAGS: u8 = flags::CONFIRMED | flags::KEY_RENEWAL;
-        radio_send(&mut self.net, gw, &buf[..n], FLAGS, reps).await
+        radio_send(&mut self.net, None, gw, &buf[..n], FLAGS, reps).await
     }
 
     // ---- pairing ------------------------------------------------------------------------------
@@ -1677,21 +1675,38 @@ async fn start_hopping(net: &mut Net<NODE_PEERS>, gw_addr: u32) {
 }
 
 /// A confirmed send to the gateway (`flags` say so: `radio::frame::flags`), `reps` tries: on a hop
-/// slot whose beacon the node just heard (US 915), else the duty-mode send.
-async fn radio_send(net: &mut Net<NODE_PEERS>, dest: u32, data: &[u8], flags: u8, reps: u8) -> SendResult {
+/// slot whose beacon the node just heard (US 915), else the duty-mode send. A hold of `btn` ends a scan
+/// for the hop schedule.
+async fn radio_send(
+    net: &mut Net<NODE_PEERS>,
+    btn: Option<button::Button>,
+    dest: u32,
+    data: &[u8],
+    flags: u8,
+    reps: u8,
+) -> SendResult {
     if net.access() != NetAccess::Fhss {
         return net.send_frame(dest, data, flags, reps).await;
     }
-    let (mut tries, mut scans, mut missed) = (0u8, 0u16, 0u8);
+    let (mut tries, mut scans, mut held, mut missed) = (0u8, 0u16, 0u8, 0u8);
     loop {
         let slot = net.fhss_node_tick().await;
         match slot.state {
             FhssState::Scanning => {
                 scans += 1;
+                held = if btn.is_some_and(|b| b.is_pressed()) {
+                    held + 1
+                } else {
+                    0
+                };
                 // A listening node does not scan inside a send: its loop does, a slice at a time
                 // (`listen_slice`), and a send that lost the schedule on its way gives the loop
                 // back at once (the button would wait a hop cycle otherwise).
-                if scans >= FHSS_SCAN_TICKS || console::mgmt_pending() || LISTENING.load(Ordering::Relaxed) {
+                if scans >= FHSS_SCAN_TICKS
+                    || held >= FHSS_SCAN_HELD
+                    || console::mgmt_pending()
+                    || LISTENING.load(Ordering::Relaxed)
+                {
                     return SendResult::NotSynced;
                 }
                 continue;
@@ -1699,7 +1714,14 @@ async fn radio_send(net: &mut Net<NODE_PEERS>, dest: u32, data: &[u8], flags: u8
             FhssState::Synced if !slot.got_beacon => {
                 missed += 1;
                 if missed >= FHSS_MISSED_BEACONS {
-                    return SendResult::NotDelivered;
+                    if LISTENING.load(Ordering::Relaxed) {
+                        return SendResult::NotDelivered; // its loop goes on looking
+                    }
+                    // A sleeping node hears of a gateway's restart in no other way, and only has its
+                    // sends to look for the new schedule: three of them were lost until the misses
+                    // added up to a rescan (`REACQUIRE_LIMIT`), and a fourth by the scan.
+                    net.fhss_rescan();
+                    missed = 0;
                 }
                 continue;
             }
@@ -1838,7 +1860,7 @@ impl Reply<'_> {
             });
             let delivered = match encode_node_msg(&msg, &mut wire) {
                 Ok(n) => matches!(
-                    radio_send(self.net, self.gw, &wire[..n], flags::CONFIRMED, CHUNK_REPS).await,
+                    radio_send(self.net, None, self.gw, &wire[..n], flags::CONFIRMED, CHUNK_REPS).await,
                     SendResult::Delivered
                 ),
                 Err(_) => false,

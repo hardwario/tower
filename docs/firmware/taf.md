@@ -113,7 +113,7 @@ What every taf app does, so a user meets the same device whatever it measures:
   (FCC §15.247), so a listening node follows its gateway's hop schedule all the time, receiving
   on each slot's channel, and the gateway sends the command in the current slot
   (`docs/firmware/radio.md`, *A listening node on the schedule*). Its uplinks wait while it
-  looks for the schedule (24 to 48 s after a pairing, a reboot or a gateway restart; the button
+  looks for the schedule (up to 24 s after a pairing, a reboot or a gateway restart; the button
   and the cable work meanwhile).
 - **Time**: a kind with `time` asks the host for the wall clock in its `Info` (at boot and every 12
   hours); the runtime keeps it as an offset over the monotonic clock (never touching the RTC
@@ -188,8 +188,9 @@ What every taf app does, so a user meets the same device whatever it measures:
 
 ### EEPROM keys
 
-Settings live in the shell's namespace at `0x20 + property id` (derived, so they cannot
-collide). An app's own records go in `NS_APP`, whose locals are allocated here:
+Settings live in the shell's namespace, at keys derived from the property id (`props::setting_key`):
+`0x20` to `0x2F` the common ones, then 16 for each kind's own, so a board flashed with another app
+never takes the old app's settings for its own (the common ones it keeps). An app's own records go in `NS_APP`, whose locals are allocated here:
 
 | `NS_APP` local | Owner |
 |----------------|-------|
@@ -236,11 +237,15 @@ and a remote shell: 5.3 KB of 9.2 KB `radio_control` (6.7 KB of 8.3 KB before T6
   runs its handler and encodes the console frame in plain functions, so its tasks keep only the
   line, the place in the reply and the bytes that wait to be sent (2026-12-31, T68: with the crash
   text no longer copied, 0.9 KB back in every taf app).
-- **A stack frame of its own for what runs once** (`node.rs`, `Outlined`): the compiler puts an
-  awaited future's poll into the caller's, so the runtime's start (the radio's bring-up, the
+- **A stack frame of its own for what runs once** (`tower::outlined::Outlined`): the compiler puts
+  an awaited future's poll into the caller's, so the runtime's start (the radio's bring-up, the
   store's reads) kept its 1.5 KB of temporaries in the main task's frame, under everything the
-  node did later. `#[inline(never)]` on the poll ends that. Worth it for the start alone: the same
-  for the loop's stages gave 32 B more for 2.7 KB of flash.
+  node did later. `Outlined(...)` around the future ends that. Worth it for the start and for rare
+  work: the same for the loop's stages gave 32 B more for 2.7 KB of flash.
+- **Something big is written where it stays, not returned**: a value that a function returns
+  passes through its caller's frame, even with the function outlined. The node and the gateway's
+  radio state are made in place (`&mut Option<T>`, 2027-01-01): 2,048 to about 1,200 B of frame in
+  every taf app, 4,640 to 1,464 B in the gateway (gateway.md, "RAM budget").
 - **Fewer await sites**: each one is code in the task's poll function and can be RAM in its
   future. `radio_control` drives the Relay Module from one place in its loop (the three places
   that wanted to switch it set a flag): about 0.6 KB of flash less than three calls, and a

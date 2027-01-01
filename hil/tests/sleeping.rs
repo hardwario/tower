@@ -6,7 +6,8 @@
 //! 1. **OTA pairing, without hands.** The gateway opens its window (`PairingOpen`, what `tower
 //!    nodes add --ota` sends) and the node runs its join (`JoinOpen`: the 5 s button hold's
 //!    pairing, the commit round included). Both ends must name each other, the registry must
-//!    hold the node as a sleeping one, and the node's `Info` must arrive under the new key.
+//!    hold the node as a sleeping one, and the node's `Info` must arrive under the new key, with
+//!    the next window opened the moment the gateway has the node.
 //! 2. **A `set` for a node that sleeps.** Queued on the gateway, it stays there until the node's
 //!    next uplink of its own (no click, no console command), goes out in that uplink's window, is
 //!    stored by the node and confirmed by its settings report.
@@ -172,20 +173,26 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     // The node's side, as its 5 s button hold runs it: the handshake, then the commit round (an
     // `Info` under the new key that the gateway must acknowledge). Answered when both are done.
     let t0 = Instant::now();
+    node.mgmt_send(3, &MgmtOp::JoinOpen { window: 30 })
+        .expect("send JoinOpen");
+    let (result, data) = gw
+        .mgmt_reply(3, Duration::from_secs(45))
+        .expect("PairingOpen reply");
+    assert_eq!(result, mgmt::MGMT_OK, "the gateway committed the node");
+    let paired = postcard::from_bytes::<Paired>(&data).expect("Paired record");
+    assert_eq!(paired.addr, node_addr, "the gateway names the node");
+    // The next window at once, as for nodes added in a row. In a window the gateway answers no uplink, so
+    // it has to wait for this node's commit; opened first, it cost the node its key (T74).
+    gw.mgmt_send(6, &MgmtOp::PairingOpen { window: 40 })
+        .expect("send the second PairingOpen");
+
     let (result, data) = node
-        .mgmt_roundtrip(3, &MgmtOp::JoinOpen { window: 30 }, Duration::from_secs(60))
+        .mgmt_reply(3, Duration::from_secs(60))
         .expect("JoinOpen reply");
     assert_eq!(result, mgmt::MGMT_OK, "the node joined and committed");
     let joined = postcard::from_bytes::<Joined>(&data).expect("Joined record");
     println!("paired in {:?}", t0.elapsed());
     assert_eq!(joined.gw_addr, gw_addr, "the node names the gateway");
-
-    let (result, data) = gw
-        .mgmt_reply(3, Duration::from_secs(10))
-        .expect("PairingOpen reply");
-    assert_eq!(result, mgmt::MGMT_OK, "the gateway committed the node");
-    let paired = postcard::from_bytes::<Paired>(&data).expect("Paired record");
-    assert_eq!(paired.addr, node_addr, "the gateway names the node");
 
     // The node's `Info` under the new key: the commit uplink, or the one that follows it.
     let info = gw
@@ -196,6 +203,10 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         })
         .expect("gateway console read");
     assert!(info.is_some(), "the node's Info arrived under the new key");
+    let (result, _) = gw
+        .mgmt_roundtrip(7, &MgmtOp::PairingCancel, Duration::from_secs(10))
+        .expect("PairingCancel reply");
+    assert_eq!(result, mgmt::MGMT_OK, "the second window closed");
 
     // Registered as a sleeping node, not named yet: what the host names from the `Info`.
     let (name, flags, kind, _) = registered(&mut gw, 4, node_addr).expect("the node is in the registry");

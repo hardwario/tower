@@ -9,11 +9,12 @@
 //! persistence, and feeds received `(epoch, slot)` pairs plus elapsed-time measurements in.
 
 /// Slots of slack allowed between the slot advance of two acquisition beacons and the real time
-/// elapsed between them. During acquisition the node parks on the rendezvous channel and hears the
-/// gateway once per cycle, so two successive beacons are ~`FHSS_N` slots (one 24 s cycle) apart;
-/// their `slot_abs` advance must match the elapsed wall-time (± this slack). A *replayed* capture
-/// carries a FIXED `slot_abs`, so a second copy fails this check (its slot didn't advance while
-/// time did) and the anchor is never committed: the two-beacon consistency guard.
+/// elapsed between them. During acquisition the node parks on the rendezvous channel until the
+/// gateway passes, then meets it on the channels of the next few slots; if it misses those, it
+/// hears it one 24 s cycle (`FHSS_N` slots) later. The second beacon's `slot_abs` advance must
+/// match the elapsed wall-time (± this slack). A *replayed* capture carries a FIXED `slot_abs`, so
+/// a second copy fails this check (its slot didn't advance) and the anchor is never committed:
+/// the two-beacon consistency guard.
 pub const ACQUIRE_SLOT_SLACK: u32 = 3;
 
 /// Slots of slack allowed between a beacon's slot index and the node's prediction before that
@@ -199,9 +200,9 @@ impl EpochGate {
     ///
     /// Two-beacon consistency: commit an anchor only once a SECOND beacon of the SAME epoch
     /// advances its slot in step with the real time elapsed since the first. A replayed capture
-    /// repeats one fixed `slot_abs`, so a second copy's slot didn't advance while wall-time did;
-    /// the check fails and no anchor is committed. A real gateway's successive rendezvous
-    /// beacons advance one cycle (`FHSS_N` slots) per ~24 s, matching the elapsed time.
+    /// repeats one fixed `slot_abs`, so a second copy's slot didn't advance: the check fails and
+    /// no anchor is committed. A real gateway's beacons advance one slot per 300 ms, whether the
+    /// node hears the next one or that of the next rendezvous pass (`FHSS_N` slots later).
     pub fn offer_scanning(&mut self, epoch: u32, slot_abs: u32, elapsed_slots: Option<u32>) -> ScanVerdict {
         // A beacon from an older gateway session (epoch below the highest we've locked to) is a
         // replay; ignore it entirely, don't even hold it as a candidate.
@@ -326,6 +327,24 @@ mod tests {
     fn two_consistent_beacons_lock() {
         let g = locked_gate(5, 1000);
         assert_eq!(g.epoch(), 5);
+    }
+
+    /// The node meets the gateway again in one of the slots after the first beacon: that one confirms
+    /// it as well. (300 ms may measure as no whole slot.) The first beacon sent once more does not.
+    #[test]
+    fn the_next_slots_beacon_locks() {
+        for (slots, elapsed) in [(1, 0), (1, 1), (2, 1), (4, 4)] {
+            let mut g = EpochGate::new();
+            assert!(held(g.offer_scanning(5, 1000, None)));
+            assert_eq!(
+                g.offer_scanning(5, 1000, Some(elapsed)),
+                ScanVerdict::Hold { replaced: false }
+            );
+            assert_eq!(
+                g.offer_scanning(5, 1000 + slots, Some(elapsed)),
+                ScanVerdict::Lock
+            );
+        }
     }
 
     /// A single beacon NEVER locks, whatever its epoch or slot. The two-beacon guard means a

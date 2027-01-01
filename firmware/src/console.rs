@@ -38,6 +38,7 @@
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write};
 use core::future::poll_fn;
+#[cfg(target_os = "none")]
 use core::panic::PanicInfo;
 #[cfg(not(feature = "core-module-r1"))]
 use core::ptr::addr_of_mut;
@@ -1124,6 +1125,7 @@ macro_rules! println {
 /// If the console UART isn't up (USART1 disabled, USB not attached), it's a no-op: there is
 /// nowhere to send. `uptime_us` is the real timebase (the time driver is a peripheral, still
 /// live here) so the crash time is preserved, not reported as 0.
+#[cfg(target_os = "none")]
 fn blocking_emit_error(module: &str, message: &str) {
     use embassy_stm32::pac::USART1;
 
@@ -1196,6 +1198,7 @@ fn clip_start(s: &str, mut at: usize) -> usize {
 /// ([`Clipper`]): a plain `write!` of the whole `PanicInfo` into a bounded `heapless::String`
 /// aborts at the first piece that doesn't fit, so a long (absolute registry) location used to
 /// leave neither message nor location in the record.
+#[cfg(target_os = "none")]
 #[panic_handler]
 fn on_panic(info: &PanicInfo) -> ! {
     let mut loc = Clipper::<{ PANIC_PATH_MAX + 16 }>(String::new());
@@ -1233,6 +1236,7 @@ fn on_panic(info: &PanicInfo) -> ! {
 // What this cannot catch is the overflow itself: if SP is already below the RAM origin, the
 // exception entry's own stacking faults and the core locks up before this code runs. That case is
 // recovered by an armed IWDG and diagnosed at the next boot from the stack paint (`stack::paint`).
+#[cfg(target_os = "none")]
 core::arch::global_asm!(
     ".section .text.HardFault,\"ax\",%progbits",
     ".global HardFault",
@@ -1265,6 +1269,7 @@ core::arch::global_asm!(
 /// watchdog question is settled: [`crate::watchdog`] is STOP-aware (its feeder wakes the
 /// low-power executor), so apps arm it for the *hang* case, while this path covers the *fault*
 /// case.
+#[cfg(target_os = "none")]
 extern "C" fn tower_hard_fault(pc: u32, lr: u32) -> ! {
     let mut msg = Clipper::<MAX_MSG>(String::new());
     let _ = write!(msg, "HardFault pc={pc:#010x} lr={lr:#010x}");

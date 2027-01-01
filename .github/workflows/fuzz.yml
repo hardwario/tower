@@ -1,4 +1,5 @@
-# Coverage-guided fuzzing of the shared crates (fuzz/: cargo-fuzz + libFuzzer, see docs/fuzzing.md).
+# Coverage-guided fuzzing of the shared crates (fuzz/: cargo-fuzz + libFuzzer, see docs/fuzzing.md),
+# and the simulated radio network (crates/sim, docs/firmware/simulation.md) with new random faults.
 #
 # Weekly and on demand, every target runs for a fixed time, starting from the committed seed corpus
 # (fuzz/seeds/<target>). The weekly run is the long one, 10 minutes per target (a job then takes
@@ -41,6 +42,29 @@ env:
   CARGO_FUZZ_VERSION: "0.13.2"
 
 jobs:
+  # Other numbers every week; a failing one is named in the log and makes the same run again on any
+  # computer (`just sim 1 <number>`).
+  sim:
+    name: simulated radio network
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 3000 networks
+        env:
+          TOWER_SIM_RUNS: 1500
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          export TOWER_SIM_FIRST=$((RUN_NUMBER * 100000))
+          cargo test --locked -p tower-sim --test chaos --test pairing --no-fail-fast
+
   fuzz:
     name: fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest

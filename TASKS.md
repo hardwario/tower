@@ -41,8 +41,9 @@ time through a STOP costs 4 KB of date arithmetic and floating point in every ap
       for the cable. A round of `radio_climate` takes 17 ms awake, not 90
 - [ ] The r1 board: `radio_motion` runs and its USB console answers; its sleep and a motion event are to be
       checked
-- [ ] US 915 on the new time base: the hop schedule with a listening node and with one asleep in STOP
-      (`bench-unplug`); its runs so far were on embassy's
+- [x] US 915 on the new time base, a node asleep in STOP (`bench-unplug`): 21 uplinks in a row, none lost,
+      its clock 1 ms off after 81 s (docs/firmware/results/2027-01-01.md)
+- [x] And with a listening node (the HIL group `listening`): 24 sets in a row, the slowest 0.91 s
 - [ ] The STOP current with the PPK2, together with T11
 
 ### T71. Reviews, a stress of the key renewal, polish (the evening of 2026-12-31)
@@ -61,17 +62,24 @@ maintainer (T41 to T47); two findings in the hub are T73.
 - [x] The docs against the code: commands, numbers, links
 - [x] What the reviews and the stress find: fixed, with a test. The bridge also has one that plays random
       faults (`crates/mqtt/src/engine/tests/chaos.rs`); the bench two more, `stop_wake` and `edge_i2c_stuck`
-- [ ] The full HIL run on the last firmware. Stopped at 20:46, as the bench was needed elsewhere: 12 of the 15
-      tests of `extended` had run and passed (`ext_edge_i2c_stuck` for the first time), none failed. To run:
-      `ext_net_persist_counter_resumes`, `ext_net_secure_ping_auth`, `ext_stop_wake` (new) and the other
-      groups: `just hil bench`
+- [x] The full HIL run on the last firmware (docs/firmware/results/2027-01-01.md): all 24 tests passed, one of
+      them, `listening`, after a correction of the test (it did not expect a command to arrive before the
+      node's first uplink). The first run had passed 22; the other two found:
+- [x] The gateway's stack was at its limit (8.4 KB at the peak, the test allows 8 KB): the main loop's frame
+      held what the start and the management requests need for a moment. They have frames of their own now
+      (`firmware/src/outlined.rs`), and the radio state is made in place: 5.8 KB at the peak
+- [x] A setting of one app was read by another as its own: `radio_motion`'s `sensitivity` and
+      `radio_control`'s `relay-boot` had one storage key, so a board flashed with the other app could switch
+      its relay on at the boot. Each app's settings have their own keys now (`props::setting_key`)
 - [x] The boards back to `radio_gateway`, `radio_climate` (paired, its settings as before) and, on the r1,
       `radio_motion`, all with the last firmware
-- [ ] Two more reviews by a fresh pair of eyes, begun and not finished: the LCD, HMI and strip code; the radio
-      driver and the hop schedule under the new sleep, with the last changes (the settings in RAM,
-      `tmp112::oneshot`, the CRC table). Read by their author meanwhile (the strip's driver and rendering, the
-      LCD's waits, `device.rs`, `afa.rs`, the slots of `fhss.rs`): one finding, a kind with more than 32
-      settings, a compile error now
+- [x] Two more reviews by a fresh pair of eyes, each finding checked, then fixed: the LCD, HMI and strip code
+      (a screen that stayed old after a failed transfer, the second button held for long, a turn read half
+      way, an event lost with the queue full, a menu past 255 entries); the radio driver and the hop schedule
+      (the first anchor of the schedule, a bulk transfer while hopping or past a damaged frame, the state
+      after hopping is switched off, three examples over the 1 % duty cycle). Before them, by their author: a
+      kind with more than 32 settings, a compile error now
+- [ ] On the bench, for those: the LCD Module (both buttons held, auto-rotation, a turn with its animation)
 
 ### T56. The PIR Module rev 1.1 has P8 and P9 swapped
 
@@ -503,6 +511,64 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
+D39 to D45 are the proposal for the first users (T14), written 2026-12-31. Each can be answered with "yes"
+(the recommendation) or with another option. Nothing of it is built, and none of it is needed before TOWER
+goes to somebody outside.
+
+- **D45. When the promise starts, and how releases go from then on (T14).** Options: (a) with `v1.3.0`, the
+  next tag; (b) `v1.3.0` goes out as a preview, whose notes say that boards may need pairing again after an
+  update, and the promise starts with `v2.0.0`, once T14's list is done. Recommendation: (b): a preview
+  finds what still has to change while a change is free. From then on: one `CHANGELOG.md` for the whole
+  release, written for users (what is new, what to do when updating); fixes only in the newest release;
+  what goes away goes in a major version, at least six months after a release that announced it. How a user
+  updates: `tower` or TOWER Playground first, then the dongle over its cable, a node only when one wants
+  something new in it (there is no update over the air, by design).
+- **D44. MQTT, the command line and the files on the computer (T14).** Today: anything may change, and the
+  `schema` number in `gateway/status` tells. Options: (a) keep that; (b) additions at any time, but nothing
+  removed, renamed or given another meaning before the next major version; (c) as (b), and a removed topic
+  is also published under its old name for one more major version. Recommendation: (b). It covers the topics
+  and payloads of `docs/cli/mqtt-api.md` (`schema` then moves with a major version only), the commands,
+  flags, exit codes, `--json` and `--csv` of `tower`, and the settings files (a newer program reads an older
+  file). It does not cover text for people (logs, tables, the TUI), the MCP tools (an assistant reads their
+  description every time) and the Rust crates, which are internal. The test: a copy of the topics and flags
+  of every release, which a later build must still have.
+- **D43. What a board has stored, when its firmware is updated (T14).** Pairing, keys, settings and the
+  counter that keeps the encryption safe are in the EEPROM. Today a change of the store's layout formats it
+  empty (the node must be paired again), and a gateway whose list of nodes has another layout leaves it
+  alone and refuses changes. Options: (a) keep that, pair again after such an update; (b) new firmware reads
+  what every earlier release of the promise stored and converts it, so that a power cut at any moment loses
+  nothing; (c) the layouts never change. Recommendation: (b), with (c) as the habit: a new record gets a
+  new key, an old one keeps its layout. Going back to an older firmware is not promised. The test: the
+  EEPROM of every release, kept in the repository, started with the new firmware in the simulator (T74):
+  the pair must understand each other without pairing again.
+- **D42. The radio frames, the pairing and the key renewal (T14).** Options: (a) they are frozen at the
+  start of the promise and only added to (a new frame type or flag, which older firmware drops); (b) every
+  frame says its version and the two ends agree on one; (c) free to change, with everything reflashed.
+  Recommendation: (a). A version both ends agree on is code in 192 KB of flash and one more thing to attack
+  (a forced step down to the weaker one). The one exception: a security hole that cannot be closed by
+  adding, which is a major version and says so. The frame's 3-bit format marker stays free for that day.
+- **D41. What nodes report and what they are told (T14).** This is the one that hurts most today: the radio
+  tag covers the table of every node kind, so **one new property in one app makes every node in the field
+  unreadable for the new `tower`** until it is taken off the wall and flashed. Options: (a) keep that; (b) the
+  tag covers only the shape of the messages; the tables may only grow (a number is never reused and never
+  changes its meaning, held by a test against a copy of every release's tables); when the shape changes, the
+  host keeps the decoder of the old one and answers a node in the shape it speaks; (c) nodes describe their
+  properties themselves over the radio. Recommendation: (b). (c) costs flash and air time in every node for
+  something the host knows already. A node newer than the host then works with what the host knows, and the
+  host says that it should be updated.
+- **D40. The cable: `tower` and a board of another release (T14).** Options: (a) the tag stays as it is, a
+  board of another release is refused on the cable, and the program offers to update it; (b) `tower` keeps
+  decoders for older boards. Recommendation: (a), for the board is on the cable anyway, flashing never
+  depends on the tag (the chip's own bootloader does it), and an update keeps the pairing (D43). To add:
+  `tower gateway` and TOWER Playground name the dongle's version and offer the update, instead of only
+  refusing.
+- **D39. What must work with what (T14).** Options: (a) only boards and programs of one release, as today;
+  (b) a new `tower` or Playground, with its dongle updated to the same release, works with the nodes of every
+  earlier release of the same major version; (c) any release with any other. Recommendation: (b). A node
+  hangs on a wall and is updated by hand, so most never will be; the dongle is on a cable next to the
+  program. (c) also promises that an old dongle works with a new program, which nobody needs and every
+  change would pay for. The test: the simulator (T74) runs boards built from an earlier release against
+  the new ones, in CI, for every release of the promise.
 - **D38. Binary log messages with a catalog on the host, to save flash.** The maintainer's idea
   (2026-12-31): not to be done now. The device would send a message's number and its values, and
   `tower`, TOWER Playground and the bench would hold the texts. Measured with a throwaway prototype
@@ -1093,7 +1159,7 @@ generation still targets the same modules.
 
 ### T14. Compatibility gate (before the first users)
 
-Status: open (not before the first users)
+Status: waiting (D39 to D45, the proposal of 2026-12-31); the work itself not before the first users
 
 **Why.** Until TOWER has users, AGENTS.md says "no backward compatibility anywhere": formats and
 protocols change freely and stale peers are only *detected* (schema tags), never supported. That
@@ -1105,7 +1171,20 @@ this checklist.
 **When.** Before the first external user, the first product shipment, or any public release
 announcement, whichever comes first.
 
-**Decide and reintroduce** (each becomes a decision here when the gate starts):
+**Free only until the first users** (found while writing the proposal; the order if D39 to D45 are answered
+as recommended):
+- [ ] A frame with a flag the firmware does not know is dropped. Today a `DATA` frame's unknown flag is
+      ignored and its payload goes to the app as an ordinary message, so no flag can ever be added (D42)
+- [ ] `RADIO_TAG` without the property tables, a test that they only grow; the bridge keeps the tag each node
+      speaks and answers in it (D41)
+- [ ] A layout number in the records that have none (the node's pairing, the apps' records), and the
+      conversion's first case, power cuts included (D43)
+- [ ] The simulator runs `sim-device` of another checkout for some of the boards (D39), and starts one on a
+      stored EEPROM (D43)
+- [ ] The dongle's update offered by `tower gateway` and by TOWER Playground (D40)
+- [ ] The copy of the topics and flags, and its test (D44); `CHANGELOG.md`, the update guide (D45)
+
+**Decide and reintroduce** (what the gate covers; the decisions are D39 to D45, the library docs need none):
 - **Console wire** (`crates/protocol`): is rejection by schema tag enough, or does the host need
   to decode older firmware (a negotiated version plus a support window)?
 - **Radio protocol and pairing** (`crates/net`, `firmware/src/radio`): mixed fleets during a
@@ -1539,6 +1618,16 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T74. The node and the gateway simulated on the computer.** `crates/sim` compiles the firmware's own
+  files for the computer, over a simulated radio chip, EEPROM, clock and button, a process per board, and
+  plays random faults (docs/firmware/simulation.md; `just sim`, a dozen networks per test in `just check`,
+  1500 a week in CI). It found and has a test for: on US 915 the first uplinks lost after a restart of the
+  gateway, a search for the hop schedule of up to 48 s (24 now), a pairing hold that did nothing during
+  that search; on both bands a pairing window that, opened right after a pairing, made the new node throw
+  its key away. Known and left: about one search in fifty misses the gateway's pass, the next press finds
+  it. Checked on the boards (docs/firmware/results/2027-01-01.md), which also showed the five seconds of the
+  hold counted late. 2027-01-01 (the commit that adds `crates/sim`).
 
 - **T70. A command right after a listening node's start** is confirmed within 0.8 s of the node being up,
   not after 2.9 to 5.6 s. The gateway's ACK of the node's `Info` announces the command and the command

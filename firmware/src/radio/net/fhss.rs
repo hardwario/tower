@@ -8,7 +8,8 @@
 //! and since the permutation visits every channel exactly once per cycle, the
 //! gateway sweeps onto the rendezvous channel within ≤ 1 cycle, guaranteed. From
 //! the beacon's slot index + arrival time the node reconstructs the gateway's
-//! epoch, then hops in lockstep, re-aligning on each beacon.
+//! epoch, meets it on the next slot's channel to have that confirmed by a second
+//! beacon, then hops in lockstep, re-aligning on each beacon.
 //!
 //! A sleeping node does that for each of its sends. A node of the **listening** class
 //! (docs/firmware/radio.md, "Node classes") follows the schedule all the time, receiving on each
@@ -81,6 +82,14 @@ const BEACON_RX_MS: u64 = 100;
 /// Node park-and-listen window while scanning (> one slot so it can't miss the
 /// gateway's pass over the rendezvous channel).
 const RENDEZVOUS_RX_MS: u64 = 350;
+/// Slots a scanning node follows the schedule its first beacon tells, for the second one that confirms it
+/// (`tower_net::epoch`): the next slot's, or one of a few more if that is lost or was no beacon of a
+/// schedule at all (a replayed one). Then it is back on the rendezvous channel, where the gateway passes
+/// a cycle (24 s) after the first.
+const FOLLOW_SLOTS: u32 = 4;
+/// How long before a slot's boundary such a node listens. The first beacon's time can only be late (see
+/// `tracked_boundary_ms`), by an EEPROM write at worst, and so is the boundary computed from it.
+const FOLLOW_EARLY: Duration = Duration::from_millis(60);
 // `REACQUIRE_LIMIT` (misses ridden through before rescanning), `ACQUIRE_SLOT_SLACK` (the
 // two-beacon acquisition consistency slack) and `FHSS_RESYNC_SLACK` (the tracked-beacon
 // prediction slack) moved, docs and all, to `tower_net::epoch` with the decisions they tune.
@@ -222,10 +231,10 @@ pub(crate) struct Fhss {
     /// (master boot-id / node highest-seen), the miss counter, and the `(epoch, slot)` of the
     /// held acquisition candidate.
     gate: EpochGate,
-    /// Arrival time of the gate's held acquisition candidate (the kernel is time-free, so the
-    /// time stays here; elapsed slots are measured against it and passed in). `Some` iff
-    /// the gate holds a candidate.
-    acquire_t0: Option<Lse>,
+    /// The gate's held acquisition candidate on this device's clock, as `anchor`: its slot and that
+    /// slot's boundary (the kernel is time-free, so the time stays here; elapsed slots are measured
+    /// against it and passed in). `Some` iff the gate holds a candidate.
+    candidate: Option<(u32, Lse)>,
     /// Per-channel transmitted airtime (ms) accumulated this session: a light
     /// *measurement* for the §15.247 compliance histogram. Occupancy itself is
     /// bounded *structurally* (N=80, cycle 24 s > 20 s ⇒ each channel tuned ≤ once
@@ -248,7 +257,7 @@ impl Fhss {
             cur_channel: FHSS_RENDEZVOUS_CH,
             tuned: u32::MAX,
             gate: EpochGate::new(),
-            acquire_t0: None,
+            candidate: None,
             airtime_ms: [0; FHSS_N as usize],
         }
     }
@@ -314,7 +323,7 @@ impl<const P: usize> Net<P> {
         self.fhss.enabled = true;
         self.fhss.seed = seed;
         self.fhss.key = key;
-        self.fhss.acquire_t0 = None;
+        self.fhss.candidate = None;
         self.fhss.airtime_ms = [0; FHSS_N as usize];
         self.access = Access::Fhss;
         match role {
@@ -346,7 +355,7 @@ impl<const P: usize> Net<P> {
     pub async fn disable_fhss(&mut self) -> Result<(), RadioError> {
         self.access = Access::Duty;
         self.fhss.enabled = false;
-        config::set_band(&mut self.radio, Band::Eu868, 0).await
+        self.set_band(Band::Eu868, 0).await // with the band's duty governor
     }
 
     /// Step out of hopping for a short fixed-channel exchange (OTA pairing on US 915, at
@@ -486,12 +495,10 @@ impl<const P: usize> Net<P> {
         let ch = Self::fhss_channel_for(seed, slot);
         let t_start = Self::fhss_slot_start(anchor, slot);
 
-        // Retune during the guard, then wait for the exact boundary.
+        // Retune during the guard, then beacon at the exact boundary.
         let _ = config::set_freq_hz(&mut self.radio, fhss_freq_hz(ch)).await;
         self.fhss.cur_channel = ch;
-        wait_until(t_start).await;
-
-        self.fhss_tx_beacon(slot, ch).await;
+        self.fhss_tx_beacon(slot, ch, t_start).await;
 
         // Listen for the rest of the slot's active window for an uplink. (`rx` lets a frame whose
         // sync word arrived before `listen_until` finish, at most `device::SYNC_HOLD` ≈ 55 ms
@@ -552,8 +559,7 @@ impl<const P: usize> Net<P> {
             reacquire_slack_ms(since.as_millis(), max)
         });
         if slack.is_none() && self.fhss.anchor.is_some() {
-            self.fhss.anchor = None;
-            self.fhss.state = FhssState::Scanning;
+            self.fhss_rescan();
         }
 
         if let (Some(anchor), Some(slack)) = (self.fhss.anchor, slack) {
@@ -598,8 +604,7 @@ impl<const P: usize> Net<P> {
             // too stale to trust (the gate counts the misses), then re-scan from the
             // rendezvous channel.
             if self.fhss.gate.beacon_missed() == MissVerdict::Rescan {
-                self.fhss.anchor = None;
-                self.fhss.state = FhssState::Scanning;
+                self.fhss_rescan();
                 return NodeSlot {
                     state: FhssState::Scanning,
                     channel: ch,
@@ -615,39 +620,59 @@ impl<const P: usize> Net<P> {
             };
         }
 
-        // No anchor: initial acquisition or post-restart: park on the rendezvous
-        // channel and listen a wide window for the gateway's once-per-cycle pass.
-        let _ = config::set_freq_hz(&mut self.radio, fhss_freq_hz(FHSS_RENDEZVOUS_CH)).await;
-        self.fhss.cur_channel = FHSS_RENDEZVOUS_CH;
+        // No anchor: initial acquisition or post-restart. Until a beacon is heard, park on the
+        // rendezvous channel and listen a wide window for the gateway's once-per-cycle pass. That
+        // beacon tells the schedule already, but one is not enough to believe it (the gate wants a
+        // second, consistent one), so go and meet the gateway in the slots after it.
+        let now = Lse::now();
+        let follow = self
+            .fhss
+            .candidate
+            .map(|c| (c, Self::fhss_cur_slot(c, now + FOLLOW_EARLY) + 1))
+            .filter(|((heard, _), next)| next - heard <= FOLLOW_SLOTS);
+        let (slot, ch, window) = match follow {
+            Some((_, next)) => (
+                next,
+                Self::fhss_channel_for(seed, next),
+                FOLLOW_EARLY.as_millis() + BEACON_RX_MS,
+            ),
+            None => (0, FHSS_RENDEZVOUS_CH, RENDEZVOUS_RX_MS),
+        };
+        let _ = config::set_freq_hz(&mut self.radio, fhss_freq_hz(ch)).await;
+        self.fhss.cur_channel = ch;
+        if let Some((c, next)) = follow {
+            wait_until(Self::fhss_slot_start(c, next) - FOLLOW_EARLY).await;
+        }
         let scanning = NodeSlot {
             state: FhssState::Scanning,
-            channel: FHSS_RENDEZVOUS_CH,
-            slot: 0,
+            channel: ch,
+            slot,
             got_beacon: false,
         };
-        let Some((epoch, slot_abs, t_rx)) =
-            self.fhss_rx_beacon(Duration::from_millis(RENDEZVOUS_RX_MS)).await
-        else {
+        let Some((epoch, slot_abs, t_rx)) = self.fhss_rx_beacon(Duration::from_millis(window)).await else {
             return scanning;
         };
         // The reject/hold/lock decision (the older-session replay reject and the two-beacon
         // consistency guard) is the gate's ([`EpochGate::offer_scanning`]; see the kernel docs
         // for the full argument). We measure the elapsed wall-time since the held candidate in
         // whole slots and keep its time here (the kernel is time-free).
+        let boundary = Self::fhss_boundary(t_rx);
         let elapsed_slots = self
             .fhss
-            .acquire_t0
-            .map(|t0| (t_rx.saturating_duration_since(t0).as_millis() / FHSS_SLOT_MS) as u32);
+            .candidate
+            .map(|(_, t0)| (boundary.saturating_duration_since(t0).as_millis() / FHSS_SLOT_MS) as u32);
         match self.fhss.gate.offer_scanning(epoch, slot_abs, elapsed_slots) {
             ScanVerdict::Reject => scanning,
             ScanVerdict::Lock => {
-                self.fhss.acquire_t0 = None;
+                // The candidate is the first anchor: this beacon's time, too, may be late, and is
+                // held against what the candidate predicts.
+                self.fhss.anchor = self.fhss.candidate.take();
                 self.fhss_lock(slot_abs, t_rx);
-                // The rendezvous channel is this slot's (its beacon came in on it).
+                // The radio is on this slot's channel (the beacon came in on it).
                 self.fhss.tuned = slot_abs;
                 NodeSlot {
                     state: FhssState::Synced,
-                    channel: FHSS_RENDEZVOUS_CH,
+                    channel: ch,
                     slot: slot_abs,
                     got_beacon: true,
                 }
@@ -656,18 +681,24 @@ impl<const P: usize> Net<P> {
                 // Re-stamp the candidate-arrival clock ONLY if this beacon became the held
                 // candidate. A beacon behind the held one (`replaced == false`, e.g. a periodic
                 // replay) must not reset the reference, or the elapsed-time consistency check
-                // never converges and acquisition is denied.
+                // never converges and acquisition is denied. (Nor is it followed: a replayed
+                // capture takes the node off the rendezvous channel once at most.)
                 if replaced {
-                    self.fhss.acquire_t0 = Some(t_rx);
+                    self.fhss.candidate = Some((slot_abs, boundary));
                 }
                 NodeSlot {
-                    state: FhssState::Scanning,
-                    channel: FHSS_RENDEZVOUS_CH,
                     slot: slot_abs,
-                    got_beacon: false,
+                    ..scanning
                 }
             }
         }
+    }
+
+    /// **Node:** forget the schedule: the next tick scans for it. For a caller that knows better than
+    /// to wait until [`REACQUIRE_LIMIT`](tower_net::epoch::REACQUIRE_LIMIT) beacons were missed.
+    pub fn fhss_rescan(&mut self) {
+        self.fhss.anchor = None;
+        self.fhss.state = FhssState::Scanning;
     }
 
     /// **Node:** send one frame on the *current* slot's channel (call right after a
@@ -843,10 +874,8 @@ impl<const P: usize> Net<P> {
     /// subtraction only, never `slot·SLOT` (which would underflow). (The miss counter
     /// was already reset by the gate decision that admitted this beacon.)
     fn fhss_lock(&mut self, slot_abs: u32, t_rx: Lse) {
-        let mut boundary = t_rx
-            .checked_sub(Duration::from_millis(beacon_toa_ms()))
-            .unwrap_or(t_rx);
-        // Tracking: `t_rx` is when this task ran after the radio's interrupt, late by whatever
+        let mut boundary = Self::fhss_boundary(t_rx);
+        // `t_rx` is when this task ran after the radio's interrupt, late by whatever
         // held the processor meanwhile (an EEPROM write: tens of ms). A boundary that much later
         // than the clock predicted is not believed (`tracked_boundary_ms`): anchored on it, every
         // later beacon window would open after its beacon began, and the node would hear none.
@@ -854,7 +883,7 @@ impl<const P: usize> Net<P> {
             && slot_abs >= anchor.0
         {
             let predicted = Self::fhss_slot_start(anchor, slot_abs);
-            let since = t_rx.saturating_duration_since(self.fhss.last_beacon);
+            let since = t_rx.saturating_duration_since(anchor.1);
             boundary = Lse(tracked_boundary_ms(predicted.0, boundary.0, since.as_millis()));
         }
         self.fhss.anchor = Some((slot_abs, boundary));
@@ -862,10 +891,18 @@ impl<const P: usize> Net<P> {
         self.fhss.last_beacon = t_rx;
     }
 
-    /// Build + transmit the beacon for `slot_abs` (already tuned to `ch`), sealed
-    /// under the network (default) key so every node can sync; dwell-metered.
-    async fn fhss_tx_beacon(&mut self, slot_abs: u32, ch: u8) {
+    /// The boundary of the slot whose beacon was received at `t_rx`.
+    fn fhss_boundary(t_rx: Lse) -> Lse {
+        t_rx - Duration::from_millis(beacon_toa_ms())
+    }
+
+    /// Build the beacon for `slot_abs` (already tuned to `ch`), sealed under the network
+    /// (default) key so every node can sync, and transmit it at the slot's boundary `t_start`;
+    /// dwell-metered. It is ready before that: every so many frames the counter's watermark goes
+    /// to the EEPROM, which would make the beacon late.
+    async fn fhss_tx_beacon(&mut self, slot_abs: u32, ch: u8, t_start: Lse) {
         if self.txc.locked() {
+            wait_until(t_start).await;
             return; // fail closed: can't safely allocate a beacon counter (nonce safety)
         }
         let cycle = slot_abs / FHSS_N as u32;
@@ -890,6 +927,7 @@ impl<const P: usize> Net<P> {
         if let Ok(n) = frame::seal_frame(&mut self.ccm, &key, &hdr, &pl, &mut buf) {
             self.fhss.airtime_ms[ch as usize] =
                 self.fhss.airtime_ms[ch as usize].saturating_add(duty::frame_toa_ms(n) as u16);
+            wait_until(t_start).await;
             let _ = self.radio.tx(&buf[..n], false, TX_TIMEOUT).await;
         }
     }
@@ -906,7 +944,12 @@ impl<const P: usize> Net<P> {
         let mut buf = [0u8; MAX_FRAME];
         loop {
             let remaining = deadline.checked_duration_since(Instant::now())?;
-            let (len, _) = self.radio.rx(&mut buf, remaining).await.ok()?;
+            let (len, _) = match self.radio.rx(&mut buf, remaining).await {
+                Ok(frame) => frame,
+                // A damaged frame, a foreign one as well as the beacon: the window goes on.
+                Err(RadioError::CrcError | RadioError::FifoError) => continue,
+                Err(_) => return None,
+            };
             let t_rx = Lse::now();
             // Only a frame that parses, is a Beacon, and CCM-opens counts; otherwise
             // keep listening for the rest of the window.

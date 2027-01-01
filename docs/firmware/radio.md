@@ -675,10 +675,27 @@ sensor is served with:
   a wrong schedule until its misses send it back to rescan (a desync, like jamming); the epoch
   gate still refuses replays.
 
-Costs: the first uplink after pairing or a reboot scans for the schedule (two passes over the
-rendezvous channel, 24-48 s, receiving; the push button scans at most one cycle per send and
-finishes on the next, since the gate keeps the first beacon); afterwards an uplink waits for the
-next slot's beacon (about 0.3 s) and a remote-shell reply takes one slot per chunk.
+Costs: the first uplink after pairing or a reboot scans for the schedule, receiving, until the
+gateway next passes the rendezvous channel: 24 s at most, 12 s on average. One beacon is not
+believed (it may be a replayed one), but it says where the gateway is in the next slot, so the node
+goes there and has a second one 0.3 s later (`FOLLOW_SLOTS` in `fhss.rs`: up to four slots, then back
+to the rendezvous channel). Until 2026-12-31 it waited for the second beacon on the rendezvous
+channel, another 24 s, and a send, which scans for 28 s, gave up before it came. (One scan in a
+hundred still does: the beacon of the pass began just as one receive window ended.) Afterwards an uplink
+waits for the next slot's beacon (about 0.3 s) and a remote-shell reply takes one slot per chunk.
+
+A sleeping node learns only from its sends that its gateway restarted and has another schedule: a
+send that misses 8 beacons in a row (2.4 s) scans at once and delivers what it holds. (It used to give
+up, and only the third send in a row, 24 misses, went on to scan: the first presses of a button after
+a gateway restart were lost. Found by the simulator, docs/firmware/simulation.md.) Holding the button
+ends a scan after a second, and the five seconds count from the press, so the pairing hold works on a
+node whose gateway is gone as on any other.
+
+**Two gateways in range of each other** both pass the rendezvous channel once in 24 s. If their passes
+fall together (a beacon is 18 ms long, so about 1 pair in 700) and neither is much stronger at the node,
+they cover each other in every pass, and a node that scans finds neither, until their crystals have
+drifted apart (18 ms at 10 ppm: half an hour) or one gateway restarts. Nodes already on a schedule do not
+notice. Accepted for its rarity; found by the simulator.
 
 **A listening node on the schedule** (`radio_control`). It has no channel of its own: between
 its sends it receives on the schedule's current channel, and when a slot is over it hops with
@@ -728,7 +745,7 @@ slot's plan (`tower_net::slot`, host-tested; pinned to the slot at compile time 
   then go up at once: `node: hop schedule locked`, and `node: hop schedule lost, scanning` when
   24 beacons in a row were missed. That happens when its gateway restarts, and also while the
   gateway is off the schedule for a pairing window and its commit grace: a listening node then
-  needs 24 to 48 s after the gateway is back, where a sleeping node (which seldom ticks) still
+  needs up to 24 s after the gateway is back, where a sleeping node (which seldom ticks) still
   finds the schedule by prediction.
 - **Latency.** A command queued on the gateway goes out at the next slot's send time (0.1 to
   0.4 s), and the node's report follows after the beacon of the slot after that: about 0.4 to

@@ -1,0 +1,51 @@
+[package]
+name = "tower-sim"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The TOWER firmware's radio node and gateway on simulated hardware: the firmware's own source files compiled for the computer, one process per board, over a simulated SPIRIT1, EEPROM, crystal and console cable, with the time and the air between the boards held by a test."
+
+# Started by the world, one process per board. No docs of its own: they are the firmware files', whose
+# links lead to modules that are not in it (`just fw doc` checks them).
+[[bin]]
+name = "sim-device"
+path = "src/bin/sim-device/main.rs"
+test = false
+doc = false
+
+# The features of the SDK that its files ask about; a simulated board has neither.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("core-module-r1", "bench-unplug"))'] }
+
+[dependencies]
+# The firmware's crates, as in firmware/Cargo.toml.
+tower-gateway.workspace = true
+tower-kv = { path = "../kv" }
+tower-net.workspace = true
+tower-protocol.workspace = true
+tower-radio = { path = "../radio" }
+tower-shell = { path = "../shell" }
+tower-taf = { path = "../taf" }
+tower-hmi = { path = "../hmi" }
+
+# Its third-party crates, at its versions. The time driver and the executor's loop are this crate's
+# (src/device), as they are the SDK's on the module.
+embassy-executor = "0.10.0"
+embassy-futures = "0.1.2"
+embassy-sync = { version = "0.8.0", features = ["std"] }
+embassy-time = { version = "0.5.1", features = ["tick-hz-32_768"] }
+embassy-time-driver = "0.2.2"
+embassy-time-queue-utils = "0.3.2"
+embedded-hal = "1.0"
+critical-section = { version = "1.2", features = ["std"] }
+heapless.workspace = true
+log = "0.4"
+postcard = { workspace = true, features = ["use-std"] }
+serde = { workspace = true, features = ["std"] }
+zeroize = { version = "1.9", default-features = false }
+
+# In place of the module's AES engine.
+aes = "0.9"

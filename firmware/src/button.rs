@@ -29,7 +29,7 @@
 // Reusable SDK driver surface: full event/config API exposed even if the app
 // only uses a subset.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
@@ -104,6 +104,8 @@ pub struct ButtonChannel {
     inner: Channel<CriticalSectionRawMutex, Event, QUEUE_DEPTH>,
     /// The debounced state, kept current by the task even when the queue is full.
     pressed: AtomicBool,
+    /// When the last press began, in ms since boot (it wraps after 49 days).
+    pressed_at: AtomicU32,
 }
 
 impl ButtonChannel {
@@ -111,6 +113,7 @@ impl ButtonChannel {
         Self {
             inner: Channel::new(),
             pressed: AtomicBool::new(false),
+            pressed_at: AtomicU32::new(0),
         }
     }
 }
@@ -160,6 +163,14 @@ impl Button {
     /// Whether the button is down now (debounced), whatever the queue holds.
     pub fn is_pressed(&self) -> bool {
         self.ch.pressed.load(Ordering::Relaxed)
+    }
+
+    /// How long the button has been down, if it is now. Counted from the press itself, which an app
+    /// that was busy may hear of late.
+    pub fn pressed_for(&self) -> Option<Duration> {
+        let now = Instant::now().as_millis() as u32;
+        let since = now.wrapping_sub(self.ch.pressed_at.load(Ordering::Relaxed));
+        self.is_pressed().then(|| Duration::from_millis(since.into()))
     }
 
     /// Handle form of [`simulate`]: inject a simulated press of `ms` milliseconds.
@@ -304,6 +315,9 @@ async fn scan_task(mut input: Source, active_high: bool, config: Config, ch: &'s
             if now.saturating_duration_since(since) >= threshold {
                 pressed = raw;
                 candidate_since = None;
+                if pressed {
+                    ch.pressed_at.store(now.as_millis() as u32, Ordering::Relaxed);
+                }
                 ch.pressed.store(pressed, Ordering::Relaxed);
                 if pressed {
                     press_instant = now;

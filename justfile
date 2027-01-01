@@ -76,6 +76,13 @@ audit:
 mosquitto *args:
     python3 tools/mosquitto.py {{args}}
 
+# The simulated radio network of crates/sim (docs/firmware/simulation.md) with other random faults in
+# every run; `just test` does a dozen of each test. A failing run is named by its number:
+# `TOWER_SIM_TRACE=1 just sim 1 <number>` shows all that happened in it.
+# Run the simulated radio network `runs` times, from number `first` on.
+sim runs="300" first="1000":
+    TOWER_SIM_RUNS={{runs}} TOWER_SIM_FIRST={{first}} cargo test --locked -p tower-sim --test chaos --test pairing
+
 # The module computes X25519 with hand-written assembly, which no host test runs: this one does, on an
 # emulated Cortex-M0, against RFC 7748 and a plain reference (crates/net/tools/x25519_cm0.py). Needs
 # qemu-system-arm, so it is not part of `check`; CI runs it on Linux.

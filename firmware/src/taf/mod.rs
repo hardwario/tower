@@ -150,7 +150,7 @@ pub const fn settings_len(kind: &Kind) -> usize {
     n
 }
 
-const fn setting_of(p: &props::Prop) -> Setting {
+const fn setting_of(kind_of: &Kind, p: &props::Prop) -> Setting {
     let kind = match p.ty {
         Type::Bool => shell::Kind::Bool,
         Type::Number {
@@ -164,7 +164,7 @@ const fn setting_of(p: &props::Prop) -> Setting {
         Type::Enum(names) => shell::Kind::Enum(names),
     };
     Setting {
-        key: props::setting_key(p.id),
+        key: props::setting_key(kind_of, p.id),
         name: p.name,
         kind,
         default: p.default,
@@ -185,7 +185,7 @@ pub const fn settings<const N: usize>(kind: &Kind) -> [Setting; N] {
     let mut i = 0;
     while i < props::COMMON.len() {
         if is_setting(&props::COMMON[i]) {
-            out[n] = setting_of(&props::COMMON[i]);
+            out[n] = setting_of(kind, &props::COMMON[i]);
             n += 1;
         }
         i += 1;
@@ -193,7 +193,7 @@ pub const fn settings<const N: usize>(kind: &Kind) -> [Setting; N] {
     let mut i = 0;
     while i < kind.props.len() {
         if is_setting(&kind.props[i]) {
-            out[n] = setting_of(&kind.props[i]);
+            out[n] = setting_of(kind, &kind.props[i]);
             n += 1;
         }
         i += 1;
@@ -430,7 +430,7 @@ fn next_changed() -> Option<(u8, i32)> {
         }
         changed.set(bits & (bits - 1)); // the lowest one
         let key = SHARED.borrow_ref(cs).settings[bits.trailing_zeros() as usize].key;
-        Some(key - props::setting_key(0))
+        Some(props::setting_id(key))
     })?;
     Some((id, param(id)))
 }
@@ -444,13 +444,12 @@ pub async fn next_button() -> button::Event {
 /// The current value of setting `id` (a `Param` or `LocalParam` of the app's kind or the common
 /// table), as its type's wire value; its default when unset. 0 before [`run`] starts.
 pub fn param(id: u8) -> i32 {
-    let key = props::setting_key(id);
     let (kv, settings) = critical_section::with(|cs| {
         let s = SHARED.borrow_ref(cs);
         (s.kv, s.settings)
     });
     let Some(kv) = kv else { return 0 };
-    let Some(i) = settings.iter().position(|s| s.key == key) else {
+    let Some(i) = settings.iter().position(|s| props::setting_id(s.key) == id) else {
         return 0;
     };
     let held = critical_section::with(|cs| {
@@ -460,7 +459,7 @@ pub fn param(id: u8) -> i32 {
     });
     held.unwrap_or_else(|| {
         use tower_hmi::menu::Values as _;
-        let value = shell::SettingsValues::new(kv, settings).get(u16::from(key));
+        let value = shell::SettingsValues::new(kv, settings).get(u16::from(settings[i].key));
         // (An app's own kind may have more settings than fit: those are read every time.)
         critical_section::with(|cs| {
             let mut params = PARAMS.borrow_ref_mut(cs);
@@ -491,9 +490,16 @@ pub(crate) fn set_param(id: u8, value: i32) -> bool {
     let Some(kv) = kv else { return false };
     use tower_hmi::menu::Values as _;
     let mut values = shell::SettingsValues::new(kv, settings);
-    values.set(u16::from(props::setting_key(id)), value);
-    forget_param(props::setting_key(id));
-    values.get(u16::from(props::setting_key(id))) == value
+    let Some(key) = settings
+        .iter()
+        .map(|s| s.key)
+        .find(|&key| props::setting_id(key) == id)
+    else {
+        return false;
+    };
+    values.set(u16::from(key), value);
+    forget_param(key);
+    values.get(u16::from(key)) == value
 }
 
 /// The board LED (the runtime shows its pairing cues on it; an app may flash it for its events,

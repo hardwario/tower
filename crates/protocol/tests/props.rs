@@ -265,11 +265,29 @@ fn property_ids_are_pinned() {
     );
 }
 
-/// The settings keys: `0x20 + id`, above the SDK's reserved range.
+/// The settings keys: above the SDK's reserved range, the common ones the same for every kind, and no
+/// key an app's own setting of two kinds: a board flashed with another app keeps the store.
 #[test]
-fn setting_keys_are_derived_from_ids() {
-    assert_eq!(setting_key(0), 0x20);
-    assert_eq!(setting_key(APP_BASE), 0x30);
+fn a_setting_key_belongs_to_one_setting() {
+    let mut own = std::collections::BTreeMap::new();
+    for kind in KINDS {
+        for p in kind.all() {
+            let key = setting_key(kind, p.id);
+            assert_eq!(setting_id(key), p.id, "{} {}", kind.name, p.name);
+            if p.id < APP_BASE {
+                assert_eq!(key, 0x20 + p.id);
+            } else {
+                assert!(key >= 0x30);
+                assert_eq!(
+                    own.insert(key, (kind.name, p.name)),
+                    None,
+                    "{} {}",
+                    kind.name,
+                    p.name
+                );
+            }
+        }
+    }
 }
 
 /// The Core Module's thermometer reads below zero: the temperature every kind reports spans the
