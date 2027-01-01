@@ -4,21 +4,23 @@
 //! (PB6) only when the device turns into another portrait / landscape zone
 //! ([`Lis2dh12::enable_orientation`]). The task sleeps on that edge, lets the hand settle, reads
 //! the acceleration, picks the rotation with hysteresis ([`tower_hmi::turn::orientation`]) and turns
-//! the screen, animated or at once. Lying flat keeps the rotation it had. Cost: the accelerometer's
-//! few µA, and a wake-up per turn of the device.
+//! the screen, animated or at once. Lying flat keeps the rotation it had. A turn that is only halfway
+//! when it is read gives no second edge when it is completed, so the device is read again every
+//! [`HALFWAY`] while it is held between two sides. Cost: the accelerometer's few µA, and a wake-up per
+//! turn of the device (and per `HALFWAY` it is held so).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::mode::Async;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use tower_hmi::Rotation;
 
-use super::{Animation, Lcd};
+use super::{Animation, Lcd, until};
 use crate::lis2dh12::{self, Accel, Lis2dh12};
 
 /// Auto-rotation settings.
@@ -55,6 +57,9 @@ impl Default for AutoRotate {
 pub fn mounting(a: Accel) -> (i32, i32) {
     (-(a.x as i32), a.y as i32)
 }
+
+/// How often the accelerometer is read while the device is held between two of its sides.
+const HALFWAY: Duration = Duration::from_millis(700);
 
 enum Ctrl {
     Enable(bool),
@@ -99,11 +104,12 @@ pub fn request_turn(rotation: Rotation) -> bool {
 #[embassy_executor::task]
 async fn task(lcd: Lcd, mut int: ExtiInput<'static, Async>, cfg: AutoRotate) {
     let mut enabled = cfg.enabled;
-    if enabled {
-        start(lcd, &cfg).await;
+    let mut halfway = if enabled {
+        start(lcd, &cfg).await
     } else {
         stop(lcd).await;
-    }
+        false
+    };
     loop {
         let edge = async {
             if enabled {
@@ -112,31 +118,34 @@ async fn task(lcd: Lcd, mut int: ExtiInput<'static, Async>, cfg: AutoRotate) {
                 core::future::pending().await
             }
         };
-        match select(edge, CTRL.receive()).await {
-            Either::First(()) => {
+        let again = (enabled && halfway).then(|| Instant::now() + HALFWAY);
+        match select3(edge, CTRL.receive(), until(again)).await {
+            Either3::First(()) => {
                 // Clear the latch first (re-arming INT1), then let the hand settle.
                 let _ = lcd
                     .bus
                     .raw(|b| Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT).orientation_changed());
                 lcd.bus.rest().await;
                 Timer::after(cfg.settle).await;
-                follow(lcd, &cfg).await;
+                halfway = follow(lcd, &cfg).await;
             }
-            Either::Second(Ctrl::Enable(on)) if on != enabled => {
+            Either3::Second(Ctrl::Enable(on)) if on != enabled => {
                 enabled = on;
                 if on {
-                    start(lcd, &cfg).await
+                    halfway = start(lcd, &cfg).await;
                 } else {
-                    stop(lcd).await
+                    stop(lcd).await;
                 }
             }
-            Either::Second(Ctrl::Turn(r)) => turn(lcd, &cfg, r).await,
-            Either::Second(Ctrl::Enable(_)) => {}
+            Either3::Second(Ctrl::Turn(r)) => turn(lcd, &cfg, r).await,
+            Either3::Second(Ctrl::Enable(_)) => {}
+            Either3::Third(()) => halfway = follow(lcd, &cfg).await,
         }
     }
 }
 
-async fn start(lcd: Lcd, cfg: &AutoRotate) {
+/// Start following the accelerometer; returns what [`follow`] does.
+async fn start(lcd: Lcd, cfg: &AutoRotate) -> bool {
     let ok = lcd.bus.raw(|b| {
         Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT)
             .enable_orientation()
@@ -145,9 +154,10 @@ async fn start(lcd: Lcd, cfg: &AutoRotate) {
     lcd.bus.rest().await;
     if ok {
         log::info!(target: "lcd", "auto-rotation on");
-        follow(lcd, cfg).await;
+        follow(lcd, cfg).await
     } else {
         log::error!(target: "lcd", "auto-rotation: no accelerometer (I2C)");
+        false
     }
 }
 
@@ -159,11 +169,12 @@ async fn stop(lcd: Lcd) {
     log::info!(target: "lcd", "auto-rotation off");
 }
 
-/// Read the acceleration and turn the screen if it says so.
-async fn follow(lcd: Lcd, cfg: &AutoRotate) {
+/// Read the acceleration and turn the screen if it says so. Returns whether the device is held between
+/// two of its sides.
+async fn follow(lcd: Lcd, cfg: &AutoRotate) -> bool {
     let reading = lcd.bus.raw(|b| Lis2dh12::new(b, lis2dh12::ADDR_DEFAULT).read());
     lcd.bus.rest().await;
-    let Ok(a) = reading else { return };
+    let Ok(a) = reading else { return false };
     let (x, y) = (cfg.mounting)(a);
     let current = lcd.rotation();
     let want = tower_hmi::turn::orientation(x, y, current);
@@ -179,6 +190,7 @@ async fn follow(lcd: Lcd, cfg: &AutoRotate) {
     if want != current {
         turn(lcd, cfg, want).await;
     }
+    tower_hmi::turn::between(x, y)
 }
 
 async fn turn(lcd: Lcd, cfg: &AutoRotate, to: Rotation) {

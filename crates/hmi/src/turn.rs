@@ -71,6 +71,22 @@ pub fn quarters(from: Rotation, to: Rotation) -> i32 {
     }
 }
 
+/// The least acceleration in the panel's plane (milli-g) that says which way up it is.
+const IN_PLANE: i32 = 500;
+
+/// No axis dominates clearly enough for [`orientation`].
+fn diagonal(x: i32, y: i32) -> bool {
+    let (ax, ay) = (x.abs(), y.abs());
+    2 * ax.max(ay) < 3 * ax.min(ay)
+}
+
+/// The panel is held up, but between two of its sides, where [`orientation`] keeps the rotation it had:
+/// halfway through a turn, maybe. An accelerometer that reports only a change of the side may have done so
+/// already: read it again in a while.
+pub fn between(x: i32, y: i32) -> bool {
+    x.abs().max(y.abs()) >= IN_PLANE && diagonal(x, y)
+}
+
 /// Which way up the screen should be drawn for an acceleration `(x, y)` in the panel's plane
 /// (milli-g, the panel's own axes: `x` to the right and `y` down as the unrotated picture reads,
 /// so a panel held upright reads about `(0, -1000)`: an accelerometer at rest reads the opposite
@@ -81,8 +97,7 @@ pub fn quarters(from: Rotation, to: Rotation) -> i32 {
 /// least 0.5 g in it; otherwise (lying flat, held at an angle, shaken) it stays `current`.
 pub fn orientation(x: i32, y: i32, current: Rotation) -> Rotation {
     let (ax, ay) = (x.abs(), y.abs());
-    let (major, minor) = (ax.max(ay), ax.min(ay));
-    if major < 500 || 2 * major < 3 * minor {
+    if ax.max(ay) < IN_PLANE || diagonal(x, y) {
         return current;
     }
     if ay >= ax {
@@ -157,5 +172,18 @@ mod tests {
         assert_eq!(orientation(0, 499, R90), R90);
         assert_eq!(orientation(-900, 600, R0), R270);
         assert_eq!(orientation(-900, 601, R0), R0);
+    }
+
+    #[test]
+    fn between_two_sides() {
+        // Halfway through a turn, in every quarter: `orientation` keeps what it was.
+        for (x, y) in [(700, -700), (700, -600), (-600, 700), (-700, -700)] {
+            assert!(between(x, y), "{x} {y}");
+            assert_eq!(orientation(x, y, Rotation::R0), Rotation::R0);
+        }
+        // Upright, or lying flat, where it may stay for ever: nothing to wait for.
+        for (x, y) in [(0, -1000), (900, 200), (-900, 600), (30, -20), (400, 400)] {
+            assert!(!between(x, y), "{x} {y}");
+        }
     }
 }

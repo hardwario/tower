@@ -10,10 +10,14 @@
 //! regardless of length. The slice-backed [`Net::bulk_serve`] / [`Net::bulk_fetch`]
 //! are thin convenience wrappers over the streaming core [`Net::bulk_serve_from`] /
 //! [`Net::bulk_fetch_into`].
+//!
+//! It stays on one channel, so it is refused while the device hops (US 915): a transfer would hold
+//! its channel for longer than FCC §15.247 allows.
 
 use embassy_time::{Duration, Instant, Timer};
 
-use super::{ACK_TURNAROUND, Net, TX_TIMEOUT};
+use super::{ACK_TURNAROUND, Access, Net, TX_TIMEOUT};
+use crate::radio::device::RadioError;
 use crate::radio::duty;
 use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, flags};
 
@@ -85,6 +89,9 @@ impl<const P: usize> Net<P> {
     pub async fn bulk_serve_from<S: BulkSource>(&mut self, dest: u32, source: &mut S) -> bool {
         if self.txc.locked() {
             return false; // fail closed (nonce safety): can't reserve the session counter
+        }
+        if self.access == Access::Fhss {
+            return false; // one channel for the whole transfer: not while hopping
         }
         if !self.may_send_to(dest) {
             return false; // registered peers only: never seal under the default key
@@ -195,6 +202,9 @@ impl<const P: usize> Net<P> {
         if self.txc.locked() {
             return None; // fail closed (nonce safety): BULK_REQ frames consume TX counters
         }
+        if self.access == Access::Fhss {
+            return None; // one channel for the whole transfer: not while hopping
+        }
         if !self.may_send_to(src) {
             return None; // registered peers only: never seal under the default key
         }
@@ -288,17 +298,29 @@ impl<const P: usize> Net<P> {
         self.radio.tx(&buf[..n], false, TX_TIMEOUT).await.is_ok()
     }
 
-    /// Receive one frame and CCM-open it under `key`; copy the plaintext into
-    /// `out`. Returns the header and plaintext length.
+    /// Receive one frame that opens under `key`; copy the plaintext into `out`.
+    /// Returns the header and plaintext length. Damaged frames and other senders'
+    /// do not end the wait.
     async fn rx_frame(
         &mut self,
         key: &[u8; 16],
         timeout: Duration,
         out: &mut [u8],
     ) -> Option<(Header, usize)> {
+        let deadline = Instant::now() + timeout;
         let mut buf = [0u8; MAX_FRAME];
-        let (len, _) = self.radio.rx(&mut buf, timeout).await.ok()?;
-        let (hdr, range) = frame::open_frame(&mut self.ccm, key, &mut buf[..len]).ok()?;
+        let (hdr, range) = loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            match self.radio.rx(&mut buf, left).await {
+                Ok((len, _)) => {
+                    if let Ok(opened) = frame::open_frame(&mut self.ccm, key, &mut buf[..len]) {
+                        break opened;
+                    }
+                }
+                Err(RadioError::CrcError | RadioError::FifoError) => {}
+                Err(_) => return None,
+            }
+        };
         let plen = range.end - range.start;
         if plen > out.len() {
             return None;

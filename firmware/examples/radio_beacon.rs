@@ -2,7 +2,7 @@
 //!
 //! Build twice:
 //!   TOWER_FEATURES=role-node    just flash example radio_beacon   # TX: sends a counter
-//!                                                          #     frame every 1 s
+//!                                                          #     frame every 3 s
 //!   TOWER_FEATURES=role-gateway just flash example radio_beacon   # RX (sniffer): logs each
 //!                                                          #     frame + RSSI/LQI/SQI/AFC
 //! (no feature defaults to the RX/sniffer role).
@@ -57,7 +57,7 @@ async fn run(b: Board) {
 
 #[cfg(feature = "role-node")]
 async fn beacon(radio: &mut Spirit1) -> ! {
-    info!(target: "beacon", "TX: a {} B frame every 1 s on channel {}", PAYLOAD, CHANNEL);
+    info!(target: "beacon", "TX: a {} B frame every 3 s on channel {}", PAYLOAD, CHANNEL);
     let mut seq: u32 = 0;
     loop {
         let mut frame = [0xA5u8; PAYLOAD];
@@ -67,7 +67,8 @@ async fn beacon(radio: &mut Spirit1) -> ! {
             Err(e) => warn!(target: "beacon", "#{} not sent: {e}", seq),
         }
         seq = seq.wrapping_add(1);
-        embassy_time::Timer::after_secs(1).await;
+        // A raw frame goes out past the SDK's duty governor: this keeps it under 1 % (EN 300 220).
+        embassy_time::Timer::after_secs(3).await;
     }
 }
 

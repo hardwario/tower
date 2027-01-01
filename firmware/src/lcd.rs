@@ -241,15 +241,18 @@ struct Selected<'a> {
 }
 
 impl<'a> Selected<'a> {
-    fn new(bus: I2cBus, cs: &'a mut Output<'static>) -> Self {
-        set_out(bus, P_SELECT, 0);
+    /// `None`: the expander did not answer, so the display would not take what is sent.
+    fn new(bus: I2cBus, cs: &'a mut Output<'static>) -> Option<Self> {
+        if !set_out(bus, P_SELECT, 0) {
+            return None;
+        }
         cs.set_low();
         delay_us(6); // tsSCS
-        Self {
+        Some(Self {
             bus,
             cs,
             _awake: Awake::new(),
-        }
+        })
     }
 }
 
@@ -274,8 +277,9 @@ fn mode_byte(p: &Panel, mode: u8) -> u8 {
 /// A command without data (display mode, all clear): the mode byte and 13 or more dummy clocks.
 /// Raw I²C traffic: the caller follows with [`I2cBus::rest`], after releasing the display.
 fn command(p: &mut Panel, hw: &mut Option<Hw>, bus: I2cBus, mode: u8) {
-    if let Some(Hw { spi, cs }) = hw.as_mut() {
-        let _selected = Selected::new(bus, cs);
+    if let Some(Hw { spi, cs }) = hw.as_mut()
+        && let Some(_selected) = Selected::new(bus, cs)
+    {
         let _ = spi.blocking_write(&[mode_byte(p, mode), 0]);
         delay_us(25); // SCS high at least 22.55 µs in display mode
     }
@@ -292,26 +296,42 @@ fn frame_line(line: &mut [u8], y: usize) {
     line[LINE - 1] = 0;
 }
 
+/// The signature of a row or band while it is being sent.
+const UNKNOWN: u32 = 0;
+
+/// Whether content with the signature `new` has to be sent where `sent` was sent last. (Content whose
+/// signature happens to be [`UNKNOWN`] is sent each time it is drawn, no more.)
+fn stale(sent: u32, new: u32) -> bool {
+    sent == UNKNOWN || sent != new
+}
+
 /// Frame mode: send the frame rows that differ from what the panel shows (all of them with
 /// `force`). Raw I²C traffic: the caller follows with [`I2cBus::rest`], after releasing the
 /// display (the ATSHA's wake delay need not hold up a shell `lcd dump` or another drawer).
 ///
 /// Cancellation-safe: the rows' signatures and dirty marks are updated only once the transfer
-/// has completed, so a flush dropped halfway leaves those rows to the next one.
+/// has completed, so a flush dropped halfway leaves those rows to the next one. Until then the panel
+/// may show either content ([`UNKNOWN`]): with the old signature, a drawing that went back to the old
+/// content would find it sent already, and the panel would keep the new one.
 async fn flush(f: &mut FrameState, p: &mut Panel, hw: &mut Option<Hw>, bus: I2cBus, force: bool) {
     let Some(Hw { spi, cs }) = hw.as_mut() else { return };
     let FrameState { frame, sent } = f;
     let mut send = [0u32; ROWS / 32];
     let mut count = 0;
     for y in 0..ROWS {
-        if force || (frame.is_dirty(y) && row_signature(frame.row(y)) != sent[y]) {
+        if force || (frame.is_dirty(y) && stale(sent[y], row_signature(frame.row(y)))) {
             send[y / 32] |= 1 << (y % 32);
             count += 1;
         }
     }
     let rows = || (0..ROWS).filter(move |y| send[y / 32] & (1 << (y % 32)) != 0);
     if count > 0 {
-        let selected = Selected::new(bus, cs);
+        let Some(selected) = Selected::new(bus, cs) else {
+            return; // the rows stay dirty, for the next flush
+        };
+        for y in rows() {
+            sent[y] = UNKNOWN;
+        }
         p.buf[0] = mode_byte(p, M_UPDATE);
         let buf = &mut p.buf;
         let mut n = 1;
@@ -390,8 +410,8 @@ fn render_band(render: Renderer, lines: &mut [u8], stride: usize, band: usize, r
 /// Page mode: render the screen band by band and send the bands whose signature changed (all of
 /// them with `force`). Raw I²C traffic: the caller follows with [`I2cBus::rest`].
 ///
-/// A band's signature is recorded once its lines are out, so a show dropped halfway leaves the
-/// band it was sending to the next one.
+/// A band's signature is recorded once its lines are out and is [`UNKNOWN`] meanwhile, so a show
+/// dropped halfway leaves the band it was sending to the next one, whatever that one shows.
 async fn show_bands(p: &mut Panel, hw: &mut Option<Hw>, bus: I2cBus, force: bool) {
     let Some(Hw { spi, cs }) = hw.as_mut() else { return };
     let Some(render) = RENDER.lock(|r| r.get()) else {
@@ -403,13 +423,15 @@ async fn show_bands(p: &mut Panel, hw: &mut Option<Hw>, bus: I2cBus, force: bool
     let next = |buf: &mut [u8], from: usize| {
         (from..BANDS).find_map(|band| {
             let sig = render_band(render, &mut buf[lines.clone()], LINE, band, rotation);
-            (force || BAND_SENT.lock(|s| s[band].get()) != sig).then_some((band, sig))
+            (force || stale(BAND_SENT.lock(|s| s[band].get()), sig)).then_some((band, sig))
         })
     };
     let Some((mut band, mut sig)) = next(&mut p.buf, 0) else {
         return;
     };
-    let selected = Selected::new(bus, cs);
+    let Some(selected) = Selected::new(bus, cs) else {
+        return;
+    };
     // The first band sent goes with the mode byte.
     p.buf[0] = mode_byte(p, M_UPDATE);
     let mut from = 0;
@@ -419,6 +441,7 @@ async fn show_bands(p: &mut Panel, hw: &mut Option<Hw>, bus: I2cBus, force: bool
             let at = 1 + l * LINE;
             frame_line(&mut p.buf[at..at + LINE], band * CHUNK_LINES + l);
         }
+        BAND_SENT.lock(|s| s[band].set(UNKNOWN));
         let _ = spi.write(&p.buf[from..lines.end]).await;
         BAND_SENT.lock(|s| s[band].set(sig));
         bands += 1;
@@ -924,6 +947,9 @@ impl Lcd {
                     let scale = if animation.shrink { turn::fit(a) } else { ONE };
                     f.frame.draw_turned(&snapshot[..], a, scale);
                     flush(&mut f, &mut p, &mut hw, self.bus, false).await;
+                    // A picture that looks the same turned (a blank one) sends nothing and waits for
+                    // nothing: the other tasks get their turn all the same.
+                    embassy_futures::yield_now().await;
                     steps += 1;
                 }
                 // The last step is the exact quarter turn: what drawing in `rotation` gives.
@@ -946,7 +972,10 @@ impl Lcd {
 
     async fn after_turn(&self, turned: bool, rotation: Rotation) {
         self.bus.rest().await;
-        if turned {
+        if turned && EVENTS.try_send(Event::Rotated(rotation)).is_err() {
+            // An app that reads its events late: a click is lost rather than this one, without which
+            // it would go on drawing for the rotation before.
+            let _ = EVENTS.try_receive();
             let _ = EVENTS.try_send(Event::Rotated(rotation));
         }
     }
@@ -1423,9 +1452,13 @@ struct InputCfg {
     map: fn(Gesture) -> Gesture,
 }
 
-/// While a button is held past its Hold (nothing else can happen until a release), sample this
-/// often instead of every scan interval, besides waking on the all-released edge of PA8.
-const HELD_POLL: Duration = Duration::from_millis(250);
+/// While a button is held past its Hold, sample this often instead of every scan interval, besides
+/// waking on the all-released edge of PA8. What it is for is the other button, pressed in addition: the
+/// two share PA8, so that makes no edge.
+const HELD_POLL: Duration = Duration::from_millis(50);
+/// And this often once the last button went down [`HELD_LONG`] ago: something leans on the module.
+const HELD_POLL_LONG: Duration = Duration::from_millis(250);
+const HELD_LONG: Duration = Duration::from_secs(5);
 /// The longest a single swipe is read for (a hand resting over the sensor keeps it in gesture
 /// mode: the reading then starts over).
 const GESTURE_MAX: Duration = Duration::from_secs(3);
@@ -1514,7 +1547,9 @@ impl Keys {
         if self.polling() {
             core::future::pending::<()>().await
         } else if self.rec.waiting_for_release() {
-            let _ = with_timeout(HELD_POLL, button.wait_for_low()).await;
+            let long = self.rec.last_press() + HELD_LONG.as_millis() <= Instant::now().as_millis();
+            let poll = if long { HELD_POLL_LONG } else { HELD_POLL };
+            let _ = with_timeout(poll, button.wait_for_low()).await;
         } else {
             button.wait_for_high().await
         }
@@ -1666,7 +1701,7 @@ async fn input(bus: I2cBus, mut button: ExtiInput<'static, Async>, int: HeaderIn
                 s.buttons = true;
             }
         }
-        if traffic && !keys.rec.needs_polling() && swipe.is_none() {
+        if traffic && !keys.polling() && swipe.is_none() {
             traffic = false;
             bus.rest().await;
         }
@@ -1691,7 +1726,7 @@ async fn input_keys(
             keys.control(c);
         }
         traffic |= keys.sample(Instant::now(), bus, &button).1;
-        if traffic && !keys.rec.needs_polling() {
+        if traffic && !keys.polling() {
             traffic = false;
             bus.rest().await;
         }

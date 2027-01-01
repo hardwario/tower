@@ -135,15 +135,20 @@ impl Recognizer {
         self.stable != 0 || self.raw != self.stable
     }
 
-    /// Whether only a release can produce the next event: buttons are down, their Hold has
-    /// fired and no Repeat follows. A driver may then poll slowly, or sleep on a release edge,
-    /// instead of sampling at its scan interval for as long as a button stays down.
+    /// Whether only a release or one more button can produce the next event: buttons are down,
+    /// their Hold has fired and no Repeat follows. A driver may then poll slowly, and sleep on a
+    /// release edge, instead of sampling at its scan interval for as long as a button stays down.
     pub fn waiting_for_release(&self) -> bool {
         self.stable != 0
             && self.raw == self.stable
             && self.hold_fired
             && self.cfg.repeat_ms.is_none()
             && self.pending.is_none()
+    }
+
+    /// When a button last went down (of those that are down now, the latest).
+    pub fn last_press(&self) -> u64 {
+        self.grew_at
     }
 
     /// When [`update`](Self::update) must run again even if no input changes (a debounce
@@ -537,6 +542,19 @@ mod tests {
         );
     }
 
+    /// A second button pressed long after the first one's Hold has its Press, so a driver that
+    /// slowed down has to look for it, too.
+    #[test]
+    fn a_button_joins_one_that_is_held() {
+        let mut r = Recognizer::new(Config::default());
+        let mut events = std::vec::Vec::new();
+        for (t, raw) in [(0, L), (20, L), (820, L), (3000, L | R), (3020, L | R)] {
+            r.update(t, raw, &mut |e| events.push(e.kind));
+        }
+        assert_eq!(events, [Kind::Press, Kind::Hold, Kind::Press]);
+        assert_eq!(r.last_press(), 3020);
+    }
+
     #[test]
     fn deadlines_and_polling() {
         let mut r = Recognizer::new(Config::default());
@@ -549,6 +567,7 @@ mod tests {
         assert!(!r.waiting_for_release());
         r.update(820, L, &mut |_| {});
         assert!(r.waiting_for_release()); // held past the Hold
+        assert_eq!(r.last_press(), 20);
         r.update(900, 0, &mut |_| {});
         r.update(920, 0, &mut |_| {});
         assert!(!r.needs_polling() && r.next_deadline().is_none() && !r.waiting_for_release());

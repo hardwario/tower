@@ -61,7 +61,7 @@ async fn run(b: Board) {
 
 #[cfg(feature = "role-node")]
 async fn node(radio: &mut Spirit1, ccm: &mut Ccm) -> ! {
-    info!(target: "secping", "node 0x{:08x}: sending a CCM-sealed data frame every 1 s", NODE_ADDR);
+    info!(target: "secping", "node 0x{:08x}: sending a CCM-sealed data frame every 3 s", NODE_ADDR);
     let mut counter: u32 = 1; // counter 0 = "never sent" (docs/firmware/radio.md)
     loop {
         let mut payload = [0u8; 12];
@@ -89,7 +89,8 @@ async fn node(radio: &mut Spirit1, ccm: &mut Ccm) -> ! {
             Err(e) => error!(target: "secping", "seal failed: {e}"),
         }
         counter = counter.wrapping_add(1);
-        embassy_time::Timer::after_secs(1).await;
+        // A raw frame goes out past the SDK's duty governor: this keeps it under 1 % (EN 300 220).
+        embassy_time::Timer::after_secs(3).await;
     }
 }
 

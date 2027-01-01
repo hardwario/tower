@@ -21,8 +21,8 @@
 //!
 //! **Underruns.** A refill that comes too late lets the DMA replay stale compare
 //! values, which shows as wrong colours for the rest of that frame. The interrupt
-//! checks where the DMA is before and after each refill and counts any late one in
-//! [`underruns`]; it should stay at zero.
+//! counts in [`underruns`] when both halves were played by the time it runs, and when the
+//! DMA is no longer in the other half after a refill; it should stay at zero.
 //!
 //! **EEPROM writes cut the frame.** Programming the data EEPROM stalls instruction
 //! fetch from flash for milliseconds, so the refill interrupt (code in flash) cannot run

@@ -323,11 +323,11 @@ impl MenuState {
         match nav {
             Nav::Prev => {
                 let l = self.level_mut();
-                l.selected = (l.selected + n - 1) % n;
+                l.selected = l.selected.checked_sub(1).unwrap_or(n - 1);
             }
             Nav::Next => {
                 let l = self.level_mut();
-                l.selected = (l.selected + 1) % n;
+                l.selected = if l.selected < n - 1 { l.selected + 1 } else { 0 };
             }
             Nav::Back => return self.up(),
             Nav::Enter => match item.kind {
@@ -578,6 +578,22 @@ mod tests {
             Item::action("Go", 42),
         ],
     );
+
+    #[test]
+    fn a_long_menu_wraps_at_its_ends() {
+        static ITEMS: [Item; 200] = [Item::action("Go", 42); 200];
+        static LONG: Menu = Menu::new("Long", &ITEMS);
+        let mut v = Table::new([(A, 0)]);
+        let mut m = MenuState::new(&LONG);
+        for want in [199, 198, 197] {
+            m.handle(Nav::Prev, &mut v);
+            assert_eq!(m.selected(), want);
+        }
+        for want in [198, 199, 0, 1] {
+            m.handle(Nav::Next, &mut v);
+            assert_eq!(m.selected(), want);
+        }
+    }
 
     #[test]
     fn navigate_and_edit() {

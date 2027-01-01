@@ -85,7 +85,7 @@ impl<const P: usize> Net<P> {
     /// Leave AFA → plain EU duty-cycle mode on the band base channel.
     pub async fn disable_afa(&mut self) -> Result<(), RadioError> {
         self.access = Access::Duty;
-        config::set_band(&mut self.radio, Band::Eu868, 0).await
+        self.set_band(Band::Eu868, 0).await // with the band's duty governor
     }
 
     /// The AFA role this device was enabled as (diagnostics).
@@ -112,10 +112,11 @@ impl<const P: usize> Net<P> {
     /// (re)transmission it scans the AFA set from the current channel, skips any
     /// channel still in its off-time, runs CCA (LBT) on the next candidate, and
     /// transmits on the first one the channel-assessment finds free; a confirmed
-    /// send then waits for the ACK on that same channel. Returns `Busy` only if
-    /// every channel was busy/in-off-time for a whole attempt. One TX counter is
+    /// send then waits for the ACK on that same channel. Returns `DutyLimited` only if
+    /// every channel was busy/in-off-time in every attempt: nothing went out. One TX counter is
     /// consumed (docs/firmware/radio.md), matching [`send`](Self::send).
     pub async fn afa_send(&mut self, dest: u32, data: &[u8], confirmed: bool, reps: u8) -> SendResult {
+        self.last_ack = None; // as in `send`: an earlier send's ACK must not answer for this one
         if self.txc.locked() {
             return SendResult::Error(RadioError::NonceLocked); // fail closed (nonce safety)
         }
@@ -151,7 +152,7 @@ impl<const P: usize> Net<P> {
         };
 
         let reps = if confirmed { reps.clamp(1, MAX_REPS) } else { 1 };
-        let mut result = SendResult::NotDelivered;
+        let mut result = SendResult::DutyLimited; // until a channel was free
         'reps: for attempt in 0..reps {
             if attempt > 0 {
                 Timer::after(self.retry_backoff(duty::frame_toa_ms(n), attempt)).await;
@@ -189,9 +190,9 @@ impl<const P: usize> Net<P> {
                 }
             }
             if !sent {
-                result = SendResult::DutyLimited; // every channel busy / in off-time
-                continue;
+                continue; // every channel busy / in off-time
             }
+            result = SendResult::NotDelivered;
             if !confirmed {
                 result = SendResult::Delivered;
                 break;
