@@ -502,7 +502,7 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 - [x] What the previous generation's Node-RED flows did and what the GUI needs instead:
       `docs/gui/node-red.md` (2026-12-09)
 - [x] D21: no bundled Node-RED; a core that works on its own, composable and hackable from
-      outside (2026-12-09)
+      outside (2026-12-09). The first half is revised by D46: Node-RED is part of the app (T83)
 - [x] The design: `docs/architecture.md` (the crates, the service, the rules engine, the
       store, the REST API, build and release; removed 2026-12-15, T48) and `docs/gui/design.md`
       (the pages, the dashboard generation, the IPC contract, the phases); D22 to D24 answered
@@ -556,6 +556,43 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
+### T83. Node-RED in TOWER Playground
+
+Status: open (D46). After T43; it waits neither for the dashboard and the history (T44) nor for the rules (T45).
+
+**Why.** Node-RED is a key component of Playground (D46): the lessons build on it, and a beginner gets a visual
+editor without installing anything. The survey is [docs/gui/node-red.md](docs/gui/node-red.md).
+
+- [ ] **The runtime.** Node.js (the LTS line Node-RED supports; 5.0.12 wants 22.9 or newer) as a sidecar of the
+      bundle (`externalBin`, one binary per target triple), Node-RED and Dashboard 2.0
+      (`@flowfuse/node-red-dashboard`) as resources, with exact versions and a lockfile of their own. It works
+      offline: nothing is downloaded at the first start (classrooms)
+- [ ] **The process, run by the hub.** It starts when the Functions page is first opened, and with the app from then
+      on, because flows have to run without the page; a switch in Settings turns it off. It ends with the app, also
+      after a crash. A free port is found when 1880 is taken; a log and the last error are shown on the page
+- [ ] **The Functions page**: the editor inside the app and in the browser, the link to the dashboard, the state,
+      Restart. The CSP gets a `frame-src` for this one address
+- [ ] **Closed to everybody else.** `uiHost` is `127.0.0.1` (Node-RED's own default is every interface), and
+      the editor and its admin API take only a token the app makes (`adminAuth` with `tokens`; the page opens with
+      `?access_token=`), on loopback too: a flow can run any program (the `exec` node). The dashboard and the
+      `http in` nodes get a decision of their own (`httpNodeAuth`). A test asks for the flows without the token and
+      with a foreign `Origin` and is refused. `docs/security-model.md` gets the boundary and the residual risk
+- [ ] **Wired from the start.** The broker node is set to the app's broker (address, and the login when it has
+      one); the starter flow shows events in the debug pane; example flows under `gui/examples/node-red/` (a
+      thermometer chart, a relay switch, a webhook), written once the names of the MQTT topics have settled
+- [ ] **The user's work is safe.** Flows and added palettes live in the data folder, survive an update of the app,
+      and are exported and imported as a file
+- [ ] **Old flows.** A guide from the topics of HARDWARIO Playground (`node/climate-monitor:0/...`) to the new ones;
+      flows from the old `node-red-dashboard` need their widgets set up again in Dashboard 2.0
+- [ ] **Build and upkeep.** The sidecar and its native module signed and notarised on macOS and signed on Windows;
+      `npm audit` and the notices cover the new tree; the size of every installer measured. A security release of
+      Node.js or Node-RED means a release of the app
+- [ ] `docs/gui/design.md`, `docs/gui/node-red.md`, the manual
+
+**Done when.** On a clean computer without Node.js and without the internet, a user installs the app, pairs a node,
+opens Functions, and a flow switches a relay when a button is clicked; the flow still runs after a restart of the app;
+without its token, neither another program on the computer nor a web page in the browser can read or change it.
+
 ### T73. Three findings in the hub, for TOWER Playground's maintainer
 
 Status: open. Found by the reviews of T71 (2026-12-31), left alone there: the hub is worked on in T41 to T47.
@@ -605,13 +642,13 @@ Status: open (after T45)
       removed in T51 while the server spoke plain HTTP; residual risk 13)
 - [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
       `docs/security-model.md`
-- [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, the
-      Node-RED probe and the bundled example flows under `gui/examples/node-red/`)
+- [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, how an
+      outside Node-RED connects; the one in the app is T83)
 - [ ] Settings Broker (embedded on the network with login and TLS; external), API, History
       retention, the explorer size; "Reveal key" in the detail
 
-**Done when.** `curl` with the token reads a node's history over the LAN; a Node-RED on the same
-machine imports an example flow and shows events; `tower nodes list` works against the app's
+**Done when.** `curl` with the token reads a node's history over the LAN; a Node-RED outside
+the app shows events; `tower nodes list` works against the app's
 broker. Deferred: MQTT discovery.
 
 ### T45. Phase 5: rules (GT6)
@@ -1392,6 +1429,13 @@ D39 to D45 are the rules for the time after the maintainer says "production" (T1
 subject yet, the next release may even be a v1.0.0, and whatever is still carried along for the sake of the past
 goes (T78); but the mechanisms are to be ready on that day.
 
+- **D46. Node-RED is a key component of TOWER Playground (revises D21).** The maintainer: Node-RED belongs in the app.
+  Its form is (b) of D21 taken further: Node-RED and its dashboard ship in every installer, the Functions page
+  opens the editor, and it runs from the first time somebody opens it. What D21 says about the core stays: the
+  generated dashboard, the rules and the history work without Node-RED, and an outside Node-RED or Home Assistant
+  connects as before. The price: roughly 75 MB more per installer (about 100 MB together; the macOS installer of
+  HARDWARIO Playground 1.6.0 has 114 MB), a second process to run, and a release of the app for every security
+  release of Node.js or Node-RED. The work is T83. 2027-01-01.
 - **D45. When the promise starts.** On the day the maintainer says "production", not with a version number.
   Until then every release may break anything, and says so. From then on: one `CHANGELOG.md` for the whole
   release, written for users; fixes only in the newest release. 2027-01-01.
@@ -1500,7 +1544,7 @@ goes (T78); but the mechanisms are to be ready on that day.
   maintainer). `tower-service`, `tower-layer` and `tower-http` are taken by axum's dependency
   tree, already in `Cargo.lock` through rumqttd, so the service crate could not be `service`.
   2026-12-09.
-- **D21. Does the GUI bundle Node-RED? (T36)** Options: (a) no, (b) (a) plus an optional
+- **D21. Does the GUI bundle Node-RED? (T36)** Revised by D46: it does. Options: (a) no, (b) (a) plus an optional
   Node-RED sidecar for automation, (c) bundled for automation and dashboards, as in Playground.
   (a) (the maintainer): the core works on its own (dashboards generated from the property
   tables, general rules, notifications, webhooks, history, base examples); integrations and
