@@ -556,37 +556,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T77. Nodes describe themselves
-
-Status: to do (D41, decided 2027-01-01: before the next release)
-
-**The design.** A node carries its property table in flash anyway. It is read as one stream of bytes
-(`props::encode`, a const fn): the kind's name, class and time flag, then every property, common ones too.
-
-- The **fingerprint** is a 32-bit hash of that stream, made at compile time. `NodeInfo` carries it in place of
-  nothing else; `RADIO_TAG` covers only the form of the messages from then on.
-- A host that does not have the table asks (`NodeCmd::Table { from }`); the node sends the stream from there in
-  confirmed uplinks (`NodeMsg::Table { from, last, data }`), 6 to 11 of them, and stops at the first that is
-  lost: the host asks again from what it has. Whole, the stream must hash to the fingerprint, so nothing else
-  has to say what belongs together.
-- The host has the tables of the standard apps built in and keeps every other one it was told, a file each in
-  its data folder, named by the fingerprint and checked by it when read: one question per firmware, not per node
-  nor per start. Of several nodes with the same unknown table one is asked.
-- The gateway's registry keeps the fingerprint in place of the kind's number, so that a restarted host knows a
-  node before it speaks.
-- On MQTT: `nodes/{addr}` names the table, `tables/{fingerprint}` (retained) has it as JSON: name, type, unit,
-  range, what can be set. `tower nodes`, the TUI, TOWER Playground and anybody's own program read it there.
-- What a node says is checked before use: names as the topics take them, no name twice, ids, lengths, the number
-  of properties, of tables kept.
-
-- [ ] `crates/protocol`: the stream, its decoder (host side), the fingerprint, the messages; fuzzed
-- [ ] The firmware, with the sizes before and after; the simulator: a table asked for, frames lost
-- [ ] The gateway's registry and `NodeEntry`
-- [ ] The bridge: topics, values and `set` by the node's own table; an app the host has never heard of; the files
-- [ ] `tower nodes`, the TUI, the hub's simulated dongle; what Playground needs (its maintainer: T41 to T47)
-- [ ] An example of one's own app, and the guide for it (docs/firmware/taf.md)
-- [ ] The boards, the HIL bench; mqtt-api.md, security-model.md
-
 ### T73. Three findings in the hub, for TOWER Playground's maintainer
 
 Status: open. Found by the reviews of T71 (2026-12-31), left alone there: the hub is worked on in T41 to T47.
@@ -1138,7 +1107,7 @@ generation still targets the same modules.
 
 ### T14. Compatibility gate (before "production")
 
-Status: open; the rules are decided (D39 to D45, 2027-01-01), the work waits for T77 and for the maintainer's word
+Status: open; the rules are decided (D39 to D45, 2027-01-01), the work waits for the maintainer's word
 
 **Why.** Until TOWER has users, AGENTS.md says "no backward compatibility anywhere": formats and
 protocols change freely and stale peers are only *detected* (schema tags), never supported. That
@@ -1153,7 +1122,7 @@ like and say so.
 **What it takes** (the first two are free only until that day, as they change what is on the air):
 - [ ] A frame with a flag the firmware does not know is dropped. Today a `DATA` frame's unknown flag is
       ignored and its payload goes to the app as an ordinary message, so no flag can ever be added (D42)
-- [ ] `RADIO_TAG` without the property tables (T77), a test that holds the form of the messages, and the bridge
+- [ ] A test that holds the form of the messages (`RADIO_TAG` covers nothing else since T77), and the bridge
       answers a node in the form it speaks (D39, D41)
 - [ ] A layout number in the records that have none (the node's pairing, the apps' records), and the
       conversion's first case, power cuts included (D43)
@@ -1162,7 +1131,7 @@ like and say so.
 - [ ] The dongle's update offered by `tower gateway` and by TOWER Playground (D40)
 - [ ] `CHANGELOG.md` and the update guide (D45)
 - [ ] The numbers that count an unpublished past start again at 1: the pairing's (v4), the EEPROM store's
-      (`TKV2`), the gateway registry's (3), MQTT's `schema` (7), the release's if the maintainer wants a v1.0.0.
+      (`TKV2`), the gateway registry's (4), MQTT's `schema` (8), the release's if the maintainer wants a v1.0.0.
       Last, as each moves the pinned test vectors
 - [ ] The rustdoc gate stops allowing a public doc's link to a private item (drop
       `-A rustdoc::private-intra-doc-links` from the `doc` recipe and the host CI job, allowed during T37's
@@ -1624,6 +1593,17 @@ goes (T78); but the mechanisms are to be ready on that day.
   both ends, no old format is read or converted, nothing in the product images is there for it, so there is no
   flash to win. Texts that still spoke of earlier versions are put right; the counts that begin at v4, 3 or 7
   start again at 1 before "production" (T14). 2027-01-01.
+
+- **T77. Nodes describe themselves** (D41). Whoever writes an app declares its properties in the app's own file
+  and needs no change of `tower`: the node names its table by a fingerprint and sends it, once per firmware, to
+  a host that does not have it; the host keeps it (`tables/` in the data folder). On MQTT every node names its
+  table and `tables/{fingerprint}` has it as JSON (schema 8). `RADIO_TAG` covers the form of the messages alone.
+  Every value and every set carries 16 bits of the fingerprint, so neither is ever read or taken by another app's
+  table. About ten uplinks once; 1.7 to 2.2 KB of flash and 32 B of RAM in a node. An example of one's own app
+  (`examples/taf_tally.rs`), the guide in docs/firmware/taf.md. An independent review found nine mistakes, all
+  put right; on the boards an app that `tower` had never heard of had its values at the host 3 s after the
+  pairing (docs/firmware/results/2027-01-01.md). On the way: `tower net status` said "0 nodes" for the first
+  seconds, and two tests failed now and then when another program took their port. 2027-01-01.
 
 - **T76. The gateway hears its nodes while a pairing window is open.** It heard only a joining node for that
   minute: in the simulator 0 of 12 clicks and 0 of 12 commands got through, now all do, on the boards too (EU 868

@@ -34,7 +34,7 @@ struct Running {
     _dir: tempfile::TempDir,
 }
 
-fn start(edit: impl FnOnce(&mut Settings)) -> Running {
+fn start(edit: impl Fn(&mut Settings)) -> Running {
     start_paced(Pace::FAST, edit)
 }
 
@@ -45,7 +45,14 @@ fn paced(pace: Pace) -> Option<Scenario> {
     Some(scenario)
 }
 
-fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {
+fn start_paced(pace: Pace, edit: impl Fn(&mut Settings)) -> Running {
+    // The ports were free a moment ago: if another program took the API's meanwhile, again with others.
+    (0..5)
+        .find_map(|_| start_on_free_ports(pace, &edit))
+        .expect("a port nobody takes")
+}
+
+fn start_on_free_ports(pace: Pace, edit: impl Fn(&mut Settings)) -> Option<Running> {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path().join("data"));
     let firmware = dir.path().join("firmware");
@@ -68,17 +75,24 @@ fn start_paced(pace: Pace, edit: impl FnOnce(&mut Settings)) -> Running {
         observer: Arc::new(Silent),
     })
     .unwrap();
-    wait_for(10, "the API server", || {
-        matches!(
-            service.handle().state().snapshot().api,
-            ApiState::Listening { .. }
-        )
+    let remote = settings.gateway.mode == tower_hub::settings::GatewayMode::Remote;
+    let now = || service.handle().state().snapshot();
+    wait_for(10, "the API server and the gateway", || {
+        let now = now();
+        let started = matches!(
+            now.gateway,
+            GatewayState::Running { .. } | GatewayState::Lost { .. }
+        );
+        now.api != ApiState::Off && (remote || started)
     });
-    Running {
+    let now = now();
+    let up =
+        matches!(now.api, ApiState::Listening { .. }) && !matches!(now.gateway, GatewayState::Lost { .. });
+    up.then(|| Running {
         service,
         port,
         _dir: dir,
-    }
+    })
 }
 
 fn wait_for(secs: u64, what: &str, mut done: impl FnMut() -> bool) {

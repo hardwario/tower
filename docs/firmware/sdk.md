@@ -194,6 +194,7 @@ Flashable programs come in two kinds:
 | `strip_tilt` | `strip` + `lis2dh12`: tilt the board for a spirit level or a rolling ball (click switches) |
 | `pir` | `pir`: motion events from the PIR Module, logged and flashed on the LED; a click steps the sensitivity |
 | `pir_signal` | `pir`: the detector's raw signal (band-pass peaks every 0.5 s, or low pass, temperature) for choosing a threshold |
+| `taf_tally` | `taf`: a radio app of one's own, with its own properties, on a bare Core Module; the host learns them from the node ([`taf.md`](taf.md), *Writing an app*) |
 | `storage` | `storage`: a key-value store in EEPROM (a raw boot counter + a postcard settings struct), surviving reset |
 | `i2cscan` | Probe the I2C2 bus and log responding addresses, with the TOWER part each one usually is (diagnostic) |
 | `lowpower` | Measure the SDK's STOP-mode idle floor: VBUS-gated STOP, parked forever; flash over SWD + measure VDD (probe detached) |

@@ -22,13 +22,16 @@ enum MsgSpec<'a> {
         firmware_name: &'a str,
         firmware_version: &'a str,
         session_id: u32,
+        table: u32,
         sleeping: bool,
         wants_time: bool,
     },
     Report {
+        table: u16,
         values: Vec<(u8, i32)>,
     },
     Event {
+        table: u16,
         id: u8,
         value: i32,
         count: u32,
@@ -40,6 +43,11 @@ enum MsgSpec<'a> {
         last: bool,
         text: &'a str,
     },
+    Table {
+        from: u16,
+        last: bool,
+        data: &'a [u8],
+    },
 }
 
 impl<'a> MsgSpec<'a> {
@@ -49,20 +57,25 @@ impl<'a> MsgSpec<'a> {
                 firmware_name,
                 firmware_version,
                 session_id,
+                table,
                 sleeping,
                 wants_time,
             } => NodeMsg::Info(NodeInfo {
                 firmware_name,
                 firmware_version,
                 session_id,
+                table,
                 sleeping,
                 wants_time,
             }),
             // A node never packs more than MAX_REPORT values into one Report.
-            MsgSpec::Report { ref values } => {
-                NodeMsg::Report(values.iter().copied().take(MAX_REPORT).collect())
+            MsgSpec::Report { table, ref values } => {
+                NodeMsg::Report {
+                    table,
+                    values: values.iter().copied().take(MAX_REPORT).collect(),
+                }
             }
-            MsgSpec::Event { id, value, count } => NodeMsg::Event { id, value, count },
+            MsgSpec::Event { table, id, value, count } => NodeMsg::Event { table, id, value, count },
             MsgSpec::Shell {
                 cmd_id,
                 result,
@@ -76,6 +89,7 @@ impl<'a> MsgSpec<'a> {
                 last,
                 text,
             }),
+            MsgSpec::Table { from, last, data } => NodeMsg::Table { from, last, data },
         }
     }
 }
@@ -83,18 +97,20 @@ impl<'a> MsgSpec<'a> {
 #[derive(Arbitrary, Debug)]
 enum CmdSpec<'a> {
     Shell { epoch: u32, cmd_id: u16, line: &'a str },
-    Set { id: u8, value: i32 },
+    Set { table: u16, id: u8, value: i32 },
     Time { unix: u32, utc_offset_min: i16 },
     Describe,
+    Table { from: u16 },
 }
 
 impl<'a> CmdSpec<'a> {
     fn build(&self) -> NodeCmd<'a> {
         match *self {
             CmdSpec::Shell { epoch, cmd_id, line } => NodeCmd::Shell { epoch, cmd_id, line },
-            CmdSpec::Set { id, value } => NodeCmd::Set { id, value },
+            CmdSpec::Set { table, id, value } => NodeCmd::Set { table, id, value },
             CmdSpec::Time { unix, utc_offset_min } => NodeCmd::Time { unix, utc_offset_min },
             CmdSpec::Describe => NodeCmd::Describe,
+            CmdSpec::Table { from } => NodeCmd::Table { from },
         }
     }
 }

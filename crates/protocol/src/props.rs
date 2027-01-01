@@ -7,15 +7,19 @@
 //! property's [`Type`] says what it means (a flag, a fixed-point quantity with a unit, an index
 //! into names). The tables below are the contract between a node and the host: the firmware's
 //! runtime derives its shell settings from them, the bridge derives its MQTT topics and validates
-//! commands against them, so an app is added here once and neither end needs code per property.
+//! commands against them, so neither end needs code per property.
 //!
-//! Each app is a [`Kind`] (named after its firmware, `radio_<kind>`), with its own properties
-//! (ids [`APP_BASE`] and up) on top of the [`COMMON`] ones every standard app has (ids below
-//! [`APP_BASE`]). A fingerprint of every table is folded into
-//! [`RADIO_TAG`](crate::radio::RADIO_TAG), so a node and a host built from different tables refuse
-//! each other's envelopes like any other schema change.
+//! Each app is a [`Kind`], with its own properties (ids [`APP_BASE`] and up) on top of the
+//! [`COMMON`] ones every app has (ids below [`APP_BASE`]). The standard apps are here; an app of
+//! one's own declares its `Kind` in its firmware. A host reads a node by the node's own table,
+//! which the node names with a fingerprint and sends to a host that does not have it
+//! ([`table`](crate::table)): so a node and a host built from different tables understand each
+//! other, and no table is part of [`RADIO_TAG`](crate::radio::RADIO_TAG).
 
 use core::fmt;
+
+use postcard_schema::Schema;
+use serde::{Deserialize, Serialize};
 
 /// The first id of an app's own properties; [`COMMON`] uses the ids below.
 pub const APP_BASE: u8 = 16;
@@ -47,8 +51,9 @@ pub const fn setting_id(key: u8) -> u8 {
     }
 }
 
-/// What a property's `i32` value means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a property's `i32` value means. Variant and field order are a table's bytes
+/// ([`table`](crate::table)), here and in [`Access`], [`Prop`] and [`Class`].
+#[derive(Serialize, Schema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     /// `0` or `1`.
     Bool,
@@ -65,7 +70,7 @@ pub enum Type {
 }
 
 /// Who writes a property and where it lives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Measured or derived by the node; reported, retained on MQTT.
     State,
@@ -91,7 +96,7 @@ impl Access {
 }
 
 /// One property.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Schema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prop {
     pub id: u8,
     /// The MQTT topic under `state/`, `set/` or `event/`, and the shell setting name: lowercase
@@ -109,7 +114,7 @@ pub struct Prop {
 }
 
 /// How a node uses the radio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// Sleeps between uplinks: a downlink waits on the gateway for the node's next uplink.
     Sleeping,
@@ -117,17 +122,14 @@ pub enum Class {
     Listening,
 }
 
-/// A standard TOWER app.
+/// What a TOWER app is: its firmware is built from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind {
-    /// The kind's number, what the gateway's registry stores for a node (`NodeEntry::kind`,
-    /// written by the host with `NodeUpdate`), so a restarted host knows the kind before the
-    /// node's next `NodeInfo`. Never [`KIND_UNKNOWN`] and never reused for another kind: a number
-    /// is stored on gateways, and a stale one would make the host check sets against the wrong
-    /// table until the node's next `NodeInfo` corrects it. Not on the radio (nodes name their
-    /// kind by firmware name), so not in [`PROPS_HASH`].
+    /// Which 16 keys of the board's store are for the app's own settings ([`setting_key`]): 1 to 13,
+    /// different for every app that a board may be flashed with one after the other. It never leaves
+    /// the node.
     pub id: u8,
-    /// The MQTT kind; the firmware is `radio_<name>`.
+    /// The name of the kind on the host (the standard apps' firmware is `radio_<name>`).
     pub name: &'static str,
     pub class: Class,
     /// The app needs wall-clock time (the bridge syncs it over the radio).
@@ -586,26 +588,6 @@ pub const KINDS: &[Kind] = &[
     thermostat::KIND,
 ];
 
-/// The [`Kind::id`] of no kind: a node whose kind the host has not learned, or whose firmware is
-/// not a standard app.
-pub const KIND_UNKNOWN: u8 = 0;
-
-/// The kind called `name`.
-pub fn kind(name: &str) -> Option<&'static Kind> {
-    KINDS.iter().find(|k| k.name == name)
-}
-
-/// The kind numbered `id` ([`Kind::id`]); `None` for [`KIND_UNKNOWN`] and for a number no kind of
-/// this build has.
-pub fn kind_by_id(id: u8) -> Option<&'static Kind> {
-    KINDS.iter().find(|k| k.id == id && id != KIND_UNKNOWN)
-}
-
-/// The kind a firmware name stands for: `radio_<kind>`.
-pub fn kind_of_firmware(firmware_name: &str) -> Option<&'static Kind> {
-    kind(firmware_name.strip_prefix("radio_")?)
-}
-
 impl Type {
     /// Whether `value` is valid for this type.
     pub fn accepts(&self, value: i32) -> bool {
@@ -706,234 +688,4 @@ pub fn write_fixed(f: &mut impl fmt::Write, value: i32, decimals: u8) -> fmt::Re
         a % scale,
         width = decimals as usize
     )
-}
-
-// ---- the fingerprint folded into RADIO_TAG -----------------------------------------------------
-
-const fn feed(mut state: u64, bytes: &[u8]) -> u64 {
-    let mut i = 0;
-    while i < bytes.len() {
-        state ^= bytes[i] as u64;
-        state = state.wrapping_mul(0x0000_0100_0000_01b3);
-        i += 1;
-    }
-    state
-}
-
-const fn feed_str(state: u64, s: &str) -> u64 {
-    feed(feed(state, &(s.len() as u32).to_le_bytes()), s.as_bytes())
-}
-
-const fn feed_i32(state: u64, v: i32) -> u64 {
-    feed(state, &v.to_le_bytes())
-}
-
-const fn hash_prop(mut state: u64, p: &Prop) -> u64 {
-    state = feed(state, &[p.id, p.access as u8]);
-    state = feed_str(state, p.name);
-    state = feed_str(state, p.default);
-    match p.ty {
-        Type::Bool => feed(state, &[0]),
-        Type::Number {
-            min,
-            max,
-            decimals,
-            unit,
-        } => {
-            state = feed(state, &[1, decimals]);
-            state = feed_i32(feed_i32(state, min), max);
-            feed_str(state, unit)
-        }
-        Type::Enum(names) => {
-            state = feed(state, &[2, names.len() as u8]);
-            let mut i = 0;
-            while i < names.len() {
-                state = feed_str(state, names[i]);
-                i += 1;
-            }
-            state
-        }
-    }
-}
-
-const fn hash_props(mut state: u64, props: &[Prop]) -> u64 {
-    state = feed(state, &[props.len() as u8]);
-    let mut i = 0;
-    while i < props.len() {
-        state = hash_prop(state, &props[i]);
-        i += 1;
-    }
-    state
-}
-
-const fn tables_hash() -> u64 {
-    let mut state = hash_props(0xcbf2_9ce4_8422_2325, COMMON);
-    let mut i = 0;
-    while i < KINDS.len() {
-        let k = &KINDS[i];
-        state = feed_str(state, k.name);
-        state = feed(state, &[k.class as u8, k.time as u8]);
-        state = hash_props(state, k.props);
-        i += 1;
-    }
-    state
-}
-
-/// A 64-bit fingerprint of [`COMMON`] and every [`KINDS`] table (ids, names, types, access,
-/// defaults, classes), folded into [`RADIO_TAG`](crate::radio::RADIO_TAG). Not the
-/// [`Kind::id`]s: no node sends or reads one (they are between the host and the gateway's
-/// registry), so a new number must not make every node stale.
-pub const PROPS_HASH: u64 = tables_hash();
-
-#[cfg(test)]
-mod tests {
-    extern crate std;
-
-    use std::vec::Vec;
-
-    use super::*;
-
-    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-
-    /// The fingerprint hasher is FNV-1a 64: the reference vectors of the algorithm.
-    #[test]
-    fn feed_is_fnv1a_64() {
-        assert_eq!(feed(BASIS, b""), BASIS);
-        assert_eq!(feed(BASIS, b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(feed(BASIS, b"foobar"), 0x8594_4171_f739_67e8);
-    }
-
-    /// A string is fed with its length first, so two strings in a row cannot be regrouped into
-    /// the same bytes (`"ab" "c"` against `"a" "bc"`); an `i32` is fed as its four bytes.
-    #[test]
-    fn strings_and_numbers_are_fed_delimited() {
-        assert_eq!(feed_str(BASIS, "ab"), feed(feed(BASIS, &[2, 0, 0, 0]), b"ab"));
-        assert_ne!(
-            feed_str(feed_str(BASIS, "ab"), "c"),
-            feed_str(feed_str(BASIS, "a"), "bc")
-        );
-        assert_ne!(feed_str(BASIS, ""), BASIS, "an empty string still counts");
-        assert_eq!(feed_i32(BASIS, -2), feed(BASIS, &[0xFE, 0xFF, 0xFF, 0xFF]));
-        assert_ne!(feed_i32(BASIS, 1), feed_i32(BASIS, 256));
-    }
-
-    const NUMBER: Prop = Prop {
-        id: 20,
-        name: "setpoint",
-        ty: number(50, 300, 1, "°C"),
-        access: Access::Control,
-        default: "",
-    };
-    const ENUM: Prop = Prop {
-        id: 21,
-        name: "mode",
-        ty: Type::Enum(&["auto", "manual", "off"]),
-        access: Access::Param,
-        default: "auto",
-    };
-
-    /// Everything a property declares moves its hash: the id, the name, the access, the default,
-    /// the kind of type, a number's range, decimals and unit, an enumeration's names, their order
-    /// and their count. Any of them changed on one end only would make the two ends read the same
-    /// `i32` differently, so each must reach the radio tag.
-    #[test]
-    fn every_part_of_a_property_moves_its_hash() {
-        let hash = |p: &Prop| hash_prop(BASIS, p);
-        let variants = [
-            Prop { id: 22, ..NUMBER },
-            Prop {
-                name: "set-point",
-                ..NUMBER
-            },
-            Prop {
-                access: Access::State,
-                ..NUMBER
-            },
-            Prop {
-                default: "21.0",
-                ..NUMBER
-            },
-            Prop {
-                ty: number(51, 300, 1, "°C"),
-                ..NUMBER
-            },
-            Prop {
-                ty: number(50, 301, 1, "°C"),
-                ..NUMBER
-            },
-            Prop {
-                ty: number(50, 300, 2, "°C"),
-                ..NUMBER
-            },
-            Prop {
-                ty: number(50, 300, 1, "K"),
-                ..NUMBER
-            },
-            Prop {
-                ty: Type::Bool,
-                ..NUMBER
-            },
-        ];
-        for (i, v) in variants.iter().enumerate() {
-            assert_ne!(hash(v), hash(&NUMBER), "variant {i}");
-            for w in &variants[..i] {
-                assert_ne!(hash(v), hash(w), "variant {i} collides with an earlier one");
-            }
-        }
-        let names = |names: &'static [&'static str]| {
-            hash(&Prop {
-                ty: Type::Enum(names),
-                ..ENUM
-            })
-        };
-        let base = names(&["auto", "manual", "off"]);
-        assert_eq!(base, hash(&ENUM));
-        assert_ne!(base, names(&["auto", "manual", "eco"]), "a renamed value");
-        assert_ne!(base, names(&["auto", "off", "manual"]), "a reordered value");
-        assert_ne!(base, names(&["auto", "manual"]), "a removed value");
-        assert_ne!(base, names(&["auto", "manual", "off", "eco"]), "an added value");
-        assert_ne!(
-            base,
-            names(&["automanual", "off", ""]),
-            "the same letters, regrouped"
-        );
-        // The running state is carried through: the same property after another one differs.
-        assert_ne!(hash_prop(hash(&NUMBER), &ENUM), hash(&ENUM));
-    }
-
-    /// A table's hash covers every property in it, in order, and how many there are.
-    #[test]
-    fn a_table_hashes_every_property_in_order() {
-        let both = hash_props(BASIS, &[NUMBER, ENUM]);
-        assert_ne!(both, hash_props(BASIS, &[ENUM, NUMBER]), "order");
-        assert_ne!(both, hash_props(BASIS, &[NUMBER]), "a removed property");
-        assert_ne!(
-            both,
-            hash_props(BASIS, &[NUMBER, ENUM, ENUM]),
-            "an added property"
-        );
-        assert_ne!(hash_props(BASIS, &[]), BASIS, "an empty table still counts");
-        let changed = Prop { id: 23, ..ENUM };
-        assert_ne!(both, hash_props(BASIS, &[NUMBER, changed]), "the last property");
-        // The count comes first, then each property in turn.
-        assert_eq!(both, hash_prop(hash_prop(feed(BASIS, &[2]), &NUMBER), &ENUM));
-    }
-
-    /// `PROPS_HASH` is the common table followed by every kind (its name, class, time flag and
-    /// own table), written out here step by step: the fingerprint the radio tag carries covers
-    /// all of them, not the common table alone.
-    #[test]
-    fn the_fingerprint_covers_the_common_table_and_every_kind() {
-        let mut state = hash_props(BASIS, COMMON);
-        let mut seen: Vec<u64> = Vec::from([state]);
-        for k in KINDS {
-            state = feed_str(state, k.name);
-            state = feed(state, &[k.class as u8, k.time as u8]);
-            state = hash_props(state, k.props);
-            assert!(!seen.contains(&state), "{} left the hash unchanged", k.name);
-            seen.push(state);
-        }
-        assert_eq!(PROPS_HASH, state);
-        assert_eq!(seen.len(), KINDS.len() + 1);
-    }
 }

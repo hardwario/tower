@@ -165,6 +165,7 @@ fuzz target seconds="60":
 fuzz-all seconds="60":
     {{just}} fuzz protocol_frames {{seconds}}
     {{just}} fuzz protocol_radio {{seconds}}
+    {{just}} fuzz protocol_table {{seconds}}
     {{just}} fuzz kv_store {{seconds}}
     {{just}} fuzz shell_kernels {{seconds}}
     {{just}} fuzz radio_kernels {{seconds}}

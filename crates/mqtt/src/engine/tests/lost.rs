@@ -23,7 +23,10 @@ fn qid(item: u16) -> Vec<u8> {
 
 /// A report of the relay's state.
 fn relay_is(value: i32) -> NodeMsg<'static> {
-    NodeMsg::Report([(props::control::POWER_RELAY, value)].into_iter().collect())
+    report(
+        mark_of("control"),
+        [(props::control::POWER_RELAY, value)].into_iter().collect(),
+    )
 }
 
 /// The gateway starts again, as its `Hello` tells it.
@@ -53,7 +56,7 @@ fn serve(e: &mut Engine, mut item: u16) -> Vec<String> {
             OpKind::NodeList => e
                 .nodes
                 .iter()
-                .flat_map(|n| stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.kind))
+                .flat_map(|n| stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.table))
                 .collect(),
             _ => Vec::new(),
         };

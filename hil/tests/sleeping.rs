@@ -1,6 +1,6 @@
 //! HIL sleeping-node group: Dongle = `radio_gateway`, Core = `radio_button`, a taf **sleeping**
 //! node (battery powered: its radio wakes only to send, and it hears a downlink in the window
-//! right after an uplink; docs/firmware/taf.md, "Classes"). Three paths the other groups leave out
+//! right after an uplink; docs/firmware/taf.md, "Classes"). Four paths the other groups leave out
 //! (they pair over the cable and wake the node with a simulated click):
 //!
 //! 1. **OTA pairing, without hands.** The gateway opens its window (`PairingOpen`, what `tower
@@ -11,7 +11,9 @@
 //! 2. **A `set` for a node that sleeps.** Queued on the gateway, it stays there until the node's
 //!    next uplink of its own (no click, no console command), goes out in that uplink's window, is
 //!    stored by the node and confirmed by its settings report.
-//! 3. **A new key for a node that sleeps** (docs/firmware/radio.md, "Key renewal"). Asked while it
+//! 3. **What the node has** (docs/firmware/taf.md, "A node describes itself"). Its property table, asked
+//!    for while it sleeps, comes in pieces after its next uplink, whole and as this source tree has it.
+//! 4. **A new key for a node that sleeps** (docs/firmware/radio.md, "Key renewal"). Asked while it
 //!    sleeps, the exchange runs after the node's next uplink of its own, within the same silence.
 //!
 //! How long a set can wait is the node's longest silence. A sleeping node samples every
@@ -32,8 +34,9 @@ use std::time::{Duration, Instant};
 use tower_hil::{Console, Frame, Role, bench_or_fail, build_image, frame_text};
 use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, Joined, MgmtOp, NodeEntry, Paired, QueueId};
 use tower_protocol::msg::RadioStat;
-use tower_protocol::props::{self, common};
+use tower_protocol::props::common;
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
+use tower_protocol::table::{NO_TABLE, Table};
 
 /// The node's settings for the run: the shortest heartbeat, a short sampling period.
 const HEARTBEAT_S: u64 = 60;
@@ -56,7 +59,7 @@ fn describe(console: &mut Console, req_id: u16) -> (DeviceRole, u32) {
 }
 
 /// The gateway's registry entry of `addr`, if it has one.
-fn registered(gw: &mut Console, req_id: u16, addr: u32) -> Option<(String, u8, u8, u8)> {
+fn registered(gw: &mut Console, req_id: u16, addr: u32) -> Option<(String, u8, u32, u8)> {
     let (result, data) = gw
         .mgmt_roundtrip(req_id, &MgmtOp::NodeList, Duration::from_secs(6))
         .expect("NodeList reply");
@@ -64,7 +67,7 @@ fn registered(gw: &mut Console, req_id: u16, addr: u32) -> Option<(String, u8, u
     let mut rest = &data[..];
     while let Ok((entry, tail)) = postcard::take_from_bytes::<NodeEntry>(rest) {
         if entry.addr == addr {
-            return Some((entry.name.to_owned(), entry.flags, entry.kind, entry.queued));
+            return Some((entry.name.to_owned(), entry.flags, entry.table, entry.queued));
         }
         rest = tail;
     }
@@ -209,11 +212,12 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     assert_eq!(result, mgmt::MGMT_OK, "the second window closed");
 
     // Registered as a sleeping node, not named yet: what the host names from the `Info`.
-    let (name, flags, kind, _) = registered(&mut gw, 4, node_addr).expect("the node is in the registry");
+    let (name, flags, table, _) = registered(&mut gw, 4, node_addr).expect("the node is in the registry");
     assert_eq!(name, "", "unnamed after an OTA pairing");
     assert_eq!(flags, mgmt::NODE_FLAG_SLEEPING | mgmt::NODE_FLAG_UNNAMED);
-    assert_eq!(kind, props::KIND_UNKNOWN);
-    // The bridge's part on that `Info`: the name, the class, the kind.
+    assert_eq!(table, NO_TABLE);
+    // The bridge's part on that `Info`: the name, the class, the table it names.
+    let button = Table::standard_named("button").expect("the app of this test");
     let (result, _) = gw
         .mgmt_roundtrip(
             5,
@@ -221,7 +225,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
                 addr: node_addr,
                 name: Some("bench"),
                 flags: Some(mgmt::NODE_FLAG_SLEEPING),
-                kind: Some(props::button::KIND.id),
+                table: Some(button.fingerprint),
             },
             Duration::from_secs(6),
         )
@@ -256,6 +260,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
     let n = radio::encode_node_cmd(
         &NodeCmd::Set {
+            table: button.mark(),
             id: common::LED,
             value: 0,
         },
@@ -292,7 +297,7 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
                 woke.get_or_insert(t0.elapsed());
                 if delivered.is_some()
                     && matches!(radio::decode_node_msg(data),
-                        Ok(NodeMsg::Report(items)) if items.contains(&(common::LED, 0)))
+                        Ok(NodeMsg::Report { values, .. }) if values.contains(&(common::LED, 0)))
                 {
                     confirmed = Some(t0.elapsed());
                 }
@@ -311,7 +316,41 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
     println!("set led: the node woke {woke:?}, delivered {delivered:?}, confirmed {confirmed:?}");
     let stored = setting(&mut node, 30, "led");
 
-    // --- 3. A new key while the node sleeps ---
+    // --- 3. The node describes itself ---
+    // Asked for while it sleeps, as the bridge asks a node whose app it does not know: the pieces come
+    // after its next uplink, one after the other.
+    let n = radio::encode_node_cmd(&NodeCmd::Table { from: 0 }, &mut env).expect("encode NodeCmd");
+    let (result, _) = gw
+        .mgmt_roundtrip(
+            32,
+            &MgmtOp::QueuePush {
+                node_addr,
+                ttl: 300,
+                data: &env[..n],
+            },
+            Duration::from_secs(4),
+        )
+        .expect("QueuePush reply");
+    assert_eq!(result, mgmt::MGMT_OK);
+    let (mut described, mut whole) = (Vec::new(), None);
+    let t0 = Instant::now();
+    while whole.is_none() && t0.elapsed() < SET_BUDGET {
+        let left = SET_BUDGET.saturating_sub(t0.elapsed());
+        let Some(frame) = gw.next(left).expect("gateway console read") else {
+            break;
+        };
+        if let Frame::Uplink { src, data, .. } = &frame
+            && *src == node_addr
+            && let Ok(NodeMsg::Table { from, last, data }) = radio::decode_node_msg(data)
+            && usize::from(from) == described.len()
+        {
+            described.extend_from_slice(data);
+            whole = last.then(|| t0.elapsed());
+        }
+    }
+    println!("described itself: {} bytes, whole {whole:?}", described.len());
+
+    // --- 4. A new key while the node sleeps ---
     // Past the settings report the set brought: the node sleeps again. Failed below, after the
     // board's settings are back.
     await_quiet(
@@ -340,10 +379,15 @@ fn sleeping_node_pairs_over_the_air_and_takes_a_set_on_its_next_uplink() {
         "the node reported led off within {SET_BUDGET:?}"
     );
     assert_eq!(stored, "off", "the node stored the setting");
+    assert!(whole.is_some(), "the node described itself within {SET_BUDGET:?}");
+    assert_eq!(
+        described, button.bytes,
+        "the table it has is the one its firmware was built with"
+    );
     renewed.expect("the node's key renewed after its next uplink");
     assert_eq!(gw.seq_gaps(), 0, "no frames lost on the gateway console");
 
-    // --- 4. The node's status right after a reset ---
+    // --- 5. The node's status right after a reset ---
     node.reset_into_app().expect("reset node");
     let hello = node
         .wait_for(Duration::from_secs(10), |f| matches!(f, Frame::Hello { .. }))

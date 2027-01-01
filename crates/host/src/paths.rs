@@ -72,6 +72,12 @@ impl Paths {
         self.root.join("tower.lock")
     }
 
+    /// The property tables of nodes that are no standard app, as they described themselves
+    /// (`tables/`, a file each: `tower-mqtt`'s `tables::Folder`).
+    pub fn tables(&self) -> PathBuf {
+        self.root.join("tables")
+    }
+
     /// The app's log files (`logs/`, a daily rolling file).
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")

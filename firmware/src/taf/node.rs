@@ -17,9 +17,10 @@ use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, Joined, MgmtOp, Provisi
 use tower_protocol::msg::MgmtRequest;
 use tower_protocol::props::{self, Access, Class, Kind};
 use tower_protocol::radio::{
-    MAX_RADIO_PAYLOAD, MAX_REPORT, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk, RADIO_SHELL_CHUNK, RADIO_TAG,
-    decode_node_cmd, encode_node_msg,
+    MAX_RADIO_PAYLOAD, MAX_REPORT, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk, RADIO_SHELL_CHUNK,
+    RADIO_TABLE_CHUNK, RADIO_TAG, decode_node_cmd, encode_node_msg,
 };
+use tower_protocol::table::{fingerprint, mark};
 use tower_protocol::{MsgType, decode_frame};
 
 use super::{Base, INBOX, PAIR_REQUEST, PAIRING, Pairing, SET_OPEN, WAKE};
@@ -178,6 +179,11 @@ struct Node {
     btn: Option<button::Button>,
     led: led::Led,
     kind: &'static Kind,
+    /// The app's property table as the host reads it (`tower_protocol::table`), and its fingerprint.
+    table: &'static [u8],
+    fingerprint: u32,
+    /// What every value carries of the fingerprint.
+    mark: u16,
     kv: Nv,
     addr: u32,
     band: Band,
@@ -207,10 +213,13 @@ struct Node {
     presses: [u32; 4],
     resync_after: Instant,
     /// Running counts of the app's events since boot, by id.
-    counts: heapless::Vec<(u8, u32), 8>,
+    counts: heapless::Vec<(u8, u32), { super::EVENT_IDS }>,
     /// A `Describe` asked for the `Info` and a full report (sent by the loop, not from inside the
     /// downlink window that received it).
     describe_due: bool,
+    /// The host asked for the property table: the next piece begins here. A piece per turn of the loop,
+    /// after everything else there is to send.
+    table_due: Option<u16>,
     /// The full report an `Info` was followed by waits for the downlinks its ACK announced.
     report_due: bool,
     /// The last uplink's ACK said a downlink waits: the loop opens the receive window as soon as
@@ -232,7 +241,7 @@ struct Node {
 
 /// Run the node: never returns. Call it last from the app's `run`, after spawning the app's own
 /// task(s); see the module docs.
-pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) -> ! {
+pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting], table: &'static [u8]) -> ! {
     // Built in its own future: a local `Net` moved into the `Node` here would keep its storage for
     // the life of the loop below (measured: 1 KB of this app's RAM twice).
     // Polled in a stack frame of its own, too: what the start needs on the stack (the radio's
@@ -240,7 +249,7 @@ pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) 
     // everything the node ever does (measured in `radio_control`: 3.5 KB, not 2.1 KB).
     // And written where it stays, as a returned `Node` would pass through this frame.
     let mut place = None;
-    Outlined(start(&mut place, base, kind, settings)).await;
+    Outlined(start(&mut place, base, kind, settings, table)).await;
     let Some(node) = &mut place else { unreachable!() };
     if kind.class == Class::Listening {
         node.listen().await
@@ -250,7 +259,13 @@ pub async fn run(base: Base, kind: &'static Kind, settings: &'static [Setting]) 
 }
 
 /// Bring the node up: watchdog, LED, button, radio, the provisioned gateway.
-async fn start(place: &mut Option<Node>, base: Base, kind: &'static Kind, settings: &'static [Setting]) {
+async fn start(
+    place: &mut Option<Node>,
+    base: Base,
+    kind: &'static Kind,
+    settings: &'static [Setting],
+    table: &'static [u8],
+) {
     // A wedged unit resets itself instead of dying in the field (26 s: the longest nominal
     // timeout, so the feeder's wakes stay rare on a battery node).
     watchdog::enable(base.iwdg, base.spawner, Duration::from_secs(26));
@@ -370,6 +385,9 @@ async fn start(place: &mut Option<Node>, base: Base, kind: &'static Kind, settin
         btn,
         led,
         kind,
+        table,
+        fingerprint: fingerprint(table),
+        mark: mark(fingerprint(table)),
         kv,
         addr,
         band,
@@ -388,6 +406,7 @@ async fn start(place: &mut Option<Node>, base: Base, kind: &'static Kind, settin
         resync_after: Instant::MIN,
         counts: heapless::Vec::new(),
         describe_due: false,
+        table_due: None,
         report_due: false,
         downlink_due: false,
         locked: false,
@@ -803,9 +822,13 @@ impl Node {
             if self.provision.is_none() {
                 continue;
             }
-            let ok = self
-                .uplink(&NodeMsg::Event { id, value, count }, UPLINK_REPS)
-                .await;
+            let event = NodeMsg::Event {
+                table: self.mark,
+                id,
+                value,
+                count,
+            };
+            let ok = self.uplink(&event, UPLINK_REPS).await;
             self.note(ok);
             if self.btn.is_some_and(|b| b.is_pressed()) {
                 // The loop's turn after each: a second of scanning for every event that waits
@@ -816,6 +839,9 @@ impl Node {
         }
         if self.provision.is_some() && !self.downlink_due {
             self.send_reports(false).await;
+        }
+        if self.provision.is_some() && !self.downlink_due {
+            self.send_table().await;
         }
         if self.downlink_due {
             // What is left goes after the downlinks.
@@ -911,14 +937,37 @@ impl Node {
     }
 
     /// One `Report` uplink; on delivery, its values count as sent.
-    async fn send_report(&mut self, items: heapless::Vec<(u8, i32), MAX_REPORT>, now_s: u64) -> bool {
-        let msg = NodeMsg::Report(items);
+    async fn send_report(&mut self, values: heapless::Vec<(u8, i32), MAX_REPORT>, now_s: u64) -> bool {
+        let msg = NodeMsg::Report {
+            table: self.mark,
+            values,
+        };
         let ok = self.uplink(&msg, UPLINK_REPS).await;
         self.note(ok);
-        if ok && let NodeMsg::Report(items) = &msg {
-            super::mark_sent(items, now_s);
+        if ok && let NodeMsg::Report { values, .. } = &msg {
+            super::mark_sent(values, now_s);
         }
         ok
+    }
+
+    /// The next piece of the property table, if the host asked for it. Lost, the rest is not sent: the
+    /// host asks again from what it has, at the next uplink that reaches it.
+    async fn send_table(&mut self) {
+        let Some(from) = self.table_due.take() else { return };
+        let rest = self.table.get(usize::from(from)..).unwrap_or(&[]);
+        let data = &rest[..rest.len().min(RADIO_TABLE_CHUNK)];
+        let last = data.len() == rest.len();
+        if from == 0 {
+            info!(target: "node", "the host asked for the property table ({} B)", self.table.len());
+        }
+        let ok = self
+            .uplink(&NodeMsg::Table { from, last, data }, CHUNK_REPS)
+            .await;
+        self.note(ok);
+        if ok && !last {
+            self.table_due = Some(from + data.len() as u16);
+            WAKE.signal(());
+        }
     }
 
     /// Report again as if nothing had been lost: what is due goes at once, and the heartbeat, which
@@ -952,6 +1001,7 @@ impl Node {
             session_id: console::session_id(),
             sleeping: self.kind.class == Class::Sleeping,
             wants_time: super::wants_time(self.kind),
+            table: self.fingerprint,
         }
     }
 
@@ -1035,9 +1085,10 @@ impl Node {
             self.repeat_round();
             let what = match msg {
                 NodeMsg::Info(_) => "info",
-                NodeMsg::Report(_) => "report",
+                NodeMsg::Report { .. } => "report",
                 NodeMsg::Event { .. } => "event",
                 NodeMsg::Shell(_) => "shell reply",
+                NodeMsg::Table { .. } => "table",
             };
             warn!(target: "node", "{} uplink {}", what, result);
             let streak = match result {
@@ -1138,8 +1189,15 @@ impl Node {
                 remote_shell(&mut self.net, gw, epoch, cmd_id, line).await;
                 true
             }
-            Ok(NodeCmd::Set { id, value }) => {
-                self.on_set(id, value);
+            Ok(NodeCmd::Set { table, id, value }) => {
+                if table == self.mark {
+                    self.on_set(id, value);
+                } else {
+                    // It was made for the app this board had before: the host has not heard yet.
+                    warn!(target: "node", "set of property {} is another app's, ignored", id);
+                    self.describe_due = true;
+                    WAKE.signal(());
+                }
                 true
             }
             Ok(NodeCmd::Time { unix, utc_offset_min }) => {
@@ -1159,6 +1217,11 @@ impl Node {
             }
             Ok(NodeCmd::Describe) => {
                 self.describe_due = true;
+                WAKE.signal(());
+                true
+            }
+            Ok(NodeCmd::Table { from }) => {
+                self.table_due = Some(from);
                 WAKE.signal(());
                 true
             }

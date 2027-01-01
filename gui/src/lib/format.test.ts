@@ -10,6 +10,7 @@ function node(heard: number | null, heartbeat?: number): Node {
     addr_num: 0xab12,
     name: "kitchen",
     kind: "button",
+    table: null,
     sleeping: true,
     unnamed: false,
     last_seen: null,

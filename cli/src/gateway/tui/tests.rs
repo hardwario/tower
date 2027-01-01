@@ -8,7 +8,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use tower_mqtt::payload::{PendingEntry, RpcResponse, ShellRsp};
-use tower_protocol::props;
+use tower_protocol::table::Table;
 
 use super::draw::json_spans;
 use super::keys::{on_key, on_mouse, on_paste};
@@ -75,6 +75,7 @@ fn node(addr: u32, name: &str, kind: &str) -> NodeView {
         addr,
         name: name.into(),
         kind: kind.into(),
+        table: Table::standard_named(kind),
         sleeping: true,
         unnamed: false,
         last_seen: Some(12),
@@ -1525,7 +1526,7 @@ fn afternoon(app: &mut App) {
     readings.get_mut("temperature/climate").unwrap().course = course;
     app.modal = Some(Modal::Course {
         node: KITCHEN,
-        prop: props::kind("climate")
+        prop: Table::standard_named("climate")
             .unwrap()
             .prop_named("temperature/climate")
             .unwrap(),
@@ -1543,12 +1544,18 @@ fn snapshot_course() {
 /// count down on the wall clock, so they are left out.)
 #[test]
 fn snapshot_dialogs() {
-    let effect = props::kind("control").unwrap().prop_named("effect").unwrap();
-    let period = props::kind("climate")
+    let effect = Table::standard_named("control")
+        .unwrap()
+        .prop_named("effect")
+        .unwrap();
+    let period = Table::standard_named("climate")
         .unwrap()
         .prop_named("report-period")
         .unwrap();
-    let color = props::kind("control").unwrap().prop_named("color").unwrap();
+    let color = Table::standard_named("control")
+        .unwrap()
+        .prop_named("color")
+        .unwrap();
     // A field somebody has typed in.
     let typed = |text: &str| {
         let mut field = Field::new("");

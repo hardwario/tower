@@ -54,6 +54,7 @@ use tower_protocol::props::{self, climate, common};
 
 const KIND: props::Kind = climate::KIND;
 static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
 static COMMANDS: &[shell::Entry] = &[
     taf::NODE_COMMANDS,
     taf::BUTTON_COMMANDS,
@@ -397,7 +398,7 @@ fn co2_gone(co2: &mut Option<Co2Module>, charged_at: &mut Option<Instant>) {
 async fn run(b: Board) {
     let base = tower::taf_base!(b);
     base.spawner.spawn(sensors(base.i2c).unwrap());
-    taf::run(base, &KIND, &SETTINGS).await
+    taf::run(base, &KIND, &SETTINGS, &TABLE).await
 }
 
 app!(run, commands: COMMANDS, settings: &SETTINGS);

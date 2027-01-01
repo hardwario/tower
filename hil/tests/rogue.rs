@@ -32,6 +32,7 @@ use tower_hil::{Bench, Console, Frame, Role, bench_or_fail, build_image, frame_t
 use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, Provision, QueueId};
 use tower_protocol::props::control;
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
+use tower_protocol::table::Table;
 
 /// A `set` from the queue to the node's report, as in `listening.rs`: room for one retry.
 const LISTEN_BUDGET: Duration = Duration::from_millis(2500);
@@ -105,6 +106,7 @@ impl Victims {
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_cmd(
             &NodeCmd::Set {
+                table: Table::standard_named("control").unwrap().mark(),
                 id: control::POWER_RELAY,
                 value: i32::from(on),
             },
@@ -132,7 +134,7 @@ impl Victims {
             });
             reported = matches!(&frame, Frame::Uplink { src, data, .. }
                 if *src == self.node_addr && matches!(radio::decode_node_msg(data),
-                    Ok(NodeMsg::Report(items)) if items.contains(&(control::POWER_RELAY, i32::from(on)))));
+                    Ok(NodeMsg::Report { values, .. }) if values.contains(&(control::POWER_RELAY, i32::from(on)))));
             self.check_uplinks(&[frame]);
         }
         let what = if on { "power-relay on" } else { "power-relay off" };

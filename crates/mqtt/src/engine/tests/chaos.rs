@@ -76,7 +76,7 @@ impl World {
         let (code, data) = match request.op {
             MgmtOp::QueuePush { data, .. } if self.queue.len() < QUEUE => {
                 let command = match radio::decode_node_cmd(data).unwrap() {
-                    NodeCmd::Set { id, value } => Command::Set(id, value),
+                    NodeCmd::Set { id, value, .. } => Command::Set(id, value),
                     NodeCmd::Shell { cmd_id, .. } => Command::Shell(cmd_id),
                     _ => Command::Other,
                 };
@@ -107,10 +107,7 @@ impl World {
                     list.flat_map(|e| postcard::to_stdvec(&e).unwrap()).collect(),
                 )
             }
-            MgmtOp::NodeList => {
-                let kind = props::kind("control").unwrap().id;
-                (MGMT_OK, stored_record(NODE, "kitchen", 0, kind))
-            }
+            MgmtOp::NodeList => (MGMT_OK, stored_record(NODE, "kitchen", 0, table_of("control"))),
             _ => (mgmt::MGMT_BAD_ARG, Vec::new()),
         };
         Some((request.req_id, code, data))

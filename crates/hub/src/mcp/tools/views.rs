@@ -4,7 +4,7 @@
 
 use serde_json::{Map, Value, json};
 use tower_gateway::queue::PER_NODE_CAP;
-use tower_protocol::props::{self, Access, Class, Prop, Type};
+use tower_protocol::props::{Access, Class, Prop, Type};
 
 use crate::devices::{Described, Device, Image};
 use crate::settings::GatewayMode;
@@ -133,10 +133,10 @@ pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
     out
 }
 
-/// Whether a node sleeps between uplinks or listens: its kind's class, else what the registry
+/// Whether a node sleeps between uplinks or listens: its table's class, else what the registry
 /// says.
 fn class(n: &NodeState) -> &'static str {
-    match props::kind(&n.node.kind).map(|k| k.class) {
+    match n.node.known_table().map(|t| t.class) {
         Some(Class::Listening) => "listening",
         Some(Class::Sleeping) => "sleeping",
         None if n.node.sleeping => "sleeping",
@@ -147,11 +147,11 @@ fn class(n: &NodeState) -> &'static str {
 /// A node as `list_nodes` shows it: its registry row, its latest values (what it measures and
 /// controls) and its settings, apart, `now` the Unix time.
 pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
-    let kind = props::kind(&n.node.kind);
+    let table = n.node.known_table();
     let mut values = Map::new();
     let mut settings = Map::new();
     for (name, state) in &n.states {
-        let prop = kind.and_then(|k| k.prop_named(name));
+        let prop = table.and_then(|t| t.prop_named(name));
         let mut v = json!({
             "value": state.value,
             "time": local_time(state.ts),
@@ -185,18 +185,18 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
     out
 }
 
-/// A node as `get_node` shows it: its summary, the shell lines waiting for it, and its kind's
-/// property table (or a note while its kind is not known).
+/// A node as `get_node` shows it: its summary, the shell lines waiting for it, and its
+/// property table (or a note while that is not known).
 pub(super) fn node_detail(n: &NodeState, now: u64) -> Value {
     let mut out = node_summary(n, now);
     out["pending_shell"] = json!(n.pending);
-    match props::kind(&n.node.kind) {
-        Some(kind) => out["properties"] = kind.all().map(prop).collect(),
+    match n.node.known_table() {
+        Some(table) => out["properties"] = table.props.iter().map(prop).collect(),
         None => {
             out["properties"] = Value::Null;
             out["note"] = json!(
-                "The node's kind is not known yet (it has not introduced itself since the gateway \
-                 started): its properties appear with its next NodeInfo, at the latest after its \
+                "The node's properties are not known yet (it has not described itself to this \
+                 gateway): they appear soon after its next message, at the latest after its \
                  heartbeat."
             );
         }
@@ -440,7 +440,8 @@ fn local_time_ms(ts_ms: u64) -> Option<String> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use tower_mqtt::topics;
+    use tower_mqtt::{tables, topics};
+    use tower_protocol::table::Table;
 
     use super::*;
     use crate::devices::BoardKind;
@@ -451,6 +452,7 @@ mod tests {
                 addr: topics::node_hex(7),
                 name: "hall".into(),
                 kind: kind.into(),
+                table: Table::standard_named(kind).map(|t| tables::hex(t.fingerprint)),
                 sleeping,
                 unnamed: false,
                 last_seen: Some(3),
@@ -528,7 +530,7 @@ mod tests {
 
     #[test]
     fn a_property_row_says_what_can_be_set() {
-        let p = |kind: &str, name: &str| prop(props::kind(kind).unwrap().prop_named(name).unwrap());
+        let p = |kind: &str, name: &str| prop(Table::standard_named(kind).unwrap().prop_named(name).unwrap());
         let setpoint = p("thermostat", "setpoint");
         assert_eq!(
             (

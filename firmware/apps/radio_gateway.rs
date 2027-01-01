@@ -66,7 +66,8 @@ use tower_net::handshake::{Ephemeral, Purpose, Role, TAG_LEN};
 use tower_net::renewal::{MAX_LEN, Message};
 use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, NodeEntry, NodeKey, Paired, QueueId};
 use tower_protocol::msg::{MgmtRequest, RadioStat};
-use tower_protocol::{MsgType, decode_frame, props};
+use tower_protocol::table::NO_TABLE;
+use tower_protocol::{MsgType, decode_frame};
 
 // --- persistence (NS_APP) --------------------------------------------------------
 
@@ -75,8 +76,8 @@ use tower_protocol::{MsgType, decode_frame, props};
 /// comes back paired, and a gateway's registry outlives a node app (docs/firmware/taf.md).
 const KEY_FORMAT: u8 = APP_GATEWAY_FORMAT;
 /// Registry buckets (one `tower-gateway` bucket per KV value): the node records at locals
-/// `0x81..=0x83`, the new keys of unfinished renewals at `0x84..=0x85`; `0x86` stays reserved. The
-/// gateway's own radio address is the `addr` base setting (`shell::radio_addr`).
+/// `0x81..=0x84`, the new keys of unfinished renewals at `0x85..=0x86`. The gateway's own
+/// radio address is the `addr` base setting (`shell::radio_addr`).
 const KEY_BUCKET_BASE: u8 = APP_GATEWAY_BUCKETS;
 const _: () = assert!(registry::ALL_BUCKETS <= APP_GATEWAY_BUCKETS_MAX);
 
@@ -1242,8 +1243,8 @@ async fn commit_pairing(
         // node): the safe default, a downlink waits for an uplink instead of going out to a node
         // that may be asleep.
         flags: mgmt::NODE_FLAG_UNNAMED | mgmt::NODE_FLAG_SLEEPING,
-        // Unknown until the host reads the node's `NodeInfo` and stores its kind.
-        kind: props::KIND_UNKNOWN,
+        // Unknown until the host reads the node's `NodeInfo` and stores what it names.
+        table: NO_TABLE,
         name: heapless::String::new(),
     };
     match registry::add_new(buckets, &rec) {
@@ -1327,7 +1328,7 @@ async fn handle_mgmt(
                         addr: rec.addr,
                         name: rec.name.as_str(),
                         flags: rec.flags,
-                        kind: rec.kind,
+                        table: rec.table,
                         last_seen: st
                             .map(|s| now_s.saturating_sub(s.seen_s))
                             .unwrap_or(mgmt::LAST_SEEN_NEVER),
@@ -1383,9 +1384,9 @@ async fn handle_mgmt(
                     // A key moved from another gateway may be older: nobody here knows.
                     key_day: renewal.hours.day(),
                     flags,
-                    // A re-provisioned board may run another app: the host stores the kind again
+                    // A re-provisioned board may run another app: the host stores its table again
                     // from its `NodeInfo`.
-                    kind: props::KIND_UNKNOWN,
+                    table: NO_TABLE,
                     name: n,
                 },
             ) {
@@ -1428,13 +1429,13 @@ async fn handle_mgmt(
             addr,
             name,
             flags,
-            kind,
+            table,
         } => {
             if name.is_some_and(|n| n.len() > mgmt::MAX_NODE_NAME) {
                 respond_empty(req_id, mgmt::MGMT_BAD_ARG).await;
                 return;
             }
-            match registry::update(buckets, addr, name, flags, kind) {
+            match registry::update(buckets, addr, name, flags, table) {
                 Ok(()) => {
                     // The node's class may have changed (the host learnt it from the node's
                     // `NodeInfo`): what is queued for it follows.

@@ -33,6 +33,7 @@ use tower_protocol::mgmt::{
 use tower_protocol::msg::{MgmtRequest, RadioStat};
 use tower_protocol::props::{self, Access, Class, Kind, Type};
 use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg, NodeShellChunk};
+use tower_protocol::table::{NO_TABLE, Table};
 use tower_protocol::{FrameDecoder, MsgType, decode_frame};
 
 use crate::error::Error;
@@ -118,7 +119,7 @@ struct Node {
     name: String,
     flags: u8,
     /// The kind the registry stores (the host writes it once it has seen the `NodeInfo`).
-    stored_kind: u8,
+    stored_table: u32,
     key: [u8; 16],
     /// What the node runs: `None` for a node installed by `NodeAdd` (it stays silent).
     kind: Option<&'static Kind>,
@@ -252,7 +253,7 @@ impl FakeDongle {
             addr,
             name: String::new(),
             flags: mgmt::NODE_FLAG_UNNAMED | if sleeping { mgmt::NODE_FLAG_SLEEPING } else { 0 },
-            stored_kind: props::KIND_UNKNOWN,
+            stored_table: NO_TABLE,
             key,
             kind,
             values: kind.map(initial_values).unwrap_or_default(),
@@ -322,7 +323,7 @@ impl FakeDongle {
                     vec![self.event(i, prop.id, value)]
                 } else {
                     set_value(&mut self.nodes[i].values, prop.id, value);
-                    reports(&[(prop.id, value)])
+                    reports(Some(kind), &[(prop.id, value)])
                 };
                 if !self.nodes[i].offline {
                     for data in msgs {
@@ -411,7 +412,7 @@ impl FakeDongle {
                         addr: n.addr,
                         name: &n.name,
                         flags: n.flags,
-                        kind: n.stored_kind,
+                        table: n.stored_table,
                         last_seen: n
                             .heard
                             .map_or(mgmt::LAST_SEEN_NEVER, |t| now.duration_since(t).as_secs() as u32),
@@ -460,7 +461,7 @@ impl FakeDongle {
                 addr,
                 name,
                 flags,
-                kind,
+                table,
             } => match self.node_mut(addr) {
                 Some(n) => {
                     if let Some(name) = name {
@@ -469,8 +470,8 @@ impl FakeDongle {
                     if let Some(flags) = flags {
                         n.flags = flags;
                     }
-                    if let Some(kind) = kind {
-                        n.stored_kind = kind;
+                    if let Some(table) = table {
+                        n.stored_table = table;
                     }
                     ok(Vec::new())
                 }
@@ -606,7 +607,7 @@ impl FakeDongle {
                     out.push(mgmt_reply(req_id, mgmt::MGMT_FULL, Vec::new()));
                 } else {
                     let addr = free_addr(&self.addrs());
-                    self.add_node(addr, props::kind("button"), now + Duration::from_secs(2));
+                    self.add_node(addr, kind_named("button"), now + Duration::from_secs(2));
                     out.push(mgmt_reply(req_id, mgmt::MGMT_OK, record(&Paired { addr })));
                 }
             } else if w.until <= now {
@@ -658,10 +659,10 @@ impl FakeDongle {
         if !self.nodes[i].introduced {
             self.nodes[i].introduced = true;
             msgs.push(info(kind, &self.nodes[i]));
-            msgs.extend(reports(&self.nodes[i].values));
+            msgs.extend(reports(self.nodes[i].kind, &self.nodes[i].values));
         } else {
             let drifted = self.drift(i);
-            msgs.extend(reports(&drifted));
+            msgs.extend(reports(self.nodes[i].kind, &drifted));
             if let Some(event) = self.maybe_event(i) {
                 msgs.push(event);
             }
@@ -738,24 +739,29 @@ impl FakeDongle {
             return;
         };
         let answer: Vec<Vec<u8>> = match cmd {
-            NodeCmd::Set { id, value } => {
+            NodeCmd::Set { table, id, value } => {
                 let kind = self.nodes[i].kind;
-                let valid = kind.and_then(|k| k.prop(id)).is_some_and(|p| p.ty.accepts(value));
+                let valid = table == mark_of(kind)
+                    && kind.and_then(|k| k.prop(id)).is_some_and(|p| p.ty.accepts(value));
                 if !valid {
                     return;
                 }
                 set_value(&mut self.nodes[i].values, id, value);
-                reports(&[(id, value)])
+                reports(kind, &[(id, value)])
             }
             NodeCmd::Shell { cmd_id, line, .. } => {
                 let (result, text) = shell(line, self.nodes[i].kind);
                 shell_chunks(cmd_id, result, &text)
             }
             NodeCmd::Time { .. } => Vec::new(),
+            NodeCmd::Table { from } => match self.nodes[i].kind {
+                Some(kind) => table_from(kind, from),
+                None => Vec::new(),
+            },
             NodeCmd::Describe => match self.nodes[i].kind {
                 Some(kind) => {
                     let mut msgs = vec![info(kind, &self.nodes[i])];
-                    msgs.extend(reports(&self.nodes[i].values));
+                    msgs.extend(reports(Some(kind), &self.nodes[i].values));
                     msgs
                 }
                 None => Vec::new(),
@@ -830,6 +836,7 @@ impl FakeDongle {
             }
         };
         envelope(&NodeMsg::Event {
+            table: mark_of(self.nodes[i].kind),
             id: prop,
             value,
             count,
@@ -984,6 +991,32 @@ fn envelope(msg: &NodeMsg<'_>) -> Vec<u8> {
     }
 }
 
+/// The standard app of this name.
+pub(crate) fn kind_named(name: &str) -> Option<&'static Kind> {
+    props::KINDS.iter().find(|k| k.name == name)
+}
+
+fn table_of(kind: &Kind) -> Option<&'static Table> {
+    Table::standard_named(kind.name)
+}
+
+/// The property table a node describes itself with, from byte `from` on, in pieces.
+fn table_from(kind: &Kind, from: u16) -> Vec<Vec<u8>> {
+    let bytes = table_of(kind).map_or(&[][..], |t| t.bytes);
+    let rest = bytes.get(from.into()..).unwrap_or_default();
+    let pieces = rest.chunks(radio::RADIO_TABLE_CHUNK).enumerate();
+    pieces
+        .map(|(i, data)| {
+            let at = usize::from(from) + i * radio::RADIO_TABLE_CHUNK;
+            envelope(&NodeMsg::Table {
+                from: at as u16,
+                last: at + data.len() == bytes.len(),
+                data,
+            })
+        })
+        .collect()
+}
+
 /// A node's `NodeInfo`.
 fn info(kind: &Kind, node: &Node) -> Vec<u8> {
     let firmware = format!("radio_{}", kind.name);
@@ -991,13 +1024,19 @@ fn info(kind: &Kind, node: &Node) -> Vec<u8> {
         firmware_name: &firmware,
         firmware_version: "sim",
         session_id: node.session_id,
+        table: table_of(kind).map_or(NO_TABLE, |t| t.fingerprint),
         sleeping: kind.class == Class::Sleeping,
         wants_time: kind.time,
     }))
 }
 
+/// What every value of a node carries of its table.
+fn mark_of(kind: Option<&Kind>) -> u16 {
+    kind.and_then(table_of).map_or(0, Table::mark)
+}
+
 /// `values` as reports of at most `MAX_REPORT` entries each.
-fn reports(values: &[(u8, i32)]) -> Vec<Vec<u8>> {
+fn reports(kind: Option<&Kind>, values: &[(u8, i32)]) -> Vec<Vec<u8>> {
     values
         .chunks(radio::MAX_REPORT)
         .map(|chunk| {
@@ -1005,7 +1044,10 @@ fn reports(values: &[(u8, i32)]) -> Vec<Vec<u8>> {
             for &entry in chunk {
                 let _ = v.push(entry);
             }
-            envelope(&NodeMsg::Report(v))
+            envelope(&NodeMsg::Report {
+                table: mark_of(kind),
+                values: v,
+            })
         })
         .collect()
 }
@@ -1098,7 +1140,11 @@ mod tests {
                 rx.recv_timeout(Duration::from_millis(500))
                 && let Ok(NodeMsg::Info(info)) = radio::decode_node_msg(&data)
             {
-                assert!(props::kind_of_firmware(info.firmware_name).is_some());
+                let kind = info
+                    .firmware_name
+                    .strip_prefix("radio_")
+                    .and_then(Table::standard_named);
+                assert_eq!(kind.unwrap().fingerprint, info.table);
                 introduced.insert(src);
             }
         }
@@ -1164,7 +1210,7 @@ mod tests {
     /// takes; what it does not list is refused.
     #[test]
     fn the_shell_answers_like_a_real_one() {
-        let climate = props::kind("climate");
+        let climate = kind_named("climate");
         let (result, help) = shell(" help ", climate);
         assert_eq!(result, 0);
         assert!(help.ends_with("node status\r\nclimate print\r\n"), "{help}");
@@ -1174,7 +1220,7 @@ mod tests {
             shell("climate print", climate),
             (0, "climate print: ok (simulated)".into())
         );
-        assert_eq!(shell("climate print", props::kind("motion")).0, 1);
+        assert_eq!(shell("climate print", kind_named("motion")).0, 1);
         assert_eq!(shell("", None).0, 1);
 
         let chunks = shell_chunks(7, 0, &help);
@@ -1202,7 +1248,12 @@ mod tests {
         let control = FIRST_NODE + props::KINDS.iter().position(|k| k.name == "control").unwrap() as u32;
         let mut cmd = [0u8; radio::MAX_RADIO_PAYLOAD];
         let id = props::control::POWER_RELAY;
-        let n = radio::encode_node_cmd(&NodeCmd::Set { id, value: 1 }, &mut cmd).unwrap();
+        let set = NodeCmd::Set {
+            table: Table::standard_named("control").unwrap().mark(),
+            id,
+            value: 1,
+        };
+        let n = radio::encode_node_cmd(&set, &mut cmd).unwrap();
         tx.send(request(
             3,
             &MgmtOp::QueuePush {
@@ -1229,7 +1280,7 @@ mod tests {
                     delivered = true;
                 }
                 Ok(Input::SerialFrame(SerialMsg::Uplink { src, data, .. })) if src == control => {
-                    if let Ok(NodeMsg::Report(values)) = radio::decode_node_msg(&data)
+                    if let Ok(NodeMsg::Report { values, .. }) = radio::decode_node_msg(&data)
                         && values.contains(&(id, 1))
                     {
                         reported = delivered;
@@ -1251,7 +1302,7 @@ mod tests {
                 let prop = kind.prop(id).unwrap();
                 assert!(prop.ty.accepts(value), "{}.{} = {value}", kind.name, prop.name);
             }
-            for chunk in reports(&initial_values(kind)) {
+            for chunk in reports(Some(kind), &initial_values(kind)) {
                 assert!(!chunk.is_empty(), "a full report fits the radio payload");
             }
         }

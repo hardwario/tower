@@ -409,6 +409,7 @@ mod tests {
                 addr: topics::node_hex(addr),
                 name: name.into(),
                 kind: "button".into(),
+                table: None,
                 sleeping: true,
                 unnamed: false,
                 last_seen: None,

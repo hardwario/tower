@@ -29,10 +29,15 @@ the [hardwario/tower](https://github.com/hardwario/tower) monorepo as `crates/pr
   stats cadence, cable provisioning, join) and the typed reply records streamed in
   `MgmtResponse.data`, plus the result / TX-outcome code sets.
 - **Radio application schema** (`radio.rs`): what node apps put inside their encrypted radio
-  frames (`NodeMsg`: info / report / event / shell chunk; `NodeCmd`: shell / set / time /
-  describe), the values being the taf apps' properties (`props.rs`). The
+  frames (`NodeMsg`: info / report / event / shell chunk / piece of the property table; `NodeCmd`:
+  shell / set / time / describe / table), the values being the taf apps' properties. The
   gateway forwards it opaquely, so it is tagged on its own: every envelope leads with
   `RADIO_TAG` (2 bytes, LE), independent of the console's `CONSOLE_TAG`.
+- **Property tables** (`props.rs`, `table.rs`): what an app's values mean. `props.rs` has the types, the
+  common properties and the standard apps' tables; `table.rs` turns a table into bytes when the firmware is
+  compiled, checks them, and reads them on the host (feature `alloc`). A node names its table by a
+  fingerprint and sends it to a host that does not have it ([taf.md](firmware/taf.md), *A node describes
+  itself*), so what a table *says* is not part of `RADIO_TAG`, only its form is.
 - **Schema tags** (`fingerprint.rs`): a compile-time structural hash of each surface (every
   `MsgType` value with its payload schema and the mgmt records for the console; `NodeMsg` /
   `NodeCmd` for the radio), folded to the 16-bit `CONSOLE_TAG` / `RADIO_TAG`. Names are ignored,

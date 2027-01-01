@@ -24,6 +24,7 @@ fn enc_cmd(c: &NodeCmd) -> Vec<u8> {
 #[test]
 fn envelope_is_the_tag_then_the_postcard_body() {
     let m = NodeMsg::Event {
+        table: 0x5A17,
         id: 16,
         value: 2,
         count: 42,
@@ -88,9 +89,23 @@ fn max_node_info_fits_the_mtu() {
         session_id: u32::MAX,
         sleeping: true,
         wants_time: true,
+        table: u32::MAX,
     });
     let mut buf = [0u8; MAX_RADIO_PAYLOAD];
     encode_node_msg(&m, &mut buf).expect("max NodeInfo must fit the radio MTU");
+}
+
+/// The last piece of the longest table there can be.
+#[test]
+fn max_table_piece_fits_the_mtu() {
+    let m = NodeMsg::Table {
+        from: (tower_protocol::table::MAX_TABLE - 1) as u16,
+        last: true,
+        data: &[0xFF; RADIO_TABLE_CHUNK],
+    };
+    let mut buf = [0u8; MAX_RADIO_PAYLOAD];
+    let n = encode_node_msg(&m, &mut buf).expect("a table piece must fit the radio MTU");
+    assert_eq!(n, MAX_RADIO_PAYLOAD, "no room is left unused");
 }
 
 /// A full `Report` of the widest values, and the widest `Event`, `Set` and `Time`.
@@ -101,8 +116,16 @@ fn max_report_and_commands_fit_the_mtu() {
         items.push((u8::MAX - id, i32::MIN)).unwrap();
     }
     let mut buf = [0u8; MAX_RADIO_PAYLOAD];
-    encode_node_msg(&NodeMsg::Report(items), &mut buf).expect("a full report must fit the radio MTU");
+    encode_node_msg(
+        &NodeMsg::Report {
+            table: u16::MAX,
+            values: items,
+        },
+        &mut buf,
+    )
+    .expect("a full report must fit the radio MTU");
     let e = NodeMsg::Event {
+        table: u16::MAX,
         id: u8::MAX,
         value: i32::MIN,
         count: u32::MAX,
@@ -110,6 +133,7 @@ fn max_report_and_commands_fit_the_mtu() {
     encode_node_msg(&e, &mut buf).expect("an event must fit");
     encode_node_cmd(
         &NodeCmd::Set {
+            table: u16::MAX,
             id: u8::MAX,
             value: i32::MIN,
         },
@@ -130,6 +154,7 @@ fn max_report_and_commands_fit_the_mtu() {
 #[test]
 fn foreign_tag_is_rejected() {
     let mut bytes = enc_msg(&NodeMsg::Event {
+        table: 0x5A17,
         id: 0,
         value: 1,
         count: 1,
@@ -154,7 +179,13 @@ fn foreign_tag_is_rejected() {
     );
     let mut tiny = [0u8; 1];
     assert_eq!(
-        encode_node_msg(&NodeMsg::Report(heapless::Vec::new()), &mut tiny),
+        encode_node_msg(
+            &NodeMsg::Report {
+                table: 0,
+                values: heapless::Vec::new()
+            },
+            &mut tiny
+        ),
         Err(Error::Overflow)
     );
 }
@@ -174,6 +205,7 @@ fn a_version_byte_envelope_from_an_older_tree_is_refused() {
 #[test]
 fn trailing_bytes_are_malformed() {
     let mut msg = enc_msg(&NodeMsg::Event {
+        table: 0x5A17,
         id: 16,
         value: 3,
         count: 7,
@@ -267,7 +299,13 @@ fn an_envelope_of_exactly_the_mtu_is_accepted() {
 fn a_tag_only_envelope_is_checked_like_any_other() {
     let mut room_for_the_tag = [0u8; ENVELOPE_HDR];
     assert_eq!(
-        encode_node_msg(&NodeMsg::Report(heapless::Vec::new()), &mut room_for_the_tag),
+        encode_node_msg(
+            &NodeMsg::Report {
+                table: 0,
+                values: heapless::Vec::new()
+            },
+            &mut room_for_the_tag
+        ),
         Err(Error::Encode)
     );
     assert_eq!(
@@ -301,6 +339,7 @@ fn every_variant_roundtrips() {
             session_id: 3,
             sleeping: true,
             wants_time: false,
+            table: 0,
         }),
         NodeMsg::Info(NodeInfo {
             firmware_name: "radio_control",
@@ -308,15 +347,24 @@ fn every_variant_roundtrips() {
             session_id: 77,
             sleeping: false,
             wants_time: true,
+            table: 0x1234_5678,
         }),
-        NodeMsg::Report(report),
-        NodeMsg::Report(heapless::Vec::new()),
+        NodeMsg::Report {
+            table: 0x5A17,
+            values: report,
+        },
+        NodeMsg::Report {
+            table: 0,
+            values: heapless::Vec::new(),
+        },
         NodeMsg::Event {
+            table: 0x5A17,
             id: 16,
             value: 2,
             count: 3,
         },
         NodeMsg::Event {
+            table: 0x5A17,
             id: 17,
             value: -1,
             count: u32::MAX,
@@ -328,6 +376,16 @@ fn every_variant_roundtrips() {
             last: false,
             text: "hi",
         }),
+        NodeMsg::Table {
+            from: 0,
+            last: false,
+            data: &[7; RADIO_TABLE_CHUNK],
+        },
+        NodeMsg::Table {
+            from: 640,
+            last: true,
+            data: &[],
+        },
     ];
     for m in &msgs {
         let mut buf = [0u8; MAX_RADIO_PAYLOAD];
@@ -340,13 +398,23 @@ fn every_variant_roundtrips() {
             cmd_id: 3,
             line: "/led on",
         },
-        NodeCmd::Set { id: 16, value: 1 },
-        NodeCmd::Set { id: 3, value: -50 },
+        NodeCmd::Set {
+            table: 0x5A17,
+            id: 16,
+            value: 1,
+        },
+        NodeCmd::Set {
+            table: 0x5A17,
+            id: 3,
+            value: -50,
+        },
         NodeCmd::Time {
             unix: 1_794_200_000,
             utc_offset_min: 60,
         },
         NodeCmd::Describe,
+        NodeCmd::Table { from: 0 },
+        NodeCmd::Table { from: 1_300 },
     ];
     for c in &cmds {
         let mut buf = [0u8; MAX_RADIO_PAYLOAD];

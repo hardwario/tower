@@ -25,7 +25,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("core-modu
 tower-gateway.workspace = true
 tower-kv = { path = "../kv" }
 tower-net.workspace = true
-tower-protocol.workspace = true
+tower-protocol = { workspace = true, features = ["alloc"] }
 tower-radio = { path = "../radio" }
 tower-shell = { path = "../shell" }
 tower-taf = { path = "../taf" }

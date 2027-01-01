@@ -250,6 +250,7 @@ impl Hub {
             self.tx.clone(),
             self.state.stopped.clone(),
             self.state.ports.clone(),
+            Some(self.state.paths.tables()),
         );
         match spawned {
             Ok(retune) => self.supervisor = Some(retune),
@@ -582,6 +583,16 @@ impl Hub {
                         ts: event.ts,
                     };
                     self.observer.node_event(&self.state, &sample);
+                }
+            }
+            // What a node that is no standard app reports and takes. The gateway's own process knows it
+            // already; in remote mode this is where it comes from (`payload::Node::known_table`).
+            Published::Table(fingerprint) => {
+                if !cleared
+                    && let Some(table) = self.parse::<payload::Table>(topic, payload)
+                    && let Err(why) = table.learn(fingerprint)
+                {
+                    tracing::warn!("cannot read the property table {topic}: {why}");
                 }
             }
             // The node's own message says that the renewal is over.

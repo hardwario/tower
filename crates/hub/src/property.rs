@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use tower_mqtt::payload;
-use tower_protocol::props::{self, Access, Prop, Type};
+use tower_protocol::props::{Access, Prop, Type};
 
 use crate::error::Error;
 
@@ -68,8 +68,8 @@ pub(crate) struct CheckedSet {
 }
 
 /// Check a set of `property` of `node` (its registry row, `None` when the gateway has no node
-/// `addr`) to `raw`, as the bridge would check it: a node of a known kind, a property of that
-/// kind that can be set, a value it takes, and the bridge's serial link to the dongle up (it
+/// `addr`) to `raw`, as the bridge would check it: a node whose table is known, a property in that
+/// table that can be set, a value it takes, and the bridge's serial link to the dongle up (it
 /// refuses a set otherwise, which would then never be confirmed).
 pub(crate) fn check(
     node: Option<&payload::Node>,
@@ -79,9 +79,9 @@ pub(crate) fn check(
     raw: &Value,
 ) -> Result<CheckedSet, Error> {
     let node = node.ok_or(Error::UnknownNode(addr))?;
-    let kind = props::kind(&node.kind).ok_or(Error::KindUnknown(addr))?;
-    let prop = kind.prop_named(property).ok_or_else(|| Error::NoSuchProperty {
-        kind: kind.name,
+    let table = node.known_table().ok_or(Error::KindUnknown(addr))?;
+    let prop = table.prop_named(property).ok_or_else(|| Error::NoSuchProperty {
+        kind: table.name,
         property: property.to_string(),
     })?;
     settable(prop).map_err(|why| Error::NotSettable {
@@ -194,11 +194,13 @@ pub(crate) fn parse_value(p: &Prop, raw: &Value) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tower_protocol::props;
+    use tower_protocol::table::Table;
 
     use super::*;
 
     fn prop(kind: &str, name: &str) -> &'static Prop {
-        props::kind(kind).unwrap().prop_named(name).unwrap()
+        Table::standard_named(kind).unwrap().prop_named(name).unwrap()
     }
 
     #[test]
@@ -279,6 +281,7 @@ mod tests {
             addr: "0x00000007".into(),
             name: "n".into(),
             kind: kind.into(),
+            table: Table::standard_named(kind).map(|t| tower_mqtt::tables::hex(t.fingerprint)),
             sleeping,
             unnamed: false,
             last_seen: None,

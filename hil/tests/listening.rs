@@ -27,6 +27,7 @@ use tower_protocol::mgmt::{self, DeviceInfo, DeviceRole, MgmtOp, Provision, Queu
 use tower_protocol::msg::RadioStat;
 use tower_protocol::props::control;
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
+use tower_protocol::table::Table;
 
 /// Queued on the gateway to answered by the node. The bench measures about 0.7 s for an MQTT `set`
 /// (one downlink, its ACK, the node's report); the budget leaves room for one retry.
@@ -138,6 +139,7 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
     node.reset_into_app().expect("reset node");
     std::thread::sleep(RESTART_STEP * u32::from(round));
     let set = NodeCmd::Set {
+        table: Table::standard_named("control").unwrap().mark(),
         id: control::POWER_RELAY,
         value: 1,
     };
@@ -163,8 +165,8 @@ fn command_during_a_start(gw: &mut Console, node: &mut Console, node_addr: u32, 
             }
             Frame::Uplink { src, data, .. } if *src == node_addr => {
                 up.get_or_insert(t0.elapsed());
-                if let Ok(NodeMsg::Report(items)) = radio::decode_node_msg(data)
-                    && items.contains(&(control::POWER_RELAY, 1))
+                if let Ok(NodeMsg::Report { values, .. }) = radio::decode_node_msg(data)
+                    && values.contains(&(control::POWER_RELAY, 1))
                 {
                     reported = Some(t0.elapsed());
                 }
@@ -205,6 +207,7 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
             100 + i,
             node_addr,
             &NodeCmd::Set {
+                table: Table::standard_named("control").unwrap().mark(),
                 id: control::POWER_RELAY,
                 value,
             },
@@ -215,7 +218,7 @@ fn even_channel_use(gw: &mut Console, node_addr: u32) {
             item,
             node_addr,
             SERIES_PATIENCE,
-            |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, value))),
+            |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, value))),
         );
         let took = reported.unwrap_or_else(|| panic!("set {i} of the series was not confirmed"));
         late += u32::from(took > LISTEN_BUDGET);
@@ -259,6 +262,7 @@ fn relay_off(gw: &mut Console, node_addr: u32, req_id: u16) {
         req_id,
         node_addr,
         &NodeCmd::Set {
+            table: Table::standard_named("control").unwrap().mark(),
             id: control::POWER_RELAY,
             value: 0,
         },
@@ -269,7 +273,7 @@ fn relay_off(gw: &mut Console, node_addr: u32, req_id: u16) {
         item,
         node_addr,
         LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 0))),
+        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, 0))),
     );
     assert!(off.is_some(), "the relay went off within {LISTEN_BUDGET:?}");
 }
@@ -379,6 +383,7 @@ fn listening_node_takes_downlinks_at_once() {
         10,
         node_addr,
         &NodeCmd::Set {
+            table: Table::standard_named("control").unwrap().mark(),
             id: control::POWER_RELAY,
             value: 1,
         },
@@ -389,7 +394,7 @@ fn listening_node_takes_downlinks_at_once() {
         item,
         node_addr,
         LISTEN_BUDGET,
-        |m| matches!(m, NodeMsg::Report(items) if items.contains(&(control::POWER_RELAY, 1))),
+        |m| matches!(m, NodeMsg::Report { values, .. } if values.contains(&(control::POWER_RELAY, 1))),
     );
     println!("set power-relay: delivered {delivered:?}, reported {reported:?}");
     assert!(

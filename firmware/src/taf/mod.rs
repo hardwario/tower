@@ -1,9 +1,10 @@
 //! **taf**, the TOWER Application Framework: the plumbing every standard TOWER radio app shares,
 //! so an app is its business logic and nothing else.
 //!
-//! An app is a `Kind` from the property tables in
-//! `tower_protocol::props` (its properties: what it measures, what can be set, its settings) plus
-//! a task that does its job and talks to the runtime through four calls:
+//! An app is a `Kind`, its property table (what it measures, what can be set, its settings), plus
+//! a task that does its job and talks to the runtime through four calls. The standard apps' kinds are
+//! in `tower_protocol::props`; an app of one's own declares its own, and the node describes itself to
+//! the host with it. The calls:
 //!
 //! - [`report`]`(id, value)`: a property's current value. The runtime decides when it is worth an
 //!   uplink (a change past `report-delta` for the temperature, any change for the rest, all of them
@@ -26,11 +27,12 @@
 //! ```ignore
 //! const KIND: Kind = props::motion::KIND;
 //! static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+//! static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
 //!
 //! async fn run(b: Board) {
 //!     b.spawner.spawn(detector(Pir::new(b.pir)).unwrap());
 //!     // The TMP112 and the accelerometer go to the runtime with `taf_base!`.
-//!     taf::run(tower::taf_base!(b), &KIND, &SETTINGS).await
+//!     taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
 //! }
 //! app!(run, commands: COMMANDS, settings: &SETTINGS);
 //! ```
@@ -53,6 +55,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use tower_protocol::props::{self, Access, Kind, Type};
 use tower_protocol::radio::MAX_REPORT;
+pub use tower_protocol::table::table_len;
 use tower_taf::clock::{Local, WallClock};
 
 use crate::shell::{self, Setting};
@@ -121,6 +124,42 @@ macro_rules! taf_base {
             i2c: $crate::i2c::I2cBus::share($b.tmp112.release()),
         }
     };
+}
+
+// ---- derived from the property tables ------------------------------------------------------------
+
+/// The app's property table as the node sends it to a host that does not have it: what [`run`] takes as
+/// its `table`. A table a host would refuse does not compile, and neither does one with more properties
+/// to report than the runtime has room for.
+pub const fn table<const N: usize>(kind: &Kind) -> [u8; N] {
+    let (mut values, mut events) = (0, 0);
+    let mut from_common = true;
+    let mut i = 0;
+    loop {
+        let list = if from_common { props::COMMON } else { kind.props };
+        if i == list.len() {
+            if !from_common {
+                break;
+            }
+            (from_common, i) = (false, 0);
+            continue;
+        }
+        match list[i].access {
+            Access::State | Access::Control => values += 1,
+            Access::Event => events += 1,
+            Access::Param | Access::LocalParam => {}
+        }
+        i += 1;
+    }
+    assert!(
+        values <= SLOTS,
+        "an app has at most 9 states and controls of its own (taf::SLOTS)"
+    );
+    assert!(
+        events <= EVENT_IDS,
+        "an app has at most 6 events of its own (taf::EVENT_IDS)"
+    );
+    tower_protocol::table::table(kind)
 }
 
 // ---- settings derived from the property tables ------------------------------------------------
@@ -225,6 +264,9 @@ struct Slot {
 /// with both modules, nine; `radio_control` eight). A slot is 16 B of RAM in every app, and
 /// `radio_control` sits at the stack floor, so there is one to spare, not more.
 const SLOTS: usize = 10;
+
+/// The event properties a kind may have: each has its running count in the runtime.
+const EVENT_IDS: usize = 8;
 
 struct Shared {
     kind: Option<&'static Kind>,

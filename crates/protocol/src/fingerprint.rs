@@ -46,7 +46,8 @@
 //!     [`Joined`](crate::mgmt::Joined) (and, nested inside those, `Provision`, `DeviceRole`).
 //! * [`RADIO_HASH`] (folded into [`RADIO_TAG`](crate::radio::RADIO_TAG)), the radio application
 //!   schema: [`NodeMsg`](crate::radio::NodeMsg) and [`NodeCmd`](crate::radio::NodeCmd) (and,
-//!   nested, `NodeInfo`, `NodeShellChunk`, `ButtonKind`, `AccelKind`).
+//!   nested, `NodeInfo`, `NodeShellChunk`), and the form of the property table a node sends in
+//!   pieces ([`TableForm`](crate::table::TableForm)).
 //!
 //! The two surfaces are tagged separately because the gateway forwards radio envelopes
 //! opaquely: a radio-only change moves only the radio tag (the console bytes did not change),
@@ -59,6 +60,9 @@
 //!   length-prefixed. A receiver whose capacity is smaller than the sender's rejects a longer
 //!   list as `Malformed` instead of mis-decoding it. String length limits (`MAX_NODE_NAME`,
 //!   the documented byte caps) are likewise not part of the schema.
+//! * What the property tables say: a node names its own with a [`fingerprint`](crate::table::fingerprint)
+//!   and sends it to a host that does not have it, so two ends with different tables understand each
+//!   other.
 //! * Constant values and their meaning: the `mgmt::MGMT_*` result codes, `TX_*` outcomes,
 //!   `NODE_FLAG_*`, `BAND_*`, the `LAST_SEEN_NEVER` / `RSSI_NONE` sentinels.
 //! * The framing: COBS, the CRC-32 trailer, the type / tag / seq header, `MAX_FRAME` /
@@ -82,7 +86,7 @@
 use postcard_schema::Schema;
 use postcard_schema::schema::{DataModelType, DataModelVariant, NamedType, NamedValue, NamedVariant};
 
-use crate::{MsgType, mgmt, msg, radio};
+use crate::{MsgType, mgmt, msg, radio, table};
 
 const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -266,10 +270,12 @@ const MGMT_TYPES: [&NamedType; 9] = [
     <mgmt::Joined as Schema>::SCHEMA,
 ];
 
-/// The radio application surface, in its fixed hashing order.
-const RADIO_TYPES: [&NamedType; 2] = [
+/// The radio application surface, in its fixed hashing order: both directions, and the form of the
+/// property table a node sends in pieces.
+const RADIO_TYPES: [&NamedType; 3] = [
     <radio::NodeMsg<'static> as Schema>::SCHEMA,
     <radio::NodeCmd<'static> as Schema>::SCHEMA,
+    table::FORM,
 ];
 
 const fn console_hash() -> u64 {
@@ -288,14 +294,11 @@ const fn console_hash() -> u64 {
 /// schema, plus the mgmt op and reply-record schemas. Folded into [`CONSOLE_TAG`](crate::CONSOLE_TAG).
 pub const CONSOLE_HASH: u64 = console_hash();
 
-/// 64-bit structural hash of the radio application schema (`NodeMsg`, `NodeCmd`). Folded into
-/// [`RADIO_TAG`](crate::radio::RADIO_TAG).
-/// The property tables ([`props::PROPS_HASH`](crate::props::PROPS_HASH)) are part of it: their ids
-/// and types say what every `i32` in a report means.
-pub const RADIO_HASH: u64 = feed(
-    hash_types(FNV_BASIS, S_RADIO, &RADIO_TYPES),
-    &crate::props::PROPS_HASH.to_le_bytes(),
-);
+/// 64-bit structural hash of the radio application schema (`NodeMsg`, `NodeCmd`, and the form of a
+/// property table, [`TableForm`](crate::table::TableForm)). Folded into
+/// [`RADIO_TAG`](crate::radio::RADIO_TAG). What a table says is not part of it: every node names its
+/// own with a fingerprint.
+pub const RADIO_HASH: u64 = hash_types(FNV_BASIS, S_RADIO, &RADIO_TYPES);
 
 #[cfg(test)]
 mod tests {
@@ -344,9 +347,9 @@ mod tests {
         assert_eq!(seen.len(), 1 + MsgType::ALL.len() + MGMT_TYPES.len());
     }
 
-    /// The radio hash, written out the same way: both radio types, then the property tables.
+    /// The radio hash, written out the same way: both directions, then the form of a property table.
     #[test]
-    fn the_radio_hash_covers_both_directions_and_the_property_tables() {
+    fn the_radio_hash_covers_both_directions_and_the_form_of_a_table() {
         let mut state = feed_count(feed_u8(FNV_BASIS, S_RADIO), RADIO_TYPES.len());
         let mut seen: Vec<u64> = Vec::from([state]);
         for ty in RADIO_TYPES {
@@ -354,9 +357,6 @@ mod tests {
             assert!(!seen.contains(&state), "{} left the hash unchanged", ty.name);
             seen.push(state);
         }
-        let types = state;
-        state = feed(state, &crate::props::PROPS_HASH.to_le_bytes());
         assert_eq!(RADIO_HASH, state);
-        assert_ne!(RADIO_HASH, types, "the property tables are part of it");
     }
 }

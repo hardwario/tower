@@ -54,14 +54,14 @@ there subscribes with QoS 0. What is published after the subscription is not lim
 has limits of its own (Mosquitto queues 1000 messages per client, its `max_queued_messages`).
 
 **Last will.** The bridge connects with a last will on `gateway/status`: retained, QoS 1,
-payload `{"state":"offline","schema":7}`. The broker publishes it when the bridge's connection
+payload `{"state":"offline","schema":8}`. The broker publishes it when the bridge's connection
 drops (the process exits or is killed, or its link stays silent for one and a half keep-alive
 periods; the bridge uses 15 s), so a subscriber sees a dead gateway without timing anything
 itself. The embedded broker lives in the bridge process and goes away with it, so the last will
 matters on an external broker.
 
 **Schema version.** `gateway/status` carries `schema`, the version of this whole topic and
-payload tree, currently **7**. It is bumped with any change a subscriber would notice: a topic
+payload tree, currently **8**. It is bumped with any change a subscriber would notice: a topic
 or key renamed, removed or retyped. Additions (a new key, a new topic) do not bump it, so ignore
 keys you do not know. A client reads the retained `gateway/status` (the last will carries
 `schema` too) and, if `schema` is not the version it was written for, refuses to interpret the
@@ -142,6 +142,7 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | `nodes/{addr}/shell/req` | client | **never** | [Shell request](#5-remote-shell) |
 | `nodes/{addr}/shell/rsp` | gateway | no | [Shell response chunk](#5-remote-shell) |
 | `nodes/{addr}/shell/pending` | gateway | yes | [Pending queue mirror](#nodesaddrshellpending) |
+| `tables/{fingerprint}` | gateway | yes | [Property table](#tablesfingerprint) |
 | `radio/rssi` | gateway | no | [Ambient RSSI](#radiorssi) (diagnostic) |
 | `radio/rx` | gateway | no | [Received packet](#radiorx) (diagnostic) |
 | `radio/tx` | gateway | no | [Transmit outcome](#radiotx) (diagnostic) |
@@ -159,7 +160,7 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `state` | string | `online` (the dongle's serial link is up), `degraded` (the bridge runs but has lost the dongle; nothing new arrives and requests fail at once), `offline` (the last will: the bridge is gone) |
-| `schema` | number | Version of this API (section 1), currently `7` |
+| `schema` | number | Version of this API (section 1), currently `8` |
 | `gateway` | string | The dongle's radio address, `0x%08x` |
 | `firmware` | string | Firmware name the dongle reports (`radio_gateway`) |
 | `firmware_version` | string | Its version string, e.g. `v0.1.0` |
@@ -169,18 +170,19 @@ goes up or down, and when the dongle reboots or answers an identity probe.
 | `serial_up` | bool | The serial link to the dongle is up |
 
 ```json
-{"state":"online","schema":7,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
+{"state":"online","schema":8,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}
 ```
 
 The last will carries only two keys, so parse every other field as optional:
 
 ```json
-{"state":"offline","schema":7}
+{"state":"offline","schema":8}
 ```
 
 ### `gateway/stats`
 
-Retained, refreshed every 10 s and on every (re)connect. Counters are the bridge process's, not
+Retained, refreshed every 10 s, on every (re)connect, and when a registry refresh finds another
+number of nodes. Counters are the bridge process's, not
 the dongle's.
 
 | Field | Type | Meaning |
@@ -241,7 +243,8 @@ queued for it, and on every broker (re)connect. The same object is an element of
 |-------|------|---------|
 | `addr` | string | The node's radio address, `0x%08x` |
 | `name` | string | Friendly name, at most 16 bytes; `""` while `unnamed` |
-| `kind` | string | Device kind from the node's firmware name (`radio_button` is `button`). The bridge keeps a standard app's kind in the gateway's registry, so after a bridge restart (also on another host or with another broker) it is known from the start; `""` until the bridge first hears the node's `NodeInfo`, and after a restart for a node that is not a standard app |
+| `kind` | string | What the node is, in a word: the `name` in its property table (`button`). Until the bridge has the table, the name in the node's firmware name (`radio_button` is `button`); `""` until it has heard either |
+| `table` | string or `null` | The fingerprint of the node's property table, `0x%08x`: the `{fingerprint}` of [`tables/{fingerprint}`](#tablesfingerprint). `null` until the bridge first hears the node's `NodeInfo` (and from a value that says the board was flashed with another app, until the next `NodeInfo`), and for firmware without a table. The bridge keeps it in the gateway's registry, so after a bridge restart (also on another host or with another broker) it is known from the start |
 | `sleeping` | bool | The node sleeps between uplinks (downlinks wait for its next uplink) |
 | `unnamed` | bool | No name assigned yet; the bridge auto-names the node `<kind>:<n>` (e.g. `button:0`; the kind clipped so the name fits 16 bytes, e.g. `greenhouse-mon:0` for a `radio_greenhouse_monitor`) on its first heartbeat |
 | `last_seen` | number or `null` | Seconds since the node's last uplink when the bridge published the object: the dongle's count at the last registry refresh, or `0` at an uplink the bridge has seen since, aged by the bridge until it publishes. A retained copy is as old as its publish, so for liveness take a live one, the `ts` of the node's events or a fresh `node_list`. `null` = not heard since the dongle booted |
@@ -251,7 +254,7 @@ queued for it, and on every broker (re)connect. The same object is an element of
 | `renewing` | bool | The node's key is being replaced: asked for with [`renew_key`](#renew_key) and not finished. A renewal the dongle begins by itself shows at its end only ([`key-renewed`](#nodesaddrkey-renewed)) |
 
 ```json
-{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}
+{"addr":"0x0000ab12","name":"kitchen","kind":"button","table":"0x1234abcd","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}
 ```
 
 On an external broker, a retained `nodes/{addr}` left by an earlier bridge run is not cleared
@@ -259,12 +262,14 @@ if that node disappeared while no bridge was running; `node_list` is the authori
 
 ### Node properties
 
-A node runs one of the TOWER product apps, built on the TOWER Application Framework
-([`docs/firmware/taf.md`](../firmware/taf.md)), and its **kind** (the `kind` of
-`nodes/{addr}`) names a table of **properties**: the values it reports and the settings it
-takes, each with a name, a type and an access. The tables are part of the radio schema
-(`crates/protocol/src/props.rs`), so a node and a bridge built from different tables refuse each
-other like any schema change. Every property is one of:
+A node runs an app built on the TOWER Application Framework
+([`docs/firmware/taf.md`](../firmware/taf.md)), and the app has a table of **properties**: the
+values it reports and the settings it takes, each with a name, a type and an access. The node
+says which table it has (the `table` of `nodes/{addr}`), and the bridge publishes the table itself
+under [`tables/{fingerprint}`](#tablesfingerprint), so a client needs to know no app in advance.
+The TOWER product apps (*The kinds* below) are built into `tower`; the node of any other app **describes
+itself**: the bridge asks it for its table once, over the radio, and keeps it. Every property is one
+of:
 
 | Access | Published on | Settable with `set` | Meaning |
 |--------|--------------|---------------------|---------|
@@ -292,15 +297,17 @@ each have a delta setting of their own), and everything again with each
 `heartbeat`, settings included, so a subscriber has the whole picture within one heartbeat.
 A value whose sensor was unplugged is no longer sent; its retained topic keeps the last value.
 A setting changed on the node's USB console (or by a remote `system settings set`) is reported
-at once, with the node's other settings. A node whose kind the bridge
-does not know yet (its first `NodeInfo` not heard yet) publishes its states once its kind is
-known (the bridge asks it to describe itself); after a bridge restart the kind is already known
-from the gateway's registry. When a board is flashed with another app (its kind changes), the old app's `state`
-topics are cleared.
+at once, with the node's other settings. The values of a node whose table the bridge does not
+have yet wait (the newest of each state, up to 64 values) and are published once it has it: after the
+node's `NodeInfo`, which the bridge asks for if it has never heard one, and for an app of one's own
+after the table has come, a few seconds later (a sleeping node sends it after its next uplink).
+After a bridge restart both are known from the start, the one from the gateway's registry, the other
+from the bridge's data folder ([the CLI manual](cli.md)). When a board is flashed with another app
+(its table changes), the old app's `state` topics are cleared.
 
 #### The kinds
 
-Every kind has the **common** properties:
+The TOWER product apps. Every kind has the **common** properties, and so has an app of one's own:
 
 | Property | Type | Access | Default | Meaning |
 |----------|------|--------|---------|---------|
@@ -367,7 +374,7 @@ missed it asks again with its next `NodeInfo`.
 
 ### `nodes/{addr}/state/{prop}`
 
-Retained, one topic per state, control and setting of the node's kind; an **empty payload**
+Retained, one topic per state, control and setting of the node's table; an **empty payload**
 clears it (the node removed, or reflashed with another app). `{prop}` is the property's name:
 one level, or two for a grouped state (`state/temperature/system`; *Node properties*, *Names*).
 
@@ -401,7 +408,7 @@ Published by a client, QoS 1, **never retained** (a retained set would run again
 reconnect). Sets a control or a setting of the node (`{prop}` is always one level: nothing
 settable is grouped); the payload is the value as JSON (`true`,
 `21.5`, `"auto"`), an object `{"value": ...}`, or plain text (`on`, `21.5`, `auto`; a whole
-number may be written in hex, `0xff8000`). The bridge checks it against the node's kind (the
+number may be written in hex, `0xff8000`). The bridge checks it against the node's table (the
 property exists, is settable, the value is in range) and queues it on the gateway; a refused set
 is logged by the bridge and goes no further. The gateway holds two commands per node (four in
 all), which a sleeping node takes after its next uplink. A set of a property already queued
@@ -412,11 +419,11 @@ takes the queued ones. A bridge restart loses the ones still waiting there; a do
 none (the bridge queues them again), nor does unplugging it (a set the node took in that moment may
 reach it twice), and [`queue_drop`](#queue_drop) drops them all. There is no response topic: the
 node's report on `state/{prop}` confirms it (also when the value did not change), when the node
-takes it (see *Classes*). Until the bridge knows the node's kind, it cannot check a set and refuses
-it. A bridge restart does not lose it (the kind is kept in the gateway's registry); a node the
-bridge has never heard a `NodeInfo` from (paired while no bridge ran) is unknown until its next
-`NodeInfo` (which the bridge asks for), up to one `heartbeat` for a sleeping node. Send the set
-again once the node's `state` topics appear.
+takes it (see *Classes*). Until the bridge has the node's table, it cannot check a set and refuses
+it. That is so for a node the bridge has never heard a `NodeInfo` from (paired while no bridge ran),
+and for an app of one's own until its table has come: the bridge asks for both, and a sleeping node
+answers after its next uplink, up to one `heartbeat` later. Send the set again once the node's `state`
+topics appear.
 
 ```sh
 mosquitto_pub -h 127.0.0.1 -q 1 -t tower/nodes/0x0000ab12/set/setpoint -m 21.5
@@ -473,6 +480,42 @@ there are none; cleared (empty payload) when the node is removed. Republished on
 
 ```json
 [{"ref":9,"id":"u-1","line":"led on"}]
+```
+
+### `tables/{fingerprint}`
+
+Retained. A property table: what the nodes whose `nodes/{addr}` names this fingerprint report and
+take (*Node properties*). Published before the first such `nodes/{addr}`, and again after every broker
+(re)connect. Until the bridge has the table of a node (an app of one's own, which it has asked for
+it), the node's `table` names a topic that is not there yet. A table never changes: an app with another
+table, even by one digit, has another fingerprint. So a client may keep what it has read, and the
+bridge clears the topic once no node names it any more.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `name` | string | What its nodes are, in a word; their `kind` |
+| `class` | string | `sleeping` or `listening` (*Classes*) |
+| `time` | bool | Its nodes ask for the time of day (*Time*) |
+| `props` | array of objects | The properties, the common ones first |
+
+Each property:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `id` | number | Its number on the radio, 0 to 255 |
+| `name` | string | The `{prop}` of `state/{prop}`, `event/{prop}` and `set/{prop}` |
+| `access` | string | `state`, `control`, `event`, `setting` or `local-setting` (the table in *Node properties*) |
+| `type` | string | `bool`, `number` or `enum` |
+| `unit` | string | Of a number, if it has one: `°C` |
+| `min`, `max` | number | Of a number: the least and the greatest value |
+| `decimals` | number | Of a number: how many decimals its values have, 0 to 9 |
+| `names` | array of strings | Of an enumeration: its values |
+| `default` | bool, number or string | Of a setting: the value it has until it is set |
+
+Keys that do not apply are left out. A weather station somebody built, `tables/0xd13b3ae4`:
+
+```json
+{"name":"weather","class":"listening","time":false,"props":[{"id":0,"name":"temperature/system","access":"state","type":"number","unit":"°C","min":-40.00,"max":125.00,"decimals":2},{"id":16,"name":"wind","access":"state","type":"number","unit":"m/s","min":0.0,"max":60.0,"decimals":1},{"id":17,"name":"vent","access":"control","type":"enum","names":["closed","half-open","open"]},{"id":18,"name":"gust","access":"event","type":"number","unit":"m/s","min":0.0,"max":60.0,"decimals":1},{"id":19,"name":"mast","access":"setting","type":"number","unit":"m","min":0.0,"max":50.0,"decimals":1,"default":2.5}]}
 ```
 
 ### `radio/rssi`
@@ -644,7 +687,7 @@ was lost)` and the bridge lists the registry again by itself.
 {"id":"u-l","op":"node_list"}
 ```
 ```json
-{"id":"u-l","ok":true,"data":[{"addr":"0x0000ab12","kind":"button","last_seen":3,"name":"kitchen","queued":0,"renewing":false,"rssi":-60,"sleeping":true,"unnamed":false,"uplinks":5}]}
+{"id":"u-l","ok":true,"data":[{"addr":"0x0000ab12","kind":"button","last_seen":3,"name":"kitchen","queued":0,"renewing":false,"rssi":-60,"sleeping":true,"table":"0x1234abcd","unnamed":false,"uplinks":5}]}
 ```
 
 #### `node_add`
@@ -1038,7 +1081,7 @@ mosquitto_sub -h 127.0.0.1 -t 'tower/#' -v
 
 ```sh
 mosquitto_sub -h 127.0.0.1 -t tower/gateway/status -C 1 -W 5
-# {"state":"online","schema":7,"gateway":"0x0000ab12",...}
+# {"state":"online","schema":8,"gateway":"0x0000ab12",...}
 ```
 
 **Every thermometer of every node** (the group `temperature`; retained, so the latest values

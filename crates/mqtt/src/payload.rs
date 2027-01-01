@@ -6,12 +6,13 @@
 //! carrying another schema tag.
 
 use serde::{Deserialize, Serialize};
-use tower_protocol::props;
+use tower_protocol::props::{self, Access, Class};
+use tower_protocol::table::{self, Description, PropDescription, TypeDescription};
 
 /// Version of this topic/payload tree, carried in the retained `gateway/status`; clients
 /// refuse a mismatch. Bump it with any change an external subscriber would notice (a topic or
 /// key renamed, removed or retyped). Units live in the field docs, not in the key names.
-pub const SCHEMA: u32 = 7;
+pub const SCHEMA: u32 = 8;
 
 /// `gateway/status` (retained). The LWT publishes only `{state:"offline", schema}`
 /// (the broker can't know the rest once we're gone), so every other field is
@@ -93,9 +94,12 @@ impl Pairing {
 pub struct Node {
     pub addr: String,
     pub name: String,
-    /// Device kind derived from the node's reported firmware name (e.g. `button`);
-    /// empty until the first `NodeInfo` heartbeat.
+    /// What the node is: the name in its property table (e.g. `button`). Until that table is here, the
+    /// one in the node's firmware name; empty until its first `NodeInfo` heartbeat.
     pub kind: String,
+    /// Which property table the node has: the topic `tables/{table}` has it ([`Table`]). `null` until
+    /// the node's first `NodeInfo`.
+    pub table: Option<String>,
     pub sleeping: bool,
     /// No operator/auto name assigned yet.
     pub unnamed: bool,
@@ -109,6 +113,200 @@ pub struct Node {
     pub queued: u8,
     /// Its key is being replaced: asked for (`renew_key`) and not finished.
     pub renewing: bool,
+}
+
+impl Node {
+    /// The fingerprint in [`table`](Self::table).
+    pub fn fingerprint(&self) -> Option<u32> {
+        crate::topics::parse_node_hex(self.table.as_deref()?)
+    }
+
+    /// The node's table, if this process knows it: a standard app's, or one [learned](Table::learn).
+    pub fn known_table(&self) -> Option<&'static table::Table> {
+        crate::tables::get(self.fingerprint()?)
+    }
+}
+
+/// `tables/{fingerprint}` (retained): a property table, what the nodes whose `nodes/{addr}` names it
+/// report and take. It never changes (another table has another fingerprint) and is not cleared.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Table {
+    /// The `kind` of its nodes.
+    pub name: String,
+    /// `sleeping` | `listening`.
+    pub class: String,
+    /// Its nodes ask the bridge for the time.
+    pub time: bool,
+    pub props: Vec<TableProp>,
+}
+
+/// One property of a [`Table`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TableProp {
+    /// Its number on the radio.
+    pub id: u8,
+    /// `{prop}` in the topics.
+    pub name: String,
+    /// `state` | `control` | `event` | `setting` | `local-setting`.
+    pub access: String,
+    /// `bool` | `number` | `enum`.
+    pub r#type: String,
+    /// A number's: its unit (absent: none), its range and how many decimals it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+    /// An enumeration's names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// A setting's value until somebody sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+const CLASSES: [(Class, &str); 2] = [(Class::Sleeping, "sleeping"), (Class::Listening, "listening")];
+const ACCESSES: [(Access, &str); 5] = [
+    (Access::State, "state"),
+    (Access::Control, "control"),
+    (Access::Event, "event"),
+    (Access::Param, "setting"),
+    (Access::LocalParam, "local-setting"),
+];
+
+fn word_of<T: Copy + PartialEq>(words: &[(T, &'static str)], value: T) -> String {
+    let word = words.iter().find(|(v, _)| *v == value);
+    word.map(|(_, w)| (*w).to_string()).unwrap_or_default()
+}
+
+fn by_word<T: Copy>(words: &[(T, &'static str)], word: &str) -> Option<T> {
+    words.iter().find(|(_, w)| *w == word).map(|(v, _)| *v)
+}
+
+/// A number's wire value as JSON.
+fn json_number(value: i32, decimals: u8) -> serde_json::Number {
+    let mut text = String::new();
+    let _ = props::write_fixed(&mut text, value, decimals);
+    text.parse().unwrap_or_else(|_| value.into())
+}
+
+impl From<&table::Table> for Table {
+    fn from(t: &table::Table) -> Self {
+        let props = t.props.iter().map(|p| {
+            let mut out = TableProp {
+                id: p.id,
+                name: p.name.into(),
+                access: word_of(&ACCESSES, p.access),
+                r#type: "bool".into(),
+                unit: None,
+                min: None,
+                max: None,
+                decimals: None,
+                names: None,
+                default: p.ty.parse(p.default).map(|v| prop_value(&p.ty, v)),
+            };
+            match p.ty {
+                props::Type::Bool => {}
+                props::Type::Number {
+                    min,
+                    max,
+                    decimals,
+                    unit,
+                } => {
+                    out.r#type = "number".into();
+                    out.unit = (!unit.is_empty()).then(|| unit.into());
+                    out.min = Some(json_number(min, decimals));
+                    out.max = Some(json_number(max, decimals));
+                    out.decimals = Some(decimals);
+                }
+                props::Type::Enum(names) => {
+                    out.r#type = "enum".into();
+                    out.names = Some(names.iter().map(|n| (*n).into()).collect());
+                }
+            }
+            out
+        });
+        Table {
+            name: t.name.into(),
+            class: word_of(&CLASSES, t.class),
+            time: t.time,
+            props: props.collect(),
+        }
+    }
+}
+
+impl Table {
+    /// Take the table a bridge published as `tables/{fingerprint}`, so that its nodes can be read
+    /// ([`Node::known_table`]): a client of the MQTT API has no other source of it. It is made into the
+    /// bytes the node has, which must have that fingerprint, and checked like them.
+    pub fn learn(&self, fingerprint: u32) -> Result<&'static table::Table, String> {
+        let form = || "not a property table".to_string();
+        let props = self
+            .props
+            .iter()
+            .map(|p| p.describe())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(form)?;
+        let bytes = Description {
+            name: self.name.clone(),
+            class: by_word(&CLASSES, &self.class).ok_or_else(form)?,
+            time: self.time,
+            props,
+        }
+        .encode()
+        .map_err(|flaw| flaw.to_string())?;
+        let is = table::fingerprint(&bytes);
+        if is != fingerprint {
+            return Err(format!(
+                "not the table its topic says (but {})",
+                crate::tables::hex(is)
+            ));
+        }
+        crate::tables::learn(&bytes)
+    }
+}
+
+impl TableProp {
+    fn describe(&self) -> Option<PropDescription> {
+        let ty = match self.r#type.as_str() {
+            "bool" => TypeDescription::Bool,
+            "number" => {
+                let decimals = self.decimals.filter(|d| *d <= table::MAX_DECIMALS)?;
+                let wire = |n: &serde_json::Number| {
+                    let v = (n.as_f64()? * 10f64.powi(decimals.into())).round();
+                    (v >= i32::MIN.into() && v <= i32::MAX.into()).then_some(v as i32)
+                };
+                TypeDescription::Number {
+                    min: wire(self.min.as_ref()?)?,
+                    max: wire(self.max.as_ref()?)?,
+                    decimals,
+                    unit: self.unit.clone().unwrap_or_default(),
+                }
+            }
+            "enum" => TypeDescription::Enum(self.names.clone()?),
+            _ => return None,
+        };
+        // As the node has it: a flag in words, a number with all its decimals.
+        let default = match (&self.default, &ty) {
+            (None, _) => String::new(),
+            (Some(serde_json::Value::Bool(on)), _) => (if *on { "on" } else { "off" }).into(),
+            (Some(serde_json::Value::String(name)), _) => name.clone(),
+            (Some(serde_json::Value::Number(n)), TypeDescription::Number { decimals, .. }) => {
+                format!("{:.*}", usize::from(*decimals), n.as_f64()?)
+            }
+            _ => return None,
+        };
+        Some(PropDescription {
+            id: self.id,
+            name: self.name.clone(),
+            ty,
+            access: by_word(&ACCESSES, &self.access)?,
+            default,
+        })
+    }
 }
 
 /// `nodes/{addr}/key-renewed`: the node proved that it holds its new key (`renew_key`).
@@ -172,14 +370,12 @@ pub fn parse_set(ty: &props::Type, data: &[u8]) -> Result<i32, String> {
     };
     let text = match value {
         serde_json::Value::Bool(b) => (if b { "on" } else { "off" }).to_string(),
-        // JSON may spell an integer `20.0`: drop a zero fraction the type does not take.
-        serde_json::Value::Number(n) => {
-            let t = n.to_string();
-            match t.split_once('.') {
-                Some((int, frac)) if frac.bytes().all(|b| b == b'0') => int.to_string(),
-                _ => t,
-            }
-        }
+        // Written out as `f64` does it: an integer that JSON spells `20.0` without the fraction, which its
+        // type does not take, and a small number without an exponent.
+        serde_json::Value::Number(n) => match n.as_f64().filter(|_| n.is_f64()) {
+            Some(f) => f.to_string(),
+            None => n.to_string(),
+        },
         serde_json::Value::String(s) => s,
         _ => return Err("the value must be a number, a boolean or a string".into()),
     };
@@ -469,7 +665,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"state":"online","schema":7,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
+            r#"{"state":"online","schema":8,"gateway":"0x0000ab12","firmware":"radio_gateway","firmware_version":"v0.1.0","session_id":7,"wire":"console 0x1234 radio 0xabcd","serial_port":"/dev/ttyACM0","serial_up":true}"#
         );
     }
 
@@ -493,6 +689,7 @@ mod tests {
             addr: "0x0000ab12".into(),
             name: "kitchen".into(),
             kind: "button".into(),
+            table: Some("0x1234abcd".into()),
             sleeping: true,
             unnamed: false,
             last_seen: Some(3),
@@ -503,7 +700,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&n).unwrap(),
-            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}"#
+            r#"{"addr":"0x0000ab12","name":"kitchen","kind":"button","table":"0x1234abcd","sleeping":true,"unnamed":false,"last_seen":3,"rssi":-67,"uplinks":12,"queued":1,"renewing":false}"#
         );
     }
 
@@ -662,6 +859,15 @@ mod tests {
             unit: "%",
         };
         assert_eq!(parse_set(&pct, b"20.0"), Ok(20), "a JSON integer spelled with .0");
+        // Smaller than what `serde_json` writes without an exponent.
+        let tiny = Type::Number {
+            min: 0,
+            max: 1_000_000,
+            decimals: 9,
+            unit: "",
+        };
+        assert_eq!(parse_set(&tiny, b"0.000002"), Ok(2_000));
+        assert_eq!(parse_set(&tiny, br#"{"value": 1e-9}"#), Ok(1));
         assert_eq!(parse_set(&Type::Bool, b"true"), Ok(1));
         assert_eq!(parse_set(&Type::Bool, b"off"), Ok(0));
         assert!(parse_set(&Type::Bool, b"[1]").is_err());

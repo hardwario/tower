@@ -31,7 +31,7 @@ use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::DeviceRole;
 
 use crate::engine::{Engine, Event, Input, MqttDir, MqttMsg, Output};
-use crate::{mqtt, pair, payload, serial, tls, topics};
+use crate::{mqtt, pair, payload, serial, tables, tls, topics};
 
 /// How a gateway is started: the dongle, the topic prefix, the login, the broker. Plain data;
 /// the CLI builds it from its flags.
@@ -49,6 +49,9 @@ pub struct GatewayConfig {
     pub reset: bool,
     /// The bridge's MQTT client id; `None` = `tower-gateway-<addr>`.
     pub client_id: Option<String>,
+    /// The folder of the property tables that nodes described themselves with (`tables::Folder`):
+    /// read at the start, and a new one is kept there. `None`: a node is asked again in every run.
+    pub tables: Option<PathBuf>,
 }
 
 /// The broker the gateway publishes to.
@@ -505,6 +508,11 @@ impl Gateway {
             band: info.band,
             channel: info.channel,
         };
+        // Before the engine reads the registry: the nodes whose tables are kept need no asking.
+        let folder = config.tables.as_ref().map(tables::Folder::new);
+        for wrong in folder.iter().flat_map(tables::Folder::load) {
+            tracing::warn!("a kept property table is left out: {wrong}");
+        }
         let mut engine = Engine::new(prefix.clone(), port.clone(), info);
         // Random per-process dedup epoch + starting cmd_id: a fresh host must not be
         // mistaken for (or credited with) a previous one's commands. See the note.
@@ -513,7 +521,8 @@ impl Gateway {
         let engine = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                execute(engine.start(), &mut publisher, &frame_tx, &event_tx);
+                let folder = folder.as_ref();
+                execute(engine.start(), &mut publisher, &frame_tx, &event_tx, folder);
                 while let Ok(input) = input_rx.recv() {
                     match &input {
                         // Mirror inbound broker traffic too (client shell/req + RPCs).
@@ -528,7 +537,7 @@ impl Gateway {
                         Input::MqttDown { .. } => publisher.set_link(false),
                         _ => {}
                     }
-                    execute(engine.handle(input), &mut publisher, &frame_tx, &event_tx);
+                    execute(engine.handle(input), &mut publisher, &frame_tx, &event_tx, folder);
                 }
             })
             .context("spawning the engine thread")
@@ -569,6 +578,7 @@ fn execute(
     publisher: &mut mqtt::Publisher<rumqttc::Client>,
     frames: &mpsc::Sender<serial::Outbound>,
     events: &mpsc::Sender<Event>,
+    folder: Option<&tables::Folder>,
 ) {
     publisher.flush();
     for o in outputs {
@@ -591,6 +601,14 @@ fn execute(
                 publisher.publish(topic, payload, retain);
             }
             Output::Subscribe(filter) => publisher.subscribe(filter),
+            Output::KeepTable(table) => {
+                if let Some(Err(e)) = folder.map(|f| f.save(table)) {
+                    let _ = events.send(Event::Log(format!(
+                        "cannot keep the properties of `{}` for the next start: {e}",
+                        table.name
+                    )));
+                }
+            }
             Output::Event(ev) => {
                 let _ = events.send(ev);
             }

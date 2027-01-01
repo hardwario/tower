@@ -19,6 +19,7 @@
 //! | `nodes/{addr}/shell/req`          | →gw | no     | `ShellReq`                    |
 //! | `nodes/{addr}/shell/rsp`          | gw→ | no     | `ShellRsp`                    |
 //! | `nodes/{addr}/shell/pending`      | gw→ | yes    | `[PendingEntry]` (queue mirror)|
+//! | `tables/{fingerprint}`            | gw→ | yes    | `Table` (what a node of it has) |
 //! | `radio/rssi`                    | gw→ | no     | `RadioRssi`                   |
 //! | `radio/rx` / `radio/tx`         | gw→ | no     | `RadioRx` / `RadioTx`         |
 
@@ -46,7 +47,8 @@ pub fn check_prefix(prefix: &str) -> Result<(), String> {
     }
 }
 
-/// Canonical hex form of a node addr, as used in topics: `0x` + 8 lowercase hex digits.
+/// Canonical hex form of a node addr, as used in topics: `0x` + 8 lowercase hex digits. (A table's
+/// fingerprint has the same form, `tables::hex`.)
 pub fn node_hex(addr: u32) -> String {
     format!("0x{addr:08x}")
 }
@@ -89,8 +91,16 @@ pub fn shell_req_filter(prefix: &str) -> String {
 pub fn node(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}", node_hex(addr))
 }
-/// A property's retained value (`nodes/{addr}/state/{prop}`), named by the node kind's table
-/// (`tower_protocol::props`).
+/// A property table (`tables/{fingerprint}`), which `nodes/{addr}` names.
+pub fn table(prefix: &str, fingerprint: u32) -> String {
+    format!("{prefix}tables/{}", crate::tables::hex(fingerprint))
+}
+/// Every property table, for a client that reads the nodes' values.
+pub fn table_filter(prefix: &str) -> String {
+    format!("{prefix}tables/+")
+}
+/// A property's retained value (`nodes/{addr}/state/{prop}`), named by the node's table
+/// (`tower_protocol::table`).
 pub fn node_state(prefix: &str, addr: u32, prop: &str) -> String {
     format!("{prefix}nodes/{}/state/{prop}", node_hex(addr))
 }
@@ -233,6 +243,8 @@ pub enum Published {
     ShellRsp(u32),
     /// `nodes/{addr}/shell/pending`: the node's queue mirror.
     ShellPending(u32),
+    /// `tables/{fingerprint}`: [`payload::Table`](crate::payload::Table).
+    Table(u32),
     /// `radio/rssi|rx|tx`.
     Radio(Radio),
     /// Not a topic of the tree (another prefix, a malformed address, an unknown level).
@@ -263,6 +275,9 @@ pub fn classify_published(prefix: &str, topic: &str) -> Published {
         } else {
             Published::Other
         };
+    }
+    if let Some(hex) = rest.strip_prefix("tables/") {
+        return parse_node_hex(hex).map_or(Published::Other, Published::Table);
     }
     let Some(tail) = rest.strip_prefix("nodes/") else {
         return Published::Other;
@@ -335,6 +350,8 @@ mod tests {
             c(&format!("nodes/{a}/shell/pending")),
             Published::ShellPending(0xAB12)
         );
+        assert_eq!(c("tables/0x1234abcd"), Published::Table(0x1234_ABCD));
+        assert_eq!(c(&table("", 7)), Published::Table(7));
         assert_eq!(c("radio/rssi"), Published::Radio(Radio::Rssi));
         assert_eq!(c("radio/rx"), Published::Radio(Radio::Rx));
         assert_eq!(c("radio/tx"), Published::Radio(Radio::Tx));

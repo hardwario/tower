@@ -47,6 +47,7 @@ use tower_taf::thermostat::{Demand, Mode, Override};
 
 const KIND: props::Kind = thermostat::KIND;
 static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
 #[cfg(not(feature = "core-module-r1"))]
 static COMMANDS: &[Entry] = &[
     taf::NODE_COMMANDS,
@@ -394,13 +395,13 @@ async fn run(b: Board) {
         None
     };
     b.spawner.spawn(regulator(b.kv, ui).unwrap());
-    taf::run(base, &KIND, &SETTINGS).await
+    taf::run(base, &KIND, &SETTINGS, &TABLE).await
 }
 
 #[cfg(feature = "core-module-r1")]
 async fn run(b: Board) {
     b.spawner.spawn(regulator(b.kv, None).unwrap());
-    taf::run(tower::taf_base!(b), &KIND, &SETTINGS).await
+    taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
 }
 
 /// The screen, on the LCD Module (Core Module r2).

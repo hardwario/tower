@@ -113,6 +113,7 @@ impl GatewayOpts {
             link,
             reset: self.reset,
             client_id: None,
+            tables: tower_host::paths::Paths::resolve(None, false).map(|p| p.tables()),
         }
     }
 

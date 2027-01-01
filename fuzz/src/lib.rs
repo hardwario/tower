@@ -10,6 +10,7 @@
 //!   the radio MTU.
 //! * [`check_records`]: the management reply record stream, decoded exactly like the host CLI's
 //!   `parse_records` (repeated `postcard::take_from_bytes`), which must always make progress.
+//! * [`check_table`]: a property table as a node sends it.
 //!
 //! The harness is std (it runs on the host), so it allocates freely; the crates under test are
 //! no_std and never do.
@@ -17,7 +18,9 @@
 use tower_protocol::mgmt::{
     DeviceInfo, Joined, MgmtOp, NodeEntry, NodeKey, Paired, Provision, ProvisionAck, QueueEntry, QueueId,
 };
+use tower_protocol::props::Access;
 use tower_protocol::radio::{self, ENVELOPE_HDR, MAX_RADIO_PAYLOAD, NodeCmd, NodeMsg, RADIO_TAG};
+use tower_protocol::table::{self, Description, Flaw, TypeDescription};
 use tower_protocol::{
     CONSOLE_TAG, Error, FrameDecoder, MAX_FRAME, MAX_PAYLOAD, MAX_WIRE, Msg, MsgType, crc, decode_frame,
     decode_msg, encode_frame,
@@ -273,6 +276,63 @@ pub fn check_encode_node_cmd(cmd: &NodeCmd<'_>) {
             assert_eq!(radio::decode_node_cmd(&buf[..n]).as_ref(), Ok(cmd));
         }
         Err(e) => assert_eq!(e, Error::Encode),
+    }
+}
+
+/// Check `data` as a property table. One that passes is in the one form it can have (the same bytes when
+/// it is written again, so that its fingerprint means it), and every name, unit and default in it is what
+/// its readers count on.
+pub fn check_table(data: &[u8]) {
+    let flaw: Option<Flaw> = table::check(data).err();
+    let read = Description::decode(data);
+    let Ok(d) = read else {
+        assert!(flaw.is_some(), "a table that passes must decode");
+        return;
+    };
+    assert_eq!(flaw, None, "a table that decodes was checked");
+    assert_eq!(d.encode().as_deref(), Ok(data), "one form only");
+    assert_ne!(table::fingerprint(data), table::NO_TABLE);
+    let word = |s: &str, max: usize| {
+        !s.is_empty()
+            && s.len() <= max
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    assert!(word(&d.name, table::MAX_KIND_NAME));
+    assert!(d.props.len() <= table::MAX_PROPS);
+    for (i, p) in d.props.iter().enumerate() {
+        // A state may be of a group (two levels of the topic), nothing else is.
+        let levels: Vec<&str> = p.name.split('/').collect();
+        assert!(levels.iter().all(|l| word(l, table::MAX_WORD)), "{p:?}");
+        assert!(
+            levels.len() == 1 || levels.len() == 2 && p.access == Access::State,
+            "{p:?}"
+        );
+        assert!(
+            d.props[..i].iter().all(|q| q.id != p.id && q.name != p.name),
+            "two of one name or number: {p:?}"
+        );
+        match &p.ty {
+            TypeDescription::Bool => {}
+            TypeDescription::Number {
+                min,
+                max,
+                decimals,
+                unit,
+            } => {
+                assert!(min <= max && *decimals <= table::MAX_DECIMALS, "{p:?}");
+                assert!(
+                    unit.len() <= table::MAX_UNIT && !unit.chars().any(char::is_control),
+                    "{p:?}"
+                );
+            }
+            TypeDescription::Enum(names) => {
+                assert!(!names.is_empty() && names.len() <= table::MAX_NAMES, "{p:?}");
+                assert!(names.iter().all(|n| word(n, table::MAX_WORD)), "{p:?}");
+            }
+        }
+        let setting = matches!(p.access, Access::Param | Access::LocalParam);
+        assert_eq!(p.default.is_empty(), !setting, "{p:?}");
     }
 }
 

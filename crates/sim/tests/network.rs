@@ -6,6 +6,7 @@ use common::Network;
 use tower_protocol::mgmt::{MGMT_OK, MGMT_TIMEOUT, MgmtOp, QueueId};
 use tower_protocol::msg::RadioStat;
 use tower_protocol::radio::{NodeCmd, NodeMsg, decode_node_msg};
+use tower_protocol::table::Table;
 use tower_sim::link::App;
 use tower_sim::world::{Heard, MS, SECOND, World};
 
@@ -306,7 +307,7 @@ fn a_power_cut_leaves_nobody_silent() {
                     }
                     match decode_node_msg(data) {
                         Ok(NodeMsg::Info(_)) => reports = Some(0),
-                        Ok(NodeMsg::Report(_)) => reports = reports.map(|n| n + 1),
+                        Ok(NodeMsg::Report { .. }) => reports = reports.map(|n| n + 1),
                         _ => {}
                     }
                 }
@@ -315,6 +316,71 @@ fn a_power_cut_leaves_nobody_silent() {
         }
         net.w.check();
     }
+}
+
+/// A node tells the host what it reports and takes (`NodeCmd::Table`): the table its `Info` names arrives
+/// whole, on either band, from a node that sleeps and from one that listens; and with a frame in three
+/// lost too, asked for again from where it stopped.
+#[test]
+fn a_node_describes_itself() {
+    for us915 in [false, true] {
+        let mut net = Network::new(11, us915, &[App::Button, App::Control]);
+        net.w.run(60 * SECOND);
+        for (i, app) in ["button", "control"].into_iter().enumerate() {
+            let standard = Table::standard_named(app).unwrap();
+            let (table, asked) = net.table(i, 120 * SECOND).expect("no table");
+            assert_eq!(table, standard.bytes, "us915 {us915}: {app}");
+            assert_eq!(asked, 1, "us915 {us915}: {app}");
+
+            net.w.faults.loss = 33;
+            let (table, _) = net.table(i, 1200 * SECOND).expect("no table with losses");
+            assert_eq!(table, standard.bytes, "us915 {us915}: {app}, with losses");
+            net.w.faults.loss = 0;
+            net.w.run(60 * SECOND);
+
+            net.w.reset(net.nodes[i].id);
+            let named = net.hear_node(i, 90 * SECOND, |m| match m {
+                NodeMsg::Info(info) => Some(info.table),
+                _ => None,
+            });
+            assert_eq!(named, Some(standard.fingerprint), "us915 {us915}: {app}");
+        }
+        net.w.check();
+    }
+}
+
+/// A value made for another app's table (the board was flashed since) changes nothing: the node says what it
+/// has instead. All it says carries the mark of its own table.
+#[test]
+fn a_set_for_another_app_is_not_taken() {
+    let mut net = Network::new(12, false, &[App::Button, App::Control]);
+    net.w.run(60 * SECOND);
+    for i in 0..2 {
+        let mark = net.nodes[i].mark();
+        let (id, min, max) = net.nodes[i].property();
+        assert!(net.set(i, max, 60 * SECOND), "one for its own");
+        net.w.run(60 * SECOND);
+        let foreign = NodeCmd::Set {
+            table: mark ^ 1,
+            id,
+            value: min,
+        };
+        net.command(i, &foreign, 600);
+        if !net.nodes[i].listens() {
+            net.w.press(net.nodes[i].id, 100 * MS);
+        }
+        let said = net.hear_node(i, 60 * SECOND, |m| matches!(m, NodeMsg::Info(_)).then_some(()));
+        assert!(said.is_some(), "node {i} says which table it has");
+        let value = net.hear_node(i, 60 * SECOND, |m| match m {
+            NodeMsg::Report { table, values } => {
+                assert_eq!(*table, mark);
+                values.iter().find(|(of, _)| *of == id).map(|(_, v)| *v)
+            }
+            _ => None,
+        });
+        assert_eq!(value, Some(max), "node {i} kept what it had");
+    }
+    net.w.check();
 }
 
 /// A click while the gateway restarts is lost, and what it did goes up soon all the same. (A relay switched
@@ -330,7 +396,7 @@ fn a_lost_click_does_not_hold_back_the_reports() {
             net.w.run(250 * MS);
             net.w.press(net.nodes[0].id, 100 * MS);
             let report = net.hear_node(0, limit * SECOND, |m| {
-                matches!(m, NodeMsg::Report(_)).then_some(())
+                matches!(m, NodeMsg::Report { .. }).then_some(())
             });
             assert!(report.is_some(), "us915 {us915}: round {round}");
             net.w.run(30 * SECOND);

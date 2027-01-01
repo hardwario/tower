@@ -73,7 +73,7 @@ Two **separately tagged** schemas ride these frames:
 | `Describe` | both | `DeviceInfo` (role probe: the authoritative "is this a gateway?"; also the firmware name + version, for a host that missed the boot `Hello`) |
 | `NodeList` | gateway | `NodeEntry` × N (chunked) |
 | `NodeAdd {addr,key,name,flags,tx_floor,rx_floor}` | gateway | none (install a cable-paired node, or a moved key with its counter floors) |
-| `NodeRemove {addr}` / `NodeUpdate {addr,name?,flags?,kind?}` | gateway | none |
+| `NodeRemove {addr}` / `NodeUpdate {addr,name?,flags?,table?}` | gateway | none |
 | `NodeRevealKey {addr}` | gateway | `NodeKey` (the only path that discloses a stored key; with its counter floors); `MGMT_BUSY` while the key is being replaced |
 | `NodeRenewKey {addr}` | gateway | none: the node is on the list (*Key renewals*, below); the end is a `RadioStat::KeyRenewed`, and until then `NodeEntry.renewing` is set |
 | `PairingOpen {window}` / `PairingCancel` | gateway | `Paired {addr}` (delayed) / `MGMT_TIMEOUT` |
@@ -93,18 +93,26 @@ deliberate `NodeRevealKey`.
 
 ### Radio application schema (`radio::NodeMsg` / `NodeCmd`)
 
-The application messages are generic: an app declares **properties** (`props.rs`, the kinds'
-tables; `docs/firmware/taf.md`) and the framework carries their values.
+The application messages are generic: an app declares **properties** (its property table;
+`docs/firmware/taf.md`) and the framework carries their values. The messages do not depend on any app's
+table, so a host and a node built with different ones understand each other.
 
 Node → host (`NodeMsg`): `Info(NodeInfo{firmware_name, firmware_version, session_id, sleeping,
-wants_time})` · `Report(Vec<(id, value)>)` (up to `MAX_REPORT` property values) · `Event{id,
-value, count}` · `Shell(NodeShellChunk{cmd_id, result, chunk, last, text})`. Every value is an
+wants_time, table})` · `Report{table, values: Vec<(id, value)>}` (up to `MAX_REPORT` property
+values) · `Event{table, id, value, count}` · `Shell(NodeShellChunk{cmd_id, result, chunk, last, text})` · `Table{from, last, data}` (a
+piece of the node's property table, ≤ `RADIO_TABLE_CHUNK` = 67 B). Every value is an
 `i32` that the property's type interprets. An event's `count` is RAM-only; a reset means the
 node rebooted (watch `NodeInfo::session_id`).
 
-Host → node (`NodeCmd`): `Set{id, value}` (a control or a setting), `Time{unix, utc_offset_min}`
+`table` in a `Report`, an `Event` and a `Set` is the mark of the property table the ids are of (16 bits
+folded from its fingerprint): a host never reads a value by another app's table, and a node ignores a set
+made for one (it answers as to `Describe`), whichever end has not heard yet that the board was flashed.
+
+Host → node (`NodeCmd`): `Set{table, id, value}` (a control or a setting), `Time{unix, utc_offset_min}`
 (the wall clock, answering `wants_time`), `Describe` (send an `Info` and a full report: for a
-host that does not know the node's kind yet, neither from its registry entry nor from an `Info`) and `Shell{epoch,
+host that does not know the node's table yet, neither from its registry entry nor from an `Info`),
+`Table{from}` (send the property table from that byte on, for a host that does not have the table the
+node's `Info` names; `docs/firmware/taf.md`, *A node describes itself*) and `Shell{epoch,
 cmd_id, line}`, each queued as a downlink. The node runs a `Shell` line in
 the standard shell dispatcher and answers with `NodeMsg::Shell` chunks (≤ `RADIO_SHELL_CHUNK` =
 56 B) correlated by `cmd_id`. `epoch` is a random per-host-process tag: the queue is at-least-once,
@@ -317,15 +325,16 @@ dongle starts without one (docs/security-model.md, 4.1).
 
 ### Node registry (`tower_gateway::registry`, EEPROM)
 
-Paired `(id, key, key_day, flags, kind, name)` records, persisted in `NS_APP` postcard **buckets**, never
+Paired `(id, key, key_day, flags, table, name)` records, persisted in `NS_APP` postcard **buckets**, never
 RAM-resident (bucket locals are ~270 B of transient stack), mirrored into the net peer table at
-boot. `PER_BUCKET = 6`, `BUCKETS = 3` (18 slots ≥ capacity), **`CAPACITY = 16`** (matches the net
-layer's `MAX_PEERS`), `MAX_NAME = 16`. The `kind` byte is the host's (`props::Kind::id`, `0` =
-unknown): a pairing or a `NodeAdd` stores `0`, the host stores the node's kind with `NodeUpdate`
-when its `NodeInfo` names another one, and reads it back in `NodeEntry`, so a restarted host
-knows every node's kind at once; the gateway never interprets it. `key_day` is the day the gateway
+boot. `PER_BUCKET = 5`, `BUCKETS = 4` (20 slots ≥ capacity), **`CAPACITY = 16`** (matches the net
+layer's `MAX_PEERS`), `MAX_NAME = 16`. `table` is the host's, the fingerprint of the node's property
+table ([taf.md](taf.md), *A node describes itself*; `0` = unknown): a pairing or a `NodeAdd` stores
+`0`, the host stores it with `NodeUpdate` when the node's `NodeInfo` names another one, and reads it
+back in `NodeEntry`, so a restarted host can read every node at once; the gateway never interprets
+it. `key_day` is the day the gateway
 took the key, in its own time (*Key renewals*, below). Written only on
-add/remove/rename/pairing-commit and such a kind change, never per-uplink (that would burn the
+add/remove/rename/pairing-commit and such a change of table, never per-uplink (that would burn the
 part). Keys: `KEY_FORMAT = 0x80`, buckets from
 `KEY_BUCKET_BASE = 0x81`, clear of every node app's records ([taf.md](taf.md), *EEPROM keys*), so
 a board keeps its pairing as a node while it serves as a gateway, and the registry while it runs a
@@ -337,7 +346,7 @@ bucket that is present but cannot be read or decoded reads as empty (its nodes s
 the rest of the network does not) and is never written over: a new node goes to another bucket,
 or the add answers `MGMT_STORAGE`.
 
-Two more buckets (`NEXT_BUCKETS`, locals `0x84..=0x85`) hold the new keys of key renewals that
+Two more buckets (`NEXT_BUCKETS`, locals `0x85..=0x86`) hold the new keys of key renewals that
 their node has not proved yet ([radio.md](radio.md), *Key renewal*), up to one for every node;
 mostly they are empty. `set_next` saves a new key next to the record's, `promote` makes it the
 record's once the node has proved it, and in that order: the record first, then the new key's entry

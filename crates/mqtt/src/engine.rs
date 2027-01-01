@@ -19,12 +19,13 @@ use tower_protocol::mgmt::{self, MgmtOp, NodeEntry, NodeKey, Paired, QueueEntry,
 use tower_protocol::msg::RadioStat;
 use tower_protocol::props;
 use tower_protocol::radio::{self, NodeCmd, NodeMsg};
+use tower_protocol::table::{self, MAX_TABLE, NO_TABLE, Table};
 
 use tower_host::mgmt::{DeviceInfoOwned, NodeEntryOwned, encode_mgmt, parse_records};
 use tower_host::session::Mismatch;
 
 use super::payload::{self, PendingEntry, RpcRequest, RpcResponse};
-use super::topics;
+use super::{tables, topics};
 
 /// Idle ticks (1 Hz) before an in-flight management op is failed as a device timeout.
 const MGMT_TIMEOUT_TICKS: u64 = 8;
@@ -85,6 +86,14 @@ const RECENT_IDS: usize = 64;
 const HELD_UPLINKS: usize = 16;
 /// `NodeList` answers in a row that may arrive with a lost chunk and still be listed again.
 const LIST_GAP_RETRIES: u8 = 3;
+/// Ticks after the last sign of a property table on its way until a node is asked for it again: a piece
+/// comes every second or so, on US 915 with retries every few.
+const TABLE_RETRY_TICKS: u64 = 10;
+/// The longest pause between two requests for a table that does not come: each costs the node an uplink.
+const TABLE_RETRY_MAX_TICKS: u64 = 3600;
+/// So long after the request another node with the same table is asked when it speaks: the first one sleeps
+/// through it, or is gone. (A node that hears the request answers within seconds.)
+const TABLE_SILENT_TICKS: u64 = 60;
 /// Distinct unregistered senders tracked for drop accounting (the table resets beyond).
 const UNREGISTERED_TRACKED: usize = 32;
 
@@ -188,6 +197,9 @@ pub enum Output {
         retain: bool,
     },
     Subscribe(String),
+    /// Keep a property table that a node described itself with, for the next start of the bridge
+    /// (`tables::Folder`).
+    KeepTable(&'static Table),
     /// A frontend event (service log line / TUI view-model update).
     Event(Event),
 }
@@ -240,7 +252,10 @@ pub struct MqttMsg {
 pub struct NodeView {
     pub addr: u32,
     pub name: String,
+    /// What it is, in a word (`payload::Node::kind`).
     pub kind: String,
+    /// The property table its values are read by; `None` until it is known.
+    pub table: Option<&'static Table>,
     pub sleeping: bool,
     pub unnamed: bool,
     pub last_seen: Option<u32>,
@@ -277,7 +292,7 @@ enum OpKind {
     NodeRemove {
         id: u32,
     },
-    /// A rename, a flags or a kind change of node `id`, mirrored when it is issued
+    /// A rename, a flags or a table change of node `id`, mirrored when it is issued
     /// (`merge_registry` keeps that over a listing answered before it).
     NodeUpdate {
         id: u32,
@@ -370,9 +385,19 @@ struct PendingMgmt {
 #[derive(Debug, Clone)]
 struct NodeMirror {
     entry: NodeEntryOwned,
-    /// From the node's `NodeInfo` heartbeat: firmware name mapped to a kind. Until this run hears
-    /// one, the kind the gateway's registry stored (`entry.kind`, written by an earlier run), so
-    /// a restarted bridge checks sets and publishes values at once.
+    /// Which property table the node has: its `NodeInfo`'s. Until this run hears one, the one the
+    /// gateway's registry stored (`entry.table`, written by an earlier run), so a restarted bridge
+    /// checks sets and publishes values at once. `NO_TABLE`: neither.
+    fingerprint: u32,
+    /// The table its values are read by, once it is known (`tables::get`).
+    table: Option<&'static Table>,
+    /// The table of the app it had before, until the states published by that are cleared.
+    before: Option<&'static Table>,
+    /// Its table on its way here, while nobody here knows it.
+    fetch: Fetch,
+    /// How many tables this process learned from it.
+    taught: u16,
+    /// The name in the table; until it is known, the one in the node's firmware name.
     kind: String,
     /// Last `NodeInfo.session_id` (count-reset disambiguation for subscribers).
     session_id: Option<u32>,
@@ -382,7 +407,7 @@ struct NodeMirror {
     /// until the first, and again after a `node_add` re-key). An uplink at or below it is a
     /// replay and is dropped: see [`Engine::on_uplink`].
     last_counter: Option<u32>,
-    /// Property bookkeeping (taf): retained topics published, values waiting for the kind.
+    /// Property bookkeeping (taf): retained topics published, values waiting for the table.
     props: PropMirror,
     /// The engine's tick when `entry.last_seen` was set (a listing, an uplink): the published
     /// `last_seen` is aged from it.
@@ -434,9 +459,8 @@ struct PropMirror {
     /// delivered: kept by a queue resync (only an item no one queued is stale), and the one
     /// `Time` among them replaced by a newer one.
     queued: Vec<QueuedCmd>,
-    /// Values that arrived before the node's kind was known (no `NodeInfo` this run and no kind
-    /// in the gateway's registry): published once its `NodeInfo` arrives.
-    stash: Vec<Stashed>,
+    /// Values that arrived before the node's table was known: published once it is.
+    stash: Vec<Value>,
     /// A `Describe` is queued for the node (cleared by its `NodeInfo`).
     describe_asked: bool,
     /// Sets the gateway had no room for (it holds two commands per node, four in all), oldest
@@ -447,7 +471,7 @@ struct PropMirror {
     waiting_tried: u64,
 }
 
-/// A taf command of a node (a `Set`, a `Time`, a `Describe`) on its way to the gateway's queue:
+/// A taf command of a node (a `Set`, a `Time`, a `Describe`, a `Table`) on its way to the gateway's queue:
 /// what its fate is logged with and, for a `Set`, what waits when the gateway has no room.
 #[derive(Debug, Clone, PartialEq)]
 struct TafCmd {
@@ -459,6 +483,8 @@ struct TafCmd {
     label: String,
     /// The property a `Set` sets: a newer set of it replaces one still waiting.
     set: Option<u8>,
+    /// A `Table`: while one is queued, the node is not asked again.
+    table: bool,
     /// The log has said that it waits (said once, not with every try the gateway refuses).
     told: bool,
     /// It was taken back while the gateway was being asked to queue it: it goes no further.
@@ -493,9 +519,11 @@ impl QueuedCmd {
     }
 }
 
-/// One property value held in [`PropMirror::stash`].
+/// One property value as a node sent it: read at once, or held in [`PropMirror::stash`].
 #[derive(Debug, Clone, Copy)]
-struct Stashed {
+struct Value {
+    /// Which table it is to be read by ([`table::mark`]).
+    mark: u16,
     id: u8,
     value: i32,
     /// `Some` for an event (its running count).
@@ -504,8 +532,34 @@ struct Stashed {
     ts: u64,
 }
 
-/// At most this many values wait for a node's kind.
-const STASH: usize = 16;
+/// At most this many values wait for a node's table (of a state the newest only): a full report, and
+/// the events of the minute it may take.
+const STASH: usize = 64;
+
+/// A node's property table that no one here knows, on its way from the node ([`Engine::want_table`]). Each
+/// node has its own: what one sends can spoil nothing that another does.
+#[derive(Debug, Clone, Default)]
+struct Fetch {
+    /// It was asked for: a piece nobody asked for is not taken.
+    asked: bool,
+    /// What came so far, from the start: the next request goes on from there.
+    have: Vec<u8>,
+    /// Not asked again before this tick, and then for how long not.
+    not_before: u64,
+    pause: u64,
+    /// Until this tick the other nodes with the same table need not be asked.
+    answers_until: u64,
+    /// After this tick a request the gateway reported nothing about is not waiting there any more.
+    lapses: u64,
+    /// How often what came was not the table that the node names. (Once may be chance: the node was
+    /// flashed with another app in between.) One that says what no table may counts as [`SPOILT`]: it
+    /// would come again.
+    spoilt: u8,
+}
+
+/// So many spoilt answers, and the node is not asked again until it names another table or the bridge
+/// restarts.
+const SPOILT: u8 = 2;
 
 #[derive(Debug, Clone)]
 struct PendingShell {
@@ -554,6 +608,8 @@ pub struct Engine {
     shell_epoch: u32,
     pending_mgmt: Vec<PendingMgmt>,
     nodes: Vec<NodeMirror>,
+    /// The tables published on this connection to the broker.
+    published_tables: BTreeSet<u32>,
     /// The first `NodeList` has been merged; before that an unknown uplink sender may
     /// simply not be mirrored *yet* (held, not dropped).
     registry_synced: bool,
@@ -625,28 +681,24 @@ fn json<T: serde::Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 
-/// The names of the retained properties (states, controls, settings) of every kind that are not
-/// `keep`'s: what a node may have published under another app.
-fn foreign_states(keep: Option<&props::Kind>) -> impl Iterator<Item = &'static str> {
-    props::KINDS
+/// The names of the retained properties (states, controls, settings) of `also` and of the standard apps
+/// that are not `keep`'s: what a node may have published under another app.
+fn foreign_states(
+    keep: Option<&Table>,
+    also: [Option<&'static Table>; 2],
+) -> impl Iterator<Item = &'static str> {
+    Table::standard()
         .iter()
-        .flat_map(|k| k.all())
+        .chain(also.into_iter().flatten())
+        .flat_map(|t| t.props)
         .filter(|p| p.access != props::Access::Event)
         .map(|p| p.name)
-        .filter(move |name| keep.is_none_or(|k| k.prop_named(name).is_none()))
+        .filter(move |name| keep.is_none_or(|t| t.prop_named(name).is_none()))
         .collect::<BTreeSet<_>>()
         .into_iter()
 }
 
-/// The kind stored in the gateway's registry, by name; `""` for none (or a number this build has
-/// no kind for).
-fn stored_kind(id: u8) -> String {
-    props::kind_by_id(id)
-        .map(|k| k.name.to_string())
-        .unwrap_or_default()
-}
-
-/// Firmware name → device kind: `radio_button` → `button`.
+/// What to call a node whose table is not known yet, by its firmware name: `radio_button` → `button`.
 fn kind_of(firmware_name: &str) -> String {
     firmware_name
         .strip_prefix("radio_")
@@ -684,6 +736,7 @@ impl Engine {
             shell_epoch: 0,
             pending_mgmt: Vec::new(),
             nodes: Vec::new(),
+            published_tables: BTreeSet::new(),
             registry_synced: false,
             list_gaps: 0,
             held: Vec::new(),
@@ -798,6 +851,7 @@ impl Engine {
             Input::SerialFrame(msg) => self.on_serial(msg, &mut out),
             Input::MqttUp => {
                 self.mqtt_up = true;
+                self.published_tables.clear();
                 out.push(Output::Subscribe(topics::gateway_cmd(&self.prefix)));
                 out.push(Output::Subscribe(topics::shell_req_filter(&self.prefix)));
                 out.push(Output::Subscribe(topics::set_filter(&self.prefix)));
@@ -1013,6 +1067,7 @@ impl Engine {
             retain: false,
         });
         self.on_node_msg(src, counter, &data, out);
+        self.want_table(src, out);
     }
 
     /// Account one uplink from a sender the registry doesn't know: log at 1, 10, 100, …
@@ -1050,16 +1105,38 @@ impl Engine {
     fn on_node_msg(&mut self, src: u32, counter: u32, data: &[u8], out: &mut Vec<Output>) {
         let ts = now_ts();
         match radio::decode_node_msg(data) {
-            Ok(NodeMsg::Report(items)) => {
-                for (id, value) in items {
-                    self.on_prop(src, id, value, None, counter, ts, out);
+            Ok(NodeMsg::Report { table: mark, values }) => {
+                for (id, value) in values {
+                    let value = Value {
+                        mark,
+                        id,
+                        value,
+                        count: None,
+                        counter,
+                        ts,
+                    };
+                    self.on_prop(src, value, out);
                 }
             }
-            Ok(NodeMsg::Event { id, value, count }) => {
-                self.on_prop(src, id, value, Some(count), counter, ts, out)
+            Ok(NodeMsg::Event {
+                table: mark,
+                id,
+                value,
+                count,
+            }) => {
+                let value = Value {
+                    mark,
+                    id,
+                    value,
+                    count: Some(count),
+                    counter,
+                    ts,
+                };
+                self.on_prop(src, value, out);
             }
             Ok(NodeMsg::Info(info)) => self.on_node_info(src, &info, out),
             Ok(NodeMsg::Shell(chunk)) => self.on_shell_chunk(src, &chunk, out),
+            Ok(NodeMsg::Table { from, last, data }) => self.on_table(src, from, last, data, out),
             Err(tower_protocol::Error::SchemaMismatch { got }) => {
                 out.push(Output::Event(Event::Log(format!(
                     "node {} speaks radio schema {got:#06x}, this `tower` {:#06x}; rebuild both \
@@ -1078,46 +1155,27 @@ impl Engine {
         }
     }
 
-    /// A `NodeInfo` heartbeat: enrich the mirror (kind/sleeping), store the kind in the
-    /// gateway's registry when it differs from the stored one (once per node, or after a
+    /// A `NodeInfo` heartbeat: enrich the mirror (the table, sleeping), store the table's fingerprint in
+    /// the gateway's registry when it differs from the stored one (once per node, or after a
     /// reflash with another app: an EEPROM write per heartbeat would wear the part), and
     /// auto-name unnamed nodes, `button:0` style, host-side by design (the gateway firmware
     /// never interprets payloads).
     fn on_node_info(&mut self, src: u32, info: &radio::NodeInfo<'_>, out: &mut Vec<Output>) {
-        let kind = kind_of(info.firmware_name);
-        let kind_id = props::kind(&kind).map_or(props::KIND_UNKNOWN, |k| k.id);
         let Some(i) = self.nodes.iter().position(|n| n.entry.addr == src) else {
             return; // unregistered node: forwarded but not ours to manage
         };
-        if self.nodes[i].kind != kind {
-            // The first `NodeInfo` this run, or the board was flashed with another app: clear
-            // every state that is not one of this kind's (another app's, left retained by this
-            // run or by an earlier one: on an external broker retained topics outlive this
-            // process). The report after this `NodeInfo` publishes the kind's own.
-            let mut clear: BTreeSet<String> = std::mem::take(&mut self.nodes[i].props.retained)
-                .into_keys()
-                .collect();
-            clear.extend(
-                foreign_states(props::kind(&kind)).map(|name| topics::node_state(&self.prefix, src, name)),
-            );
-            for topic in clear {
-                out.push(Output::Publish {
-                    topic,
-                    payload: Vec::new(),
-                    retain: true,
-                });
-            }
-            // Sets still waiting on this host were checked against the app that is gone.
-            let dropped = std::mem::take(&mut self.nodes[i].props.waiting);
-            if !dropped.is_empty() {
-                out.push(Output::Event(Event::Log(format!(
-                    "node {}: {} waiting set(s) dropped (its app changed)",
-                    topics::node_hex(src),
-                    dropped.len()
-                ))));
+        if self.nodes[i].fingerprint != info.table {
+            self.app_changed(i, info.table, out);
+            if info.table == NO_TABLE {
+                self.clear_states(i, out);
             }
         }
-        self.nodes[i].kind = kind.clone();
+        let known = self.nodes[i].table.is_some();
+        if !known {
+            self.nodes[i].kind = kind_of(info.firmware_name);
+            self.read_by_table(i, out);
+        }
+        let kind = self.nodes[i].kind.clone();
         self.nodes[i].session_id = Some(info.session_id);
 
         let mut flags = self.nodes[i].entry.flags;
@@ -1126,7 +1184,7 @@ impl Engine {
         } else {
             flags &= !mgmt::NODE_FLAG_SLEEPING;
         }
-        let store_kind = (kind_id != self.nodes[i].entry.kind).then_some(kind_id);
+        let store = (info.table != self.nodes[i].entry.table).then_some(info.table);
 
         // The mirror takes an update only once it is queued: one refused up front (the serial
         // link is down) never reaches the dongle, and the next heartbeat tries again.
@@ -1146,7 +1204,7 @@ impl Engine {
                 addr: src,
                 name: Some(name.as_str()),
                 flags: Some(flags),
-                kind: store_kind,
+                table: store,
             };
             if self
                 .issue(out, OpKind::NodeUpdate { id: src }, op, None)
@@ -1154,73 +1212,296 @@ impl Engine {
             {
                 self.nodes[i].entry.name = name;
                 self.nodes[i].entry.flags = flags;
-                self.nodes[i].entry.kind = kind_id;
+                self.nodes[i].entry.table = info.table;
             }
-        } else if flags != self.nodes[i].entry.flags || store_kind.is_some() {
+        } else if flags != self.nodes[i].entry.flags || store.is_some() {
             let op = MgmtOp::NodeUpdate {
                 addr: src,
                 name: None,
                 flags: (flags != self.nodes[i].entry.flags).then_some(flags),
-                kind: store_kind,
+                table: store,
             };
             if self
                 .issue(out, OpKind::NodeUpdate { id: src }, op, None)
                 .is_some()
             {
                 self.nodes[i].entry.flags = flags;
-                self.nodes[i].entry.kind = kind_id;
+                self.nodes[i].entry.table = info.table;
             }
         }
         self.node_changed(out, i);
-        // The kind is known now: publish what waited for it.
-        let stash = std::mem::take(&mut self.nodes[i].props.stash);
         self.nodes[i].props.describe_asked = false;
-        for v in stash {
-            self.on_prop(src, v.id, v.value, v.count, v.counter, v.ts, out);
-        }
+        self.publish_stash(i, out);
         if info.wants_time {
             self.queue_time(out, src);
         }
     }
 
-    /// One property value from node `src` (taf): a state or setting goes to its retained
-    /// `state/{prop}` topic, an event (with its `count`) to `event/{prop}`, named by the node
-    /// kind's table. Before the kind is known (neither a `NodeInfo` this run nor a kind in the
-    /// gateway's registry, e.g. a node paired while no bridge ran), the value waits in the
-    /// mirror and the node is asked to describe itself.
-    #[allow(clippy::too_many_arguments)]
-    fn on_prop(
-        &mut self,
-        src: u32,
-        id: u8,
-        value: i32,
-        count: Option<u32>,
-        counter: u32,
-        ts: u64,
-        out: &mut Vec<Output>,
-    ) {
+    /// Node `i` runs another app than the one it was read by: it names the table `fingerprint` now, or a
+    /// value of it says that the one this host has is not its own (`NO_TABLE`). What was made for the old
+    /// one goes: the sets, here and on the gateway (the node would ignore those). The states published by
+    /// it go once it is known what the node has instead.
+    fn app_changed(&mut self, i: usize, fingerprint: u32, out: &mut Vec<Output>) {
+        let node = &mut self.nodes[i];
+        let src = node.entry.addr;
+        node.fingerprint = fingerprint;
+        node.before = node.table.take().or(node.before);
+        node.fetch = Fetch::default();
+        if fingerprint != NO_TABLE {
+            node.props.stash.retain(|v| v.mark == table::mark(fingerprint));
+        }
+        let dropped = std::mem::take(&mut node.props.waiting).len()
+            + node.props.queued.iter().filter(|q| q.set().is_some()).count();
+        self.drop_queued(out, src, |q| q.set().is_some() || q.cmd.table);
+        if dropped > 0 {
+            out.push(Output::Event(Event::Log(format!(
+                "node {}: {dropped} waiting set(s) dropped (its app changed)",
+                topics::node_hex(src),
+            ))));
+        }
+    }
+
+    /// Read node `i` by the table it names, if that is known: from now on its values are published under
+    /// the names of this table, and every state that is not one of them goes. The report that follows a
+    /// `NodeInfo` publishes the node's own.
+    fn read_by_table(&mut self, i: usize, out: &mut Vec<Output>) {
+        let node = &mut self.nodes[i];
+        let Some(table) = tables::get(node.fingerprint) else {
+            return;
+        };
+        node.table = Some(table);
+        node.kind = table.name.to_string();
+        node.fetch = Fetch::default();
+        self.clear_states(i, out);
+    }
+
+    /// Clear the states that node `i` may have published under another app: what this run published, and
+    /// what an earlier one left retained (on an external broker retained topics outlive this process), by
+    /// the table it had before and by those of the standard apps.
+    fn clear_states(&mut self, i: usize, out: &mut Vec<Output>) {
+        let node = &mut self.nodes[i];
+        let src = node.entry.addr;
+        let mut clear: BTreeSet<String> = std::mem::take(&mut node.props.retained).into_keys().collect();
+        clear.extend(
+            foreign_states(node.table, [node.before.take(), None])
+                .map(|name| topics::node_state(&self.prefix, src, name)),
+        );
+        for topic in clear {
+            out.push(Output::Publish {
+                topic,
+                payload: Vec::new(),
+                retain: true,
+            });
+        }
+        self.clear_tables(out);
+    }
+
+    /// Clear the published tables that no node names any more: with every change of an app that is being
+    /// written comes another one.
+    fn clear_tables(&mut self, out: &mut Vec<Output>) {
+        let named: BTreeSet<u32> = self
+            .nodes
+            .iter()
+            .flat_map(|n| [n.table, n.before])
+            .flatten()
+            .map(|t| t.fingerprint)
+            .collect();
+        let gone: Vec<u32> = self.published_tables.difference(&named).copied().collect();
+        for fingerprint in gone {
+            self.published_tables.remove(&fingerprint);
+            out.push(Output::Publish {
+                topic: topics::table(&self.prefix, fingerprint),
+                payload: Vec::new(),
+                retain: true,
+            });
+        }
+    }
+
+    /// Publish the values of node `i` that waited for its table.
+    fn publish_stash(&mut self, i: usize, out: &mut Vec<Output>) {
+        if self.nodes[i].table.is_none() {
+            return;
+        }
+        let src = self.nodes[i].entry.addr;
+        let mark = table::mark(self.nodes[i].fingerprint);
+        for v in std::mem::take(&mut self.nodes[i].props.stash) {
+            if v.mark == mark {
+                self.on_prop(src, v, out);
+            }
+        }
+    }
+
+    /// An uplink came from `src`. If its table is known to no one here, ask for it, or for the rest of
+    /// it. Of several nodes with the same one a single one is asked, as long as it answers.
+    fn want_table(&mut self, src: u32, out: &mut Vec<Output>) {
         let Some(i) = self.nodes.iter().position(|n| n.entry.addr == src) else {
             return;
         };
-        let Some(kind) = props::kind(&self.nodes[i].kind) else {
-            let m = &mut self.nodes[i].props;
-            if m.stash.len() < STASH {
-                m.stash.push(Stashed {
-                    id,
-                    value,
-                    count,
-                    counter,
-                    ts,
-                });
-            }
-            self.ask_to_describe(out, src);
+        let fingerprint = self.nodes[i].fingerprint;
+        if self.nodes[i].table.is_some() || fingerprint == NO_TABLE {
+            return;
+        }
+        if let Some(table) = tables::get(fingerprint) {
+            // Learned by somebody else in this process.
+            return self.table_known(table, out);
+        }
+        let tick = self.tick;
+        let another_answers = self
+            .nodes
+            .iter()
+            .any(|n| n.entry.addr != src && n.fingerprint == fingerprint && tick < n.fetch.answers_until);
+        let node = &mut self.nodes[i];
+        let f = &mut node.fetch;
+        // The request may wait on the gateway for a node that sleeps.
+        let waits = node.props.queued.iter().any(|q| q.cmd.table) && tick < f.lapses;
+        if waits || another_answers || f.spoilt >= SPOILT || tick < f.not_before {
+            return;
+        }
+        if node.taught >= tables::MAX_PER_NODE {
+            f.spoilt = SPOILT;
+            out.push(Output::Event(Event::Log(format!(
+                "node {} had {} different apps since the start: restart `tower gateway` to read this one",
+                topics::node_hex(src),
+                node.taught
+            ))));
+            return self.clear_states(i, out);
+        }
+        node.props.queued.retain(|q| !q.cmd.table);
+        f.asked = true;
+        f.pause = f.pause.max(TABLE_RETRY_TICKS);
+        f.not_before = tick + f.pause;
+        f.pause = (f.pause * 2).min(TABLE_RETRY_MAX_TICKS);
+        f.answers_until = tick + TABLE_SILENT_TICKS;
+        f.lapses = tick + DEFAULT_QUEUE_TTL;
+        let from = f.have.len() as u16; // at most `MAX_TABLE`
+        if from == 0 {
+            out.push(Output::Event(Event::Log(format!(
+                "node {} has an app this `tower` does not know: asking for its properties",
+                topics::node_hex(src)
+            ))));
+        }
+        self.queue_cmd(out, src, &NodeCmd::Table { from }, "property table".into());
+    }
+
+    /// A piece of a property table ([`want_table`](Self::want_table)). They come one after the other, each
+    /// confirmed; what does not join on is not taken, and asked for again.
+    fn on_table(&mut self, src: u32, from: u16, last: bool, data: &[u8], out: &mut Vec<Output>) {
+        let Some(i) = self.nodes.iter().position(|n| n.entry.addr == src) else {
             return;
         };
-        let Some(prop) = kind.prop(id) else {
+        let node = &mut self.nodes[i];
+        let (fingerprint, f) = (node.fingerprint, &mut node.fetch);
+        if !f.asked || f.spoilt >= SPOILT || usize::from(from) != f.have.len() {
+            return;
+        }
+        f.have.extend_from_slice(data);
+        f.pause = TABLE_RETRY_TICKS;
+        f.not_before = self.tick + TABLE_RETRY_TICKS;
+        f.answers_until = f.not_before;
+        // The node has the request, whatever became of the gateway's report of that.
+        node.props.queued.retain(|q| !q.cmd.table);
+        if !last && f.have.len() <= MAX_TABLE {
+            return;
+        }
+        let bytes = std::mem::take(&mut f.have);
+        let whole = table::fingerprint(&bytes) == fingerprint;
+        let learned = if whole {
+            tables::learn(&bytes)
+        } else {
+            Err("what came is not the table it names".into())
+        };
+        match learned {
+            Ok(table) => {
+                node.taught += 1;
+                out.push(Output::Event(Event::Log(format!(
+                    "node {} described itself: `{}`, {} properties",
+                    topics::node_hex(src),
+                    table.name,
+                    table.props.len()
+                ))));
+                out.push(Output::KeepTable(table));
+                self.table_known(table, out);
+            }
+            Err(why) => {
+                f.spoilt = if whole { SPOILT } else { f.spoilt + 1 };
+                let given_up = f.spoilt >= SPOILT;
+                out.push(Output::Event(Event::Log(format!(
+                    "node {}: cannot read its property table ({why}); {}",
+                    topics::node_hex(src),
+                    if given_up {
+                        "its values are not published"
+                    } else {
+                        "asking again"
+                    }
+                ))));
+                if given_up {
+                    // What it had before is not what it has.
+                    self.clear_states(i, out);
+                }
+            }
+        }
+    }
+
+    /// A table has become known: read every node by it that names it.
+    fn table_known(&mut self, table: &'static Table, out: &mut Vec<Output>) {
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].fingerprint == table.fingerprint && self.nodes[i].table.is_none() {
+                self.drop_queued(out, self.nodes[i].entry.addr, |q| q.cmd.table);
+                self.read_by_table(i, out);
+                self.node_changed(out, i);
+                self.publish_stash(i, out);
+            }
+        }
+    }
+
+    /// One property value from node `src` (taf): a state or setting goes to its retained
+    /// `state/{prop}` topic, an event (with its `count`) to `event/{prop}`, named by the node's
+    /// table. Before that is known the value waits in the mirror; and if it is not known which table
+    /// that is (neither a `NodeInfo` this run nor a fingerprint in the gateway's registry, e.g. a node
+    /// paired while no bridge ran), the node is asked for its `NodeInfo`.
+    fn on_prop(&mut self, src: u32, v: Value, out: &mut Vec<Output>) {
+        let Some(i) = self.nodes.iter().position(|n| n.entry.addr == src) else {
+            return;
+        };
+        let fingerprint = self.nodes[i].fingerprint;
+        if fingerprint != NO_TABLE && v.mark != table::mark(fingerprint) {
+            // Flashed with another app, and the `NodeInfo` that said so found no host at the gateway.
             out.push(Output::Event(Event::Log(format!(
-                "node {}: property {id} is not in the `{}` table; rebuild both ends from the same checkout",
+                "node {} has another app than it had: asking which",
+                topics::node_hex(src)
+            ))));
+            self.app_changed(i, NO_TABLE, out);
+            self.nodes[i].kind.clear();
+            self.node_changed(out, i);
+        }
+        let Some(table) = self.nodes[i].table else {
+            let stash = &mut self.nodes[i].props.stash;
+            let older = stash
+                .iter()
+                .position(|o| (o.mark, o.id, o.count, v.count) == (v.mark, v.id, None, None));
+            match older {
+                Some(older) => stash[older] = v,
+                None if stash.len() < STASH => stash.push(v),
+                None => {}
+            }
+            if self.nodes[i].fingerprint == NO_TABLE {
+                self.ask_to_describe(out, src);
+            }
+            return;
+        };
+        let Value {
+            id,
+            value,
+            count,
+            counter,
+            ts,
+            ..
+        } = v;
+        let Some(prop) = table.prop(id) else {
+            out.push(Output::Event(Event::Log(format!(
+                "node {}: property {id} is not in its table (`{}`)",
                 topics::node_hex(src),
-                kind.name
+                table.name
             ))));
             return;
         };
@@ -1278,6 +1559,7 @@ impl Engine {
                 NodeCmd::Set { id, .. } => Some(*id),
                 _ => None,
             },
+            table: matches!(cmd, NodeCmd::Table { .. }),
             told: false,
             taken_back: false,
         };
@@ -1429,7 +1711,7 @@ impl Engine {
         self.node_changed(out, i);
     }
 
-    /// Ask a node of an unknown kind for its `NodeInfo`, once: until it answers, or until the request
+    /// Ask a node for its `NodeInfo`, as nothing says which table it has, once: until it answers, or until the request
     /// is lost.
     fn ask_to_describe(&mut self, out: &mut Vec<Output>, node: u32) {
         let mirror = |s: &mut Self| s.nodes.iter().position(|n| n.entry.addr == node);
@@ -1465,7 +1747,7 @@ impl Engine {
         }
     }
 
-    /// `nodes/{addr}/set/{prop}`: validate against the node kind's table and queue a `Set`. The
+    /// `nodes/{addr}/set/{prop}`: validate against the node's table and queue a `Set`. The
     /// node's next `Report` (on the property's `state` topic) confirms it; a refusal is logged.
     fn on_set_req(&mut self, node: u32, name: &str, data: &[u8], out: &mut Vec<Output>) {
         let refuse = |out: &mut Vec<Output>, why: &str| {
@@ -1477,23 +1759,27 @@ impl Engine {
         let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) else {
             return refuse(out, "unknown node");
         };
-        let Some(kind) = props::kind(&self.nodes[i].kind) else {
-            self.ask_to_describe(out, node);
-            let asked = self
-                .nodes
-                .iter()
-                .any(|n| n.entry.addr == node && n.props.describe_asked);
+        let Some(table) = self.nodes[i].table else {
+            let fingerprint = self.nodes[i].fingerprint;
+            if fingerprint == NO_TABLE {
+                self.ask_to_describe(out, node);
+            } else {
+                self.want_table(node, out);
+            }
+            // (It may have been known already to somebody else in this process.)
+            let asked = self.nodes[i].props.describe_asked
+                || (fingerprint != NO_TABLE && self.nodes[i].fetch.spoilt < SPOILT);
             return refuse(
                 out,
                 if asked {
-                    "its kind is not known yet (it has been asked to describe itself)"
+                    "its properties are not known yet (it has been asked to describe itself)"
                 } else {
-                    "its kind is not known yet, and it cannot be asked now"
+                    "its properties are not known, and it cannot be asked now"
                 },
             );
         };
-        let Some(prop) = kind.prop_named(name) else {
-            return refuse(out, &format!("a `{}` has no property `{name}`", kind.name));
+        let Some(prop) = table.prop_named(name) else {
+            return refuse(out, &format!("a `{}` has no property `{name}`", table.name));
         };
         if !prop.access.settable_over_radio() {
             return refuse(out, "not settable over the radio");
@@ -1503,7 +1789,11 @@ impl Engine {
             Err(e) => return refuse(out, &e),
         };
         let label = format!("set {name} = {}", prop.ty.display(value));
-        let cmd = NodeCmd::Set { id: prop.id, value };
+        let cmd = NodeCmd::Set {
+            table: table::mark(table.fingerprint),
+            id: prop.id,
+            value,
+        };
         match self.queue_cmd(out, node, &cmd, label.clone()) {
             Queued::Pushed => out.push(Output::Event(Event::Log(format!(
                 "{label} queued for node {}",
@@ -1528,7 +1818,7 @@ impl Engine {
         let Some(i) = self.nodes.iter().position(|n| n.entry.addr == node) else {
             return;
         };
-        let Some(prop) = props::kind(&self.nodes[i].kind).and_then(|k| k.prop_named(name)) else {
+        let Some(prop) = self.nodes[i].table.and_then(|t| t.prop_named(name)) else {
             return;
         };
         let of_prop = |set: Option<u8>| set == Some(prop.id);
@@ -1906,14 +2196,10 @@ impl Engine {
             }
             (OpKind::NodeRemove { id }, None) => {
                 let id = *id;
-                let (pending, retained) = match self.nodes.iter().position(|n| n.entry.addr == id) {
-                    Some(i) => {
-                        let gone = self.nodes.remove(i);
-                        (gone.pending, gone.props.retained)
-                    }
-                    None => (Vec::new(), BTreeMap::new()),
-                };
-                self.node_gone(out, id, &pending, &retained);
+                let at = self.nodes.iter().position(|n| n.entry.addr == id);
+                let gone = at.map(|i| self.nodes.remove(i));
+                self.node_gone(out, id, gone.as_ref());
+                self.clear_tables(out);
                 self.emit_registry(out);
                 self.rpc_ok(out, &p, serde_json::Value::Null);
             }
@@ -2460,7 +2746,7 @@ impl Engine {
                     addr: id,
                     name: Some(name),
                     flags: Some(flags),
-                    kind: None,
+                    table: None,
                 };
                 // Mirror the name now: the node's next `NodeInfo` may land before the gateway
                 // answers, and an unnamed mirror would auto-name it over the operator's choice.
@@ -3006,13 +3292,18 @@ impl Engine {
                 addr,
                 name: name.to_string(),
                 flags,
-                kind: props::KIND_UNKNOWN,
+                table: NO_TABLE,
                 last_seen: mgmt::LAST_SEEN_NEVER,
                 rssi: mgmt::RSSI_NONE,
                 uplinks: 0,
                 queued: 0,
                 renewing: false,
             },
+            fingerprint: NO_TABLE,
+            table: None,
+            before: None,
+            fetch: Fetch::default(),
+            taught: 0,
             kind: String::new(),
             session_id: None,
             pending: Vec::new(),
@@ -3115,22 +3406,19 @@ impl Engine {
     /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it:
     /// end each of its pending shell dialogs (`pending`, taken out of its dropped mirror row)
     /// with its one terminal `done`, and clear its retained topics (empty payloads).
-    fn node_gone(
-        &self,
-        out: &mut Vec<Output>,
-        id: u32,
-        pending: &[PendingShell],
-        retained: &BTreeMap<String, Vec<u8>>,
-    ) {
-        for pd in pending {
+    fn node_gone(&self, out: &mut Vec<Output>, id: u32, gone: Option<&NodeMirror>) {
+        for pd in gone.iter().flat_map(|n| &n.pending) {
             self.shell_error(out, id, pd, "node removed");
         }
-        // Every state any kind has, not only those this run published (an external broker keeps
-        // the retained topics of an earlier run).
-        let states: BTreeSet<String> = retained
-            .keys()
-            .cloned()
-            .chain(foreign_states(None).map(|name| topics::node_state(&self.prefix, id, name)))
+        // Every state its app and any standard one has, not only those this run published (an external
+        // broker keeps the retained topics of an earlier run).
+        let states: BTreeSet<String> = gone
+            .iter()
+            .flat_map(|n| n.props.retained.keys().cloned())
+            .chain(
+                foreign_states(None, gone.map_or([None, None], |n| [n.table, n.before]))
+                    .map(|name| topics::node_state(&self.prefix, id, name)),
+            )
             .collect();
         for topic in [
             topics::node(&self.prefix, id),
@@ -3147,15 +3435,14 @@ impl Engine {
         }
     }
 
-    /// Merge a fresh `NodeList` into the mirror: keep host-side enrichment (kind,
-    /// session, pendings) for surviving nodes, take the registry's kind for a node whose kind
-    /// this run has not learned (a new row, or the bridge's first listing), publish
-    /// adds/changes, clear removals.
+    /// Merge a fresh `NodeList` into the mirror: keep host-side enrichment (the table,
+    /// session, pendings) for surviving nodes, take the registry's table for a new row (at the bridge's
+    /// first listing above all), publish adds/changes, clear removals.
     fn merge_registry(&mut self, fresh: Vec<NodeEntryOwned>, out: &mut Vec<Output>) {
-        // A rename, flags or kind change still waiting for its answer was mirrored when it was
+        // A rename, flags or table change still waiting for its answer was mirrored when it was
         // issued, and a listing answered before it predates it: keep the mirror's name, flags and
-        // kind, or the node's next `NodeInfo` would see it unnamed again and auto-name over the
-        // rename (or store its kind again).
+        // table, or the node's next `NodeInfo` would see it unnamed again and auto-name over the
+        // rename (or store its table again).
         let updating: Vec<u32> = self
             .pending_mgmt
             .iter()
@@ -3170,16 +3457,17 @@ impl Engine {
             let old = self.nodes.iter_mut().find(|n| n.entry.addr == entry.addr);
             match old {
                 Some(o) => next.push(NodeMirror {
-                    kind: if o.kind.is_empty() {
-                        stored_kind(entry.kind)
-                    } else {
-                        o.kind.clone()
-                    },
+                    fingerprint: o.fingerprint,
+                    table: o.table,
+                    before: o.before,
+                    fetch: std::mem::take(&mut o.fetch),
+                    taught: o.taught,
+                    kind: o.kind.clone(),
                     entry: {
                         if updating.contains(&entry.addr) {
                             entry.name = std::mem::take(&mut o.entry.name);
                             entry.flags = o.entry.flags;
-                            entry.kind = o.entry.kind;
+                            entry.table = o.entry.table;
                         }
                         entry
                     },
@@ -3190,7 +3478,12 @@ impl Engine {
                     seen_tick: tick,
                 }),
                 None => next.push(NodeMirror {
-                    kind: stored_kind(entry.kind),
+                    fingerprint: entry.table,
+                    table: tables::get(entry.table),
+                    before: None,
+                    fetch: Fetch::default(),
+                    taught: 0,
+                    kind: tables::get(entry.table).map_or_else(String::new, |t| t.name.to_string()),
                     entry,
                     session_id: None,
                     pending: Vec::new(),
@@ -3207,12 +3500,17 @@ impl Engine {
             .iter()
             .filter(|o| self.nodes.iter().all(|n| n.entry.addr != o.entry.addr))
         {
-            self.node_gone(out, gone.entry.addr, &gone.pending, &gone.props.retained);
+            self.node_gone(out, gone.entry.addr, Some(gone));
         }
         for i in 0..self.nodes.len() {
             self.publish_node(out, i);
         }
+        self.clear_tables(out);
         self.emit_registry(out);
+        // Their number is news (at the start above all: who asks then must not read "0 nodes").
+        if old.len() != self.nodes.len() {
+            self.publish_stats(out);
+        }
     }
 
     /// Refresh a node's RAM-side liveliness on an uplink (the device tracks this too;
@@ -3233,6 +3531,7 @@ impl Engine {
                 addr: topics::node_hex(n.entry.addr),
                 name: n.entry.name.clone(),
                 kind: n.kind.clone(),
+                table: (n.fingerprint != NO_TABLE).then(|| tables::hex(n.fingerprint)),
                 sleeping: n.entry.flags & mgmt::NODE_FLAG_SLEEPING != 0,
                 unnamed: n.entry.flags & mgmt::NODE_FLAG_UNNAMED != 0,
                 last_seen: n.last_seen(self.tick),
@@ -3246,13 +3545,23 @@ impl Engine {
 
     /// A node changed: its message, and the front ends' view of the nodes, which must not say less
     /// than the message does (its `queued` count above all).
-    fn node_changed(&self, out: &mut Vec<Output>, i: usize) {
+    fn node_changed(&mut self, out: &mut Vec<Output>, i: usize) {
         self.publish_node(out, i);
         self.emit_registry(out);
     }
 
-    /// The node's message alone, for a caller that tells the front ends itself.
-    fn publish_node(&self, out: &mut Vec<Output>, i: usize) {
+    /// The node's message alone, for a caller that tells the front ends itself. The table it names goes
+    /// ahead of it, once per connection to the broker.
+    fn publish_node(&mut self, out: &mut Vec<Output>, i: usize) {
+        if let Some(table) = self.nodes[i].table
+            && self.published_tables.insert(table.fingerprint)
+        {
+            out.push(Output::Publish {
+                topic: topics::table(&self.prefix, table.fingerprint),
+                payload: json(&payload::Table::from(table)),
+                retain: true,
+            });
+        }
         let payloads = self.node_payloads();
         out.push(Output::Publish {
             topic: topics::node(&self.prefix, self.nodes[i].entry.addr),
@@ -3261,7 +3570,7 @@ impl Engine {
         });
     }
 
-    fn publish_pending(&self, out: &mut Vec<Output>, i: usize) {
+    fn publish_pending(&mut self, out: &mut Vec<Output>, i: usize) {
         let entries: Vec<PendingEntry> = self.nodes[i]
             .pending
             .iter()
@@ -3289,6 +3598,7 @@ impl Engine {
                 addr: n.entry.addr,
                 name: n.entry.name.clone(),
                 kind: n.kind.clone(),
+                table: n.table,
                 sleeping: n.entry.flags & mgmt::NODE_FLAG_SLEEPING != 0,
                 unnamed: n.entry.flags & mgmt::NODE_FLAG_UNNAMED != 0,
                 last_seen: n.last_seen(self.tick),
@@ -3422,6 +3732,7 @@ mod tests {
     /// (`engine/tests/contract.rs`).
     mod chaos;
     mod contract;
+    mod describing;
     mod lost;
 
     #[test]
@@ -3534,16 +3845,32 @@ mod tests {
     }
 
     fn node_entry_record(id: u32, name: &str, flags: u8) -> Vec<u8> {
-        stored_record(id, name, flags, props::KIND_UNKNOWN)
+        stored_record(id, name, flags, NO_TABLE)
     }
 
-    /// A registry row with the kind byte an earlier bridge stored.
-    fn stored_record(id: u32, name: &str, flags: u8, kind: u8) -> Vec<u8> {
+    /// The fingerprint of a standard app's table, by its kind or its firmware name; of any other app
+    /// `NO_TABLE`.
+    fn table_of(app: &str) -> u32 {
+        let kind = app.strip_prefix("radio_").unwrap_or(app);
+        Table::standard_named(kind).map_or(NO_TABLE, |t| t.fingerprint)
+    }
+
+    /// What every value of the standard app `app` carries of its table.
+    fn mark_of(app: &str) -> u16 {
+        table::mark(table_of(app))
+    }
+
+    fn report(table: u16, values: heapless::Vec<(u8, i32), { radio::MAX_REPORT }>) -> NodeMsg<'static> {
+        NodeMsg::Report { table, values }
+    }
+
+    /// A registry row with the table's fingerprint that an earlier bridge stored.
+    fn stored_record(id: u32, name: &str, flags: u8, table: u32) -> Vec<u8> {
         postcard::to_stdvec(&NodeEntry {
             addr: id,
             name,
             flags,
-            kind,
+            table,
             last_seen: 3,
             rssi: -60,
             uplinks: 5,
@@ -3685,10 +4012,10 @@ mod tests {
                 // A listing answers with the mirror as it stands (an empty one would remove the
                 // nodes).
                 let data: Vec<u8> = if op.contains("NodeList") {
-                    let nodes: Vec<(u32, String, u8, u8)> = e
+                    let nodes: Vec<(u32, String, u8, u32)> = e
                         .nodes
                         .iter()
-                        .map(|n| (n.entry.addr, n.entry.name.clone(), n.entry.flags, n.entry.kind))
+                        .map(|n| (n.entry.addr, n.entry.name.clone(), n.entry.flags, n.entry.table))
                         .collect();
                     nodes
                         .iter()
@@ -3818,7 +4145,7 @@ mod tests {
         with_kind(&mut e, 0xAB12, "radio_motion");
         let mut items = heapless::Vec::new();
         items.push((props::motion::HOLDOFF, 10)).unwrap();
-        let out = e.handle(msg_uplink(0xAB12, 2, &NodeMsg::Report(items)));
+        let out = e.handle(msg_uplink(0xAB12, 2, &report(mark_of("motion"), items)));
         assert_eq!(publishes(&out, "tower/nodes/0x0000ab12/state/holdoff").len(), 1);
         // The same board, now a thermostat: `holdoff` is not one of its properties.
         let out = e.handle(info_uplink(0xAB12, 3, "radio_thermostat"));
@@ -3834,6 +4161,7 @@ mod tests {
         let mut e = engine();
         with_kind(&mut e, 0xAB12, "radio_button");
         let ev = NodeMsg::Event {
+            table: mark_of("button"),
             id: props::common::BUTTON,
             value: 2,
             count: 7,
@@ -3864,7 +4192,7 @@ mod tests {
                 (props::thermostat::DEMAND, 1),
             ])
             .unwrap();
-        let out = e.handle(msg_uplink(0xAB12, 3, &NodeMsg::Report(items)));
+        let out = e.handle(msg_uplink(0xAB12, 3, &report(mark_of("thermostat"), items)));
         let value = |topic: &str| {
             let raw = publishes(&out, topic);
             assert_eq!(raw.len(), 1, "{topic}");
@@ -3901,13 +4229,14 @@ mod tests {
         }
     }
 
-    /// A value from a node whose kind is not known yet waits; the node is asked to describe
-    /// itself, and its `NodeInfo` releases the value.
+    /// A value from a node that has not said which table it has waits; the node is asked for its
+    /// `NodeInfo`, which releases the value.
     #[test]
-    fn values_before_the_kind_wait_for_describe() {
+    fn values_before_the_table_wait_for_describe() {
         let mut e = engine();
         with_node(&mut e, 0xAB12, "kitchen", 0);
         let ev = NodeMsg::Event {
+            table: mark_of("motion"),
             id: props::motion::MOTION,
             value: 1,
             count: 1,
@@ -3923,16 +4252,16 @@ mod tests {
         assert_eq!(publishes(&out, "tower/nodes/0x0000ab12/event/motion").len(), 2);
     }
 
-    /// A bridge that starts with a kind in the gateway's registry (stored by an earlier run, T23)
+    /// A bridge that starts with a table in the gateway's registry (stored by an earlier run, T23)
     /// knows it before the node's next `NodeInfo`: the node's retained info names it, a set is
     /// checked and queued, a value is published without a `Describe`, and the `NodeInfo` that
-    /// follows writes nothing (the kind and the flags are what the registry holds).
+    /// follows writes nothing (the table and the flags are what the registry holds).
     #[test]
-    fn a_restarted_bridge_takes_the_kind_from_the_registry() {
+    fn a_restarted_bridge_takes_the_table_from_the_registry() {
         let mut e = engine();
         let start = e.start();
         let (req, _) = start.iter().find_map(sent_op).expect("start issues NodeList");
-        let row = stored_record(0xAB12, "hall", NODE_FLAG_SLEEPING, props::thermostat::KIND.id);
+        let row = stored_record(0xAB12, "hall", NODE_FLAG_SLEEPING, table_of("thermostat"));
         let out = reply(&mut e, req, MGMT_OK, &row);
         let info: serde_json::Value =
             serde_json::from_slice(publishes(&out, "tower/nodes/0x0000ab12")[0]).unwrap();
@@ -3946,7 +4275,7 @@ mod tests {
 
         let mut items = heapless::Vec::new();
         items.push((props::thermostat::SETPOINT, 215)).unwrap();
-        let out = e.handle(msg_uplink(0xAB12, 3, &NodeMsg::Report(items)));
+        let out = e.handle(msg_uplink(0xAB12, 3, &report(mark_of("thermostat"), items)));
         assert_eq!(publishes(&out, "tower/nodes/0x0000ab12/state/setpoint").len(), 1);
         assert_eq!(pushes(&e, &out, &mut waiting), 0, "no Describe");
 
@@ -3957,74 +4286,54 @@ mod tests {
         );
     }
 
-    /// The kind is stored in the registry with the node's first `NodeInfo`, not again with the
-    /// next ones (an EEPROM write per heartbeat), again after the board runs another app (a
-    /// non-standard one stores `KIND_UNKNOWN`), and again after a write the gateway refused.
+    /// The table's fingerprint is stored in the registry with the node's first `NodeInfo`, not again
+    /// with the next ones (an EEPROM write per heartbeat), again after the board runs another app
+    /// (one without a table stores `NO_TABLE`), and again after a write the gateway refused.
     #[test]
-    fn the_kind_is_stored_when_it_changes() {
+    fn the_table_is_stored_when_it_changes() {
         let mut e = engine();
         with_node(&mut e, 0xAB12, "kitchen", NODE_FLAG_SLEEPING);
-        let kind_writes = |e: &Engine, out: &[Output]| -> Vec<String> {
+        let stored = |app: &str| format!("table: Some({})", table_of(app));
+        let table_writes = |e: &Engine, out: &[Output]| -> Vec<String> {
             all_ops(e, out)
                 .into_iter()
                 .filter(|op| op.contains("NodeUpdate"))
                 .collect()
         };
         let out = e.handle(info_uplink(0xAB12, 1, "radio_motion"));
-        let w = kind_writes(&e, &out);
+        let w = table_writes(&e, &out);
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(
-            w[0].contains("flags: None") && w[0].contains("kind: Some(3)"),
+            w[0].contains("flags: None") && w[0].contains(&stored("motion")),
             "{}",
             w[0]
         );
         drain(&mut e, out);
         let out = e.handle(info_uplink(0xAB12, 2, "radio_motion"));
-        assert!(kind_writes(&e, &out).is_empty(), "stored once");
+        assert!(table_writes(&e, &out).is_empty(), "stored once");
 
         let out = e.handle(info_uplink(0xAB12, 3, "radio_button"));
-        let w = kind_writes(&e, &out);
-        assert!(w.len() == 1 && w[0].contains("kind: Some(1)"), "{w:?}");
+        let w = table_writes(&e, &out);
+        assert!(w.len() == 1 && w[0].contains(&stored("button")), "{w:?}");
         drain(&mut e, out);
         let out = e.handle(info_uplink(0xAB12, 4, "radio_greenhouse"));
-        let w = kind_writes(&e, &out);
-        assert!(w.len() == 1 && w[0].contains("kind: Some(0)"), "{w:?}");
+        let w = table_writes(&e, &out);
+        assert!(w.len() == 1 && w[0].contains(&stored("greenhouse")), "{w:?}");
         drain(&mut e, out);
 
         // Refused: the bridge lists the registry again, and the next `NodeInfo` writes again.
         let out = e.handle(info_uplink(0xAB12, 5, "radio_climate"));
-        let (req, op) = out.iter().find_map(sent_op).expect("the kind is written");
-        assert!(op.contains("kind: Some(2)"), "{op}");
+        let (req, op) = out.iter().find_map(sent_op).expect("the table is written");
+        assert!(op.contains(&stored("climate")), "{op}");
         let out = reply(&mut e, req, MGMT_STORAGE, &[]);
         let (req, op) = out.iter().find_map(sent_op).expect("a fresh listing");
         assert!(op.contains("NodeList"), "{op}");
-        let row = stored_record(0xAB12, "kitchen", NODE_FLAG_SLEEPING, props::KIND_UNKNOWN);
+        let row = stored_record(0xAB12, "kitchen", NODE_FLAG_SLEEPING, NO_TABLE);
         let out = reply(&mut e, req, MGMT_OK, &row);
         drain(&mut e, out);
         let out = e.handle(info_uplink(0xAB12, 6, "radio_climate"));
-        let w = kind_writes(&e, &out);
-        assert!(w.len() == 1 && w[0].contains("kind: Some(2)"), "{w:?}");
-    }
-
-    /// A kind number this build has no kind for reads as unknown: values wait for a `Describe`.
-    #[test]
-    fn a_stored_kind_this_build_lacks_is_unknown() {
-        let mut e = engine();
-        let start = e.start();
-        let (req, _) = start.iter().find_map(sent_op).expect("start issues NodeList");
-        let out = reply(&mut e, req, MGMT_OK, &stored_record(0xAB12, "hall", 0, 200));
-        drain(&mut e, out);
-        let ev = NodeMsg::Event {
-            id: props::motion::MOTION,
-            value: 1,
-            count: 1,
-        };
-        let out = e.handle(msg_uplink(0xAB12, 5, &ev));
-        assert!(publishes(&out, "tower/nodes/0x0000ab12/event/motion").is_empty());
-        assert!(
-            all_ops(&e, &out).iter().any(|op| op.contains("QueuePush")),
-            "a Describe"
-        );
+        let w = table_writes(&e, &out);
+        assert!(w.len() == 1 && w[0].contains(&stored("climate")), "{w:?}");
     }
 
     /// `QueuePush` ops one call issued: sent at once (in `out`), or newly waiting for the
@@ -4537,6 +4846,7 @@ mod tests {
                 firmware_name: "radio_thermostat",
                 firmware_version: "v0.1.0",
                 session_id: 1,
+                table: table_of("radio_thermostat"),
                 sleeping: true,
                 wants_time: true,
             }),
@@ -4592,6 +4902,7 @@ mod tests {
                 firmware_name: "radio_button",
                 firmware_version: "v0.1.0",
                 session_id: 1,
+                table: table_of("radio_button"),
                 sleeping: true,
                 wants_time: false,
             }),
@@ -5095,6 +5406,7 @@ mod tests {
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_msg(
             &NodeMsg::Event {
+                table: mark_of("motion"),
                 id: props::common::BUTTON,
                 value: 2,
                 count: 1,
@@ -5695,6 +6007,7 @@ mod tests {
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_msg(
             &NodeMsg::Event {
+                table: mark_of("motion"),
                 id: props::common::BUTTON,
                 value: 2,
                 count: 1,
@@ -5768,6 +6081,7 @@ mod tests {
                 firmware_name: "radio_button",
                 firmware_version: "v0.1.0",
                 session_id: 1,
+                table: table_of("radio_button"),
                 sleeping: true,
                 wants_time: false,
             }),
@@ -5827,6 +6141,7 @@ mod tests {
                 firmware_name: "radio_button",
                 firmware_version: "v0.1.0",
                 session_id: 1,
+                table: table_of("radio_button"),
                 sleeping: true,
                 wants_time: false,
             }),
@@ -5993,12 +6308,18 @@ mod tests {
 
     /// A `NodeInfo` heartbeat from `src`, running firmware `fw`, as an uplink.
     fn info_uplink(src: u32, counter: u32, fw: &str) -> Input {
+        info_naming(src, counter, fw, table_of(fw))
+    }
+
+    /// The same with the table it names.
+    fn info_naming(src: u32, counter: u32, fw: &str, table: u32) -> Input {
         let mut env = [0u8; radio::MAX_RADIO_PAYLOAD];
         let n = radio::encode_node_msg(
             &NodeMsg::Info(radio::NodeInfo {
                 firmware_name: fw,
                 firmware_version: "v0.1.0",
                 session_id: 1,
+                table,
                 sleeping: true,
                 wants_time: false,
             }),

@@ -17,7 +17,7 @@ description = "Hardware-in-the-loop (HIL) test harness for the HARDWARIO TOWER f
 # Decode the framed console natively: the whole point of the harness over `strings | grep`. The
 # same crates/protocol source tree the firmware and the `tower` CLI build (a path dependency), so
 # the frames we assert on cannot be decoded against a different schema than the one flashed.
-tower-protocol.workspace = true
+tower-protocol = { workspace = true, features = ["alloc"] }
 # Deserialize the decoded postcard payloads (Log/Event/Hello/...), with std/alloc on the host (the
 # harness owns copies of the borrowed message fields). Default features OFF (like tower-cli): the
 # default `heapless-cas` drags in heapless 0.7 + the unmaintained atomic-polyfill

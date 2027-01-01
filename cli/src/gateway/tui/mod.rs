@@ -47,7 +47,7 @@ use tower_mqtt::engine::{Event, FrontendCmd, Input, MqttDir, MqttMsg, NodeView};
 use tower_mqtt::pair::{self, CableMsg, GwParams};
 use tower_mqtt::payload::Pairing;
 use tower_mqtt::topics::{self, Published};
-use tower_protocol::props::{self, Prop};
+use tower_protocol::props::Prop;
 
 const LOG_CAP: usize = 2000;
 const DIALOG_CAP: usize = 1000;
@@ -746,8 +746,8 @@ impl App {
 
     /// The node reported `prop`: the end of a set that waits for it, told when it is what was set.
     fn on_answer(&mut self, addr: u32, prop: &str, value: &str) {
-        let known = self.node(addr).and_then(|n| props::kind(&n.view.kind));
-        let Some(prop) = known.and_then(|k| k.prop_named(prop)) else {
+        let known = self.node(addr).and_then(|n| n.view.table);
+        let Some(prop) = known.and_then(|t| t.prop_named(prop)) else {
             return;
         };
         let Some(wanted) = self.wanted.get_mut(&(addr, prop.name)) else {

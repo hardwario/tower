@@ -234,6 +234,7 @@ fn sample_of(pattern: &str) -> String {
     let rel = pattern
         .replace("{addr}", &topics::node_hex(A))
         .replace("{prop}", "setpoint")
+        .replace("{fingerprint}", "0x1234abcd")
         .replace("{id}", "u1");
     assert!(!rel.contains('{'), "an unknown placeholder in {pattern}");
     format!("{P}{rel}")
@@ -348,7 +349,9 @@ impl Bridge {
                     self.e
                         .nodes
                         .iter()
-                        .flat_map(|n| stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.kind))
+                        .flat_map(|n| {
+                            stored_record(n.entry.addr, &n.entry.name, n.entry.flags, n.entry.table)
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -446,8 +449,9 @@ fn session() -> Bridge {
             (props::thermostat::DEMAND, 1),
         ])
         .unwrap();
-    b.handle(msg_uplink(A, 2, &NodeMsg::Report(items)));
+    b.handle(msg_uplink(A, 2, &report(mark_of("thermostat"), items)));
     let click = NodeMsg::Event {
+        table: mark_of("thermostat"),
         id: props::common::BUTTON,
         value: 2,
         count: 7,
@@ -583,6 +587,7 @@ fn every_documented_topic_is_classified() {
             Published::ShellReq(_) => "nodes/{addr}/shell/req",
             Published::ShellRsp(_) => "nodes/{addr}/shell/rsp",
             Published::ShellPending(_) => "nodes/{addr}/shell/pending",
+            Published::Table(_) => "tables/{fingerprint}",
             Published::Radio(Radio::Rssi) => "radio/rssi",
             Published::Radio(Radio::Rx) => "radio/rx",
             Published::Radio(Radio::Tx) => "radio/tx",
@@ -788,6 +793,37 @@ fn the_payload_examples_are_real() {
     examples("nodes/{addr}/shell/pending")
         .iter()
         .for_each(round_trips::<Vec<PendingEntry>>);
+    // The table of somebody's own app: one a bridge can take, under the fingerprint the page gives it.
+    let own = examples("tables/{fingerprint}");
+    assert_eq!(own.len(), 1);
+    round_trips::<payload::Table>(&own[0]);
+    let table: payload::Table = serde_json::from_value(own[0].clone()).unwrap();
+    let print = section("`tables/{fingerprint}`")
+        .split("`tables/0x")
+        .nth(1)
+        .and_then(|rest| topics::parse_node_hex(&format!("0x{}", &rest[..8])))
+        .expect("the example's topic");
+    let learned = table.learn(print).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(learned.name, "weather");
+    // Its properties and those of the standard apps have exactly the keys the page lists.
+    let listed: BTreeSet<String> = self::table(section("`tables/{fingerprint}`"), "Key")
+        .rows
+        .iter()
+        .flat_map(|row| {
+            code_spans(&row[0])
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for t in crate::tables::all() {
+        let json = serde_json::to_value(payload::Table::from(t)).unwrap();
+        for prop in json["props"].as_array().unwrap() {
+            seen.extend(keys(prop));
+        }
+    }
+    assert_eq!(seen, listed, "the keys of a property");
     examples("radio/rssi")
         .iter()
         .for_each(round_trips::<payload::RadioRssi>);
@@ -1704,10 +1740,11 @@ fn the_property_tables_are_the_protocols() {
     for row in &own.rows {
         if !row[0].is_empty() {
             let spans = code_spans(&row[0]);
-            let kind = props::kind(spans[0])
+            let kind = props::KINDS
+                .iter()
+                .find(|k| k.name == spans[0])
                 .unwrap_or_else(|| panic!("the page has a kind the protocol has not: {}", spans[0]));
             assert_eq!(spans[1], format!("radio_{}", kind.name), "the firmware name");
-            assert_eq!(props::kind_of_firmware(spans[1]), Some(kind));
             let class = match kind.class {
                 props::Class::Sleeping => "sleeping",
                 props::Class::Listening => "listening",
@@ -1772,11 +1809,16 @@ fn the_access_table_is_what_the_bridge_does() {
         b.settle(out);
         let mark = b.pubs.len();
         let msg = if access == "event" {
-            NodeMsg::Event { id, value, count: 1 }
+            NodeMsg::Event {
+                table: mark_of("control"),
+                id,
+                value,
+                count: 1,
+            }
         } else {
             let mut items = heapless::Vec::new();
             items.push((id, value)).unwrap();
-            NodeMsg::Report(items)
+            report(mark_of("control"), items)
         };
         b.handle(msg_uplink(A, 2, &msg));
         // Published on the topic the row names, retained as it says, with the JSON value.
@@ -1876,14 +1918,15 @@ fn a_set_takes_the_documented_payload_forms() {
     assert!(front(b"50"));
     assert!(!front(b"101"));
 
-    // Until the bridge knows the node's kind, it cannot check a set and refuses it (and asks
+    // Until the bridge has the node's table, it cannot check a set and refuses it (and asks
     // the node to describe itself, which is the one request that goes out).
     let mut b = Bridge::with_kitchen();
     let out = b.mqtt(&format!("{}/set/power-relay", topics::node(P, A)), b"true");
     let lines = logs(&out);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].starts_with("refusing set power-relay") && lines[0].contains("kind is not known yet"),
+        lines[0].starts_with("refusing set power-relay")
+            && lines[0].contains("its properties are not known yet"),
         "{lines:?}"
     );
     // The examples of the section name real properties of real kinds.

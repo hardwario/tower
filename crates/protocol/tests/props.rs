@@ -14,7 +14,12 @@ fn tables_are_consistent() {
     let mut kind_ids = HashSet::new();
     for kind in KINDS {
         assert!(kinds.insert(kind.name), "kind {} twice", kind.name);
-        assert_ne!(kind.id, KIND_UNKNOWN, "{}: id 0 means an unknown kind", kind.name);
+        assert!(
+            (1..=13).contains(&kind.id),
+            "{}: no settings keys for id {}",
+            kind.name,
+            kind.id
+        );
         assert!(
             kind_ids.insert(kind.id),
             "{}: kind id {} twice",
@@ -87,19 +92,14 @@ fn tables_are_consistent() {
     }
 }
 
-/// Every kind is found by its name, its firmware name and its id.
+fn kind(name: &str) -> &'static Kind {
+    KINDS.iter().find(|k| k.name == name).unwrap()
+}
+
+/// A kind's properties are found by id and by name.
 #[test]
-fn kinds_resolve_by_name_and_firmware() {
-    for k in KINDS {
-        assert_eq!(kind(k.name), Some(k));
-        assert_eq!(kind_of_firmware(&format!("radio_{}", k.name)), Some(k));
-        assert_eq!(kind_by_id(k.id), Some(k));
-    }
-    assert_eq!(kind_by_id(KIND_UNKNOWN), None);
-    assert_eq!(kind_by_id(0xFF), None);
-    assert_eq!(kind_of_firmware("radio_gateway"), None);
-    assert_eq!(kind_of_firmware("button"), None);
-    let b = kind("button").unwrap();
+fn properties_resolve_by_id_and_name() {
+    let b = kind("button");
     assert_eq!(
         b.prop(common::TEMPERATURE_SYSTEM).unwrap().name,
         "temperature/system"
@@ -110,11 +110,11 @@ fn kinds_resolve_by_name_and_firmware() {
     );
     assert_eq!(b.prop_named("temperature"), None, "a group is not a property");
     assert_eq!(b.prop_named("click").unwrap().id, common::CLICK);
-    assert_eq!(kind("control").unwrap().class, Class::Listening);
+    assert_eq!(kind("control").class, Class::Listening);
 }
 
-/// The kind ids are stored on gateways (the registry's kind byte): pinned, so a renumbering is a
-/// decision, not an accident. A new kind takes the next free number.
+/// The kind ids say which keys of a board's store an app's settings have: pinned, so a renumbering is a
+/// decision, not an accident. A new standard app takes the next free number.
 #[test]
 fn kind_ids_are_pinned() {
     let ids: Vec<(&str, u8)> = KINDS.iter().map(|k| (k.name, k.id)).collect();
@@ -158,7 +158,7 @@ fn property_ids_are_pinned() {
         ]
     );
     assert_eq!(APP_BASE, 16);
-    let own = |name: &str| ids(kind(name).unwrap().props);
+    let own = |name: &str| ids(kind(name).props);
     assert!(own("button").is_empty());
     assert_eq!(
         own("climate"),
@@ -340,7 +340,7 @@ fn fixed_point_parses_and_prints() {
 
 #[test]
 fn types_parse_validate_and_display() {
-    let t = kind("thermostat").unwrap();
+    let t = kind("thermostat");
     let setpoint = t.prop_named("setpoint").unwrap().ty;
     assert_eq!(setpoint.parse("21.5"), Some(215));
     assert_eq!(setpoint.parse("40"), None, "above max");
@@ -355,7 +355,7 @@ fn types_parse_validate_and_display() {
     assert_eq!(Type::Bool.parse("false"), Some(0));
     assert_eq!(Type::Bool.parse("2"), None);
     assert_eq!(Type::Bool.display(1).to_string(), "on");
-    let color = kind("control").unwrap().prop_named("color").unwrap().ty;
+    let color = kind("control").prop_named("color").unwrap().ty;
     assert_eq!(color.parse("0x00ff00"), Some(0x00ff00));
     assert_eq!(color.parse("65280"), Some(65280));
     assert_eq!(color.parse("0x1000000"), None, "above 0xffffff");
@@ -373,14 +373,4 @@ fn only_controls_and_settings_are_settable_over_radio() {
     for access in [Access::State, Access::Event, Access::LocalParam] {
         assert!(!access.settable_over_radio(), "{access:?}");
     }
-}
-
-/// The tables are part of the radio tag: the fingerprint is a pure function of them.
-#[test]
-fn the_tables_feed_the_radio_tag() {
-    assert_ne!(PROPS_HASH, 0);
-    assert_eq!(
-        tower_protocol::radio::RADIO_TAG,
-        tower_protocol::fingerprint::fold16(tower_protocol::fingerprint::RADIO_HASH)
-    );
 }

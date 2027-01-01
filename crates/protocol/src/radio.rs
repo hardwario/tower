@@ -43,10 +43,12 @@ pub const RADIO_SHELL_CHUNK: usize = 56;
 /// is one uplink. Ten of the widest values are 64 of the MTU's bytes.
 pub const MAX_REPORT: usize = 10;
 
-/// Node identity + health, sent at boot and every heartbeat period. The host derives the node's
-/// kind from `firmware_name` (`radio_<kind>`, see [`props::kind_of_firmware`](crate::props::kind_of_firmware)),
-/// auto-names unnamed nodes from it, and uses `session_id` to tell a counter reset (reboot) from a
-/// wrapped counter.
+/// Bytes of a property table in one [`NodeMsg::Table`]: what the MTU leaves with the widest metadata.
+pub const RADIO_TABLE_CHUNK: usize = 67;
+
+/// Node identity + health, sent at boot and every heartbeat period. The host reads the node by the
+/// table it names (the node's kind, its properties), auto-names unnamed nodes from it, and uses
+/// `session_id` to tell a counter reset (reboot) from a wrapped counter.
 #[derive(Serialize, Deserialize, Schema, Clone, PartialEq, Eq, Debug)]
 pub struct NodeInfo<'a> {
     /// ≤ 24 bytes.
@@ -60,6 +62,10 @@ pub struct NodeInfo<'a> {
     /// The node has no wall-clock time, or its last sync is old: the host answers with
     /// [`NodeCmd::Time`].
     pub wants_time: bool,
+    /// Which property table the node's values are to be read by: its
+    /// [`fingerprint`](crate::table::fingerprint). A host that does not have it asks the node for it
+    /// ([`NodeCmd::Table`]).
+    pub table: u32,
 }
 
 /// One chunk of a remote-shell response (mirrors the console `ShellResponse`
@@ -82,13 +88,34 @@ pub enum NodeMsg<'a> {
     Info(NodeInfo<'a>),
     /// Current values of properties, `(id, value)` (see [`props`](crate::props)): what changed,
     /// and every state and setting on a heartbeat.
-    Report(heapless::Vec<(u8, i32), MAX_REPORT>),
+    Report {
+        /// Which table the ids are of ([`mark`](crate::table::mark)).
+        table: u16,
+        values: heapless::Vec<(u8, i32), MAX_REPORT>,
+    },
     /// The event property `id` happened; `value` is its detail, `count` the running count of this
     /// event since boot (RAM-only: a reset means the node rebooted, see [`NodeInfo::session_id`]),
     /// so the host can see events lost on the air.
-    Event { id: u8, value: i32, count: u32 },
+    Event {
+        /// Which table the id is of ([`mark`](crate::table::mark)).
+        table: u16,
+        id: u8,
+        value: i32,
+        count: u32,
+    },
     #[serde(borrow)]
     Shell(NodeShellChunk<'a>),
+    /// A piece of the node's property table ([`table`](crate::table)), as [`NodeCmd::Table`] asked for
+    /// it: the bytes from `from` on, at most [`RADIO_TABLE_CHUNK`] of them; `last` with the table's
+    /// end. The node sends piece after piece and stops at the first that is lost: the host asks again
+    /// from what it has. Nothing says which table this is, as the whole must have the fingerprint that
+    /// was asked for.
+    Table {
+        from: u16,
+        last: bool,
+        #[serde(borrow)]
+        data: &'a [u8],
+    },
 }
 
 /// Host → node application messages: from the gateway's downlink queue on a sleeping node's next
@@ -103,14 +130,24 @@ pub enum NodeCmd<'a> {
     /// carry only `cmd_id`; correlation is within one host process.
     Shell { epoch: u32, cmd_id: u16, line: &'a str },
     /// Set the control or setting property `id` to `value`. The node answers with a
-    /// [`NodeMsg::Report`] of the value it now holds (idempotent, so a re-delivery is harmless).
-    Set { id: u8, value: i32 },
+    /// [`NodeMsg::Report`] of the value it now holds (idempotent, so a re-delivery is harmless). One that
+    /// was made for another table (the node was flashed with another app meanwhile) changes nothing: the
+    /// node answers as to [`NodeCmd::Describe`].
+    Set {
+        /// Which table the id is of ([`mark`](crate::table::mark)).
+        table: u16,
+        id: u8,
+        value: i32,
+    },
     /// Wall-clock time: Unix seconds (UTC) when the host sent it, and the host's UTC offset in
     /// minutes then (local time = `unix + 60 * utc_offset_min`).
     Time { unix: u32, utc_offset_min: i16 },
     /// Send [`NodeMsg::Info`] and a full [`NodeMsg::Report`] (a host that does not know the
-    /// node's kind yet, after its own restart, asks rather than wait for the next heartbeat).
+    /// node's table yet, after its own restart, asks rather than wait for the next heartbeat).
     Describe,
+    /// Send the property table from byte `from` on, as [`NodeMsg::Table`] pieces: the host does not
+    /// have the one that the node's [`NodeInfo`] names, or has `from` bytes of it.
+    Table { from: u16 },
 }
 
 fn encode_envelope<T: Serialize>(payload: &T, out: &mut [u8]) -> Result<usize, Error> {

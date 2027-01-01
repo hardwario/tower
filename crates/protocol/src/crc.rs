@@ -33,18 +33,21 @@ const NIBBLE: [u32; 16] = {
 /// A nibble at a time: the device runs it over the whole EEPROM log for every value it reads and over
 /// every console frame, about three times as fast as bit by bit for 64 bytes of table (a table for
 /// whole bytes would take 1 KB of its flash).
-pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
-    for &byte in data {
-        crc ^= u32::from(byte);
+pub const fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    // (A `while`, as a const fn has no `for`.)
+    let mut i = 0;
+    while i < data.len() {
+        crc ^= data[i] as u32;
         crc = (crc >> 4) ^ NIBBLE[(crc & 0xF) as usize];
         crc = (crc >> 4) ^ NIBBLE[(crc & 0xF) as usize];
+        i += 1;
     }
     crc
 }
 
 /// One-shot CRC-32/IEEE over a single contiguous buffer (init `0xFFFF_FFFF`,
 /// finalize `!`). Used for the console frame's integrity field.
-pub fn crc32_ieee(data: &[u8]) -> u32 {
+pub const fn crc32_ieee(data: &[u8]) -> u32 {
     !crc32_update(0xFFFF_FFFF, data)
 }
 

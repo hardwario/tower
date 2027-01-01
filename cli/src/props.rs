@@ -1,23 +1,23 @@
 //! What a node reports and takes, in words: the names, the values, their units and ranges, and the
 //! order they are read in. For the gateway's screen (`gateway::tui`) and `tower nodes values` /
-//! `set` (`client::values`); the tables are the bridge's own (`tower_protocol::props`), so a
-//! property added there reads here by itself.
+//! `set` (`client::values`); the tables are the nodes' own (`tower_mqtt::tables`), so a property
+//! added there, or an app that is none of ours, reads here by itself.
 
 use tower_mqtt::payload;
-use tower_protocol::props::{self, Access, Kind, Prop, Type};
+use tower_protocol::props::{self, Access, Prop, Type};
+use tower_protocol::table::Table;
 
-/// The kind's properties in reading order: what it is for first (its own states and controls),
+/// The table's properties in reading order: what the node is for first (its own states and controls),
 /// then the common states, then the events, then the settings.
-pub(crate) fn ordered(kind: &'static Kind) -> impl Iterator<Item = &'static Prop> {
+pub(crate) fn ordered(table: &'static Table) -> impl Iterator<Item = &'static Prop> {
     let rank = |p: &Prop| match p.access {
         Access::Control => 0,
         Access::State => 1,
         Access::Event => 2,
         Access::Param | Access::LocalParam => 3,
     };
-    let own = kind.props.iter().map(|p| (0, p));
-    let common = props::COMMON.iter().map(|p| (1, p));
-    let mut all: Vec<_> = own.chain(common).collect();
+    let common = |p: &Prop| props::COMMON.iter().any(|c| c.id == p.id);
+    let mut all: Vec<_> = table.props.iter().map(|p| (common(p), p)).collect();
     // The room's temperature leads: it is what the node table shows, too.
     all.sort_by_key(|&(whose, p)| (rank(p), p.name != "temperature/climate", whose));
     all.into_iter().map(|(_, p)| p)
@@ -76,9 +76,19 @@ pub(crate) fn text(prop: Option<&Prop>, json: &serde_json::Value) -> String {
     }
 }
 
-/// Whether the property is a colour: a number, but written `0xRRGGBB`.
+/// Whether the property is a colour: a number, but written `0xRRGGBB`. By its name and its range: an app of
+/// one's own may call something else so.
 pub(crate) fn is_color(prop: &Prop) -> bool {
     prop.name == "color"
+        && matches!(
+            prop.ty,
+            Type::Number {
+                min: 0,
+                max: 0xFF_FFFF,
+                decimals: 0,
+                ..
+            }
+        )
 }
 
 /// A value as a person types it, as the wire has it; `None` for what the property does not take. A
@@ -161,7 +171,7 @@ mod tests {
 
     #[test]
     fn values_are_taken_as_people_type_them() {
-        let prop = |kind, name| props::kind(kind).unwrap().prop_named(name).unwrap();
+        let prop = |kind, name| Table::standard_named(kind).unwrap().prop_named(name).unwrap();
         let color = prop("control", "color");
         for text in ["0xff8000", "0XFF8000", "#ff8000", "FF8000", " ff8000 "] {
             assert_eq!(parse(color, text), Some(0xff8000), "{text}");
@@ -179,6 +189,12 @@ mod tests {
         ] {
             assert_eq!(parse(color, text), None, "{text}");
         }
+        // Something else that an app of one's own calls so.
+        let names = Prop {
+            ty: Type::Enum(&["red", "green"]),
+            ..*color
+        };
+        assert_eq!(parse(&names, "green"), Some(1));
         let delta = prop("climate", "report-delta");
         assert_eq!(parse(delta, "0,5"), parse(delta, "0.5"));
         assert!(parse(delta, "0.5").is_some());
@@ -195,18 +211,18 @@ mod tests {
     /// order, and what the node measures comes before its settings.
     #[test]
     fn every_property_is_listed_once() {
-        for kind in props::KINDS {
-            let listed: Vec<&str> = ordered(kind).map(|p| p.name).collect();
-            assert_eq!(listed.len(), kind.all().count(), "{}", kind.name);
-            for p in kind.all() {
+        for table in Table::standard() {
+            let listed: Vec<&str> = ordered(table).map(|p| p.name).collect();
+            assert_eq!(listed.len(), table.props.len(), "{}", table.name);
+            for p in table.props {
                 assert_eq!(listed.iter().filter(|n| **n == p.name).count(), 1, "{}", p.name);
                 assert!(!range(&p.ty).is_empty());
             }
-            let first_setting = ordered(kind)
+            let first_setting = ordered(table)
                 .position(|p| matches!(p.access, Access::Param | Access::LocalParam))
                 .unwrap();
             assert!(
-                ordered(kind)
+                ordered(table)
                     .skip(first_setting)
                     .all(|p| matches!(p.access, Access::Param | Access::LocalParam))
             );

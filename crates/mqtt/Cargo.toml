@@ -27,7 +27,8 @@ postcard = { workspace = true, features = ["use-std"] }
 serde = { workspace = true, features = ["std"] }
 serialport.workspace = true
 tracing.workspace = true
-tower-protocol.workspace = true
+# `alloc`: the property tables that nodes send (`src/tables.rs`).
+tower-protocol = { workspace = true, features = ["alloc"] }
 # The console's host side: the port, the session, the mgmt channel (crates/host).
 tower-host.workspace = true
 # The MQTT side (the bridge + the `nodes`/`net` client). rumqttc's synchronous

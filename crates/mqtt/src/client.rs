@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use rumqttc::{Client, Connection, Event as MqttEvent, Incoming, Outgoing, Publish, QoS};
 
-use crate::payload::{Node, RpcRequest, RpcResponse, State};
-use crate::{mqtt, tls, topics};
+use crate::payload::{Node, RpcRequest, RpcResponse, State, Table};
+use crate::topics::{self, Published};
+use crate::{mqtt, tls};
 use tower_host::term::sanitize_line;
 
 /// Where and how a client connects: the broker a `tower gateway` bridges through, its TLS, the
@@ -281,8 +282,9 @@ impl Session {
     }
 
     /// Subscribe to `filters` and hand every message the broker retains there to `take`; the
-    /// answer is the gateway's registry. The session stays subscribed: what comes after this
-    /// returned is new.
+    /// answer is the gateway's registry, each node with its table known (`Node::known_table`) if the
+    /// bridge has it: the tables are gathered too ([`take_table`]). The session stays subscribed: what
+    /// comes after this returned is new.
     ///
     /// The retained messages come right after the subscription and nothing says which is the last
     /// one: the registry's answer, asked for after it, marks the end, plus a moment of silence for
@@ -292,7 +294,13 @@ impl Session {
     /// `RETAINED_AT_ONCE`); on one TCP connection it loses nothing more than a clean session would.
     pub fn gather(&mut self, filters: &[String], mut take: impl FnMut(&Publish)) -> Result<Vec<Node>> {
         const SILENCE: Duration = Duration::from_millis(150);
-        for filter in filters {
+        let prefix = self.prefix.clone();
+        let mut take = |p: &Publish| {
+            if !take_table(&prefix, p) {
+                take(p);
+            }
+        };
+        for filter in filters.iter().chain([&topics::table_filter(&prefix)]) {
             self.client
                 .subscribe(filter, QoS::AtMostOnce)
                 .with_context(|| format!("subscribing to {filter}"))?;
@@ -356,6 +364,24 @@ impl Session {
                 .join(", ")
         )
     }
+}
+
+/// Learn the property table if `p` is one; whether it was. One that cannot be read leaves its nodes
+/// without, which their reader says.
+pub fn take_table(prefix: &str, p: &Publish) -> bool {
+    let Published::Table(fingerprint) = topics::classify_published(prefix, &p.topic) else {
+        return false;
+    };
+    if p.payload.is_empty() {
+        return true; // cleared: no node names it any more
+    }
+    let learned = serde_json::from_slice::<Table>(&p.payload)
+        .map_err(|e| e.to_string())
+        .and_then(|t| t.learn(fingerprint));
+    if let Err(why) = learned {
+        tracing::warn!("cannot read the property table {}: {why}", p.topic);
+    }
+    true
 }
 
 /// The data of an answer that says yes; the gateway's own words for one that says no.

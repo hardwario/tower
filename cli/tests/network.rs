@@ -29,8 +29,15 @@ struct Gateway {
 }
 
 impl Gateway {
-    /// Up, with both nodes in its registry.
+    /// Up, with both nodes in its registry. The port it is given was free a moment ago: if another
+    /// program took it meanwhile, again with another one.
     fn start() -> Self {
+        (0..5)
+            .find_map(|_| Self::start_on_a_free_port())
+            .expect("a port nobody takes")
+    }
+
+    fn start_on_a_free_port() -> Option<Self> {
         let mut scenario = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
         std::io::Write::write_all(
             &mut scenario,
@@ -66,15 +73,29 @@ impl Gateway {
             _scenario: scenario,
         };
         // The dongle and the broker answer in either order.
-        gateway.wait_log("registry: 2 node(s) · lamp · hall");
+        if gateway.wait_log_or(
+            "registry: 2 node(s) · lamp · hall",
+            "cannot host the embedded MQTT broker",
+        ) {
+            return None;
+        }
         gateway.wait_log("mqtt up");
-        gateway
+        Some(gateway)
     }
 
     /// Wait until a line of the service's log, from its start on, holds `text`.
     fn wait_log(&mut self, text: &str) {
+        self.wait_log_or(text, text);
+    }
+
+    /// The same, or until one holds `other`: whether it was that one.
+    fn wait_log_or(&mut self, text: &str, other: &str) -> bool {
         let end = Instant::now() + Duration::from_secs(30);
-        while !self.seen.iter().any(|line| line.contains(text)) {
+        loop {
+            let seen = |text: &str| self.seen.iter().any(|line| line.contains(text));
+            if seen(text) || seen(other) {
+                return !seen(text);
+            }
             match self
                 .log
                 .recv_timeout(end.saturating_duration_since(Instant::now()))

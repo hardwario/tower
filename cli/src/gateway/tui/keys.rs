@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{self, KeyCode, KeyModifiers, MouseButton, MouseE
 use tower_mqtt::engine::{FrontendCmd, Input};
 use tower_mqtt::payload::ShellReq;
 use tower_mqtt::topics;
-use tower_protocol::props::{self, Access, Prop, Type};
+use tower_protocol::props::{Access, Prop, Type};
 
 use super::{
     App, Asked, Modal, Node, PAIRING_WINDOW, Pane, Waits, Wanted, dialogs, poll_ports, start_cable, values,
@@ -558,7 +558,7 @@ fn take_back(app: &mut App, node: u32, waits: Waits, what: &str) {
 }
 
 fn known_prop(app: &App, node: u32, prop: &str) -> Option<&'static Prop> {
-    props::kind(&app.node(node)?.view.kind)?.prop_named(prop)
+    app.node(node)?.view.table?.prop_named(prop)
 }
 
 /// A key in an open dialog, which the caller has taken out of `app.modal`: what is not put back

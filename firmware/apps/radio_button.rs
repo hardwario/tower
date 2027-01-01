@@ -20,10 +20,11 @@ use tower_protocol::props::{self, button};
 
 const KIND: props::Kind = button::KIND;
 static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
 static COMMANDS: &[shell::Entry] = &[taf::NODE_COMMANDS, taf::BUTTON_COMMANDS];
 
 async fn run(b: Board) {
-    taf::run(tower::taf_base!(b), &KIND, &SETTINGS).await
+    taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
 }
 
 app!(run, commands: COMMANDS, settings: &SETTINGS);

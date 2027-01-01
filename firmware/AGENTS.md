@@ -6,7 +6,8 @@ in `apps/` (`[[bin]]`, `--bin`). Its guides are in [`docs/firmware/`](../docs/fi
 with [sdk.md](../docs/firmware/sdk.md); [docs/README.md](../docs/README.md) is the index.
 
 - A new radio app goes on taf ([docs/firmware/taf.md](../docs/firmware/taf.md), which also holds
-  the app contract every radio app keeps): declare its kind in `crates/protocol/src/props.rs`,
+  the app contract every radio app keeps): declare its kind (a standard app's in
+  `crates/protocol/src/props.rs`, any other's in its own file, as `examples/taf_tally.rs` does),
   write its task, nothing else.
 - `lcd_games` keeps one file per game in `apps/lcd_games/`, pulled in with `#[path]`, so `just
   lists` still sees one `apps/*.rs`.

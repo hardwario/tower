@@ -23,7 +23,7 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 
 # The crates under test (by path, never by tag or registry version).
-tower-protocol = { path = "../crates/protocol" }
+tower-protocol = { path = "../crates/protocol", features = ["alloc"] }
 tower-kv = { path = "../crates/kv" }
 tower-shell = { path = "../crates/shell" }
 tower-radio = { path = "../crates/radio" }
@@ -57,6 +57,13 @@ bench = false
 [[bin]]
 name = "protocol_radio"
 path = "fuzz_targets/protocol_radio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_table"
+path = "fuzz_targets/protocol_table.rs"
 test = false
 doc = false
 bench = false

@@ -54,6 +54,7 @@ mod control {
 
     const KIND: props::Kind = control::KIND;
     pub(super) static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+    static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
     pub(super) static COMMANDS: &[shell::Entry] =
         &[taf::NODE_COMMANDS, taf::BUTTON_COMMANDS, strip_player::MENU];
 
@@ -244,7 +245,7 @@ mod control {
         let base = tower::taf_base!(b);
         base.spawner
             .spawn(control_task(relay, base.kv, base.i2c).unwrap());
-        taf::run(base, &KIND, &SETTINGS).await
+        taf::run(base, &KIND, &SETTINGS, &TABLE).await
     }
 }
 

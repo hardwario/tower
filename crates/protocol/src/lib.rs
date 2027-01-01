@@ -58,6 +58,7 @@ pub mod msg;
 pub mod props;
 pub mod radio;
 pub mod ring;
+pub mod table;
 
 pub use msg::*;
 use serde::Serialize;

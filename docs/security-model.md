@@ -234,6 +234,16 @@ in the middle of one (`NodeRevealKey` answers `MGMT_BUSY`).
   ignored and cleared. Payload sizes and request ids are bounded;
   duplicate requests (QoS 1 redelivery) are dropped; node names are printable and unique; keys
   are redacted in the TUI's MQTT mirror.
+- **What a node says about itself is checked** (`tower_protocol::table::check`, fuzzed): a property table
+  comes from the node and becomes MQTT topics, JSON and a file name, so the bridge takes it only whole, with
+  the fingerprint it asked for, and when it passes: names of lowercase letters, digits and `-` (no topic
+  level, wildcard or path can be made of them), none twice, units without control characters, ranges in
+  order, 64 properties and 2,048 bytes at most. The fingerprint is a CRC-32: it names a table and finds a
+  damaged one, it does not prove who wrote it. Only a paired node is asked, a piece nobody asked for is not
+  taken, and one node teaches 64 tables at most while the bridge runs. One that lies can give its own values
+  false names, and, if it is the first with a fingerprint made to match, those of the other nodes with that
+  app too (never the standard apps': their tables are built in, and no node is asked for them). The files in
+  the data folder (`tables/`) pass the same check when they are read.
 
 ### 4.4.1 The app's local API: MCP (`crates/hub/src/api`, `crates/hub/src/mcp`)
 

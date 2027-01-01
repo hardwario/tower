@@ -77,6 +77,7 @@ function node(num: number, kind: string, name: string, sleeping: boolean, silent
     addr_num: num,
     name,
     kind,
+    table: null,
     sleeping,
     unnamed: false,
     last_seen: silentS,

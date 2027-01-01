@@ -27,10 +27,10 @@ pub enum Error {
     Invalid(String),
     /// No node of that address in the gateway's registry.
     UnknownNode(u32),
-    /// The node's kind is not known yet (it has not introduced itself since the gateway started),
-    /// so a set cannot be checked against its property table.
+    /// The node's property table is not known yet (it has not introduced itself to this gateway, or
+    /// not yet described its app), so a set cannot be checked against it.
     KindUnknown(u32),
-    /// The node's kind has no property of that name.
+    /// The node's table has no property of that name.
     NoSuchProperty { kind: &'static str, property: String },
     /// The property cannot be set over the radio.
     NotSettable {
@@ -85,8 +85,8 @@ impl std::fmt::Display for Error {
             Self::UnknownNode(addr) => write!(f, "the gateway has no node {}", topics::node_hex(*addr)),
             Self::KindUnknown(addr) => write!(
                 f,
-                "the kind of node {} is not known yet (it has not introduced itself since the gateway \
-                 started), so the set cannot be checked; try again once its values appear",
+                "the properties of node {} are not known yet (it has not described itself to this \
+                 gateway), so the set cannot be checked; try again once its values appear",
                 topics::node_hex(*addr)
             ),
             Self::NoSuchProperty { kind, property } => {

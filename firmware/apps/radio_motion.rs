@@ -23,6 +23,7 @@ use tower_protocol::props::{self, motion};
 
 const KIND: props::Kind = motion::KIND;
 static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
 static COMMANDS: &[shell::Entry] = &[taf::NODE_COMMANDS, taf::BUTTON_COMMANDS];
 
 /// The detector threshold of each `sensitivity` (ADC counts of the band-pass signal); the PIR
@@ -105,7 +106,7 @@ async fn detector(mut pir: Pir) {
 
 async fn run(b: Board) {
     b.spawner.spawn(detector(Pir::new(b.pir)).unwrap());
-    taf::run(tower::taf_base!(b), &KIND, &SETTINGS).await
+    taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
 }
 
 app!(run, commands: COMMANDS, settings: &SETTINGS);

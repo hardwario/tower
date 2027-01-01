@@ -156,7 +156,7 @@ impl State {
             key: bytes(PAIRED),
             key_day: 0,
             flags: 0,
-            kind: 0,
+            table: 0,
             name: Default::default(),
         };
         let mut io = Io {

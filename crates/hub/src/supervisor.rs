@@ -26,6 +26,7 @@
 //! the hub thread, the service's stop flag (set when the hub thread ends) and the ports the app
 //! claims, never the service's state.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -57,6 +58,7 @@ pub(crate) fn spawn(
     hub: Sender<HubMsg>,
     stop: Arc<AtomicBool>,
     ports: Arc<Ports>,
+    tables: Option<PathBuf>,
 ) -> std::io::Result<Arc<Retune>> {
     let retune = Arc::new(Retune::default());
     let supervisor = Supervisor {
@@ -64,6 +66,7 @@ pub(crate) fn spawn(
         stop,
         ports,
         retune: retune.clone(),
+        tables,
     };
     std::thread::Builder::new()
         .name("hub-supervisor".into())
@@ -195,8 +198,8 @@ fn find_dongle(named: Option<&str>, ports: &[Port]) -> Found {
     }
 }
 
-/// The gateway's configuration from the settings (local mode).
-pub(crate) fn gateway_config(settings: &Settings) -> GatewayConfig {
+/// The gateway's configuration from the settings (local mode), and the data folder's `tables`.
+pub(crate) fn gateway_config(settings: &Settings, tables: Option<PathBuf>) -> GatewayConfig {
     let broker = &settings.broker;
     let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
     GatewayConfig {
@@ -214,6 +217,7 @@ pub(crate) fn gateway_config(settings: &Settings) -> GatewayConfig {
         },
         reset: settings.gateway.reset_on_attach,
         client_id: None,
+        tables,
     }
 }
 
@@ -223,6 +227,8 @@ struct Supervisor {
     /// The ports the app is flashing or pairing on (kept off), and the nudge after a flash.
     ports: Arc<Ports>,
     retune: Arc<Retune>,
+    /// Where the gateway keeps the property tables of nodes that described themselves.
+    tables: Option<PathBuf>,
 }
 
 /// What to do after a failed start.
@@ -263,7 +269,7 @@ impl Supervisor {
     /// One try at starting the gateway with `settings`: `None` once it ran (and ended), else what
     /// to wait for before the next.
     fn attempt(&self, settings: &Arc<Settings>, simulated: Option<&Scenario>) -> Option<Next> {
-        let config = gateway_config(settings);
+        let config = gateway_config(settings, self.tables.clone());
         let (port, started) = match simulated {
             Some(scenario) => {
                 let port = simulate::PORT.to_string();
@@ -483,7 +489,7 @@ mod tests {
     #[test]
     fn the_settings_make_the_gateway_config() {
         let mut settings = Settings::default();
-        let config = gateway_config(&settings);
+        let config = gateway_config(&settings, None);
         assert_eq!(config.port, None, "auto picks the dongle");
         assert_eq!((config.user, config.password), (None, None));
         let Link::Embedded { listen, identity, .. } = config.link else {
@@ -495,7 +501,7 @@ mod tests {
         settings.gateway.port = "/dev/ttyUSB3".into();
         settings.broker.username = "tower".into();
         settings.broker.password = "secret".into();
-        let config = gateway_config(&settings);
+        let config = gateway_config(&settings, None);
         assert_eq!(config.port.as_deref(), Some("/dev/ttyUSB3"));
         assert_eq!(config.user.as_deref(), Some("tower"));
         assert_eq!(config.password.as_deref(), Some("secret"));

@@ -8,6 +8,7 @@ use tower_protocol::mgmt::{MGMT_OK, MgmtOp, TX_DELIVERED};
 use tower_protocol::msg::RadioStat;
 use tower_protocol::props::{common, control};
 use tower_protocol::radio::{MAX_RADIO_PAYLOAD, NodeCmd, NodeMsg, decode_node_msg, encode_node_cmd};
+use tower_protocol::table::Table;
 use tower_sim::link::App;
 use tower_sim::world::{Heard, Id, MS, SECOND, World};
 
@@ -57,6 +58,12 @@ pub struct Node {
 impl Node {
     pub fn listens(&self) -> bool {
         self.app == App::Control
+    }
+
+    /// What a value for it carries of its table.
+    pub fn mark(&self) -> u16 {
+        let app = if self.listens() { "control" } else { "button" };
+        Table::standard_named(app).unwrap().mark()
     }
 
     /// Something to set on it, and the range of its values.
@@ -167,7 +174,7 @@ impl Network {
             addr: self.nodes[i].addr,
             name: None,
             flags: Some(0),
-            kind: None,
+            table: None,
         };
         let update = self.w.ask(self.gateway, op);
         let answer = self.w.answer(self.gateway, SECOND, update);
@@ -223,7 +230,8 @@ impl Network {
     /// Put a value for a node into the gateway's queue, for `ttl` seconds.
     pub fn push(&mut self, i: usize, value: i32, ttl: u16) -> u16 {
         let (id, ..) = self.nodes[i].property();
-        self.command(i, &NodeCmd::Set { id, value }, ttl)
+        let table = self.nodes[i].mark();
+        self.command(i, &NodeCmd::Set { table, id, value }, ttl)
     }
 
     /// Put any command for a node there.
@@ -250,10 +258,40 @@ impl Network {
             self.w.press(self.nodes[i].id, 100 * MS);
         }
         self.hear_node(i, limit, |m| match m {
-            NodeMsg::Report(values) => values.contains(&(id, value)).then_some(()),
+            NodeMsg::Report { values, .. } => values.contains(&(id, value)).then_some(()),
             _ => None,
         })
         .is_some()
+    }
+
+    /// Have a node describe itself, as the bridge does: its table, from the pieces that arrive, and how
+    /// often it was asked.
+    pub fn table(&mut self, i: usize, limit: u64) -> Option<(Vec<u8>, u32)> {
+        let (end, mut have, mut asked) = (self.w.now + limit, Vec::new(), 0);
+        while self.w.now < end {
+            let from = have.len() as u16;
+            let push = self.command(i, &NodeCmd::Table { from }, 600);
+            asked += 1;
+            if self.w.answer(self.gateway, SECOND, push)?.0 != MGMT_OK {
+                return None;
+            }
+            if !self.nodes[i].listens() {
+                self.w.press(self.nodes[i].id, 100 * MS);
+            }
+            // The next piece, until none comes for a while.
+            while let Some(last) = self.hear_node(i, 15 * SECOND, |m| match m {
+                NodeMsg::Table { from, last, data } if usize::from(*from) == have.len() => {
+                    have.extend_from_slice(data);
+                    Some(*last)
+                }
+                _ => None,
+            }) {
+                if last {
+                    return Some((have, asked));
+                }
+            }
+        }
+        None
     }
 
     pub fn renew(&mut self, i: usize) -> u16 {

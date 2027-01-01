@@ -80,6 +80,8 @@ export interface Node {
   name: string;
   /** `""` until the bridge heard the node's `NodeInfo`. */
   kind: string;
+  /** The fingerprint of its property table (`tables/{fingerprint}`), `null` until it is known. */
+  table: string | null;
   sleeping: boolean;
   unnamed: boolean;
   /** Not aged between registry refreshes: use `heard_ts` for liveness. */

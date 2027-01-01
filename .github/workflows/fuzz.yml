@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [protocol_frames, protocol_radio, kv_store, shell_kernels, radio_kernels, net_kernels]
+        target: [protocol_frames, protocol_radio, protocol_table, kv_store, shell_kernels, radio_kernels, net_kernels]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

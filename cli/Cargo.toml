@@ -47,7 +47,7 @@ serde_json.workspace = true
 uuid.workspace = true
 # Single source of truth for the wire format, shared with the firmware and the HIL harness:
 # all three build this one source tree by path (crates/protocol), so they cannot drift.
-tower-protocol.workspace = true
+tower-protocol = { workspace = true, features = ["alloc"] }
 # STM32 ROM UART-bootloader control (flash / erase / chip info / reset pulses), crates/flasher.
 tower-flasher.workspace = true
 # The console's host side (port, session, mgmt, terminal-safe text, the data folder),

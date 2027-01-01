@@ -9,7 +9,7 @@ Three layers:
 
 | Layer | Where | What |
 |-------|-------|------|
-| The property schema | `crates/protocol/src/props.rs` (`tower_protocol::props`) | Each app kind's property table: the contract between node and host |
+| The property schema | `crates/protocol/src/props.rs` (`tower_protocol::props`), `table.rs` | What a property table is: the contract between node and host. The common properties and the standard apps' tables are there; an app of one's own has its table in its own source file, and the node tells it to the host (*A node describes itself*) |
 | The kernels | `crates/taf` (`tower-taf`, `no_std`, host-tested) | Report policy, wall clock, weekly program, thermostat demand |
 | The runtime | `src/taf/` (`tower::taf`) | Radio, pairing, settings, reports, downlinks, remote shell, time sync, watchdog |
 
@@ -110,7 +110,8 @@ What every taf app does, so a user meets the same device whatever it measures:
   from the moment it is made, also of a period that runs (a shorter one does not wait for the old one
   to end); only `hold-time`, `click-timeout` and `band` are read at the start.
 - **Downlinks**: `Set` (a control or a setting; a setting is stored before the app hears of it),
-  `Time`, `Describe` (the bridge asks a node it does not know yet) and remote shell lines. Every
+  `Time`, `Describe` (the bridge asks a node it does not know yet), `Table` (the bridge asks for the
+  property table, *A node describes itself*) and remote shell lines. Every
   set is confirmed by a report, also one that changed nothing; the report of a control waits until
   the app has applied the set (it asks for the next one, `next_set`), so that it carries the new
   value.
@@ -128,26 +129,59 @@ What every taf app does, so a user meets the same device whatever it measures:
   calendar, which the radio's hopping depends on).
 - **Watchdog**: the runtime feeds it; a wedged node resets.
 
+## A node describes itself
+
+A node sends its values as numbers with a property id. What they mean (the name, the type, the unit,
+the range, what can be set) is in the app's **property table**, and the node carries that table in
+its flash. So a host needs no knowledge of the app: nobody rebuilds `tower` for a new one.
+
+- **The fingerprint.** `taf::table(&KIND)` makes the table's bytes when the firmware is compiled. Every
+  `Info` names their fingerprint (a CRC-32), 5 bytes more at most in a message the node sends anyway.
+- **The table itself goes up only when the host asks for it** (`NodeCmd::Table`), which is when it
+  meets that fingerprint for the first time: in pieces of 67 bytes, each in an uplink of its own, 6 to 11
+  for the standard apps' sizes. The node stops at the first lost one, and the host asks again for the rest.
+  The host keeps the table in its data folder (`tables/`), so it is asked for **once per firmware**, not once
+  per node, per pairing or per start. The tables of the standard apps are built into the host: those
+  nodes are never asked at all.
+- **What it costs a battery**: about ten uplinks once in the life of a firmware, as much as two or three
+  hours of heartbeats. **Flash**: the table (350 to 710 B in the standard apps) and the code that sends it,
+  1.7 to 2.2 KB together. RAM: 32 B.
+- **Values that came before the table** wait in the bridge and are published when it is whole.
+- **Every value and every set carries 16 bits of the fingerprint** (its mark). A board that is flashed with
+  another app while no host listens is not read by the old table until its next heartbeat: the first value
+  that does not match makes the host ask, and a set that was made for the old app changes nothing.
+- **The table is checked twice** by the same code (`tower_protocol::table::check`): a mistake in an app's
+  table is a compile error, and a host takes nothing from a node that does not pass (names as MQTT topics
+  need them, no name or id twice, ranges, lengths).
+- The table travels as plain text inside the encrypted frames: names, units and ranges. Nothing else of the
+  app is in it.
+
+On MQTT every node names its table and `tables/{fingerprint}` has it as JSON, for any program
+([`docs/cli/mqtt-api.md`](../cli/mqtt-api.md)). `tower nodes values` and `tower nodes set` read it there.
+
 ## Writing an app
 
-1. **Declare the kind** in `crates/protocol/src/props.rs`: a `pub mod <kind>` with its property
-   ids (from `APP_BASE`; the common ones use the ids below), its tables of enum names and a
-   `KIND`, then add it to `KINDS`. Per property: a name (the MQTT topic leaf and the shell
-   setting's name: lowercase letters, digits and `-`), a type (`Bool`, `Number { min, max,
-   decimals, unit }`, `Enum(names)`), an access (`State`, `Control`, `Event`, `Param`,
-   `LocalParam`) and, for a setting, a default. A state that is one of several readings of
-   the same quantity joins a group, `group/member` (a new thermometer is `temperature/<where
-   it sits>`): two topic levels, for states only, and no property is named as a group alone.
-   The kind's `class` (sleeping or listening) and `time` (it needs the wall clock) go with it,
-   and its `id`: the next free number (the bridge stores it in the gateway's registry, so a
-   number is never reused for another kind; the `kind_ids_are_pinned` test lists them).
-   The tables are folded into `RADIO_TAG`: rebuild every end and reinstall the CLI.
-2. **Write the app** in `apps/radio_<kind>.rs` (the firmware name is how the bridge finds the
-   kind). In outline (`apps/radio_motion.rs` is the full one):
+[`examples/taf_tally.rs`](../../firmware/examples/taf_tally.rs) is a whole app of this kind in one file,
+for a bare Core Module: copy it and change it.
+
+1. **Declare the kind**, a `const KIND: Kind` in the app's file. Its `name` (up to 16 bytes) is
+   what the host shows; `class` is sleeping or listening; `time` says that it needs the wall clock. `id`
+   never leaves the node: it picks the 16 EEPROM keys of the app's settings, 1 to 13, and a board that is
+   flashed with one app after another needs a different one for each (the standard apps have 1 to 5, the
+   example 6). Then its properties, ids from `APP_BASE` (the common ones use the ids below; settings 16 to
+   31). Per property: a name (the MQTT topic leaf and the shell setting's name: lowercase letters,
+   digits and `-`), a type (`Bool`, `Number { min, max, decimals, unit }`, `Enum(names)`), an access
+   (`State`, `Control`, `Event`, `Param`, `LocalParam`) and, for a setting, a default. A state that is one
+   of several readings of the same quantity joins a group, `group/member` (a new thermometer is
+   `temperature/<where it sits>`): two topic levels, for states only, and no property is named as a
+   group alone. A table has 64 properties and 2,048 bytes at most, the common ones included; of an app's
+   own, the runtime has room for 9 states and controls and 6 events (more do not compile).
+2. **Write the app.** In outline (`apps/radio_motion.rs` is a full one):
 
    ```rust
-   const KIND: props::Kind = props::motion::KIND;
+   const KIND: Kind = Kind { id: 6, name: "tally", class: Class::Sleeping, time: false, props: &[...] };
    static SETTINGS: [shell::Setting; taf::settings_len(&KIND)] = taf::settings(&KIND);
+   static TABLE: [u8; taf::table_len(&KIND)] = taf::table(&KIND);
    static COMMANDS: &[shell::Entry] = &[taf::NODE_COMMANDS, taf::BUTTON_COMMANDS];
 
    #[embassy_executor::task]
@@ -162,19 +196,25 @@ What every taf app does, so a user meets the same device whatever it measures:
 
    async fn run(b: Board) {
        b.spawner.spawn(detector(Pir::new(b.pir)).unwrap());
-       taf::run(tower::taf_base!(b), &KIND, &SETTINGS).await
+       taf::run(tower::taf_base!(b), &KIND, &SETTINGS, &TABLE).await
    }
    app!(run, commands: COMMANDS, settings: &SETTINGS);
    ```
 
-3. **List it**: a `[[bin]]` in `Cargo.toml`, the `apps` and `ram-budget` lists of the `justfile`
-   (`just lists` checks the first), and CI's RAM list.
+3. **Flash it and pair the node** (`just run example taf_tally`). A moment after it joined,
+   `tower nodes values <node>` shows its values with their names and units.
+
+**A standard app** (one of `apps/`, which every host knows without asking) differs in two things: its kind is
+a module of `crates/protocol/src/props.rs`, listed in `KINDS`, and the app is listed: a `[[bin]]` in
+`Cargo.toml`, the `apps` and `ram-budget` lists of the `justfile` (`just lists` checks the first), and CI's
+RAM list. A change of its table does not move `RADIO_TAG`: an older host meets a fingerprint it does not
+have and asks.
 
 ### The runtime's API
 
 | Call | What |
 |------|------|
-| `taf::run(base, &KIND, &SETTINGS)` | The runtime; never returns. `tower::taf_base!(b)` moves what it needs out of the `Board` (the radio, the LED, the Core button, the TMP112's I²C bus, shared as `base.i2c` for app drivers on it, and the accelerometer's interrupt); `taf_base!(b, no_button)` leaves the Core button to the app (an LCD Module shares its line; pair with `request_pairing` then) |
+| `taf::run(base, &KIND, &SETTINGS, &TABLE)` | The runtime; never returns. `tower::taf_base!(b)` moves what it needs out of the `Board` (the radio, the LED, the Core button, the TMP112's I²C bus, shared as `base.i2c` for app drivers on it, and the accelerometer's interrupt); `taf_base!(b, no_button)` leaves the Core button to the app (an LCD Module shares its line; pair with `request_pairing` then) |
 | `taf::report(id, value)` | A state's or control's current value; cheap, the runtime decides when it goes up (any change is news) |
 | `taf::report_delta(id, value, delta)` | The same for a measured value that moves all the time (humidity, pressure): news only once it is `delta` away from the value last sent |
 | `taf::forget(id)` | Stop reporting a value whose sensor went away (it leaves the heartbeat's full report too) |
@@ -192,6 +232,7 @@ What every taf app does, so a user meets the same device whatever it measures:
 | `taf::addr()`, `taf::gateway()` | This node's radio address; the gateway it is paired with |
 | `taf::temperature()` | The Core Module's temperature (centi °C) as the runtime last read it; `None` before the first read and once the thermometer stopped answering |
 | `taf::temperature_sampled().await` | Wakes with each new temperature sample, and with `None` when the thermometer stopped answering (one waiter: the app) |
+| `taf::settings(&KIND)`, `taf::table(&KIND)` | The app's `SETTINGS` and `TABLE`, made when it is compiled (with `settings_len`, `table_len` for the arrays' lengths) |
 | `taf::NODE_COMMANDS`, `taf::BUTTON_COMMANDS` | The standard shell commands, for the app's `COMMANDS` |
 
 ### EEPROM keys
@@ -208,8 +249,8 @@ never takes the old app's settings for its own (the common ones it keeps). An ap
 | `0x41`, `0x42` | `radio_control` (the last state of the Power Module's relay and of the Relay Module's, for `relay-boot last`) |
 | `0x50..=0x5E` | `lcd_games` (the best score of each game and control) |
 | `0x80` | `radio_gateway` (the registry's format marker) |
-| `0x81..=0x83` | `radio_gateway` (the node registry's buckets) |
-| `0x84..=0x85` | `radio_gateway` (the new keys of unfinished key renewals; `0x86` is reserved) |
+| `0x81..=0x84` | `radio_gateway` (the node registry's buckets) |
+| `0x85..=0x86` | `radio_gateway` (the new keys of unfinished key renewals) |
 | `0x87` | `radio_gateway` (the hours it has run, which the age of a node key is measured in) |
 
 The data EEPROM outlives a reflash, so every product app takes locals of its own, the gateway
@@ -273,8 +314,8 @@ and a remote shell: 5.3 KB of 9.2 KB `radio_control` (6.7 KB of 8.3 KB before T6
   `variant Suspend<n>` is one await, with the locals it keeps.
 
 **Flash is the other limit.** The runtime is in every app, so code added to it lands in all of
-them; the tightest are `radio_thermostat` on the r2 (13.0 KB of its 192 KB free, at opt-level "z",
-with the screen) and `radio_control` on the r2 (18.9 KB; 2026-12-31, TASKS.md, T72).
+them; the tightest are `radio_thermostat` on the r2 (9.3 KB of its 192 KB free, at opt-level "z",
+with the screen) and `radio_control` on the r2 (13.8 KB; 2027-01-01, TASKS.md, T77).
 `just fw ci` prints every bin's free flash and warns under 2 KB (`tools/check_ram_budget.py`).
 Lessons from winning it back:
 

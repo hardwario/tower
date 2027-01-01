@@ -185,7 +185,8 @@ pub(crate) struct NodeSetup {
 
 impl NodeSpec {
     pub(crate) fn resolve(&self, taken: &mut Vec<u32>) -> Result<Vec<NodeSetup>, String> {
-        let kind = props::kind(&self.kind).ok_or_else(|| format!("kind: no kind {:?}", self.kind))?;
+        let kind = crate::simulate::kind_named(&self.kind)
+            .ok_or_else(|| format!("kind: no kind {:?}", self.kind))?;
         if self.count == 0 {
             return Err("count: 0".into());
         }

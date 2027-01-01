@@ -37,7 +37,7 @@ prefixed packages; the Rust crate name is `tower_X`).
 
 | Path | Package | What it is |
 |------|---------|------------|
-| `crates/protocol` | `tower-protocol` | The wire contract (`no_std`): COBS + CRC-32 framing, the postcard console / management / radio schemas, the taf apps' property tables (`props`), the schema tags derived from them; plus the device console's TX ring of encoded payloads (`ring`). |
+| `crates/protocol` | `tower-protocol` | The wire contract (`no_std`): COBS + CRC-32 framing, the postcard console / management / radio schemas, the taf apps' property tables (`props`) and how a node sends its own to a host (`table`), the schema tags derived from the schemas; plus the device console's TX ring of encoded payloads (`ring`). |
 | `crates/kv` | `tower-kv` | Power-loss-safe EEPROM key-value codec behind the SDK's `tower::storage::Kv` (`no_std`, hardware-free). |
 | `crates/net` | `tower-net` | Decision kernels of the radio network layer's security invariants (replay, TX-counter watermark, ACK, FHSS epoch, pairing, CCM nonce), the X25519 of the pairing (on the module: x25519-cm0, MIT, `LICENSE-x25519-cm0`, assembly made by `tools/x25519_cm0.py`), and the hop-slot plan of a listening node (`slot`). Not the network layer itself (`tower::radio::net`). |
 | `crates/radio` | `tower-radio` | Radio timing / CCM / compliance logic (duty token buckets, time-on-air, FHSS hop permutation). Not the SPIRIT1 driver (`tower::radio`). |

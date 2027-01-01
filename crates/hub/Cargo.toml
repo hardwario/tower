@@ -19,7 +19,7 @@ tower-mqtt = { workspace = true, features = ["embedded-broker"] }
 tower-flasher.workspace = true
 # The property tables a set is checked against; the simulated dongle speaks the console's
 # management records and the radio's envelopes.
-tower-protocol.workspace = true
+tower-protocol = { workspace = true, features = ["alloc"] }
 postcard = { workspace = true, features = ["use-std"] }
 heapless.workspace = true
 # The simulated dongle keeps the real one's limits (its registry's size, its queue's), and

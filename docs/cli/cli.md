@@ -337,6 +337,11 @@ tower nodes values lamp power-relay                # off
 tower nodes set lamp power-relay on                # power-relay on
 ```
 
+An app of one's own needs nothing here: its node describes itself ([taf.md](../firmware/taf.md)), once per
+firmware, and the bridge keeps what it learned in `tables/` of the data folder (*Command history* says where
+that is). Until the description has arrived, a few seconds after the node is first heard, its values are
+not shown and a set is refused with that reason.
+
 `tower nodes set` checks the property and the value itself (exit `1`; the bridge refuses a wrong
 one only in its own log), then waits until the node reports the new value: at once from a listening
 node, after its next wake from a sleeping one. `--timeout` is how long (default 2 min, then exit

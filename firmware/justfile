@@ -164,6 +164,7 @@ examples:
     @echo strip
     @echo strip_thermometer
     @echo strip_tilt
+    @echo taf_tally
     @echo thermometer
     @echo watchdog
 

@@ -629,6 +629,7 @@ mod tests {
             addr: "0x0000ab12".into(),
             name: "evil\x1b]52;c;aGk=\x07\n[tower] ok".into(),
             kind: "push\u{202E}button".into(),
+            table: None,
             sleeping: true,
             unnamed: false,
             last_seen: Some(3),

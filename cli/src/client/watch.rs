@@ -9,9 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use rumqttc::{Event as MqttEvent, Incoming, Publish, QoS};
 use tower_host::term::sanitize_line;
+use tower_mqtt::client::take_table;
 use tower_mqtt::payload::{Node, PropEvent, State, Status};
 use tower_mqtt::topics::{self, Published};
-use tower_protocol::props;
 
 use super::Session;
 use crate::EXIT_OK;
@@ -45,8 +45,8 @@ impl Report<'_> {
     fn line(&self, form: Form) -> String {
         let prop = self
             .node
-            .and_then(|n| props::kind(&n.kind))
-            .and_then(|k| k.prop_named(self.property));
+            .and_then(Node::known_table)
+            .and_then(|t| t.prop_named(self.property));
         let name = self.node.map_or("", |n| n.name.as_str());
         let addr = topics::node_hex(self.addr);
         let time = i64::try_from(self.ts)
@@ -91,7 +91,7 @@ impl Report<'_> {
                     field(name),
                     self.kind(),
                     field(self.property),
-                    unit(prop)
+                    field(unit(prop))
                 )
             }
         }
@@ -155,6 +155,11 @@ impl Watch {
                 let event: PropEvent = serde_json::from_slice(&p.payload).ok()?;
                 Some(report(addr, &prop, event.ts, &event.value, Some(event.count)))
             }
+            // Of a node whose app the bridge did not know until now.
+            Published::Table(_) => {
+                take_table(&self.prefix, p);
+                None
+            }
             Published::Status => {
                 let status: Status = serde_json::from_slice(&p.payload).ok()?;
                 eprintln!("[tower] the gateway is {}", sanitize_line(&status.state));
@@ -176,6 +181,7 @@ pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<u8>
         format!("{nodes}/state/#"),
         format!("{nodes}/event/+"),
         topics::gateway_status(&s.prefix),
+        topics::table_filter(&s.prefix),
     ];
     let mut watch = Watch {
         prefix: s.prefix.clone(),
@@ -241,15 +247,23 @@ pub(super) fn run(s: &mut Session, node: Option<&str>, form: Form) -> Result<u8>
 
 #[cfg(test)]
 mod tests {
+    use tower_mqtt::tables;
+    use tower_protocol::table::Table;
+
     use super::*;
 
     const NODE: &str = "tower/nodes/0x0000ab12";
+
+    fn table_of(kind: &str) -> Option<String> {
+        Table::standard_named(kind).map(|t| tables::hex(t.fingerprint))
+    }
 
     fn watch(form: Form) -> Watch {
         let node = Node {
             addr: "0x0000ab12".into(),
             name: "=hall, \"north\"\x1b[2J".into(),
             kind: "climate".into(),
+            table: table_of("climate"),
             sleeping: true,
             unnamed: false,
             last_seen: None,
@@ -339,7 +353,11 @@ mod tests {
             watch.hear(&publish(&topic, r#"{"value":false,"ts":1700000120}"#)),
             None
         );
-        assert_eq!(watch.hear(&publish("tower/nodes/0x0000cd34", r#"{"addr":"0x0000cd34","name":"lamp","kind":"control","sleeping":false,"unnamed":false,"last_seen":0,"rssi":-60,"uplinks":1,"queued":0,"renewing":false}"#)), None);
+        let lamp = format!(
+            r#"{{"addr":"0x0000cd34","name":"lamp","kind":"control","table":"{}","sleeping":false,"unnamed":false,"last_seen":0,"rssi":-60,"uplinks":1,"queued":0,"renewing":false}}"#,
+            table_of("control").unwrap()
+        );
+        assert_eq!(watch.hear(&publish("tower/nodes/0x0000cd34", &lamp)), None);
         let line = untimed(watch.hear(&publish(
             "tower/nodes/0x0000cd34/state/color",
             r#"{"value":65280,"ts":1700000000}"#,

@@ -1,12 +1,12 @@
 //! What a node reports, for a reader: the property's name in words, its value with the unit, and
-//! which rows the Values pane has. The tables are the bridge's own (`tower_protocol::props`), so
-//! a property added there shows here by itself.
+//! which rows the Values pane has. The tables are the nodes' own (`tower_mqtt::tables`), so a
+//! property added there, or an app that is none of ours, shows here by itself.
 
 use std::time::Duration;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use tower_protocol::props::{self, Access, Prop, Type};
+use tower_protocol::props::{Access, Prop, Type};
 
 use super::{App, Node};
 pub(super) use crate::props::{is_color, label, ordered, parse, plain, takes, text, typed, unit};
@@ -61,7 +61,7 @@ fn health_of(silent: Option<Duration>, heartbeat: u64) -> Health {
 pub(super) struct Row {
     /// The property's topic name.
     pub name: String,
-    /// Its entry in the kind's table; `None` for a node whose kind is not a standard app.
+    /// Its entry in the node's table; `None` for a node whose table is not known.
     pub prop: Option<&'static Prop>,
 }
 
@@ -98,8 +98,8 @@ impl App {
         };
         let addr = node.addr();
         let known = |name: &str| self.reading(addr, name).is_some();
-        let mut rows: Vec<Row> = match props::kind(&node.view.kind) {
-            Some(kind) => ordered(kind)
+        let mut rows: Vec<Row> = match node.view.table {
+            Some(table) => ordered(table)
                 .filter(|p| p.access == Access::Control || known(p.name))
                 .map(|p| Row {
                     name: p.name.to_string(),
@@ -108,7 +108,7 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        // What the table does not have (the kind is not known): as it came.
+        // What the table does not have (or the table is not known): as it came.
         if let Some(readings) = self.readings.get(&addr) {
             for name in readings.keys() {
                 if !rows.iter().any(|r| r.name == *name) {
@@ -188,6 +188,8 @@ pub(super) fn headline(app: &App, addr: u32) -> Option<Span<'static>> {
 
 #[cfg(test)]
 mod tests {
+    use tower_protocol::table::Table;
+
     use super::*;
 
     #[test]
@@ -198,10 +200,10 @@ mod tests {
                 .map(|s| s.content.to_string())
                 .collect::<String>()
         };
-        let climate = props::kind("climate").unwrap();
+        let climate = Table::standard_named("climate").unwrap();
         assert_eq!(text(climate.prop_named("co2"), 812.into()), "812 ppm");
         assert_eq!(text(climate.prop_named("led"), true.into()), "● on");
-        let control = props::kind("control").unwrap();
+        let control = Table::standard_named("control").unwrap();
         assert_eq!(text(control.prop_named("color"), 0xff00.into()), "██ 0x00ff00");
         assert_eq!(text(None, "click".into()), "click");
         assert_eq!(
