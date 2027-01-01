@@ -14,8 +14,10 @@
 #
 # Signing (tag runs only, in the `signing` environment): Developer ID, hardened runtime and
 # notarization for the macOS app, its dmg and the universal `tower`; Azure Artifact Signing
-# (Authenticode) for the two Windows exes. The sign jobs are separate from the builds, so no
-# dependency's build script ever runs next to a credential.
+# (Authenticode) for the two Windows exes and the app's installer. The sign jobs are separate from
+# the builds, so no dependency's build script ever runs next to a credential. The installer holds the
+# signed app, so it is packed after the first signature and gets its own after that: the environment's
+# reviewer is asked twice.
 #
 # What the maintainer creates for it: a GitHub environment `signing` limited to `v*` tags with a
 # required reviewer, holding the secrets APPLE_CERTIFICATE (a base64 `.p12`),
@@ -250,7 +252,8 @@ jobs:
           retention-days: 7
 
   # TOWER Playground: the macOS app (universal; signed, notarized and put in a dmg by sign-macos),
-  # the Linux AppImage and .deb package (final here) and the Windows portable exe (signed by sign).
+  # the Linux AppImage and .deb package (final here) and the Windows portable folder (signed by sign;
+  # `installer` packs the installer around it).
   # The build is build-gui.yml, which nightly.yml runs every night too.
   build-gui:
     name: App
@@ -260,38 +263,29 @@ jobs:
           (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
     uses: ./.github/workflows/build-gui.yml
 
-  # The product firmware from the same commit, as raw images for `tower flash`: the matched set
-  # for this release's `tower` and TOWER Playground (same schema tags), so a kit user needs no
-  # embedded toolchain.
+  # The product firmware as an archive for `tower flash`: the images build-gui.yml built and put into the
+  # app, so the matched set of this release (same schema tags) is the same bytes in both.
   firmware:
-    name: Build firmware images
-    needs: verify
-    if: >-
-      ${{ !cancelled() && (needs.verify.result == 'success' ||
-          (needs.verify.result == 'skipped' && github.ref_type != 'tag')) }}
+    name: Pack the firmware images
+    needs: build-gui
+    if: ${{ !cancelled() && needs.build-gui.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust (what rust-toolchain.toml names)
-        run: rustup toolchain install
-      - name: Install flip-link (the firmware linker)
-        run: cargo install --locked --version 0.1.12 flip-link
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - name: The folder's name
+        run: echo "FOLDER=tower-firmware-$(python3 tools/version.py)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          just-version: 1.60.0
-      # The set is the recipe's (firmware/tools/bundle.py): which images, how each is built, the RAM
-      # budget of exactly these, the README.md and the licences.
-      - name: Build + package
+          name: firmware-images
+          path: ${{ env.FOLDER }}
+      - name: Package
         run: |
-          folder="tower-firmware-$(python3 tools/version.py)"
-          just fw bundle "$folder"
-          zip -qr "$folder.zip" "$folder"
-          sha256sum "$folder.zip" > "$folder.zip.sha256"
-          ls -l "$folder"
+          zip -qr "$FOLDER.zip" "$FOLDER"
+          sha256sum "$FOLDER.zip" > "$FOLDER.zip.sha256"
+          ls -l "$FOLDER"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware
@@ -302,8 +296,8 @@ jobs:
           retention-days: 7
 
   # Authenticode signing of the two Windows exes (the app and `tower`) with Azure Artifact
-  # Signing. A job of its own, so only these steps can get the OIDC token, in the `signing`
-  # environment, which admits only release tags.
+  # Signing (.github/actions/sign-windows). A job of its own, so only these steps can get the OIDC
+  # token, in the `signing` environment, which admits only release tags.
   sign:
     name: Sign (Windows)
     needs: [build-cli, build-gui]
@@ -320,73 +314,142 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: unsigned-*windows*
           path: unsigned
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      # Our own two exes only: both link everything else statically. The Node.js beside the app has the
+      # signature of its makers, which signing it again would replace.
+      - name: Take our own two exes
+        run: |
+          set -euo pipefail
+          mkdir sign
+          mv unsigned/unsigned-windows/tower-gui-*-windows-x64-portable/"TOWER Playground.exe" sign/
+          mv unsigned/unsigned-cli-x86_64-pc-windows-msvc/tower-cli-*/tower.exe sign/
+      - uses: ./.github/actions/sign-windows
         with:
+          folder: sign
+          count: 2
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      # Our own two exes only: both link everything else statically, and there is no installer.
-      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          endpoint: https://weu.codesigning.azure.net/
-          signing-account-name: hardwario
-          certificate-profile-name: hardwario
-          files-folder: ${{ github.workspace }}\unsigned
-          files-folder-filter: exe
-          files-folder-recurse: true
-          file-digest: SHA256
-          # The certificates live about three days; only the timestamp keeps a signature valid
-          # after that.
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          description: HARDWARIO TOWER
-          description-url: https://github.com/hardwario/tower
-          # Its tools fresh from their sources: a cached copy could have been saved by a build job
-          # (whose npm and Cargo build scripts run) and would then run here, with the signing
-          # login active.
-          cache-dependencies: false
-          # The Azure CLI login above; the other credential types would only be tried and fail
-          # first.
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
-      - name: Verify the signatures
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem unsigned -Recurse -Filter *.exe
-          if ($files.Count -ne 2) { Write-Error "expected the app and the CLI, found: $($files.FullName -join ', ')"; exit 1 }
-          foreach ($f in $files) {
-            $sig = Get-AuthenticodeSignature $f.FullName
-            "{0}: {1}, signed by {2}, timestamped by {3}" -f $f.Name, $sig.Status, $sig.SignerCertificate.Subject, $sig.TimeStamperCertificate.Subject
-            if ($sig.Status -ne 'Valid') { Write-Error "$($f.Name): signature $($sig.Status): $($sig.StatusMessage)"; exit 1 }
-            if ($sig.SignerCertificate.Subject -notlike '*HARDWARIO a.s.*') { Write-Error "$($f.Name): signed by $($sig.SignerCertificate.Subject)"; exit 1 }
-            if (-not $sig.TimeStamperCertificate) { Write-Error "$($f.Name): no timestamp"; exit 1 }
-          }
       - name: Package
         run: |
           set -euo pipefail
           mkdir -p out
-          cp unsigned/unsigned-windows/tower-gui-*-windows-x64-portable.exe out/
-          cd unsigned/unsigned-cli-x86_64-pc-windows-msvc
-          name=$(echo tower-cli-*)
-          7z a -bd "../../out/$name.zip" "$name" > /dev/null
-          cd ../../out
+          mv "sign/TOWER Playground.exe" unsigned/unsigned-windows/tower-gui-*-windows-x64-portable/
+          mv sign/tower.exe unsigned/unsigned-cli-x86_64-pc-windows-msvc/tower-cli-*/
+          for folder in unsigned/unsigned-windows/tower-gui-*-portable unsigned/unsigned-cli-*/tower-cli-*; do
+            (cd "$(dirname "$folder")" && 7z a -bd "$GITHUB_WORKSPACE/out/$(basename "$folder").zip" "$(basename "$folder")" > /dev/null)
+          done
+          cd out
           for f in *; do sha256sum "$f" > "$f.sha256"; done
           ls -la
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: out/*
+          if-no-files-found: error
+      # For the installer: the same folder with the signed app in it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows
+          path: unsigned/unsigned-windows
+          if-no-files-found: error
+          retention-days: 7
+
+  # The app's Windows installer, packed around the signed app. Tauri's own tool packs it, with everything
+  # npm brings, so this job has no credential. A dry run packs the unsigned app the same way, so this is
+  # tried before a tag too (build-gui.yml installs and starts one of its own).
+  installer:
+    name: Pack the installer (Windows)
+    needs: [build-gui, sign]
+    if: >-
+      ${{ !cancelled() && needs.build-gui.result == 'success' && (needs.sign.result == 'success' ||
+          (needs.sign.result == 'skipped' && github.ref_type != 'tag')) }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install Rust (what rust-toolchain.toml names)
+        run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ github.ref_type == 'tag' && 'signed-windows' || 'unsigned-windows' }}
+          path: app
+      # `--no-binary-patching`: Tauri would write into the exe and break its signature.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          folder="$(echo app/tower-gui-*-portable)"
+          mkdir -p target/release out
+          cp "$folder/TOWER Playground.exe" target/release/tower-gui.exe
+          cp -R "$folder/firmware" "$folder/flows" gui/src-tauri/
+          cd gui
+          npm ci
+          npx tauri bundle --config src-tauri/tauri.release.conf.json --bundles nsis --no-binary-patching
+          cd ..
+          cp target/release/bundle/nsis/*-setup.exe "out/tower-gui-$(python3 tools/version.py)-windows-x64-setup.exe"
+          # What it installs is the very app that came, signature and all.
+          7z e -bd -ocheck out/*-setup.exe tower-gui.exe > /dev/null
+          cmp "$folder/TOWER Playground.exe" check/tower-gui.exe
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-installer
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # As `sign`, for the installer.
+  sign-installer:
+    name: Sign the installer (Windows)
+    needs: installer
+    if: ${{ !cancelled() && needs.installer.result == 'success' && github.ref_type == 'tag' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: signing
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packed-installer
+          path: sign
+      - uses: ./.github/actions/sign-windows
+        with:
+          folder: sign
+          count: 1
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Checksum
+        run: |
+          cd sign
+          for f in *.exe; do sha256sum "$f" > "$f.sha256"; done
+          ls -la
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: sign/*
           if-no-files-found: error
 
   # Developer ID signing and notarization of the macOS app, its dmg and the universal `tower`, in
@@ -457,6 +520,8 @@ jobs:
           # The app, stapled so that it opens offline too.
           ditto -x -k unsigned/unsigned-macos/tower-gui-app.zip work
           app="work/TOWER Playground.app"
+          # Node.js in it (the Flows page) keeps the signature of its makers, and the rights its compiler
+          # needs: without `--deep` only the app itself is signed.
           sign "$app"
           codesign --verify --strict --verbose=2 "$app"
           ditto -c -k --keepParent "$app" work/app.zip
@@ -518,7 +583,7 @@ jobs:
   # immutable releases are enabled).
   publish:
     name: Attest + publish release
-    needs: [build-cli, build-gui, firmware, sign, sign-macos]
+    needs: [build-cli, build-gui, firmware, sign, sign-installer, sign-macos]
     # Only a pushed tag: a dry run started on a tag must not replace the assets of its release.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -534,6 +599,10 @@ jobs:
         with:
           name: windows
           path: artifacts/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer
+          path: artifacts/windows-installer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos
@@ -569,7 +638,8 @@ jobs:
           v="$GITHUB_REF_NAME"
           expected=()
           for f in "tower-gui-$v-macos-universal.dmg" "tower-gui-$v-linux-x86_64.AppImage" \
-                   "tower-gui-$v-linux-amd64.deb" "tower-gui-$v-windows-x64-portable.exe" \
+                   "tower-gui-$v-linux-amd64.deb" \
+                   "tower-gui-$v-windows-x64-setup.exe" "tower-gui-$v-windows-x64-portable.zip" \
                    "tower-cli-$v-x86_64-unknown-linux-gnu.tar.gz" "tower-cli-$v-aarch64-unknown-linux-gnu.tar.gz" \
                    "tower-cli-$v-armv7-unknown-linux-gnueabihf.tar.gz" "tower-cli-$v-universal-apple-darwin.tar.gz" \
                    "tower-cli-$v-x86_64-pc-windows-msvc.zip" "tower-firmware-$v.zip"; do
@@ -617,7 +687,8 @@ jobs:
             | macOS 11 or later (Apple Silicon and Intel) | `tower-gui-${{ github.ref_name }}-macos-universal.dmg` |
             | Ubuntu 22.04 or later x86_64, installed with its menu entry and icon | `tower-gui-${{ github.ref_name }}-linux-amd64.deb` |
             | Linux x86_64, without installing | `tower-gui-${{ github.ref_name }}-linux-x86_64.AppImage` |
-            | Windows 10 and 11 x64 | `tower-gui-${{ github.ref_name }}-windows-x64-portable.exe` |
+            | Windows 10 and 11 x64, installed for you alone, without an administrator | `tower-gui-${{ github.ref_name }}-windows-x64-setup.exe` |
+            | Windows 10 and 11 x64, without installing: unpack it, then start `TOWER Playground.exe` in it | `tower-gui-${{ github.ref_name }}-windows-x64-portable.zip` |
 
             ### tower CLI
             The host CLI/TUI for the TOWER console link (`cli/` in this repository): decodes the

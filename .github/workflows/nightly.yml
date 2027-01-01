@@ -65,7 +65,8 @@ jobs:
           fi
 
   # TOWER Playground: the artifacts `linux` (the AppImage and the .deb), `unsigned-macos` (the dmg, and the
-  # zipped app release.yml signs) and `unsigned-windows` (the portable exe). Unsigned: macOS asks
+  # zipped app release.yml signs) and `unsigned-windows` (the installer and the
+  # portable folder). Unsigned: macOS asks
   # before it opens the app (System Settings, Privacy & Security, Open Anyway), Windows
   # SmartScreen shows "More info", then "Run anyway".
   app:

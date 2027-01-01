@@ -1,0 +1,76 @@
+# Authenticode signing of every exe in one folder with Azure Artifact Signing, and the proof that it
+# worked. For release.yml's two Windows sign jobs: the programs first, then the installer with the signed
+# program in it. Only their job's OIDC token opens the account; nothing here is a secret.
+
+name: Sign for Windows
+description: Sign every exe of a folder with HARDWARIO's certificate and verify the signatures
+
+inputs:
+  folder:
+    description: The folder, relative to the workspace
+    required: true
+  count:
+    description: How many exes there must be
+    required: true
+  client-id:
+    description: The Entra app's client ID
+    required: true
+  tenant-id:
+    description: The Entra tenant
+    required: true
+  subscription-id:
+    description: The Azure subscription
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+    - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        endpoint: https://weu.codesigning.azure.net/
+        signing-account-name: hardwario
+        certificate-profile-name: hardwario
+        files-folder: ${{ github.workspace }}\${{ inputs.folder }}
+        files-folder-filter: exe
+        file-digest: SHA256
+        # The certificates live about three days; only the timestamp keeps a signature valid
+        # after that.
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        description: HARDWARIO TOWER
+        description-url: https://github.com/hardwario/tower
+        # Its tools fresh from their sources: a cached copy could have been saved by a build job
+        # (whose npm and Cargo build scripts run) and would then run here, with the signing
+        # login active.
+        cache-dependencies: false
+        # The Azure CLI login above; the other credential types would only be tried and fail
+        # first.
+        exclude-environment-credential: true
+        exclude-workload-identity-credential: true
+        exclude-managed-identity-credential: true
+        exclude-shared-token-cache-credential: true
+        exclude-visual-studio-credential: true
+        exclude-visual-studio-code-credential: true
+        exclude-azure-powershell-credential: true
+        exclude-azure-developer-cli-credential: true
+        exclude-interactive-browser-credential: true
+    - name: Verify the signatures
+      shell: pwsh
+      env:
+        FOLDER: ${{ inputs.folder }}
+        COUNT: ${{ inputs.count }}
+      run: |
+        $files = @(Get-ChildItem $env:FOLDER -Filter *.exe)
+        if ($files.Count -ne [int]$env:COUNT) { Write-Error "expected $env:COUNT, found: $($files.FullName -join ', ')"; exit 1 }
+        foreach ($f in $files) {
+          $sig = Get-AuthenticodeSignature $f.FullName
+          "{0}: {1}, signed by {2}, timestamped by {3}" -f $f.Name, $sig.Status, $sig.SignerCertificate.Subject, $sig.TimeStamperCertificate.Subject
+          if ($sig.Status -ne 'Valid') { Write-Error "$($f.Name): signature $($sig.Status): $($sig.StatusMessage)"; exit 1 }
+          if ($sig.SignerCertificate.Subject -notlike '*HARDWARIO a.s.*') { Write-Error "$($f.Name): signed by $($sig.SignerCertificate.Subject)"; exit 1 }
+          if (-not $sig.TimeStamperCertificate) { Write-Error "$($f.Name): no timestamp"; exit 1 }
+        }

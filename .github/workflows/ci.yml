@@ -146,7 +146,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: gui/package-lock.json
+          cache-dependency-path: |
+            gui/package-lock.json
+            gui/node-red/package-lock.json
       - name: Install the WebView's libraries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -182,6 +184,12 @@ jobs:
         run: cargo clippy -p tower-gui --all-targets --locked -- -D warnings
       - name: test (tower-gui)
         run: cargo test -p tower-gui --locked
+      # `just gui flows-test`: a program of its own beside the app, so each system starts, guards and ends
+      # it its own way. The official Node.js is downloaded and checked against its checksum.
+      - name: Node-RED behind the Flows page
+        run: |
+          node scripts/flows.ts
+          cargo test -p tower-hub --test flows --locked -- --ignored
 
   # 2. The firmware workspace (thumbv6m). Runs inside firmware/ so its .cargo/config.toml (target
   #    + flip-link) applies; `just fw ci` is the same set locally.
@@ -258,3 +266,7 @@ jobs:
       - name: npm audit (the app's front end)
         working-directory: gui
         run: npm audit --audit-level=moderate
+      # Node-RED's (gui/node-red/package-lock.json), with the exceptions the script names.
+      - name: npm audit (Node-RED, the Flows page)
+        working-directory: gui
+        run: node scripts/flows-audit.ts
