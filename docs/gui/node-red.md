@@ -1,4 +1,9 @@
-# Node-RED: what it did for TOWER users, and the GUI without it
+# Node-RED: what it did for TOWER users, and what the GUI does with it
+
+> **Revised 2027-01-01 (D46): Node-RED is part of TOWER Playground.** This page is the survey behind D21, which
+> had left it out. Its findings and measurements hold; its conclusion does not. What is built is T83 in
+> [TASKS.md](../../TASKS.md): Node-RED and its dashboard in every installer, started when somebody first opens the
+> Functions page, next to the core that works without it.
 
 The previous TOWER generation (BigClown, then HARDWARIO with the C SDK `twr-sdk`) shipped Node-RED
 inside its desktop app, HARDWARIO Playground. This page records what Node-RED was in Playground,
@@ -405,7 +410,10 @@ What not bundling gives up is a visual editor one click away. The app can make u
 it: rules as forms, and a *Connect* page with the broker address, the login and the example
 flows to copy, linking to a Node-RED that already answers at `127.0.0.1:1880`.
 
-## Decision D21 (decided 2026-12-09)
+## Decision D21 (decided 2026-12-09, revised 2027-01-01)
+
+Revised by D46: the app bundles Node-RED, in the form of option (b) below, with Dashboard 2.0 and a page of its own.
+The maintainer's reason: it is a key component of Playground. What follows is the decision as it was made.
 
 **Does the TOWER GUI bundle Node-RED? (a) No.**
 

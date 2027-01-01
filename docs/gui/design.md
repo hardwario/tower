@@ -42,8 +42,8 @@ The window is the app, and it behaves the same on macOS, Windows and Linux (D30,
 ## The sidebar and the pages
 
 The sidebar: the brand logo (the symbol when folded, reversed in dark); the navigation, in
-order: **Dashboard** (gauge), **Nodes** (radio), **Rules** (bell), **History** (table), **MQTT**
-(new icon `message`), **Devices** (plug), **Connect** (new icon `link`), **Settings** (sliders),
+order: **Dashboard** (gauge), **Nodes** (radio), **Rules** (bell), **Functions** (Node-RED, new icon
+`flow`), **History** (table), **MQTT** (new icon `message`), **Devices** (plug), **Connect** (new icon `link`), **Settings** (sliders),
 **Manual** (book); badges: Nodes = the count of nodes needing attention (unnamed, or silent
 beyond 3 x their heartbeat), Devices = 1 while the dongle needs flashing (`wrong_firmware`,
 `schema_mismatch`); the `PrefsSwitcher` (theme, language), copied; a status block: the
@@ -55,13 +55,14 @@ detail; the sidebar scrolls when 16 do not fit), then "Broker 127.0.0.1:1883" an
 
 | Page | Purpose | Replaces in Playground |
 |---|---|---|
-| Dashboard | generated cards, one per node, charts, controls | the Node-RED dashboard (dropped, D21) |
+| Dashboard | generated cards, one per node, charts, controls | the Node-RED dashboard, for what needs no design of its own |
 | Nodes | pairing, the registry, rename, remove, node detail (properties by access, events, remote shell), the gateway card | Devices + Radio manager; the gateway TUI's nodes table, shell dialog, pairing menu |
-| Rules | when / and only if / then rules, notifications, rule log, examples | Node-RED flows, Blockly (dropped) |
+| Rules | when / and only if / then rules, notifications, rule log, examples | the simple Node-RED flows; Blockly (dropped) |
+| Functions | Node-RED inside the app: the editor, its dashboard, example flows (D46, T83) | Functions and Dashboard |
 | History | charts and table of stored values, events, CSV / XLSX export | nothing (new) |
 | MQTT | the explorer: a ring of every message, filters, retained flag, pins, publish | Messages (50-message limit, no search or export: fixed) |
 | Devices | USB boards: the dongle and Core Modules; flash from the matched set or a file; console; cable pairing | Firmware; `tower devices`, `tower console`, `tower nodes add --port` |
-| Connect | the broker, the REST API, tokens, example flows, Home Assistant, Node-RED | Settings' connection info; the Node-RED tab |
+| Connect | the broker, the REST API, tokens, example flows, Home Assistant, Node-RED | Settings' connection info |
 | Settings | General, Gateway, Broker, History, API, MQTT explorer, Notifications, About | Settings |
 | Manual | the bundled manual, TOC, screenshots | Help links |
 
@@ -107,8 +108,8 @@ contract below.
 ### Dashboard
 
 - **Purpose**: see every node at a glance and act on it without leaving the page; the
-  replacement for the old Node-RED dashboard (D21), with no configuration: pairing a node
-  creates its card.
+  ready-made counterpart of a Node-RED dashboard, with no configuration: pairing a node
+  creates its card. A dashboard of one's own design is made in Functions (D46).
 - **Page head**: the last-update chip (the newest `ts` of any state, mono), a span
   `SegmentedControl` (1h, 6h, 24h, 7d, 30d, 90d, 365d; localStorage), "Reset zoom".
 - **Body**: a 2-column grid (1 column under 860 px) of `NodeCard`s in the stored order (*Dashboard
@@ -182,8 +183,8 @@ contract below.
 ### Rules
 
 - **Purpose**: the "when / and only if / then" rules a user composes, the examples, the
-  notifications section and the rule log: the replacement for the old Node-RED flows and Blockly
-  (D21). The data is `tower-rules`' (`crates/rules`). Rules run while
+  notifications section and the rule log: what most old Node-RED flows did, as a form. What a
+  form cannot do is a flow in Functions (D46). The data is `tower-rules`' (`crates/rules`). Rules run while
   TOWER Playground is open; the page says so under its head.
 - **Page head**: "New rule"; "Examples" (the base examples, each opening the editor prefilled
   with the user's nodes substituted for the placeholder addresses).
@@ -298,11 +299,22 @@ contract below.
   events `flash-progress`, `devices-changed`, `console-line`, `console-state`;
   `lib/devices.ts`.
 
+### Functions
+
+- **Purpose**: Node-RED inside the app (D46): wiring flows by hand, integrations, a dashboard of
+  one's own design. The plan and the security rules are T83 in [TASKS.md](../../TASKS.md).
+- **Body**: the Node-RED editor in a frame filling the page; above it the state (off, starting, running,
+  failed), "Open in the browser", "Open the dashboard", "Examples", Restart.
+- **States**: never opened (what Node-RED is, one button to start it); starting; failed (the last lines
+  of its log, Restart); turned off in Settings.
+- **Runs** from the first time the page is opened, and then with the app, so flows work while another page
+  is shown. Closing the app ends it, like the rules.
+
 ### Connect
 
-- **Purpose**: everything an outside tool needs to compose with the app (D21): the broker's
-  address and login, the REST API and its token, a Home Assistant snippet generator, Node-RED
-  detection and the bundled example flows, a pointer to webhooks.
+- **Purpose**: everything an outside tool needs to compose with the app: the broker's
+  address and login, the REST API and its token, a Home Assistant snippet generator, an outside
+  Node-RED, a pointer to webhooks.
 - **MQTT broker**: the address, "anonymous on loopback" or the login, TLS on or off, a "Serve on
   the network" link into Settings, a `CopyBlock` with `mosquitto_sub -h 127.0.0.1 -t 'tower/#'
   -v`, a topic cheat sheet with the prefix filled in, a link to the MQTT API reference.
@@ -312,15 +324,13 @@ contract below.
   with `availability` on `gateway/status`, or a `switch:` with `command_topic` on `set/{prop}`;
   copy. MQTT discovery (config topics published by the bridge) stays open, as
   [node-red.md](node-red.md) says; the generator is the interim.
-- **Node-RED**: `probe_node_red` says "answers at http://127.0.0.1:1880" with Open, else how to
-  install it and point an mqtt-broker node at 127.0.0.1:1883; the bundled example flows under
-  `gui/examples/node-red/` (all events to the debug pane, a thermometer chart, a relay switch, a
-  webhook relay) with Copy JSON / Save.
+- **Node-RED**: a link to Functions; for a Node-RED that runs elsewhere, how to point its mqtt-broker
+  node at the app's broker.
 - **Webhooks**: one sentence pointing at the Rules page.
 - **States**: the API off (the section shows how to turn it on); the broker external (the
   address of the remote target; the login hidden).
-- **Uses**: the snapshot's `broker`, `api`, `settings`; `regenerate_token`, `probe_node_red`,
-  `save_example_flow`, `open_link`.
+- **Uses**: the snapshot's `broker`, `api`, `settings`; `regenerate_token`,
+  `open_link`.
 
 ### Settings
 
@@ -539,7 +549,7 @@ in `api.ts`).
   `flash_firmware {port, source: {bundled} | {file}, run} -> {bytes, elapsed_ms}`;
   `cancel_flash`; `reset_device {port, bootloader}`; `open_console {port}`; `close_console`;
   `console_send {line} -> {id}`; `console_complete {partial} -> {completions}`.
-- Connect: `probe_node_red -> {url} | null`; `save_example_flow {name} -> {path} | null`.
+- Functions: the state of Node-RED, start, restart, the address with its token; set with T83.
 
 The Rust side (`gui/src-tauri/src/commands.rs`): the app owns the service
 (`tower_hub::Service`, stopped at the exit) and every command calls it through a handle
@@ -647,9 +657,10 @@ the release line) come before phase 1.
 | 3. Firmware | **Devices**: USB list, flash from the bundled matched set or a file, reset, cable pairing; the `wrong_firmware` / `schema_mismatch` banner actions; the first-run card | `tower-flasher` in the app (UART and DFU), the matched images bundled at build time, port discovery with `Describe`, the gateway pause around flashing its dongle, cable pairing | console | M |
 | 4. Dashboard and history | **Dashboard** (generated `NodeCard`s, sparklines, a chart per card, maximize, drag, the stored layout); **History** (series picker, charts, table, events, CSV / XLSX, data range); sidebar node lines with health | SQLite history, `get_history` bucketing, `get_events`, export, `dashboard.json` | property cards, pages, hidden props, °F | L |
 | 5. Rules | **Rules** (list, inline editor, examples, test actions, log, OS notifications, webhooks); the "node silent" notification | `tower-rules` and its runner (timers, notify, webhooks), `rules.json`, the rule log, the fuzz target | thresholds drawn in charts | M |
-| 6. Connect | **Connect** (broker, REST API with token, Home Assistant generator, Node-RED probe and example flows); Settings Broker (network, login, TLS, external), API, retention, explorer size; "Reveal key" | the REST API (`/api/v1`, OpenAPI, the token on every request, the loopback rules), `/metrics`, the broker modes, retention, `docs/rest-api.md`, the security-model additions | MQTT discovery, `/mcp` | M |
+| 6. Connect | **Connect** (broker, REST API with token, Home Assistant generator, an outside Node-RED); Settings Broker (network, login, TLS, external), API, retention, explorer size; "Reveal key" | the REST API (`/api/v1`, OpenAPI, the token on every request, the loopback rules), `/metrics`, the broker modes, retention, `docs/rest-api.md`, the security-model additions | MQTT discovery, `/mcp` | M |
 | 7. Finish | **Manual** (`docs/gui/manual/`, screenshots), `sk` / `de` / `pl`, the **Console**, the radio sparkline, dashboard customisation, open at login, notices, release packaging and the signing dry run | console framing in the app, radio samples, the notices script, `release.yml` | a phone dashboard, Rust-written rules, `/mcp` | L |
 
 Phases 1 and 2 prove the architecture; phase 3 is early because a fresh user cannot reach phase
-4 without flashing a node image; after phase 4 the app replaces Playground for display and
-switching, after phase 5 for automation.
+4 without flashing a node image. Node-RED (T83) comes after phase 3 and waits for none of the later
+phases: with it the app replaces Playground for flows, and for dashboards built by hand; phase 4 adds the ready-made
+dashboard and history, phase 5 the rules.
