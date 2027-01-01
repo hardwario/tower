@@ -22,7 +22,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -120,9 +120,9 @@ pub struct Running {
     mqtt: Thread,
     /// Hangs up when the MQTT thread ends.
     mqtt_ended: mpsc::Receiver<()>,
-    /// Set before the engine ends: the connection to the broker ends with its last messages, and is not
+    /// Told before the engine ends: the connection to the broker ends with its last messages, and is not
     /// made again.
-    stopping: Arc<AtomicBool>,
+    link: Arc<link::Shared>,
     broker: Option<EmbeddedBroker>,
 }
 
@@ -130,11 +130,16 @@ pub struct Running {
 /// milliseconds, unless the broker is slow or not there.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
+/// How long a connect under way may take to end when the bridge does. One to a broker on this computer
+/// takes milliseconds, and ends in order before the next bridge connects; one to a broker that is not there
+/// has nothing to bring out, and nobody waits for it (Windows alone takes two seconds to refuse one).
+const CONNECTING: Duration = Duration::from_millis(500);
+
 impl Drop for Running {
     fn drop(&mut self) {
         // The engine says that the gateway is offline, closes the connection to the broker behind that,
         // and hangs up on the others.
-        self.stopping.store(true, Ordering::SeqCst);
+        self.link.stopping.store(true, Ordering::SeqCst);
         let _ = self.stop.send(Input::Stop { clear: self.clear });
         for thread in [self.engine.take(), self.serial.take(), self.ticker.take()] {
             let _ = thread.map(JoinHandle::join);
@@ -142,7 +147,10 @@ impl Drop for Running {
         // Not joined: it may be in the middle of a connect to a broker that is not there. It holds
         // nothing, and ends by itself.
         self.mqtt.unpark();
-        let _ = self.mqtt_ended.recv_timeout(LAST_WORDS);
+        let up = self.link.up.load(Ordering::SeqCst);
+        let _ = self
+            .mqtt_ended
+            .recv_timeout(if up { LAST_WORDS } else { CONNECTING });
     }
 }
 
@@ -317,12 +325,12 @@ impl Bridge {
         })?;
 
         let input = input_tx.clone();
-        let stopping = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(link::Shared::default());
         let (ending, mqtt_ended) = mpsc::channel::<()>();
         let mqtt = {
-            let (prefix, stopping) = (prefix.clone(), stopping.clone());
+            let (prefix, shared) = (prefix.clone(), shared.clone());
             thread("mqtt").spawn(move || {
-                link::run(connection, input, &target.host, &prefix, &stopping);
+                link::run(connection, input, &target.host, &prefix, &shared);
                 drop(ending);
             })?
         };
@@ -382,7 +390,7 @@ impl Bridge {
                 ticker: Some(ticker),
                 mqtt: mqtt.thread().clone(),
                 mqtt_ended,
-                stopping,
+                link: shared,
                 broker: hosted,
             },
         })
@@ -703,19 +711,24 @@ mod tests {
         heard("PairingCancel");
     }
 
-    /// A broker that is not there holds nobody up.
+    /// A broker that is not there, or that takes the connection and then says nothing, holds nobody up.
     #[test]
     fn a_bridge_without_its_broker_stops_too() {
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = free.local_addr().unwrap().to_string();
+        let addresses = [&mute, &free].map(|l| l.local_addr().unwrap().to_string());
         drop(free);
-        let bridge = bridge(BrokerChoice::External(Server {
-            address,
-            ..Server::default()
-        }));
-        let stopping = std::time::Instant::now();
-        bridge.stop();
-        assert!(stopping.elapsed() < Duration::from_secs(1));
+        for address in addresses {
+            let bridge = bridge(BrokerChoice::External(Server {
+                address,
+                ..Server::default()
+            }));
+            // The connection is under way, not about to begin.
+            std::thread::sleep(Duration::from_millis(100));
+            let stopping = std::time::Instant::now();
+            bridge.stop();
+            assert!(stopping.elapsed() < LAST_WORDS, "{:?}", stopping.elapsed());
+        }
     }
 
     #[test]

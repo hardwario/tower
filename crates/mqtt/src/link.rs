@@ -77,6 +77,15 @@ pub(crate) fn client(
     Client::new(opts, REQUEST_CAP)
 }
 
+/// What the bridge and the thread of its connection ([`run`]) tell each other.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// The bridge ends: set before its engine does.
+    pub stopping: AtomicBool,
+    /// The broker has taken the connection, so the last messages have a way out.
+    pub up: AtomicBool,
+}
+
 /// Drive the rumqttc connection loop, translating broker events into engine inputs.
 /// rumqttc reconnects internally; we report link edges and, while the link is down
 /// (including *before the first connect*), each distinct connect error once, so a wrong
@@ -84,7 +93,7 @@ pub(crate) fn client(
 /// silently forever. `host` is what the client dials (named in the TLS handshake hint). Runs
 /// until the engine hangs up.
 ///
-/// Once `stopping` is set (the bridge ends, and the broker may live on for another one) it runs until the
+/// Once [`Shared::stopping`] is set (the bridge ends, and the broker may live on for another one) it runs until the
 /// client's Disconnect is out, whatever became of the engine, or the link is down. It does not dial again
 /// then: a new connection would leave its last will behind.
 ///
@@ -100,7 +109,7 @@ pub(crate) fn run(
     input: Sender<Input>,
     host: &str,
     prefix: &str,
-    stopping: &AtomicBool,
+    Shared { stopping, up }: &Shared,
 ) {
     let mut was_up = false;
     let mut last_err: Option<String> = None;
@@ -127,6 +136,7 @@ pub(crate) fn run(
             Err(_) if leaving => return,
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) => {
                 was_up = true;
+                up.store(true, Ordering::SeqCst);
                 last_err = None;
                 input.send(Input::MqttUp).is_ok()
             }
@@ -141,6 +151,7 @@ pub(crate) fn run(
                 .is_ok(),
             Ok(_) => true,
             Err(e) => {
+                up.store(false, Ordering::SeqCst);
                 set_aside(&mut connection.eventloop, &mut unsent, handed_back, prefix);
                 // A link that breaks again and again must not pile them up.
                 let over = unsent.len().saturating_sub(BACKLOG_CAP);
@@ -257,7 +268,7 @@ mod tests {
         let (client, connection) = Client::new(options("bridge".into(), target, None), REQUEST_CAP);
         let (input, inputs) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            run(connection, input, "127.0.0.1", "tower/", &AtomicBool::new(false));
+            run(connection, input, "127.0.0.1", "tower/", &Shared::default());
         });
         (client, inputs)
     }
