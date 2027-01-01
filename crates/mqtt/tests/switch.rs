@@ -16,6 +16,7 @@ use tower_mqtt::config::Server;
 use tower_mqtt::engine::{Input, SerialMsg, Uplink};
 use tower_mqtt::login::Credentials;
 use tower_mqtt::serial::Outbound;
+use tower_mqtt::topics::is_diagnostic;
 use tower_protocol::mgmt::{Band, DeviceRole, MgmtOp, MgmtResult, NodeEntry};
 use tower_protocol::props::Class;
 use tower_protocol::radio::{self, NodeMsg};
@@ -230,7 +231,9 @@ impl Watcher {
             };
             if payload.is_empty() {
                 self.retained.remove(&topic);
-            } else {
+            } else if !is_diagnostic("tower/", &topic) {
+                // The raw uplinks are never retained: whether one comes by depends on who was first, the
+                // dongle or the watcher.
                 self.retained.insert(topic.clone(), payload.clone());
             }
             if done(self, &topic, &payload) {
