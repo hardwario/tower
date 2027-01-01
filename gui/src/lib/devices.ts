@@ -2,7 +2,7 @@
 // the progress of a flash as one bar, and what a board can do. Unit-tested.
 
 import { shortAddr } from "./format";
-import type { BoardKind, Described, Device, FirmwareImage, FlashStep } from "./types";
+import type { BoardKind, Described, Device, FirmwareImage, FlashStep, Settings } from "./types";
 
 /** The order the wizard lists images in: the products, then the example. */
 const ORDER = [
@@ -123,16 +123,15 @@ export interface LastAnswer {
   described: Described | null;
   error: unknown;
   checking: boolean;
-  /** The port was busy: ask at the next poll. */
-  retry: boolean;
   /** When the last answer came (ms, the caller's clock), 0 before the first. */
   at: number;
 }
 
 /**
  * Whether the page asks a board what it runs (`Describe`) at this poll: a board it has not asked
- * yet, another board under the same port name, a busy port; and, every `RECHECK_EVERY_MS`, a board
- * whose last answer was not TOWER firmware or was an error. A board stays silent while it is held
+ * yet, another board under the same port name, a board it could not ask (its port was busy or did
+ * not open yet, which is known at once); and, every `RECHECK_EVERY_MS`, a board whose last answer
+ * was not TOWER firmware. A board stays silent while it is held
  * in its bootloader or boots, and a board from another checkout is reflashed, so such an answer
  * says nothing about the next minute; only a TOWER answer holds until the board changes.
  */
@@ -140,17 +139,26 @@ export function describeDue(known: LastAnswer | undefined, usb: string | null, n
   if (!known) return true;
   if (known.usb !== usb) return true;
   if (known.checking) return false;
-  if (known.retry) return true;
-  const settled = !known.error && known.described?.state === "tower";
-  return !settled && now - known.at >= RECHECK_EVERY_MS;
+  if (known.error) return true;
+  return known.described?.state !== "tower" && now - known.at >= RECHECK_EVERY_MS;
 }
 
-/** What a board offers: flash (not the gateway's port, not an r1), pair (a node), reset. */
-export function actions(device: Device, described: Described | null) {
+/**
+ * What a board offers: flash (not the gateway's board, not an r1), pair (a node), reset, and to run
+ * the gateway (another Radio Dongle that answers as one; in remote mode no board here does).
+ */
+export function actions(device: Device, described: Described | null, mode: Settings["gateway"]["mode"]) {
   const free = !device.gateway;
   return {
     flash: free && device.board !== "core_module_r1",
     pair: free && described?.state === "tower" && described.role === "node",
     reset: free,
+    gateway:
+      free &&
+      mode === "local" &&
+      device.board === "radio_dongle" &&
+      device.usb_serial !== null &&
+      described?.state === "tower" &&
+      described.role === "gateway",
   };
 }

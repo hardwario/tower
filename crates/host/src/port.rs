@@ -4,6 +4,10 @@
 //! and the reading of a failed open are the flasher's (`tower_flasher::port`). A console that has to
 //! survive a cable pulled out is a [`link::Link`](crate::link::Link) over these.
 
+#[cfg(any(windows, test))]
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use serialport::{ClearBuffer, SerialPort};
@@ -24,10 +28,7 @@ pub enum Board {
 }
 
 impl Board {
-    /// In any case: Windows takes the serial number out of a device id, and those it may give in
-    /// capitals.
     pub fn from_usb_serial(serial: &str) -> Option<Self> {
-        let serial = serial.to_ascii_lowercase();
         if serial.contains("core-module") {
             Some(Self::CoreModule)
         } else if serial.contains("usb-dongle") {
@@ -110,7 +111,8 @@ impl Port {
 #[error("listing the serial ports: {0}")]
 pub struct ListError(serialport::Error);
 
-/// Every serial port, macOS's dial-in twins folded away (see [`prefer_callout`]).
+/// Every serial port, macOS's dial-in twins folded away (see [`prefer_callout`]). On Windows a USB
+/// serial number comes in lower case, an FTDI board's from its USB device (`windows_usb_serial`).
 pub fn enumerate() -> Result<Vec<Port>, ListError> {
     let ports: Vec<Port> = serialport::available_ports()
         .map_err(ListError)?
@@ -130,8 +132,40 @@ pub fn enumerate() -> Result<Vec<Port>, ListError> {
             },
         })
         .collect();
+    #[cfg(windows)]
+    let ports = with_windows_serials(ports, &crate::windows::ftdi_parents());
     let keep = prefer_callout(ports.iter().map(|p| p.name.clone()).collect());
     Ok(ports.into_iter().filter(|p| keep.contains(&p.name)).collect())
+}
+
+/// The USB ports with their serial numbers as [`windows_usb_serial`] reads them (pure); `parents`
+/// is the USB device behind each FTDI port, by the port's name.
+#[cfg(any(windows, test))]
+fn with_windows_serials(ports: Vec<Port>, parents: &HashMap<String, String>) -> Vec<Port> {
+    ports
+        .into_iter()
+        .map(|p| {
+            let parent = parents.get(&p.name).map(String::as_str);
+            let usb_serial = p
+                .usb
+                .then(|| windows_usb_serial(p.usb_serial.as_deref(), parent))
+                .flatten();
+            Port { usb_serial, ..p }
+        })
+        .collect()
+}
+
+/// The USB serial number of a Windows port (pure): the last part of `parent`, the device id of the
+/// USB device behind the port, else what `serialport` `reported`. In lower case, as the boards
+/// carry it: Windows shows a Core Module's in capitals. An empty number is none, and neither is an
+/// id Windows made up from the USB socket for a device without a number (it contains a `&`).
+#[cfg(any(windows, test))]
+fn windows_usb_serial(reported: Option<&str>, parent: Option<&str>) -> Option<String> {
+    let number = |s: &str| (!s.is_empty() && !s.contains('&')).then(|| s.to_ascii_lowercase());
+    parent
+        .and_then(|id| id.rsplit_once('\\'))
+        .and_then(|(_, last)| number(last))
+        .or_else(|| reported.and_then(number))
 }
 
 /// The USB serial ports: the kinds a TOWER board presents across platforms.
@@ -238,10 +272,61 @@ pub const CONSOLE_BAUD: u32 = 115_200;
 /// The read timeout of a console whose reader waits for an answer.
 pub const READ_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// An open console port. Closing it (the drop) leaves the board running: RTS goes off before DTR.
+/// Windows, left to close the port itself, switches DTR off first, and RTS alone is the RESET pulse:
+/// the board rebooted at every close (measured on a Core Module). A process that ends without
+/// dropping the port still closes it that way.
+pub struct Console(Box<dyn SerialPort>);
+
+impl Console {
+    /// A console over a port that is open already, its lines as they are.
+    pub fn over(sp: Box<dyn SerialPort>) -> Self {
+        Self(sp)
+    }
+}
+
+impl Deref for Console {
+    type Target = dyn SerialPort;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl DerefMut for Console {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.0
+    }
+}
+
+impl Read for Console {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for Console {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        // The board may be unplugged by now: there is nothing left to do then.
+        let _ = self.0.write_request_to_send(false);
+        let _ = self.0.write_data_terminal_ready(false);
+    }
+}
+
 /// Open the console port with its lines in the run state.
-fn open(port: &str, read_timeout: Duration) -> Result<Box<dyn SerialPort>, OpenError> {
+fn open(port: &str, read_timeout: Duration) -> Result<Console, OpenError> {
     let attach = || {
-        let mut sp = serialport::new(port, CONSOLE_BAUD).timeout(read_timeout).open()?;
+        let mut sp = Console(serialport::new(port, CONSOLE_BAUD).timeout(read_timeout).open()?);
         set_run_state(&mut *sp)?;
         Ok(sp)
     };
@@ -257,11 +342,7 @@ const REATTACH_POLL: Duration = Duration::from_millis(50);
 /// stays on the bus, and so does `sp`. A Core Module r1 is its own USB device: the reset takes the
 /// port away, `sp` is dead, and the board comes back as a new device a moment later. It is opened
 /// again; its firmware keeps the first lines of the boot (the `Hello` among them) for that.
-fn reset_and_reattach(
-    port: &str,
-    mut sp: Box<dyn SerialPort>,
-    read_timeout: Duration,
-) -> Result<Box<dyn SerialPort>, OpenError> {
+fn reset_and_reattach(port: &str, mut sp: Console, read_timeout: Duration) -> Result<Console, OpenError> {
     // Asked before the reset: after it, the port is not there to be asked about.
     let native = is_native_usb_console(port).unwrap_or(false);
     let listed = listed_name(port);
@@ -297,11 +378,7 @@ fn reset_and_reattach(
 /// `cmd_id`) must not satisfy this run's wait. The reset path deliberately keeps the buffer:
 /// `pulse_reset_into_app` already drops pre-reset bytes while the chip is held in reset,
 /// and we want the boot `Hello` + early logs that arrive after release.
-pub fn open_console(
-    port: &str,
-    reset: bool,
-    read_timeout: Duration,
-) -> Result<Box<dyn SerialPort>, OpenError> {
+pub fn open_console(port: &str, reset: bool, read_timeout: Duration) -> Result<Console, OpenError> {
     let sp = open(port, read_timeout)?;
     if reset {
         return reset_and_reattach(port, sp, read_timeout);
@@ -312,7 +389,10 @@ pub fn open_console(
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, NATIVE_USB_CONSOLE, PickError, Port, choose, prefer_callout};
+    use super::{
+        Board, HashMap, NATIVE_USB_CONSOLE, PickError, Port, choose, prefer_callout, windows_usb_serial,
+        with_windows_serials,
+    };
 
     fn port(name: &str, usb_serial: Option<&str>) -> Port {
         Port {
@@ -386,6 +466,77 @@ mod tests {
         assert!(!st_vcp.native_usb());
     }
 
+    /// The device ids as Windows shows them, measured on hardware (2026-12-30).
+    #[test]
+    fn a_windows_serial_number_comes_from_the_usb_device() {
+        let dongle = Some("bc-usb-dongle-r1.0-8cf56936bcb1".to_string());
+        // The dongle's port has no number, its parent has it, in either case.
+        for parent in [
+            r"USB\VID_0403&PID_6015\bc-usb-dongle-r1.0-8cf56936bcb1",
+            r"USB\VID_0403&PID_6015\BC-USB-DONGLE-R1.0-8CF56936BCB1",
+        ] {
+            for reported in [None, Some(""), Some("6"), Some("6&17CD4C6&0&0000")] {
+                assert_eq!(windows_usb_serial(reported, Some(parent)), dongle, "{reported:?}");
+            }
+        }
+        // A Core Module's port has it in capitals: recognised with and without the parent.
+        let reported = Some("HIO-CORE-MODULE-2416970253");
+        let core = windows_usb_serial(reported, None);
+        assert_eq!(core.as_deref(), Some("hio-core-module-2416970253"));
+        let parent = r"USB\VID_0403&PID_6015\HIO-CORE-MODULE-2416970253";
+        assert_eq!(windows_usb_serial(reported, Some(parent)), core);
+        assert_eq!(
+            port("COM3", core.as_deref()).board(),
+            Some(Board::CoreModule),
+            "in capitals it was not recognised"
+        );
+        // An id made from the socket is no number, wherever it stands; neither is nothing.
+        let socket = Some(r"USB\VID_0403&PID_6015\6&17CD4C6&0&2");
+        for (reported, parent) in [
+            (None, None),
+            (Some(""), None),
+            (Some("6&17CD4C6&0&2"), None),
+            (None, socket),
+            (None, Some("")),
+            (None, Some(r"USB\VID_0403&PID_6015\")),
+        ] {
+            assert_eq!(
+                windows_usb_serial(reported, parent),
+                None,
+                "{reported:?} {parent:?}"
+            );
+        }
+        // A lookup that found no number keeps what serialport said.
+        assert_eq!(
+            windows_usb_serial(Some("A50285BI"), socket).as_deref(),
+            Some("a50285bi")
+        );
+    }
+
+    #[test]
+    fn each_windows_port_gets_the_number_of_its_own_usb_device() {
+        let parents = HashMap::from([(
+            "COM4".to_string(),
+            r"USB\VID_0403&PID_6015\bc-usb-dongle-r1.0-8cf56936bcb1".to_string(),
+        )]);
+        let ports = vec![
+            port("COM3", Some("HIO-CORE-MODULE-2416970253")),
+            port("COM4", None),
+        ];
+        let serials: Vec<_> = with_windows_serials(ports, &parents)
+            .into_iter()
+            .map(|p| (p.name, p.usb_serial.unwrap_or_default()))
+            .collect();
+        let expected = [
+            ("COM3", "hio-core-module-2416970253"),
+            ("COM4", "bc-usb-dongle-r1.0-8cf56936bcb1"),
+        ];
+        assert_eq!(
+            serials,
+            expected.map(|(name, serial)| (name.into(), serial.into()))
+        );
+    }
+
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -436,14 +587,6 @@ mod tests {
             assert_eq!(super::windows_name(name), "COM5", "{name}");
         }
         assert_eq!(super::windows_name("COM12"), "COM12");
-    }
-
-    #[test]
-    fn a_board_is_known_whatever_the_case_of_its_serial_number() {
-        let board = |s: &str| port("COM5", Some(s)).board();
-        assert_eq!(board("HIO-CORE-MODULE-2416969388"), Some(Board::CoreModule));
-        assert_eq!(board("BC-USB-DONGLE-R1.0-6435252593B5"), Some(Board::RadioDongle));
-        assert_eq!(board("A50285BI"), None);
     }
 
     #[test]

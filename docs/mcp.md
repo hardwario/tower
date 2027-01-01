@@ -131,13 +131,13 @@ Always listed:
 
 | Tool | What it answers |
 |---|---|
-| `get_app_status` | The app and its version, the data folder, whether the network is simulated, the gateway mode, the gateway's state (while it searches: why, and the Radio Dongles to choose from), the MQTT link and broker, the API server, whether control is allowed |
-| `get_gateway` | Each fact once: the app's gateway state (with its port), the dongle (address, firmware and version, USB serial number, its session, which changes at every restart, and whether its firmware matches this app), the bridge (`online`, `degraded` without its dongle, or `offline`, and its counters in `gateway/stats`, from its own start, not the dongle's: uptime, uplinks, the commands waiting for all nodes; `get_node` has one node's), the radio's ambient RSSI and channel, the pairing window (and the last join's address) |
+| `get_app_status` | The app and its version, the data folder, whether the network is simulated, the gateway mode, the gateway's state (while it is `asking`: the Radio Dongles plugged in, to choose from), the MQTT link and broker, the API server, whether control is allowed |
+| `get_gateway` | Each fact once: the app's gateway state (with its port and USB serial number), the dongle (address, firmware and version, its session, which changes at every restart, and whether its firmware matches this app), the bridge (`online`, `degraded` without its dongle, or `offline`, and its counters in `gateway/stats`, from its own start, not the dongle's: uptime, uplinks, the commands waiting for all nodes; `get_node` has one node's), the radio's ambient RSSI and channel, the pairing window (and the last join's address) |
 | `list_nodes` | Every node: address, name, kind, sleeping or listening, last heard (also a node heard before the app started, dated by the bridge's `last_seen`), its `health` (`good`, `late` after two heartbeats without a word, `lost` after four, `unknown`), RSSI, uplinks, queued commands, latest values with units and its settings apart; a row the dongle keeps for a node it has not heard says `heard: "not since the dongle started"` |
 | `get_node` | One node: its values and settings with their times, the commands waiting for it (`queue`, as `nodes/{addr}/queue` has them) and the last five shell lines that ended (`recent_shell`: the line, the output joined, or the bridge's error), its kind's property table (type, range, unit, default, settable) |
 | `get_mqtt_log` | The MQTT explorer's feed, filtered by a topic's text (and without one, `exclude`: the ambient RSSI is about two messages a second): the newest, or paged forward from `after`, every message once, with `more` while others follow; a message's `direction` is `to_gateway`, `from_gateway` or `other` (any other topic), and `ours` says the app sent it |
 | `get_gateway_log` | A local gateway's last log lines: the bridge's and the dongle's own |
-| `list_devices` | The TOWER boards on USB, the gateway's port marked (none in the simulated mode, which leaves the boards on USB alone: there `describe_device`, `reset_device`, `flash_firmware` and `pair_by_cable` are refused) |
+| `list_devices` | The TOWER boards on USB, the gateway's marked (none in the simulated mode, which leaves the boards on USB alone: there `describe_device`, `reset_device`, `flash_firmware` and `pair_by_cable` are refused) |
 | `describe_device` | What the board on a free port runs (firmware, role, pairing); a board without TOWER firmware of this version says so. While the app works on the board (a flash), it answers what it does and since when |
 | `list_firmware` | The images of the app's matched firmware set (name, board, size, local time) |
 | `get_settings` | The app's settings as `settings.json` holds them, the token and the passwords hidden, and the ones `update_settings` may change |
@@ -157,9 +157,15 @@ Listed only with `allow_control`:
 | `flash_firmware` | Writes an image of the set onto a board, answering when it runs, after one to two minutes (a client that gives up first should not flash again: `describe_device` says the flash still runs). Only onto the board it is for (`radio_gateway` onto a Radio Dongle, every other onto a Core Module); another is refused as the wrong board. An image not in the set is refused with the set's names |
 | `node_shell` | Runs one line in a node's shell (at most 56 bytes) and answers its output and whether the command worked there (`ok`, and if not the `error`, its `code` one of `not_found`, `bad_argument`, `storage`, `denied`, `busy`, `failed`); a sleeping node runs it at its next uplink, so a line unanswered within `wait_s` (30 s by default) is answered pending with its `id`, stays queued, and its output comes later, in `get_node`'s `recent_shell`; a full queue on the gateway (2 commands per node, 4 in all) is refused in those words |
 | `mqtt_publish` | Publishes a message on the app's broker, as the MQTT explorer's form |
-| `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed, what the app adjusted into range, and whether it applies now or at the next start (the gateway's settings apply at once while no gateway runs: a new `gateway.port` ends a search or a refusal) |
+| `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed and what the app adjusted into range. Everything applies at once: a new `gateway.*` or `prefix` stops the gateway and starts it again within seconds, so it is refused while a node is being paired |
 
-`update_settings` changes theme, language, `gateway.mode`, `gateway.port`,
+`gateway.dongle` is the USB serial number of the Radio Dongle the gateway runs on, whenever it is
+plugged in and in any socket (`usb_serial` in `list_devices`); `null` chooses none, and the app
+asks the user. A new one is checked first, which takes up to some seconds: it has to be plugged in
+and to answer as this app's gateway firmware. Otherwise the call is refused with the reason,
+nothing is saved, and the gateway runs on where it was.
+
+`update_settings` changes theme, language, `gateway.mode`, `gateway.dongle`,
 `gateway.reset_on_attach`, `prefix`, `retention_days`, `mqtt_log_size`, `notifications.*`,
 `check_for_updates` and `autostart`, nothing else: never the API's settings, the embedded
 broker's, or the remote broker's host, port, login and TLS, so a client can neither widen its own

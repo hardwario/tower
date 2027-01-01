@@ -307,18 +307,26 @@ fn a_window_from_before_is_closed() {
     assert_eq!(closes(&all_ops(&e, &out)), 1, "one of before the link dropped");
 }
 
-/// A bridge that stops closes its pairing window: nobody would see who joins.
+/// A bridge that stops closes its pairing window, as nobody would see who joins, and answers who opened it.
 #[test]
 fn a_stopped_bridge_closes_its_window() {
-    let mut e = engine();
-    with_node(&mut e, 0xAB12, "kitchen", Class::Listening);
-    let out = e.handle(Input::Stop);
+    let paired = || {
+        let mut e = engine();
+        with_node(&mut e, 0xAB12, "kitchen", Class::Listening);
+        e
+    };
+    let out = paired().handle(Input::Stop { clear: false });
     assert!(out.iter().find_map(sent_op).is_none(), "none is open: {out:?}");
+    let mut e = paired();
     let _ = open_ota(&mut e, 600);
-    let out = e.handle(Input::Stop);
+    let out = e.handle(Input::Stop { clear: false });
     let (_, op) = out.iter().find_map(sent_op).expect("the window is cancelled");
     assert!(matches!(op, MgmtOp::PairingCancel), "{op:?}");
     assert_eq!(last_pairing(&out).state, PairingState::Idle);
+    assert_eq!(
+        code(&rpc_rsp(&out, "u-ota").error),
+        Some(ErrorCode::GatewayOffline)
+    );
 }
 
 /// The last `gateway/pairing` message in `out`.

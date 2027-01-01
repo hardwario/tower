@@ -139,7 +139,7 @@ class Live {
       try {
         const saved = await api.saveSettings(structuredClone($state.snapshot(this.settings)) as Settings);
         this.saveError = null;
-        if (this.pendingSaves === 1) this.setSettings(saved.settings);
+        if (this.pendingSaves === 1) this.setSettings(saved);
       } catch (e) {
         this.saveError = errorMessage(e);
         try {

@@ -6,9 +6,11 @@
 </script>
 
 <script lang="ts">
-  // One board on USB: what it is, what it runs, and its actions (flash, pair by cable, reset).
+  // One board on USB: what it is, what it runs, and its actions (flash, pair by cable, reset, run the
+  // gateway on it).
   import { api } from "../../lib/api";
   import Icon from "../../lib/components/Icon.svelte";
+  import UseAsGateway from "../../lib/components/UseAsGateway.svelte";
   import { actions, pairing, pairingBroken } from "../../lib/devices";
   import { explain, shortAddr } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
@@ -34,7 +36,7 @@
   let note = $state<string | null>(null);
 
   const described = $derived(info?.described ?? null);
-  const can = $derived(actions(device, described));
+  const can = $derived(actions(device, described, live.settings?.gateway.mode ?? "local"));
 
   /** The status line: what the board runs, and a second part (amber when `warn`). */
   function status(d: Described): { text: string; sub: string | null; warn: boolean } {
@@ -121,7 +123,7 @@
       {#if live.status?.firmware}
         <span class="muted">· {live.status.firmware} {live.status.firmware_version}</span>
       {/if}
-    {:else if info?.checking && !described}
+    {:else if info?.checking && !described && !info.error}
       <Icon name="loader" size={14} /><span class="muted">{t().devices.checking}</span>
     {:else if described}
       {const s = $derived(status(described))}
@@ -136,6 +138,10 @@
   </div>
   {#if device.board === "core_module_r1"}
     <p class="muted small hint">{t().devices.r1Hint}</p>
+  {/if}
+
+  {#if can.gateway && device.usb_serial && panel === null}
+    <UseAsGateway usbSerial={device.usb_serial} {onbusy} />
   {/if}
 
   {#if panel === "flash"}

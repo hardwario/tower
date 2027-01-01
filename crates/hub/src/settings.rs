@@ -54,31 +54,21 @@ pub enum GatewayMode {
     Remote,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GatewaySettings {
     pub mode: GatewayMode,
-    /// The dongle's serial port, or `auto`: the one Radio Dongle among the USB serial ports.
-    pub port: String,
+    /// The Radio Dongle the user chose, by its USB serial number: the gateway runs on it whenever
+    /// it is plugged in, in any socket. `None`: the user is asked.
+    pub dongle: Option<String>,
     /// Reboot the dongle on attach (clears its RAM downlink queue).
     pub reset_on_attach: bool,
 }
 
-impl Default for GatewaySettings {
-    fn default() -> Self {
-        Self {
-            mode: GatewayMode::Local,
-            port: "auto".into(),
-            reset_on_attach: false,
-        }
-    }
-}
-
 impl GatewaySettings {
-    /// The configured port; `None` = pick the one Radio Dongle.
-    pub fn port_choice(&self) -> Option<&str> {
-        let port = self.port.trim();
-        (!port.is_empty() && !port.eq_ignore_ascii_case("auto")).then_some(port)
+    /// The chosen dongle's USB serial number; an empty one is none.
+    pub fn choice(&self) -> Option<&str> {
+        self.dongle.as_deref().map(str::trim).filter(|d| !d.is_empty())
     }
 }
 
@@ -261,19 +251,10 @@ impl Loaded {
     }
 }
 
-/// When saved settings take effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Applied {
-    Now,
-    /// They change what a started gateway runs with: at the next start of the service.
-    AtNextStart,
-}
-
 impl Settings {
     /// Every value brought into its range: the version, the prefix normalized (an invalid one is
-    /// the default), the remote port and the API port when 0, the retention and the MQTT log size
-    /// clamped, an API token generated when there is none.
+    /// the default), the chosen dongle's number trimmed, the remote port and the API port when 0, the
+    /// retention and the MQTT log size clamped, an API token generated when there is none.
     pub fn validated(mut self) -> Self {
         self.version = VERSION;
         if let Err(e) = tower_mqtt::topics::check_prefix(&self.prefix) {
@@ -281,6 +262,7 @@ impl Settings {
             self.prefix = Settings::default().prefix;
         }
         self.prefix = tower_mqtt::topics::normalize_prefix(&self.prefix);
+        self.gateway.dongle = self.gateway.choice().map(str::to_string);
         self.remote.host = self.remote.host.trim().to_string();
         if self.remote.port == 0 {
             self.remote.port = if self.remote.tls { 8883 } else { 1883 };
@@ -587,7 +569,7 @@ mod tests {
         assert!(loaded.needs_save(), "the defaults are written");
         let s = loaded.settings;
         assert_eq!(s.gateway.mode, GatewayMode::Local);
-        assert_eq!(s.gateway.port_choice(), None, "auto");
+        assert_eq!(s.gateway.dongle, None, "the user is asked");
         assert_eq!(s.prefix, "tower/");
         assert_eq!(s.api.port, API_PORT);
         assert!(!s.api.enabled, "network services are off by default");
@@ -619,12 +601,11 @@ mod tests {
         let path = dir.path().join("sub/settings.json");
         let mut s = Settings::default().validated();
         s.language = Language::Cs;
-        s.gateway.port = "/dev/ttyUSB0".into();
+        s.gateway.dongle = Some("bc-usb-dongle-r1.0-0e4951c19b97".into());
         s.save(&path).unwrap();
         let back = Settings::load(&path);
         assert_eq!(back.found, Found::AsIs);
         assert_eq!(back.settings, s);
-        assert_eq!(back.settings.gateway.port_choice(), Some("/dev/ttyUSB0"));
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -666,7 +647,7 @@ mod tests {
         let path = write(
             &dir,
             "\u{feff}{\"version\":1,\"theme\":\"purple\",\"language\":\"cs\",\
-             \"gateway\":{\"mode\":\"remote\",\"port\":7},\"remote\":{\"host\":\"pi\"}}",
+             \"gateway\":{\"mode\":\"remote\",\"dongle\":7},\"remote\":{\"host\":\"pi\"}}",
         );
         let loaded = Settings::load(&path);
         assert!(matches!(loaded.found, Found::Problem(_)), "{:?}", loaded.found);
@@ -678,7 +659,7 @@ mod tests {
             GatewayMode::Remote,
             "a sibling of a bad field stays"
         );
-        assert_eq!(s.gateway.port, "auto");
+        assert_eq!(s.gateway.dongle, None);
         assert_eq!(s.remote.host, "pi");
         assert_eq!(backups(&dir), 1, "a copy of the file is kept");
         assert!(path.exists(), "the file itself stays until the next save");
@@ -689,7 +670,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write(
             &dir,
-            r#"{"version":7,"language":"cs","gateway":{"mode":"sideways","port":"COM3"}}"#,
+            r#"{"version":7,"language":"cs","gateway":{"mode":"sideways","dongle":"bc-usb-dongle-1"}}"#,
         );
         let loaded = Settings::load(&path);
         let Found::Problem(problem) = &loaded.found else {
@@ -699,7 +680,7 @@ mod tests {
         assert_eq!(loaded.settings.version, VERSION);
         assert_eq!(loaded.settings.language, Language::Cs);
         assert_eq!(loaded.settings.gateway.mode, GatewayMode::Local);
-        assert_eq!(loaded.settings.gateway.port, "COM3");
+        assert_eq!(loaded.settings.gateway.choice(), Some("bc-usb-dongle-1"));
     }
 
     #[test]
@@ -724,6 +705,7 @@ mod tests {
             mqtt_log_size: 5,
             ..Settings::default()
         };
+        s.gateway.dongle = Some(" ".into());
         s.api.port = 0;
         s.remote.port = 0;
         s.remote.tls = true;
@@ -732,6 +714,7 @@ mod tests {
         assert_eq!(s.prefix, "home/");
         assert_eq!(s.retention_days, 1);
         assert_eq!(s.mqtt_log_size, 1_000);
+        assert_eq!(s.gateway.dongle, None, "an empty number is none");
         assert_eq!(s.api.port, API_PORT);
         assert_eq!(s.remote.port, 8883);
         assert_eq!(s.api.token.len(), 48);

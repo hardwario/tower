@@ -17,14 +17,15 @@
 //! listeners) is a `tracing` event; the front end owns everything after `start` returns.
 //!
 //! [`Bridge::stop`], or a dropped `Bridge`, ends every thread of it: the last thing it publishes is that
-//! the gateway is offline. An embedded broker stops after that.
+//! the gateway is offline. An embedded broker stops after that. Where another bridge follows on the same
+//! broker, [`Bridge::stop_and_clear`] leaves nothing else of this one there.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tower_host::link::Link;
 use tower_host::mgmt::DeviceInfoOwned;
@@ -111,33 +112,61 @@ pub struct Bridge {
 /// apart from [`Bridge`] so that a front end can take the channels out of that).
 pub struct Running {
     stop: mpsc::Sender<Input>,
-    /// Ends with whether the broker was connected.
-    engine: Option<JoinHandle<bool>>,
+    /// Take the retained topics back at the end ([`Bridge::stop_and_clear`]).
+    clear: bool,
+    engine: Option<JoinHandle<()>>,
     serial: Option<JoinHandle<()>>,
     ticker: Option<JoinHandle<()>>,
+    mqtt: Thread,
     /// Hangs up when the MQTT thread ends.
     mqtt_ended: mpsc::Receiver<()>,
-    mqtt_stop: Arc<AtomicBool>,
+    /// Set before the engine ends: the connection to the broker ends with its last messages, and is not
+    /// made again.
+    stopping: Arc<AtomicBool>,
     broker: Option<EmbeddedBroker>,
 }
 
-/// How long the last messages may take to the broker.
-const LAST_WORDS: Duration = Duration::from_secs(1);
+/// How long the last messages may take to the connection, and from there to the broker. They take
+/// milliseconds, unless the broker is slow or not there.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 impl Drop for Running {
     fn drop(&mut self) {
         // The engine says that the gateway is offline, closes the connection to the broker behind that,
         // and hangs up on the others.
-        let _ = self.stop.send(Input::Stop);
-        let connected = self.engine.take().is_some_and(|t| t.join().unwrap_or(false));
-        for thread in [self.serial.take(), self.ticker.take()].into_iter().flatten() {
-            let _ = thread.join();
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.stop.send(Input::Stop { clear: self.clear });
+        for thread in [self.engine.take(), self.serial.take(), self.ticker.take()] {
+            let _ = thread.map(JoinHandle::join);
         }
-        // Not joined: with no broker there it may be in the middle of a connect, and it holds nothing.
-        if connected {
-            let _ = self.mqtt_ended.recv_timeout(LAST_WORDS);
+        // Not joined: it may be in the middle of a connect to a broker that is not there. It holds
+        // nothing, and ends by itself.
+        self.mqtt.unpark();
+        let _ = self.mqtt_ended.recv_timeout(LAST_WORDS);
+    }
+}
+
+/// Hand the broker what the engine said at its end, and close the connection behind it. `connected` is
+/// what the engine knew of that; the edges it did not get to are still in `inputs`.
+fn last_words(
+    publisher: &mut Publisher<rumqttc::Client>,
+    inputs: &mpsc::Receiver<Input>,
+    mut connected: bool,
+) {
+    let end = Instant::now() + LAST_WORDS;
+    while !publisher.finish() {
+        for input in inputs.try_iter() {
+            match input {
+                Input::MqttUp => connected = true,
+                Input::MqttDown { .. } => connected = false,
+                _ => {}
+            }
         }
-        self.mqtt_stop.store(true, Ordering::Relaxed);
+        // Nobody takes them from a link that is down.
+        if !connected || Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -288,15 +317,15 @@ impl Bridge {
         })?;
 
         let input = input_tx.clone();
-        let mqtt_stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
         let (ending, mqtt_ended) = mpsc::channel::<()>();
-        {
-            let (prefix, stop) = (prefix.clone(), mqtt_stop.clone());
+        let mqtt = {
+            let (prefix, stopping) = (prefix.clone(), stopping.clone());
             thread("mqtt").spawn(move || {
-                link::run(connection, input, &target.host, &prefix, &stop);
+                link::run(connection, input, &target.host, &prefix, &stopping);
                 drop(ending);
-            })?;
-        }
+            })?
+        };
 
         // ---- engine thread: state machine + output execution ----
         // Before the engine reads the registry: the nodes whose tables are kept need no asking.
@@ -315,7 +344,7 @@ impl Bridge {
             let mut connected = false;
             execute(engine.start(), &mut publisher, &frame_tx, &event_tx, folder);
             while let Ok(input) = input_rx.recv() {
-                let last = matches!(input, Input::Stop);
+                let last = matches!(input, Input::Stop { .. });
                 match &input {
                     // Mirror inbound broker traffic too (client shell/req + RPCs).
                     Input::MqttIn {
@@ -336,8 +365,7 @@ impl Bridge {
                     break;
                 }
             }
-            publisher.finish();
-            connected
+            last_words(&mut publisher, &input_rx, connected);
         })?;
 
         Ok(Self {
@@ -348,11 +376,13 @@ impl Bridge {
             addr,
             running: Running {
                 stop: input_tx,
+                clear: false,
                 engine: Some(engine),
                 serial: Some(serial),
                 ticker: Some(ticker),
+                mqtt: mqtt.thread().clone(),
                 mqtt_ended,
-                mqtt_stop,
+                stopping,
                 broker: hosted,
             },
         })
@@ -371,6 +401,12 @@ impl Bridge {
 
     /// Stop it: once this returns, the dongle's serial port and the embedded broker's are free.
     pub fn stop(self) {}
+
+    /// Stop it and take back what it keeps on the broker (its nodes above all): for a broker that goes on
+    /// with another gateway, or with this one under another prefix. Only the status `offline` stays.
+    pub fn stop_and_clear(mut self) {
+        self.running.clear = true;
+    }
 }
 
 /// Execute one engine output batch: frames to the serial writer queue, publishes through

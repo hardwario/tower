@@ -1,5 +1,6 @@
 //! The embedded MQTT broker: rmqtt in this process, so a bare `tower gateway` and TOWER Playground need
-//! no infrastructure. It starts and stops with the bridge that hosts it.
+//! no infrastructure. It starts and stops with the bridge that hosts it, or runs on its own for one
+//! bridge after another ([`Embedded::start`]).
 //!
 //! **Access policy** ([`access`]): a loopback bind (the default `127.0.0.1:1883`) is anonymous *by
 //! design*, with or without TLS: any local user or process can drive the gateway, exactly like the
@@ -19,7 +20,8 @@ use std::thread::JoinHandle;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-use crate::config::{ConfigError, Identity};
+use crate::bridge::StartError;
+use crate::config::{ConfigError, Identity, Server};
 use crate::login::Credentials;
 use crate::tls::{BrokerIdentity, MQTT_PORT, MQTTS_PORT, Target};
 
@@ -135,6 +137,13 @@ pub(crate) struct Checked {
 }
 
 impl Embedded {
+    /// Run the broker on its own, under the `login` its clients need: for a program whose bridges come and
+    /// go while the clients stay connected. A bridge reaches it as an external one, at
+    /// [`EmbeddedBroker::server`] with the same login.
+    pub fn start(&self, login: Option<&Credentials>) -> Result<EmbeddedBroker, StartError> {
+        Ok(start(self.check(login)?, front::Limits::DEFAULT)?)
+    }
+
     pub(crate) fn check(&self, login: Option<&Credentials>) -> Result<Checked, ConfigError> {
         let tls = self.identity.as_ref().map(BrokerIdentity::load).transpose()?;
         let port = if tls.is_some() { MQTTS_PORT } else { MQTT_PORT };
@@ -184,6 +193,14 @@ pub struct EmbeddedBroker {
 }
 
 impl EmbeddedBroker {
+    /// How a bridge started apart from it reaches it.
+    pub fn server(&self) -> Server {
+        Server {
+            address: self.local.to_string(),
+            ..Server::default()
+        }
+    }
+
     /// What the bridge's own client connects to: plain MQTT on loopback, with TLS on the public port
     /// too.
     pub(crate) fn target(&self) -> Target {
@@ -289,7 +306,6 @@ mod tests {
 
     use rumqttc::{Client, Connection, ConnectionError, Event as MqttEvent, Incoming, MqttOptions, QoS};
 
-    use crate::config::Server;
     use crate::link::options;
     use crate::tls::{self, test_pki};
     use front::test_peer::closed_within;

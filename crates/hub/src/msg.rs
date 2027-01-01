@@ -9,7 +9,7 @@ use tower_mqtt::api::Request;
 
 use crate::error::Error;
 use crate::scenario::SimCmd;
-use crate::settings::{Applied, Settings};
+use crate::settings::Settings;
 use crate::simulate::SimRequest;
 use crate::state::{BrokerState, GatewayState};
 
@@ -20,12 +20,14 @@ pub(crate) enum HubMsg {
     Gateway(GatewayState),
     Broker(BrokerState),
     GatewayLog(String),
-    /// The embedded broker listens at `addr`: connect the link, with the broker login and the
-    /// prefix the gateway `started` with (newer settings may have come during its start).
+    /// The gateway runs on the embedded broker at `addr`: connect the link, with the broker login
+    /// and the prefix it `started` with (newer settings may have come meanwhile).
     BrokerReady {
         addr: SocketAddr,
         started: Arc<Settings>,
     },
+    /// The gateway of the last `BrokerReady` stopped; the broker stays.
+    GatewayStopped,
     Link {
         generation: u64,
         event: LinkEvent,
@@ -39,7 +41,7 @@ pub(crate) enum HubMsg {
     SaveSettings {
         settings: Box<Settings>,
         base: Option<Arc<Settings>>,
-        reply: Reply<Applied>,
+        reply: Reply<()>,
     },
     /// A message from the MQTT explorer's publish form.
     Publish {

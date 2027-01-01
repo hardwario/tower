@@ -106,9 +106,13 @@ fn is_listed(port: &str) -> bool {
 
 /// Drive RTS and DTR to the run state (both asserted) and let them settle: merely opening a port must
 /// not leave the chip held in reset by whatever level the bridge came up with.
+///
+/// DTR goes first: Windows opens a port with both lines off, and RTS alone is the RESET pulse. The
+/// board would reboot at every open and miss what it is asked first. DTR alone only raises BOOT0,
+/// which the chip reads at a reset.
 pub fn set_run_state(port: &mut dyn SerialPort) -> serialport::Result<()> {
-    port.write_request_to_send(true)?;
     port.write_data_terminal_ready(true)?;
+    port.write_request_to_send(true)?;
     sleep(RUN_SETTLE);
     Ok(())
 }

@@ -422,7 +422,7 @@ impl Engine {
             }
             OpKind::NodeRemove { addr } => {
                 let gone = self.node_index(addr).map(|i| self.nodes.remove(i));
-                self.node_gone(out, addr, gone);
+                self.node_gone(out, addr, gone, &ErrorCode::NodeGone.into());
                 self.clear_tables(out);
                 self.answer(out, rpc, Ok(()));
             }

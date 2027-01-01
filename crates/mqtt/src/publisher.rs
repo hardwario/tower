@@ -13,8 +13,8 @@ pub trait Sink {
     fn try_publish(&self, topic: &str, retain: bool, payload: &[u8]) -> bool;
     /// Queue one QoS-1 subscribe without blocking; `false` = the request channel is full.
     fn try_subscribe(&self, filter: &str) -> bool;
-    /// Close the connection after what was queued so far.
-    fn try_disconnect(&self);
+    /// Close the connection after what was queued so far; `false` = the request channel is full.
+    fn try_disconnect(&self) -> bool;
 }
 
 impl Sink for Client {
@@ -24,8 +24,8 @@ impl Sink for Client {
     fn try_subscribe(&self, filter: &str) -> bool {
         Client::try_subscribe(self, filter, QoS::AtLeastOnce).is_ok()
     }
-    fn try_disconnect(&self) {
-        let _ = Client::try_disconnect(self);
+    fn try_disconnect(&self) -> bool {
+        Client::try_disconnect(self).is_ok()
     }
 }
 
@@ -141,10 +141,12 @@ impl<S: Sink> Publisher<S> {
         }
     }
 
-    /// Hand over what is held, as far as there is room, and close the connection behind it.
-    pub fn finish(&mut self) {
+    /// Hand over what is held and close the connection behind it; `false` = there was no room for all of
+    /// it yet. (To clear the topics of a full registry is more than the client queue takes at once.)
+    pub fn finish(&mut self) -> bool {
         self.flush();
-        self.sink.try_disconnect();
+        let held = !(self.subs.is_empty() && self.retained.is_empty() && self.backlog.is_empty());
+        !held && self.sink.try_disconnect()
     }
 
     /// Operator notes (queue-full / recovered edges) for the frontend log.
@@ -216,7 +218,9 @@ mod tests {
                 true
             }
         }
-        fn try_disconnect(&self) {}
+        fn try_disconnect(&self) -> bool {
+            self.take()
+        }
     }
 
     #[test]

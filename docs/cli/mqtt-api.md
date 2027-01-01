@@ -66,8 +66,16 @@ queues 1000 messages per client, its `max_queued_messages`).
 payload `{"state":"offline","schema":9}`. The broker publishes it when the bridge's connection
 drops (the process is killed, or its link stays silent for one and a half keep-alive
 periods; the bridge uses 15 s), and the bridge publishes the same when it is stopped, so a subscriber
-sees a dead gateway without timing anything itself. The embedded broker lives in the bridge process and goes away with it, so the last will
-matters on an external broker.
+sees a dead gateway without timing anything itself. A bridge that is stopped also answers what still
+waits for it, with `gateway_offline`. The embedded broker of `tower gateway` goes away with the process,
+so there the last will matters on an external broker only.
+
+**Another gateway on the same broker.** In TOWER Playground the broker outlives one bridge: when another
+Radio Dongle is chosen, or another prefix, the bridge stops and a new one starts while the clients stay
+connected. The one that stops takes its retained topics back first, with empty payloads
+(`gateway/stats`, `gateway/pairing`, everything under each `nodes/{addr}`, the
+`tables/{fingerprint}`), and then publishes `offline` on `gateway/status`. The next one comes `online`
+there, perhaps with another `addr` and other nodes.
 
 **Schema version.** `gateway/status` carries `schema`, the version of this whole topic and
 payload tree, currently **9**. It is bumped with any change a subscriber would notice: a topic
@@ -147,8 +155,8 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | Topic | Published by | Retained | Payload |
 |-------|--------------|----------|---------|
 | `gateway/status` | gateway (+ last will) | yes | [Status](#gatewaystatus) |
-| `gateway/stats` | gateway | yes | [Stats](#gatewaystats) |
-| `gateway/pairing` | gateway | yes | [Pairing](#gatewaypairing) |
+| `gateway/stats` | gateway | yes (empty = stopped) | [Stats](#gatewaystats) |
+| `gateway/pairing` | gateway | yes (empty = stopped) | [Pairing](#gatewaypairing) |
 | `gateway/cmd` | client | **never** | [RPC request](#41-protocol) |
 | `gateway/rsp/{id}` | gateway | no | [RPC response](#41-protocol) |
 | `nodes/{addr}` | gateway | yes (empty = removed) | [Node](#nodesaddr) |
@@ -162,7 +170,7 @@ clients publish and the bridge subscribes. Everything is QoS 1.
 | `nodes/{addr}/key-renewed` | gateway | no | [Key renewed](#nodesaddrkey-renewed) |
 | `nodes/{addr}/shell/req` | client | **never** | [Shell request](#5-remote-shell) |
 | `nodes/{addr}/shell/rsp` | gateway | no | [Shell response chunk](#5-remote-shell) |
-| `tables/{fingerprint}` | gateway | yes | [Property table](#tablesfingerprint) |
+| `tables/{fingerprint}` | gateway | yes (empty = no node has it) | [Property table](#tablesfingerprint) |
 | `radio/rssi` | gateway | no | [Ambient RSSI](#radiorssi) (diagnostic) |
 | `radio/tx` | gateway | no | [Transmit outcome](#radiotx) (diagnostic) |
 
@@ -703,7 +711,7 @@ do not know as a failure.
 | `unsupported` | yes | | | The dongle does not do this (e.g. no hardware random generator for a pairing) |
 | `storage` | yes | yes | | The dongle's memory, or the node's, did not take it; or the dongle's registry belongs to another firmware build |
 | `failed` | | yes | | The node ran the command, and it failed for a reason of its own |
-| `gateway_offline` | yes | yes | yes | The bridge has no dongle (`gateway/status` is `degraded`); answered at once |
+| `gateway_offline` | yes | yes | yes | The bridge has no dongle (`gateway/status` is `degraded`), answered at once; or it stopped |
 | `gateway_restarted` | yes | yes | | The dongle restarted in the middle of it, or with the command in its queue. An RPC may have been done all the same |
 | `no_answer` | yes | yes | | No answer in time, from the dongle, or from the node to a delivered line; it may have been done all the same |
 | `incomplete` | yes | | | A part of the dongle's answer was lost on the serial link |

@@ -360,8 +360,8 @@ change it. The images of a development build come from the checkout (`just gui f
       resources; a dev build downloads the release's `tower-firmware-v<version>.zip`)
   - [x] Development builds: `just gui firmware` builds the release's set into
         `gui/src-tauri/firmware/` (not committed), which a debug build reads
-- [ ] The gateway pause while its dongle is flashed (the started engine cannot stop: its serial
-      thread has to let the port go); the `wrong_firmware` / `schema_mismatch` banner actions
+- [ ] The gateway pause while its dongle is flashed (the hub can stop the gateway and start it again,
+      T54, but does not for a flash yet); the `wrong_firmware` / `schema_mismatch` banner actions
 - [ ] The first-run card's "flash `radio_gateway`" step wired to the wizard
 
 **Done when.** A fresh Core Module becomes a `radio_climate` node from the app alone and is
@@ -911,6 +911,8 @@ One line each, highest number first; the commits have the rest. What was decided
 - **T58.** Every package at its latest version, the round of 2026-12-30 (T26). 2026-12-30 (5b37ae8)
 - **T57.** Pairing with one 5 s hold of the button (D35). 2026-12-30 (3fcb725)
 - **T55.** A .deb package of TOWER Playground next to the AppImage (issue #43). 2026-12-30 (751a92f)
+- **T54.** Switch the gateway's Radio Dongle while the app runs (issues #32, #33, #35). Tried with two dongles on
+  macOS and Windows; on Linux with the simulated one only. 2027-01-01 (#46, #47)
 - **T52.** A generated API token is saved (issue #34). 2026-12-18 (605b804)
 - **T49.** `just gui <recipe>`: the app's recipes in `gui/justfile`. 2026-12-16 (efcf133)
 - **T48.** One task list; the standalone GUI plan retired. 2026-12-15 (eb9cc29)

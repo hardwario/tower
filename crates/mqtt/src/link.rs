@@ -6,11 +6,11 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rumqttc::{
-    Client, ConnectReturnCode, Connection, ConnectionError, Event as MqttEvent, EventLoop, Incoming,
-    LastWill, MqttOptions, MqttState, Outgoing, Publish, QoS, Request, TlsConfiguration, Transport,
+    Client, ConnectReturnCode, Connection, ConnectionError, Disconnect, Event as MqttEvent, EventLoop,
+    Incoming, LastWill, MqttOptions, MqttState, Outgoing, Publish, QoS, Request, TlsConfiguration, Transport,
 };
 
 use crate::engine::Input;
@@ -82,8 +82,11 @@ pub(crate) fn client(
 /// (including *before the first connect*), each distinct connect error once, so a wrong
 /// password, an untrusted certificate or an unreachable broker is visible instead of failing
 /// silently forever. `host` is what the client dials (named in the TLS handshake hint). Runs
-/// until the engine hangs up or `stop` is set (at the next event, or within the connect timeout of a
-/// broker that is not there).
+/// until the engine hangs up.
+///
+/// Once `stopping` is set (the bridge ends, and the broker may live on for another one) it runs until the
+/// client's Disconnect is out, whatever became of the engine, or the link is down. It does not dial again
+/// then: a new connection would leave its last will behind.
 ///
 /// **What was on its way when the link broke is sent again.** rumqttc keeps the publishes the broker
 /// had not acknowledged, and those it had not sent yet, but only for a session the broker resumes;
@@ -97,7 +100,7 @@ pub(crate) fn run(
     input: Sender<Input>,
     host: &str,
     prefix: &str,
-    stop: &AtomicBool,
+    stopping: &AtomicBool,
 ) {
     let mut was_up = false;
     let mut last_err: Option<String> = None;
@@ -109,11 +112,19 @@ pub(crate) fn run(
         let handed_back = !connection.eventloop.pending.is_empty();
         // An error of `recv` itself: every client handle is gone.
         let Ok(event) = connection.recv() else { return };
-        // Over in order: what was published before it has gone out.
-        if matches!(event, Ok(MqttEvent::Outgoing(Outgoing::Disconnect))) || stop.load(Ordering::Relaxed) {
-            return;
-        }
+        let leaving = stopping.load(Ordering::SeqCst);
         let ok = match event {
+            Ok(MqttEvent::Outgoing(Outgoing::Disconnect)) => return await_hang_up(connection),
+            // Connected only now that the bridge ends: leave at once and in order, ahead of what is
+            // queued. By now it may be older than what the next bridge published.
+            Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) if leaving => {
+                connection
+                    .eventloop
+                    .pending
+                    .push_front(Request::Disconnect(Disconnect));
+                true
+            }
+            Err(_) if leaving => return,
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) => {
                 was_up = true;
                 last_err = None;
@@ -142,14 +153,32 @@ pub(crate) fn run(
                 } else {
                     true
                 };
-                // Don't spin on a refused broker: rumqttc retries on the next iteration.
-                std::thread::sleep(Duration::from_secs(1));
-                ok
+                // Don't spin on a refused broker: rumqttc retries on the next iteration. (A bridge that
+                // ends wakes the thread.)
+                std::thread::park_timeout(Duration::from_secs(1));
+                ok && !stopping.load(Ordering::SeqCst)
             }
         };
-        if !ok {
+        // The engine ends before its last messages are out.
+        if !ok && !leaving {
             return;
         }
+    }
+}
+
+/// After the Disconnect: read on until the broker hangs up, or (rmqtt leaves that to the client) until it
+/// has acknowledged every publish and says nothing more, a second at the most. A command that still
+/// arrives is acknowledged, and the broker ignores that. A socket closed on our side with something unread
+/// in it would be reset, and the last publishes, or the Disconnect itself, could go with it.
+fn await_hang_up(mut connection: Connection) {
+    const QUIET: Duration = Duration::from_millis(50);
+    let end = Instant::now() + Duration::from_secs(1);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        let acknowledged = connection.eventloop.state.inflight() == 0;
+        let wait = if acknowledged { left.min(QUIET) } else { left };
+        let Ok(Ok(_)) = connection.recv_timeout(wait) else {
+            return;
+        };
     }
 }
 
@@ -299,7 +328,6 @@ mod tests {
     #[test]
     fn a_broken_link_loses_none_of_many_events() {
         use std::io::{ErrorKind, Read, Write};
-        use std::time::Instant;
         const EVENTS: usize = 180;
         let broker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let target = Target {

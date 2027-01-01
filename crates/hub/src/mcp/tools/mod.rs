@@ -30,9 +30,7 @@ use self::args::{
 use self::error::ToolError;
 use super::{Called, ServerInfo, Tools};
 use crate::devices;
-use crate::settings::GatewayMode;
-use crate::state::GatewayState;
-use crate::{Applied, Error, Request, ServiceHandle, ShellLine, payload};
+use crate::{Error, Request, ServiceHandle, ShellLine, payload};
 
 /// How many of a node's ended shell lines `get_node` shows.
 const RECENT_SHELL: usize = 5;
@@ -382,14 +380,16 @@ impl Tool {
                 "Change app settings",
                 CONTROL,
                 "Change some of the app's settings: theme (system, light, dark), language (system, \
-                 en, cs), gateway.mode (local, remote), gateway.port ('auto' or a serial port), \
+                 en, cs), gateway.mode (local, remote), gateway.dongle (the usb_serial of a \
+                 plugged-in Radio Dongle, as list_devices or get_gateway shows it), \
                  gateway.reset_on_attach, prefix (the MQTT topic prefix), \
                  retention_days, mqtt_log_size, notifications.node_lost, notifications.gateway_lost, \
                  notifications.pairing, check_for_updates, autostart. Access is not among them (the \
                  API, the embedded broker, the remote broker's host, login and TLS). Checked and saved as \
                  the app's Settings page does; answers what changed, the values the app adjusted \
-                 into range, and whether it takes effect now or at the app's next start (the gateway's \
-                 settings apply at once while no gateway runs, so gateway.port fixes a search). Node \
+                 into range. They take effect at once: with another gateway.* or prefix the \
+                 gateway stops and starts again within seconds, which is refused while a node is being \
+                 paired; another gateway.dongle has to answer as a gateway first. Node \
                  settings (heartbeat, sample-period) are set_property's.",
                 vec![Param::required(
                     "changes",
@@ -635,18 +635,7 @@ impl Call {
         let state = handle.state();
         match self {
             Self::GetAppStatus => Ok(views::app_status(state, &state.snapshot())),
-            Self::GetGateway => {
-                let s = state.snapshot();
-                // The dongle's USB serial number is what its USB bridge reports for its port.
-                let local = s.settings.gateway.mode == GatewayMode::Local
-                    && matches!(s.gateway, GatewayState::Running { .. });
-                let devices = if local {
-                    handle.list_devices().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                Ok(views::gateway(&s, &devices))
-            }
+            Self::GetGateway => Ok(views::gateway(&state.snapshot())),
             Self::ListNodes => {
                 let nodes = state.nodes();
                 let now = now_s();
@@ -813,17 +802,11 @@ fn update_settings(handle: &ServiceHandle, changes: &Map<String, Value>) -> Resu
     if changed.is_empty() {
         return Ok(json!({
             "changed": [],
-            "applied": Applied::Now,
             "note": "Nothing differs from the current settings.",
         }));
     }
-    let applied = handle.save_settings_over(&base, wanted.clone())?;
-    Ok(settings::updated(
-        &changed,
-        &wanted,
-        &handle.state().settings(),
-        applied,
-    ))
+    handle.save_settings_over(&base, wanted.clone())?;
+    Ok(settings::updated(&changed, &wanted, &handle.state().settings()))
 }
 
 /// Open a pairing window. The gateway answers only when the window resolves, so the call waits

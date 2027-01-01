@@ -12,7 +12,7 @@ use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::{Editor, Helper};
-use serialport::SerialPort;
+use tower_host::port::Console;
 use tower_host::session::{
     CompletionOutcome, LockstepGate, ReadOutcome, completion_start, read_response_gated,
     request_completions_gated, result_tag,
@@ -30,7 +30,7 @@ use crate::render::warn_mismatch;
 
 /// Shared serial connection: the TAB completer and the command loop both use it.
 struct Conn {
-    sp: Box<dyn SerialPort>,
+    sp: Console,
     dec: FrameDecoder,
     /// Shared by every command and TAB request of the session, so the evidence of a device built
     /// from another checkout (frames refused for their schema tag, the firmware its `Hello`

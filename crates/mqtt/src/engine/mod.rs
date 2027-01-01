@@ -311,21 +311,49 @@ impl Engine {
                 self.on_take_back(node, &prop, &mut out);
             }
             Input::Tick => self.on_tick(&mut out),
-            Input::Stop => {
-                if self.pairing.take().is_some() {
-                    // Nobody is left to see who joins.
-                    self.cancel_at_once(&mut out);
-                    self.publish_pairing(&mut out, None);
-                }
+            Input::Stop { clear } => self.on_stop(clear, &mut out),
+        }
+        self.tell_changes(&mut out);
+        out
+    }
+
+    /// The bridge ends: whoever waits for an answer gets it now, and the last message is that the
+    /// gateway is offline. What is in the dongle's queue stays there; its next bridge drops it
+    /// ([`start`](Self::start)).
+    fn on_stop(&mut self, clear: bool, out: &mut Vec<Output>) {
+        if self.pairing.take().is_some() {
+            // Nobody is left to see who joins.
+            self.cancel_at_once(out);
+            self.publish_pairing(out, None);
+        }
+        self.serial_up = false; // nothing more is asked of the dongle
+        let stopped = Error::new(ErrorCode::GatewayOffline, "the gateway stopped");
+        self.fail_mgmt(out, |_| true, &stopped);
+        for i in 0..self.nodes.len() {
+            let lines = std::mem::take(&mut self.nodes[i].shell);
+            self.end_shell(out, i, lines, &stopped);
+        }
+        if clear {
+            for node in std::mem::take(&mut self.nodes) {
+                self.node_gone(out, node.entry.addr, Some(node), &stopped);
+            }
+            self.clear_tables(out);
+            for topic in [
+                topics::gateway_stats(&self.prefix),
+                topics::gateway_pairing(&self.prefix),
+            ] {
                 out.push(Output::Publish {
-                    topic: topics::gateway_status(&self.prefix),
-                    payload: json(&payload::Status::offline()),
+                    topic,
+                    payload: Vec::new(),
                     retain: true,
                 });
             }
         }
-        self.tell_changes(&mut out);
-        out
+        out.push(Output::Publish {
+            topic: topics::gateway_status(&self.prefix),
+            payload: json(&payload::Status::offline()),
+            retain: true,
+        });
     }
 
     /// Publish what the input just handled changed about the nodes, each once, and tell the front ends,

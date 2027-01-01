@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serialport::SerialPort;
 
-use crate::port::{OpenError, Port, enumerate, listed_name, open_console, pulse_reset_into_app};
+use crate::port::{Console, OpenError, Port, enumerate, listed_name, open_console, pulse_reset_into_app};
 
 /// The pause between two tries to reopen a lost port: a replugged board needs about a second, and a
 /// list of ports asked for nonstop costs the system something.
@@ -39,7 +39,7 @@ pub struct Link {
     /// `None` while the link is down. Let go the moment it fails: a handle kept through the retries
     /// keeps the device node claimed (on Linux a replug then renumbers, ttyUSB0 to ttyUSB1), and our
     /// own exclusive lock would refuse us the very same path.
-    sp: Option<Box<dyn SerialPort>>,
+    sp: Option<Console>,
     tried: Instant,
 }
 
@@ -60,7 +60,7 @@ impl Link {
         })
     }
 
-    fn over(port: &str, sp: Box<dyn SerialPort>, read_timeout: Duration) -> Self {
+    fn over(port: &str, sp: Console, read_timeout: Duration) -> Self {
         Self {
             port: port.to_string(),
             usb_serial: None,
@@ -73,7 +73,7 @@ impl Link {
     /// A link over an in-memory port.
     #[cfg(any(test, feature = "test-util"))]
     pub fn mock(port: &str, mock: crate::mock::MockPort) -> Self {
-        Self::over(port, Box::new(mock), Duration::ZERO)
+        Self::over(port, Console::over(Box::new(mock)), Duration::ZERO)
     }
 
     /// The port it is open on, or was last.
@@ -166,14 +166,18 @@ impl Write for Link {
 /// Where to reopen the board (pure): the port that has its USB serial number now, wherever it
 /// was plugged back in; `None` while none has it, even when the old name exists again (another
 /// device swapped into the socket would be driven as this one: a gateway's with the other's
-/// registry and keys). A board whose USB bridge reports no serial number is reopened by its name.
+/// registry and keys), and while several have it (which one is ours is not guessed). A board whose
+/// USB bridge reports no serial number is reopened by its name.
 fn reopen_at(old: &str, usb_serial: Option<&str>, ports: &[Port]) -> Option<String> {
     match usb_serial {
         None => Some(old.to_string()),
-        Some(serial) => ports
-            .iter()
-            .find(|p| p.usb_serial.as_deref() == Some(serial))
-            .map(|p| p.name.clone()),
+        Some(serial) => {
+            let mut ours = ports.iter().filter(|p| p.usb_serial.as_deref() == Some(serial));
+            match (ours.next(), ours.next()) {
+                (Some(only), None) => Some(only.name.clone()),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -211,6 +215,9 @@ mod tests {
         // Another dongle under the old name is not ours, and neither is nothing.
         assert_eq!(reopen_at(old, ours, &[port(old, other)]), None);
         assert_eq!(reopen_at(old, ours, &[]), None);
+        // Two with its number: neither.
+        let twins = [port(old, ours), port("/dev/cu.usbserial-14320", ours)];
+        assert_eq!(reopen_at(old, ours, &twins), None);
         // A bridge without a serial number: by its name, as before.
         assert_eq!(reopen_at(old, None, &[]).as_deref(), Some(old));
     }
@@ -239,6 +246,15 @@ mod tests {
         assert_eq!(gone.kind(), io::ErrorKind::NotConnected);
         assert!(link.reset().is_err());
         assert!(link.retry_in() > Duration::ZERO);
+    }
+
+    /// RTS alone is the RESET pulse: it goes off first, or the board would reboot at every close.
+    #[test]
+    fn closing_leaves_the_board_running() {
+        let port = MockPort::new(b"");
+        let lines = port.lines();
+        Link::mock("/dev/mock", port).close();
+        assert_eq!(*lines.lock().unwrap(), [('R', false), ('D', false)]);
     }
 
     /// The reset pulse goes out on the link's own port, and one that fails takes the link down.

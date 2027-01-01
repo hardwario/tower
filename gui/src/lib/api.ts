@@ -18,7 +18,6 @@ import type {
   Node,
   PairingEnd,
   PairingState,
-  Saved,
   Settings,
   Snapshot,
   StateSample,
@@ -35,7 +34,7 @@ export const api = {
   renewNodeKey: (addr: string) => invoke<void>("renew_node_key", { addr }),
   rebootGateway: () => invoke<void>("reboot_gateway"),
   gatewayLog: (limit = 200) => invoke<string[]>("get_gateway_log", { limit }),
-  saveSettings: (settings: Settings) => invoke<Saved>("save_settings", { settings }),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   /** The MQTT explorer's feed after sequence number `after` (all without it). */
   mqttLog: (after?: number) => invoke<MqttMessage[]>("get_mqtt_log", { after: after ?? null }),
   mqttPublish: (topic: string, payload: string, qos: number, retain: boolean) =>
@@ -43,6 +42,8 @@ export const api = {
   clearMqttLog: () => invoke<void>("clear_mqtt_log"),
   listDevices: () => invoke<Device[]>("list_devices"),
   describeDevice: (port: string) => invoke<Described>("describe_device", { port }),
+  /** Run the gateway on this Radio Dongle from now on; rejects with the reason it cannot. */
+  chooseDongle: (usbSerial: string) => invoke<void>("choose_dongle", { usb_serial: usbSerial }),
   resetDevice: (port: string) => invoke<void>("reset_device", { port }),
   listFirmware: () => invoke<FirmwareSet>("list_firmware"),
   flashFirmware: (port: string, image: string) => invoke<void>("flash_firmware", { port, image }),

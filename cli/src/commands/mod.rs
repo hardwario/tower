@@ -14,8 +14,7 @@ pub(crate) mod stream;
 use std::time::Duration;
 
 use anyhow::Result;
-use serialport::SerialPort;
-use tower_host::port::{READ_TIMEOUT, open_console};
+use tower_host::port::{Console, READ_TIMEOUT, open_console};
 use tower_host::session::{Readiness, Transport, await_ready_with};
 use tower_protocol::{FrameDecoder, MAX_PAYLOAD};
 
@@ -30,7 +29,7 @@ pub(crate) const MAX_LINE: usize = MAX_PAYLOAD - 5;
 /// The console of a board, ready for a command.
 struct Attached {
     port: String,
-    sp: Box<dyn SerialPort>,
+    sp: Console,
     /// In step with what was read of `sp` so far.
     dec: FrameDecoder,
 }

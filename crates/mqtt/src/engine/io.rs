@@ -84,9 +84,12 @@ pub enum Input {
     Frontend(FrontendCmd),
     /// 1 Hz housekeeping (timeouts, stats refresh, pairing countdown).
     Tick,
-    /// The bridge ends here: say so to the subscribers, as the last will does when it crashes. (A
-    /// connection closed in order has none.)
-    Stop,
+    /// The bridge ends here, the last input it takes: say so to the subscribers, as the last will does
+    /// when it crashes. (A connection closed in order has none.) With `clear`, take back everything else
+    /// it keeps on the broker too, where another gateway follows it.
+    Stop {
+        clear: bool,
+    },
 }
 
 /// What a front end in this process can ask for.

@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use tower_gateway::queue::PER_NODE_CAP;
 use tower_protocol::props::{Access, Prop, Type};
 
-use crate::devices::{Described, Device, Image};
+use crate::devices::{Described, Image};
 use crate::payload::Class;
 use crate::settings::GatewayMode;
 use crate::state::{GatewayState, LinkState, NodeState, ServiceState, Snapshot};
@@ -42,13 +42,16 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
         (_, _, LinkState::SchemaMismatch { theirs, ours }) => {
             format!("the gateway publishes payload schema {theirs}, this app reads {ours}")
         }
-        (GatewayMode::Local, GatewayState::Searching { reason, dongles }, _) if !dongles.is_empty() => {
-            format!(
-                "the gateway is not running: {reason}. update_settings can set gateway.port, which applies at once"
-            )
+        (GatewayMode::Local, GatewayState::Asking { dongles }, _) if dongles.is_empty() => {
+            "the gateway is not running: no Radio Dongle for it is on USB, plug one in".to_string()
         }
-        (GatewayMode::Local, GatewayState::Searching { reason, .. }, _) => {
-            format!("the gateway is not running: {reason}")
+        (GatewayMode::Local, GatewayState::Asking { dongles }, _) => {
+            let numbers: Vec<&str> = dongles.iter().map(|d| d.usb_serial.as_str()).collect();
+            format!(
+                "the gateway is not running: no plugged-in Radio Dongle is chosen for it. update_settings \
+                 can set gateway.dongle to the usb_serial of one ({}), which applies at once",
+                numbers.join(", ")
+            )
         }
         (GatewayMode::Local, GatewayState::Refused { reason, .. }, _) => {
             format!("the gateway is not running, its port was refused: {reason}")
@@ -59,7 +62,11 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
         (GatewayMode::Local, GatewayState::Lost { error }, _) => {
             format!("the gateway is not running: {error}")
         }
-        (GatewayMode::Local, _, _) => "the gateway is starting".to_string(),
+        (
+            GatewayMode::Local,
+            GatewayState::Off | GatewayState::Starting { .. } | GatewayState::Running { .. },
+            _,
+        ) => "the gateway is starting".to_string(),
         (
             GatewayMode::Remote,
             _,
@@ -81,11 +88,11 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
     ))
 }
 
-/// The gateway: the app's gateway state (as `get_app_status` shows it), the dongle as its
-/// bridge describes it (`gateway/status`; its USB serial number when it is among `devices`), the
+/// The gateway: the app's gateway state (as `get_app_status` shows it, with a local dongle's port
+/// and USB serial number), the dongle as its bridge describes it (`gateway/status`), the
 /// bridge itself (its state, and its counters in `gateway/stats`, which count from its start, not
 /// the dongle's), the radio, the pairing window. Each fact once.
-pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
+pub(super) fn gateway(s: &Snapshot) -> Value {
     let local = s.settings.gateway.mode == GatewayMode::Local;
     let mut out = json!({
         "mode": s.settings.gateway.mode,
@@ -116,9 +123,6 @@ pub(super) fn gateway(s: &Snapshot, devices: &[Device]) -> Value {
             json!(st.schema == payload::SCHEMA && st.wire == payload::wire_tags()),
         );
         bridge.insert("state".into(), json!(st.state));
-    }
-    if local && let Some(device) = devices.iter().find(|d| d.gateway) {
-        dongle.insert("usb_serial".into(), json!(device.usb_serial));
     }
     if !dongle.is_empty() {
         out["dongle"] = Value::Object(dongle);
@@ -443,7 +447,6 @@ mod tests {
 
     use super::*;
     use crate::ErrorCode;
-    use crate::devices::BoardKind;
     use crate::payload::Class::{Listening, Sleeping};
 
     fn node(kind: &str, class: Class) -> NodeState {
@@ -708,22 +711,21 @@ mod tests {
     fn the_gateway_names_its_dongle() {
         let state = ServiceState::new(
             crate::Paths::at(std::path::Path::new("/nowhere")),
-            false,
+            std::sync::Arc::new(crate::usb::Computer),
             "test".into(),
             "0".into(),
             None,
             crate::Settings::default(),
             false,
         );
-        let dongle = Device {
+        let mut s = state.snapshot();
+        s.gateway = GatewayState::Running {
             port: "/dev/ttyUSB0".into(),
-            board: BoardKind::RadioDongle,
-            usb_serial: Some("bc-usb-dongle-1".into()),
-            gateway: true,
+            usb_serial: "bc-usb-dongle-1".into(),
+            addr: "0x00000001".into(),
         };
-        let s = state.snapshot();
-        assert_eq!(gateway(&s, &[dongle])["dongle"]["usb_serial"], "bc-usb-dongle-1");
-        assert!(gateway(&s, &[]).get("dongle").is_none());
+        assert_eq!(gateway(&s)["gateway"]["usb_serial"], "bc-usb-dongle-1");
+        assert!(gateway(&s).get("dongle").is_none(), "nothing from its bridge yet");
         let status = app_status(&state, &s);
         assert_eq!(status["api"]["server"]["state"], "off");
         assert_eq!(status["nodes"], 0);
@@ -733,7 +735,7 @@ mod tests {
     fn an_answer_says_when_the_app_does_not_see_the_network() {
         let state = ServiceState::new(
             crate::Paths::at(std::path::Path::new("/nowhere")),
-            false,
+            std::sync::Arc::new(crate::usb::Computer),
             "test".into(),
             "0".into(),
             None,
@@ -747,24 +749,17 @@ mod tests {
         assert_eq!(unseen(&s), None, "the link is up");
 
         s.link = LinkState::Disconnected;
-        s.gateway = GatewayState::Searching {
-            reason: "2 Radio Dongles on USB and gateway.port is \"auto\": set gateway.port to one of them \
-                     (/dev/a, /dev/b)"
-                .into(),
+        s.gateway = GatewayState::Asking {
             dongles: vec![crate::state::SeenDongle {
                 port: "/dev/a".into(),
-                usb_serial: None,
+                usb_serial: "bc-usb-dongle-1".into(),
             }],
         };
         let note = unseen(&s).unwrap();
         assert!(
-            note.starts_with(
-                "The app does not see the network now (the gateway is not running: 2 Radio Dongles"
+            note.contains(
+                "set gateway.dongle to the usb_serial of one (bc-usb-dongle-1), which applies at once"
             ),
-            "{note}"
-        );
-        assert!(
-            note.contains("update_settings can set gateway.port, which applies at once"),
             "{note}"
         );
         assert!(

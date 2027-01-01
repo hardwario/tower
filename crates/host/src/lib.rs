@@ -15,3 +15,5 @@ pub mod paths;
 pub mod port;
 pub mod session;
 pub mod term;
+#[cfg(windows)]
+mod windows;

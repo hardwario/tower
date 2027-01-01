@@ -80,13 +80,18 @@ not simulate answers `invalid` to every command.
   ends. Further `set`s fill the dongle's queue and wait on the host, as with a node out of
   range; `online` delivers them.
 - **A weak signal.** `rssi` with a low value.
-- **The dongle unplugged.** `disconnect`: the gateway shows its serial link down and the bridge
-  waits; frames sent meanwhile are lost. After `reconnect` the bridge reads the dongle again.
+- **The dongle unplugged.** `disconnect`: the app asks for the Radio Dongle, its nodes stay in
+  sight and the bridge waits; frames sent meanwhile are lost. After `reconnect` the bridge reads the
+  dongle again.
 - **A full queue.** Not a command of its own: it comes of a sleeping node offline, as on the real
   dongle.
 
 Adding or removing a node drops the serial link for a moment, so the bridge reads the registry
 again, as it would after a replug.
+
+A setting that starts the gateway again (`prefix`, `gateway.reset_on_attach`, the broker, the mode) plays the
+scenario from its beginning, its schedule too. The simulated dongle is the gateway's whatever
+`gateway.dongle` chooses.
 
 ## Limits
 

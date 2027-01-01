@@ -39,7 +39,7 @@ pub enum ErrorCode {
     /// The node ran the shell line and it failed for a reason of its own.
     Failed,
     // ---- nobody did it, or nobody can tell ----
-    /// The bridge has no dongle (`gateway/status` is `degraded`).
+    /// The bridge has no dongle (`gateway/status` is `degraded`), or it stops.
     GatewayOffline,
     /// The dongle restarted in the middle of it.
     GatewayRestarted,

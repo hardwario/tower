@@ -31,7 +31,65 @@ interface Case {
 const CASES: Case[] = [
   { query: "", ready: "kitchen" },
   { query: "nodes=0", ready: "No nodes yet" },
-  { query: "gateway=searching", ready: "Plug the Radio Dongle into USB" },
+  { query: "gateway=asking&dongles=0&nodes=0", ready: "Plug the Radio Dongle into USB" },
+  {
+    // The chosen dongle is unplugged: its nodes stay, so another one is asked about first.
+    query: "gateway=asking&dongles=2",
+    ready: "Choose the Radio Dongle for the gateway",
+    steps: async (page) => {
+      await page.getByRole("button", { name: "kitchen" }).waitFor();
+      const second = page.locator('li[data-dongle="bc-usb-dongle-1.0-0003"]');
+      await second.locator('[data-action="use-as-gateway"]').click();
+      await second.getByText("Move the gateway to this Radio Dongle?").waitFor();
+      await page.getByRole("button", { name: "kitchen" }).waitFor();
+      await second.getByRole("button", { name: "Yes", exact: true }).click();
+      await page.getByRole("button", { name: "greenhouse" }).waitFor();
+      await page.getByText("Choose the Radio Dongle for the gateway").waitFor({ state: "detached" });
+    },
+  },
+  {
+    // The first choice: one click.
+    query: "gateway=asking&chosen=none&nodes=0",
+    ready: "Choose the Radio Dongle for the gateway",
+    steps: async (page) => {
+      await page.locator('[data-action="use-as-gateway"]').click();
+      await page.getByRole("button", { name: "greenhouse" }).waitFor();
+    },
+  },
+  {
+    // From a running gateway: asked once, inline.
+    query: "dongles=1",
+    ready: "kitchen",
+    steps: async (page) => {
+      await page.locator('[data-tab="devices"]').click();
+      const board = page.locator('section[data-port="/dev/cu.usbmodem14201"]');
+      const use = board.locator('[data-action="use-as-gateway"]');
+      await use.click();
+      await board.getByText("Move the gateway to this Radio Dongle?").waitFor();
+      await board.getByRole("button", { name: "No", exact: true }).click();
+      await use.click();
+      await board.getByRole("button", { name: "Yes", exact: true }).click();
+      await board.getByText("In use by the gateway").waitFor();
+      // The one it left is offered now.
+      await page.locator('section[data-port="/dev/cu.usbmodem14101"] [data-action="use-as-gateway"]').waitFor();
+    },
+  },
+  {
+    query: "gateway=asking&chosen=none&choose=fail",
+    ready: "Choose the Radio Dongle for the gateway",
+    steps: async (page) => {
+      await page.locator('[data-action="use-as-gateway"]').click();
+      await page.getByText("does not run the gateway's firmware").waitFor();
+      await page.locator('[data-action="use-as-gateway"]').waitFor();
+    },
+  },
+  {
+    query: "lang=cs&gateway=asking",
+    ready: "Vyberte Radio Dongle pro bránu",
+    steps: async (page) => {
+      await page.getByRole("button", { name: "Použít jako bránu" }).waitFor();
+    },
+  },
   { query: "gateway=busy", ready: "Another program holds the Radio Dongle" },
   { query: "gateway=refused", ready: "cannot be the gateway" },
   { query: "gateway=lost", ready: "The gateway could not start" },
@@ -182,6 +240,8 @@ const CASES: Case[] = [
     steps: async (page) => {
       await page.locator('[data-tab="devices"]').click();
       await page.getByText("Holds the key of gateway 0xc0ffee").waitFor();
+      if (await page.locator('[data-action="use-as-gateway"]').count())
+        throw new Error("a dongle is offered as the gateway in remote mode");
     },
   },
   {

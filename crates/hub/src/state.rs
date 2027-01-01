@@ -15,6 +15,7 @@ use crate::Paths;
 use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::ports::Ports;
 use crate::settings::Settings;
+use crate::usb::Usb;
 
 /// The gateway log lines kept (the Nodes page's "Gateway log", MCP's `get_gateway_log`).
 pub const GATEWAY_LOG_LINES: usize = 200;
@@ -25,46 +26,36 @@ pub const GATEWAY_LOG_LINES: usize = 200;
 pub enum GatewayState {
     /// Not run here: remote mode.
     Off,
-    /// No Radio Dongle among the USB serial ports (or several, which the settings must choose
-    /// between): looking again every few seconds.
-    Searching {
-        reason: String,
-        /// The Radio Dongles found when there are several (empty otherwise).
+    /// The gateway waits for a Radio Dongle: none is chosen (`settings.gateway.dongle`), or the
+    /// chosen one is not plugged in. It starts, or resumes with its nodes, once it is.
+    Asking {
+        /// The Radio Dongles plugged in now, for the user to choose from.
         dongles: Vec<SeenDongle>,
     },
-    Starting {
-        port: String,
-    },
+    /// The gateway starts on the chosen dongle, or resumes on it once it was plugged back in.
+    Starting { port: String, usb_serial: String },
     /// The bridge runs (its firmware and version are in `gateway/status`, [`Snapshot::status`]).
     Running {
         port: String,
+        usb_serial: String,
+        /// The gateway's radio address.
         addr: String,
-        /// The serial link: down while the dongle is unplugged (the bridge reopens it).
-        serial_up: bool,
     },
-    /// The device on the port is not a gateway this build can drive (other firmware, another
-    /// schema): tried again when the USB ports change.
-    Refused {
-        port: Option<String>,
-        reason: String,
-    },
+    /// The chosen dongle is not a gateway this build can drive (other firmware, another schema), or
+    /// two dongles have its number: tried again when the USB ports change.
+    Refused { port: Option<String>, reason: String },
     /// The port is open by another program (`tower gateway`, `tower console`).
-    Busy {
-        port: Option<String>,
-        error: String,
-    },
+    Busy { port: Option<String>, error: String },
     /// It could not start, or stopped (the configuration, the broker, the engine).
-    Lost {
-        error: String,
-    },
+    Lost { error: String },
 }
 
-/// A Radio Dongle on USB, one the settings could name as the gateway's.
+/// A Radio Dongle on USB, one the user can choose as the gateway's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SeenDongle {
     pub port: String,
     /// The USB bridge's serial number (`bc-usb-dongle-...`).
-    pub usb_serial: Option<String>,
+    pub usb_serial: String,
 }
 
 /// The MQTT link the service reads the network through.
@@ -162,8 +153,8 @@ pub struct Snapshot {
     pub broker: BrokerState,
     pub api: ApiState,
     /// The topic prefix the service reads and publishes under, normalized (`""` or ending in
-    /// `/`). A new one in the settings applies at once in remote mode, at the next start in
-    /// local mode (the gateway publishes under it).
+    /// `/`): in local mode the one the gateway started with, which a new one in the settings starts
+    /// again.
     pub prefix: String,
     /// The retained `gateway/status`, `gateway/stats`, `gateway/pairing`.
     pub status: Option<payload::Status>,
@@ -188,7 +179,9 @@ pub struct ServiceState {
     pub(crate) mqtt: Mutex<MqttLog>,
     /// The last lines the dongle logged (local mode), oldest first.
     gateway_log: Mutex<VecDeque<String>>,
-    /// The ports the app is flashing or pairing on, kept from the supervisor (`ports`).
+    /// The USB ports and the gateway's dongle: the computer's, or the simulated ones.
+    pub(crate) usb: Arc<dyn Usb>,
+    /// The ports the app works on, which the supervisor waits for (`ports`).
     pub(crate) ports: Arc<Ports>,
     /// The one stop flag: set when the hub thread ends, however it ends (its guard). It ends the
     /// supervisor, which holds a clone, and makes the handle's device actions refuse.
@@ -198,7 +191,7 @@ pub struct ServiceState {
 impl ServiceState {
     pub(crate) fn new(
         paths: Paths,
-        simulated: bool,
+        usb: Arc<dyn Usb>,
         program: String,
         version: String,
         firmware_dir: Option<PathBuf>,
@@ -208,12 +201,13 @@ impl ServiceState {
         let mqtt = Mutex::new(MqttLog::new(settings.mqtt_log_size as usize));
         Self {
             paths,
-            simulated,
+            simulated: usb.simulated(),
             program,
             version,
             firmware_dir,
             mqtt,
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
+            usb,
             ports: Arc::default(),
             stopped: Arc::default(),
             inner: RwLock::new(Snapshot {

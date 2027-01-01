@@ -1681,6 +1681,12 @@ fn the_shell_dialog_ends_with_the_documented_errors() {
         b.settle(out);
         ends.insert(ended(&b, &rsp_topic, id));
     }
+
+    // The bridge stopped.
+    let mut b = Bridge::with_kitchen();
+    b.queue_line("s14", 9, 0);
+    b.handle(Input::Stop { clear: false });
+    ends.insert(ended(&b, &rsp_topic, "s14"));
     let t = table(section("5. Remote shell"), "`code`");
     let documented: BTreeSet<String> = t
         .rows
@@ -2147,7 +2153,7 @@ fn the_last_will_is_the_documented_one() {
     let page = unwrapped(DOC);
     let paragraph = page
         .split_once("**Last will.**")
-        .and_then(|(_, rest)| rest.split_once("**Schema version.**"))
+        .and_then(|(_, rest)| rest.split_once("**Another gateway on the same broker.**"))
         .expect("the last will paragraph")
         .0;
     let spans = code_spans(paragraph);
@@ -2173,6 +2179,44 @@ fn the_last_will_is_the_documented_one() {
         .expect("the row with the last will");
     assert_eq!(code_spans(&row[0])[0], "gateway/status");
     assert_eq!(row[2], "yes");
+}
+
+/// A bridge that stops for another one leaves what the paragraph after the last will says: the offline
+/// status, and none of the other retained topics it published.
+#[test]
+fn a_clean_stop_leaves_what_is_documented() {
+    let mut b = session();
+    // The session ends by removing node A; node B, which paired, is still there.
+    b.handle(Input::Stop { clear: true });
+    let mut retained = std::collections::BTreeMap::new();
+    for (topic, payload, _) in b.pubs.iter().filter(|(_, _, retain)| *retain) {
+        retained.insert(topic.strip_prefix(P).expect("under the prefix"), payload);
+    }
+    assert!(retained.contains_key(format!("nodes/{}", topics::node_hex(B)).as_str()));
+    assert!(retained.keys().any(|topic| topic.starts_with("tables/")));
+    let left: Vec<(&str, Value)> = retained
+        .into_iter()
+        .filter(|(_, payload)| !payload.is_empty())
+        .map(|(topic, payload)| (topic, serde_json::from_slice(payload).expect("JSON")))
+        .collect();
+    assert_eq!(left, [("gateway/status", payload::Status::offline())]);
+
+    let page = unwrapped(DOC);
+    let paragraph = page
+        .split_once("**Another gateway on the same broker.**")
+        .and_then(|(_, rest)| rest.split_once("**Schema version.**"))
+        .expect("the paragraph")
+        .0;
+    let named: BTreeSet<&str> = code_spans(paragraph).into_iter().collect();
+    for topic in [
+        "gateway/status",
+        "gateway/stats",
+        "gateway/pairing",
+        "nodes/{addr}",
+        "tables/{fingerprint}",
+    ] {
+        assert!(named.contains(topic), "{topic} is not named: {paragraph}");
+    }
 }
 
 /// The name rules of `node_rename` (also `node_add`'s): what its section refuses is refused, and the

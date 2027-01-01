@@ -17,12 +17,15 @@
 //! Nothing here is the firmware: it is just enough of it for the app's pages, the rules and the
 //! tests to see a lively network.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
 use tower_gateway::registry::CAPACITY;
 use tower_host::mgmt::DeviceInfoOwned;
+use tower_host::port::Port;
 use tower_mqtt::bridge::{Bridge, BridgeConfig, Device, StartError};
 use tower_mqtt::engine::{Input, SerialMsg, Uplink};
 use tower_mqtt::serial::Outbound;
@@ -37,9 +40,11 @@ use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg};
 use tower_protocol::table::{NO_TABLE, Table};
 use tower_protocol::{FrameDecoder, Msg, decode_msg};
 
+use crate::devices::{Described, DeviceError};
 use crate::error::Error;
-use crate::msg::Reply;
+use crate::msg::{HubMsg, Reply};
 use crate::scenario::{Addr, NodeSetup, Scenario, SimCmd, free_addr, parse_value};
+use crate::usb::Usb;
 
 pub(crate) type SimRequest = (SimCmd, Reply<serde_json::Value>);
 
@@ -47,6 +52,8 @@ pub(crate) type SimRequest = (SimCmd, Reply<serde_json::Value>);
 pub const GATEWAY_ADDR: u32 = 0x5157_0000;
 /// Where the "port" of a simulated gateway shows.
 pub const PORT: &str = "simulated";
+/// The simulated dongle's USB serial number: the gateway's, whatever the settings choose.
+pub const USB_SERIAL: &str = "bc-usb-dongle-simulated";
 /// The first node's address; the others follow.
 pub(crate) const FIRST_NODE: u32 = 0x5157_0101;
 /// How fast the simulated network lives.
@@ -108,11 +115,57 @@ fn role(nodes: usize) -> DeviceRole {
 
 /// A gateway on a dongle simulated from `scenario`, which nothing drives from outside: the
 /// scenario's own schedule and the requests over MQTT are all that happens to it. For
-/// `tower gateway --simulate`; the service starts its own (`supervisor`), to drive it.
+/// `tower gateway --simulate`; the service starts its own ([`Simulated`]), to drive it.
 pub fn gateway(config: &BridgeConfig, scenario: &Scenario) -> Result<Bridge, StartError> {
-    let (_, commands) = std::sync::mpsc::channel();
-    let dongle = Box::new(FakeDongle::new(scenario, commands));
+    let (_, commands) = mpsc::channel();
+    let dongle = Box::new(FakeDongle::new(scenario, commands, Arc::default()));
     Bridge::start_on(config, PORT.into(), dongle, device_info(scenario))
+}
+
+/// The USB ports of the simulated mode: the simulated dongle, while it is plugged in. Every start
+/// of the gateway plays the scenario from its beginning.
+pub(crate) struct Simulated {
+    scenario: Scenario,
+    /// The running dongle's "cable" is out (a `disconnect`).
+    unplugged: Arc<AtomicBool>,
+}
+
+impl Simulated {
+    pub(crate) fn new(scenario: Scenario) -> Self {
+        Self {
+            scenario,
+            unplugged: Arc::default(),
+        }
+    }
+}
+
+impl Usb for Simulated {
+    fn simulated(&self) -> bool {
+        true
+    }
+
+    fn ports(&self) -> Result<Vec<Port>, String> {
+        let dongle = Port {
+            name: PORT.into(),
+            usb: true,
+            usb_serial: Some(USB_SERIAL.into()),
+            usb_id: None,
+        };
+        let plugged = !self.unplugged.load(Ordering::Relaxed);
+        Ok(plugged.then_some(dongle).into_iter().collect())
+    }
+
+    fn describe(&self, _port: &str) -> Result<Described, DeviceError> {
+        Err(DeviceError::Simulated)
+    }
+
+    fn start(&self, port: &str, config: BridgeConfig, hub: &Sender<HubMsg>) -> Result<Bridge, StartError> {
+        let (sim, commands) = mpsc::channel();
+        let _ = hub.send(HubMsg::SimReady(sim));
+        let dongle = FakeDongle::new(&self.scenario, commands, self.unplugged.clone());
+        let info = device_info(&self.scenario);
+        Bridge::start_on(&config, port.to_string(), Box::new(dongle), info)
+    }
 }
 
 /// One simulated node.
@@ -177,12 +230,13 @@ pub struct FakeDongle {
     pace: Pace,
     commands: Receiver<SimRequest>,
     schedule: Vec<(Instant, SimCmd)>,
-    down: bool,
+    /// Its serial link is down, as if unplugged; plugged in again when it is dropped.
+    down: Arc<AtomicBool>,
     up_at: Option<Instant>,
 }
 
 impl FakeDongle {
-    pub(crate) fn new(scenario: &Scenario, commands: Receiver<SimRequest>) -> Self {
+    pub(crate) fn new(scenario: &Scenario, commands: Receiver<SimRequest>, down: Arc<AtomicBool>) -> Self {
         let pace = scenario.pace;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -199,7 +253,7 @@ impl FakeDongle {
             pace,
             commands,
             schedule: Vec::new(),
-            down: false,
+            down,
             up_at: None,
         };
         dongle.play(scenario);
@@ -338,8 +392,7 @@ impl FakeDongle {
                 self.nodes[i].offline = matches!(cmd, SimCmd::Offline { .. });
             }
             SimCmd::Disconnect { for_s } => {
-                if !self.down {
-                    self.down = true;
+                if !self.down.swap(true, Ordering::Relaxed) {
                     link.push(Input::SerialDown {
                         error: "disconnected (simulated)".into(),
                     });
@@ -352,9 +405,13 @@ impl FakeDongle {
         Ok(serde_json::Value::Null)
     }
 
+    fn is_down(&self) -> bool {
+        self.down.load(Ordering::Relaxed)
+    }
+
     // The engine reads the registry again after a drop of the serial link.
     fn relink(&self, link: &mut Vec<Input>) {
-        if !self.down {
+        if !self.is_down() {
             link.push(Input::SerialDown {
                 error: "the simulated network changed".into(),
             });
@@ -364,8 +421,7 @@ impl FakeDongle {
 
     fn reconnect(&mut self, link: &mut Vec<Input>) {
         self.up_at = None;
-        if self.down {
-            self.down = false;
+        if self.down.swap(false, Ordering::Relaxed) {
             link.push(Input::SerialUp);
         }
     }
@@ -839,6 +895,13 @@ impl FakeDongle {
     }
 }
 
+/// The next one starts plugged in: nothing could reconnect it before it runs.
+impl Drop for FakeDongle {
+    fn drop(&mut self) {
+        self.down.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Device for FakeDongle {
     fn run(mut self: Box<Self>, input: Sender<Input>, frames: Receiver<Outbound>) {
         let mut dec = FrameDecoder::new();
@@ -847,7 +910,7 @@ impl Device for FakeDongle {
             let mut link = Vec::new();
             match frames.recv_timeout(Duration::from_millis(50)) {
                 // A frame sent while the link is down is lost, as on a real serial port.
-                Ok(Outbound::Frame(_)) if self.down => {}
+                Ok(Outbound::Frame(_)) if self.is_down() => {}
                 Ok(Outbound::Frame(frame)) => {
                     for &b in &frame {
                         let Some(inner) = dec.push(b) else { continue };
@@ -863,7 +926,7 @@ impl Device for FakeDongle {
             let now = Instant::now();
             self.on_commands(now, &mut out, &mut link);
             self.on_time(now, &mut out);
-            if !self.down {
+            if !self.is_down() {
                 link.extend(out.into_iter().map(Input::SerialFrame));
             }
             for msg in link {
@@ -1100,7 +1163,6 @@ fn initial(p: &props::Prop) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use tower_host::mgmt::{MgmtAnswer, MgmtReply};
 
     /// A request frame as the engine sends it.
@@ -1131,7 +1193,7 @@ mod tests {
     fn running() -> (mpsc::Sender<Outbound>, mpsc::Receiver<Input>) {
         let (in_tx, in_rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel();
-        let dongle = FakeDongle::new(&Scenario::default(), mpsc::channel().1);
+        let dongle = FakeDongle::new(&Scenario::default(), mpsc::channel().1, Arc::default());
         std::thread::spawn(move || Box::new(dongle).run(in_tx, out_rx));
         (out_tx, in_rx)
     }

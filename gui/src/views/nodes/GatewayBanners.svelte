@@ -1,6 +1,7 @@
 <script lang="ts">
   // What keeps the network from working, one banner per cause (docs/gui/design.md, *Banners*).
   import Banner from "../../lib/components/Banner.svelte";
+  import UseAsGateway from "../../lib/components/UseAsGateway.svelte";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
 
@@ -13,15 +14,27 @@
   {#if live.app?.simulated}
     <Banner title={t().banners.simulatedTitle}>{t().banners.simulatedBody}</Banner>
   {/if}
-  {#if g.state === "searching"}
-    <Banner title={t().banners.notFoundTitle}>{fill(t().banners.notFoundBody, { reason: g.reason })}</Banner>
+  {#if g.state === "asking" && g.dongles.length === 0}
+    <Banner kind="warning" title={t().banners.plugTitle}>{t().banners.plugBody}</Banner>
+  {:else if g.state === "asking"}
+    <Banner kind="warning" title={t().banners.chooseTitle}>
+      {t().banners.chooseBody}
+      <ul class="dongles">
+        {#each g.dongles as d (d.port)}
+          <li data-dongle={d.usb_serial}>
+            <span class="which"><span class="mono">{d.port}</span>{` · ${d.usb_serial}`}</span>
+            <UseAsGateway usbSerial={d.usb_serial} />
+          </li>
+        {/each}
+      </ul>
+    </Banner>
   {:else if g.state === "busy"}
     <Banner kind="warning" title={t().banners.busyTitle}>{fill(t().banners.busyBody, { error: g.error })}</Banner>
   {:else if g.state === "refused"}
     <Banner kind="error" title={t().banners.refusedTitle}>{fill(t().banners.refusedBody, { reason: g.reason })}</Banner>
   {:else if g.state === "lost"}
     <Banner kind="error" title={t().banners.lostTitle}>{fill(t().banners.lostBody, { error: g.error })}</Banner>
-  {:else if g.state === "running" && live.status?.state === "degraded"}
+  {:else if g.state === "off" && live.status?.state === "degraded"}
     <Banner kind="warning" title={t().banners.degradedTitle}>{t().banners.degradedBody}</Banner>
   {/if}
   {#if b.state === "error"}
@@ -43,6 +56,23 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .dongles {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .dongles li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+  .which {
+    overflow-wrap: anywhere;
   }
   .banners:empty {
     display: none;

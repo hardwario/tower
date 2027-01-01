@@ -13,7 +13,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tower_hub::devices::{self, Described, Device, FlashStep, Image};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
-use tower_hub::{Applied, MqttMessage, Request, Service, ServiceHandle, Settings, payload};
+use tower_hub::{MqttMessage, Request, Service, ServiceHandle, Settings, payload};
 
 /// What the commands share: the service (or why it did not start). The app is the service's one
 /// owner: it stops it at the exit (`shutdown` in `lib.rs`); a command only takes a handle.
@@ -174,21 +174,12 @@ pub fn get_gateway_log(state: State<'_, AppState>, limit: usize) -> CmdResult<Ve
     Ok(state.handle()?.state().gateway_log(limit))
 }
 
-#[derive(Serialize)]
-pub struct Saved {
-    settings: Arc<Settings>,
-    applied: Applied,
-}
-
-/// Check, save and take on the settings; answers what is stored and when it applies.
+/// Check, save and take on the settings; answers what is stored.
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Saved> {
+pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Arc<Settings>> {
     blocking(state, move |handle| {
-        let applied = handle.save_settings(settings)?;
-        Ok(Saved {
-            settings: handle.state().settings(),
-            applied,
-        })
+        handle.save_settings(settings)?;
+        Ok(handle.state().settings())
     })
     .await
 }
@@ -220,16 +211,22 @@ pub async fn clear_mqtt_log(state: State<'_, AppState>) -> CmdResult<()> {
     blocking(state, |handle| handle.clear_mqtt_log()).await
 }
 
-/// The TOWER boards on USB, the gateway's port marked.
+/// The TOWER boards on USB, the gateway's marked.
 #[tauri::command]
 pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<Device>> {
     blocking(state, |handle| handle.list_devices()).await
 }
 
-/// What a free port runs (its answer to `Describe`, up to 2 s).
+/// What a free port runs (its answer to `Describe`, up to 5 s: it may just boot).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn describe_device(state: State<'_, AppState>, port: String) -> CmdResult<Described> {
     blocking(state, move |handle| handle.describe_device(&port)).await
+}
+
+/// Run the gateway on this Radio Dongle from now on (checked first, up to some seconds).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn choose_dongle(state: State<'_, AppState>, usb_serial: String) -> CmdResult<()> {
+    blocking(state, move |handle| handle.choose_dongle(&usb_serial)).await
 }
 
 /// Reset a board into its application.

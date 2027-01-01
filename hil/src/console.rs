@@ -4,9 +4,8 @@
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use serialport::SerialPort;
 use tower_host::mgmt::{DeviceInfoOwned, MgmtAnswer, MgmtReply};
-use tower_host::port::{open_console, pulse_reset_into_app};
+use tower_host::port::{self, open_console, pulse_reset_into_app};
 use tower_protocol::mgmt::{DeviceInfo, MgmtOp, MgmtResult, NodeKey};
 use tower_protocol::msg::{GatewayEvent, Level, MgmtRequest, ShellCommand, ShellResult};
 use tower_protocol::{Error, FrameDecoder, Msg, MsgType, decode_msg, encode_frame};
@@ -87,7 +86,7 @@ pub enum Frame {
 /// checkout) fails [`next`](Self::next) fast.
 pub struct Console {
     // Option only so the host unit tests can build a port-less Console (`for_test`).
-    port: Option<Box<dyn SerialPort>>,
+    port: Option<port::Console>,
     decoder: FrameDecoder,
     last_seq: Option<u16>,
     seq_gaps: u32,
@@ -110,7 +109,7 @@ impl Console {
         Ok(Self::over(Some(port)))
     }
 
-    fn over(port: Option<Box<dyn SerialPort>>) -> Self {
+    fn over(port: Option<port::Console>) -> Self {
         Self {
             port,
             decoder: FrameDecoder::new(),
@@ -316,7 +315,7 @@ impl Console {
     /// Decode + seq state is re-baselined too: everything after this belongs to the new boot.
     pub fn reset_into_app(&mut self) -> Result<(), String> {
         let port = self.port.as_mut().ok_or("HIL: console has no port")?;
-        let pulsed = pulse_reset_into_app(port.as_mut());
+        let pulsed = pulse_reset_into_app(&mut **port);
         self.resync();
         pulsed.map_err(|e| format!("HIL: reset-into-app: {e}"))?;
         std::thread::sleep(tower_flasher::port::APP_BOOT);

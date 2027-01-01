@@ -501,10 +501,17 @@ impl Engine {
         self.registry_changed = true;
     }
 
-    /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it: what was
-    /// on its way to it ends (`gone` is its dropped mirror row), each shell dialog with its one terminal
-    /// `done`, and its retained topics are cleared (empty payloads).
-    pub(super) fn node_gone(&mut self, out: &mut Vec<Output>, id: u32, gone: Option<NodeMirror>) {
+    /// Node `id` left the registry, seen in the `NodeRemove` answer or in a listing without it, or the
+    /// bridge leaves the broker to another one: what was on its way to it ends for the reason `why`
+    /// (`gone` is its dropped mirror row), each shell dialog with its one terminal `done`, and its
+    /// retained topics are cleared (empty payloads).
+    pub(super) fn node_gone(
+        &mut self,
+        out: &mut Vec<Output>,
+        id: u32,
+        gone: Option<NodeMirror>,
+        why: &Error,
+    ) {
         let mut tables = [None, None];
         let mut topics = BTreeSet::from([
             topics::node(&self.prefix, id),
@@ -513,7 +520,6 @@ impl Engine {
         if let Some(gone) = gone {
             tables = [gone.table, gone.before];
             topics.extend(gone.props.retained.into_keys());
-            let why: Error = ErrorCode::NodeGone.into();
             for line in gone.shell {
                 self.shell_error(out, id, &line, why.clone());
             }
@@ -573,7 +579,7 @@ impl Engine {
         // Anything left in the old mirror was removed on the device (e.g. a `node_remove` whose
         // answer was lost): clean up as that answer would have.
         for gone in std::mem::replace(&mut self.nodes, next) {
-            self.node_gone(out, gone.entry.addr, Some(gone));
+            self.node_gone(out, gone.entry.addr, Some(gone), &ErrorCode::NodeGone.into());
         }
         self.clear_tables(out);
         self.registry_changed = true;

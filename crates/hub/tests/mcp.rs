@@ -692,7 +692,6 @@ fn settings_change_but_not_access() {
         "update_settings",
         json!({ "changes": { "theme": "dark", "retention_days": 99999, "notifications": { "pairing": false } } }),
     );
-    assert_eq!(changed["applied"], "now", "{changed}");
     assert_eq!(changed["adjusted"]["retention_days"], 3650, "clamped: {changed}");
     let settings = hub.state().settings();
     assert_eq!(settings.theme, tower_hub::settings::Theme::Dark);
@@ -728,7 +727,7 @@ fn settings_change_but_not_access() {
         "nothing of it applied"
     );
 
-    // Once the gateway runs, its settings wait for the next start.
+    // A running gateway takes its settings at once: it starts again with them.
     wait_for(10, "the gateway", || {
         matches!(hub.state().snapshot().gateway, GatewayState::Running { .. })
     });
@@ -737,7 +736,7 @@ fn settings_change_but_not_access() {
         "update_settings",
         json!({ "changes": { "gateway": { "reset_on_attach": true } } }),
     );
-    assert_eq!(later["applied"], "at_next_start", "{later}");
+    assert_eq!(later["changed"], json!(["gateway.reset_on_attach"]), "{later}");
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 

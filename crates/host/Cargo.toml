@@ -30,6 +30,15 @@ tower-protocol.workspace = true
 # The one reset pulse and the one reading of a failed open (`port`).
 tower-flasher.workspace = true
 
+# The USB serial numbers of FTDI boards, which `serialport` does not find (`src/windows.rs`). The
+# version other dependencies already bring.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_System_Registry",
+] }
+
 [dev-dependencies]
 # `ShellCompletions` and `Event` carry `heapless::Vec` fields: the one tower-protocol builds with.
 heapless.workspace = true

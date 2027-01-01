@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::error::ToolError;
-use crate::{Applied, Settings};
+use crate::Settings;
 
 /// The settings `update_settings` may change, as dotted paths of `settings.json`. Access is not
 /// among them: the API (a client must not widen, or narrow, its own access), the embedded broker
@@ -17,7 +17,7 @@ pub(super) const CHANGEABLE: &[&str] = &[
     "theme",
     "language",
     "gateway.mode",
-    "gateway.port",
+    "gateway.dongle",
     "gateway.reset_on_attach",
     "prefix",
     "retention_days",
@@ -123,8 +123,8 @@ pub(super) fn merged(
 }
 
 /// What `update_settings` answers: what changed, the values the service adjusted into range
-/// (`wanted` as asked, `saved` as saved), and when it takes effect.
-pub(super) fn updated(changed: &[String], wanted: &Settings, saved: &Settings, applied: Applied) -> Value {
+/// (`wanted` as asked, `saved` as saved).
+pub(super) fn updated(changed: &[String], wanted: &Settings, saved: &Settings) -> Value {
     let (wanted, saved) = (
         serde_json::to_value(wanted).unwrap_or(Value::Null),
         serde_json::to_value(saved).unwrap_or(Value::Null),
@@ -136,15 +136,9 @@ pub(super) fn updated(changed: &[String], wanted: &Settings, saved: &Settings, a
             (wanted.pointer(&pointer(path)) != Some(saved)).then(|| (path.clone(), saved.clone()))
         })
         .collect();
-    let mut out = json!({ "changed": changed, "applied": applied });
+    let mut out = json!({ "changed": changed });
     if !adjusted.is_empty() {
         out["adjusted"] = Value::Object(adjusted);
-    }
-    if applied == Applied::AtNextStart {
-        out["note"] = json!(
-            "Saved; the gateway runs already, so the gateway, the broker and the prefix change at the \
-             app's next start."
-        );
     }
     out
 }
@@ -223,20 +217,17 @@ mod tests {
     }
 
     #[test]
-    fn an_update_says_what_was_adjusted_and_when_it_applies() {
+    fn an_update_says_what_was_adjusted() {
         let wanted = Settings {
             retention_days: 99_999,
             ..Settings::default()
         };
         let saved = wanted.clone().validated();
         let changed = ["retention_days".to_string()];
-        let now = updated(&changed, &wanted, &saved, Applied::Now);
-        assert_eq!(now["adjusted"]["retention_days"], json!(saved.retention_days));
-        assert_eq!(now["applied"], "now");
-        assert!(now.get("note").is_none());
-        let later = updated(&[], &saved, &saved, Applied::AtNextStart);
-        assert!(later.get("adjusted").is_none());
-        assert!(later["note"].as_str().unwrap().contains("next start"));
+        let answer = updated(&changed, &wanted, &saved);
+        assert_eq!(answer["changed"], json!(["retention_days"]));
+        assert_eq!(answer["adjusted"]["retention_days"], json!(saved.retention_days));
+        assert!(updated(&changed, &saved, &saved).get("adjusted").is_none());
     }
 
     #[test]
