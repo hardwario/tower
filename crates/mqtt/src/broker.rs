@@ -26,6 +26,7 @@ use crate::login::Credentials;
 use crate::tls::{BrokerIdentity, MQTT_PORT, MQTTS_PORT, Target};
 
 pub mod front;
+mod router;
 pub(crate) mod server;
 
 /// Where a local client reaches a broker bound to `listen`. An unspecified bind address
@@ -447,6 +448,49 @@ mod tests {
         }
     }
 
+    /// However many subscriptions of a client match, it gets one copy, with the highest QoS of them, and so
+    /// does every other client. With one subscription less it still does.
+    #[test]
+    fn embedded_broker_sends_a_client_one_copy() {
+        let addr = free_addr();
+        let _broker = plain_broker(addr, None).unwrap();
+        let target = plain("127.0.0.1", addr.port());
+        let (writer, mut acks) = session("writer", &target, None);
+        std::thread::spawn(move || while acks.recv().is_ok_and(|e| e.is_ok()) {});
+        let click = "tower/nodes/0x0000ab10/event/button";
+        let mut readers = ["one", "other"].map(|id| session(id, &target, None));
+        for (reader, conn) in &mut readers {
+            for (filter, qos) in [
+                ("tower/#", QoS::AtMostOnce),
+                ("tower/nodes/+/event/button", QoS::AtLeastOnce),
+                ("tower/nodes/+/event/#", QoS::AtMostOnce),
+            ] {
+                reader.subscribe(filter, qos).unwrap();
+            }
+            for _ in 0..3 {
+                until(conn, |p| matches!(p, Incoming::SubAck(_)));
+            }
+        }
+        let click_then_end = || {
+            for (topic, payload) in [(click, "1"), (click, "2"), ("tower/end", "")] {
+                writer.publish(topic, QoS::AtLeastOnce, false, payload).unwrap();
+            }
+        };
+        click_then_end();
+        for (reader, conn) in &mut readers {
+            assert_eq!(
+                to_the_end(conn),
+                [1, 2].map(|n| (n.to_string(), QoS::AtLeastOnce))
+            );
+            reader.unsubscribe("tower/nodes/+/event/button").unwrap();
+            until(conn, |p| matches!(p, Incoming::UnsubAck(_)));
+        }
+        click_then_end();
+        for (_, conn) in &mut readers {
+            assert_eq!(to_the_end(conn), [1, 2].map(|n| (n.to_string(), QoS::AtMostOnce)));
+        }
+    }
+
     /// The bind-conflict path: a port someone else owns must fail startup loudly instead of
     /// announcing a broker and silently connecting to the squatter.
     #[test]
@@ -571,6 +615,32 @@ mod tests {
             }
         }
         topics.into_iter().collect()
+    }
+
+    /// Reads until `done` says that a packet is the one.
+    fn until(conn: &mut Connection, done: impl Fn(&Incoming) -> bool) {
+        loop {
+            match conn.recv_timeout(WAIT) {
+                Ok(Ok(MqttEvent::Incoming(packet))) if done(&packet) => return,
+                Ok(Ok(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The messages before the one on `tower/end`.
+    fn to_the_end(conn: &mut Connection) -> Vec<(String, QoS)> {
+        let mut got = Vec::new();
+        loop {
+            match conn.recv_timeout(WAIT) {
+                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) if p.topic == "tower/end" => return got,
+                Ok(Ok(MqttEvent::Incoming(Incoming::Publish(p)))) => {
+                    got.push((String::from_utf8(p.payload.to_vec()).unwrap(), p.qos));
+                }
+                Ok(Ok(_)) => {}
+                other => panic!("{got:?}, then {other:?}"),
+            }
+        }
     }
 
     /// The payload of the next message on `topic`.

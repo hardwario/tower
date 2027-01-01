@@ -57,7 +57,8 @@ on the next one, so it may come twice but does not get lost.
 **The embedded broker** speaks MQTT 3.1.1 and 5. It keeps everything in memory: a restarted bridge
 publishes its retained topics again. At most 2000 messages wait for one client (then the oldest are
 dropped), which is more than all that a network of 16 nodes retains (some 25 topics a node), so one
-subscription to `tower/#` brings every value that is there, at any QoS. It takes packets of up to 64 KiB,
+subscription to `tower/#` brings every value that is there, at any QoS. A new message reaches a client once,
+however many of its subscriptions match; an external broker may send a copy for each. It takes packets of up to 64 KiB,
 64 connections, 128 sessions and 10,000 retained messages. A client that publishes to something that is no
 topic (with a wildcard, or empty) is disconnected. An external broker has limits of its own (Mosquitto
 queues 1000 messages per client, its `max_queued_messages`).

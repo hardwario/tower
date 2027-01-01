@@ -11,6 +11,7 @@
 //! - **The login, and what may be published to** ([`Gate`]): rmqtt does not look whether a topic is one.
 //! - **The retained messages** ([`Retained`]) are ours: rmqtt leaves them to a plug-in, and without one
 //!   it keeps none.
+//! - **One copy of a message for each client** ([`OneCopy`]), however many of its subscriptions match.
 //! - `MqttServer::run`, never `start`, which ends the whole process when the server fails.
 //!
 //! Its TLS is not built in: that is rustls and PEM files, and the certificate here is a PKCS#12 file
@@ -29,6 +30,7 @@ use rmqtt::topic::Topic;
 use rmqtt::types::{AuthResult, ConnectInfo, LastWill, PublishAclResult, Retain, TopicFilter, TopicName};
 use tokio::sync::RwLock;
 
+use super::router::OneCopy;
 use crate::link::MAX_PAYLOAD;
 use crate::login::Credentials;
 use crate::topics;
@@ -66,6 +68,7 @@ pub async fn bind(login: Option<Credentials>) -> rmqtt::Result<(MqttServer, Sock
         .build()
         .await;
     *context.extends.retain_mut().await = Box::new(Retained::default());
+    *context.extends.router_mut().await = Box::new(OneCopy::new(&context));
     let hooks = context.extends.hook_mgr().register();
     for what in [Type::ClientAuthenticate, Type::MessagePublishCheckAcl] {
         hooks.add(what, Box::new(Gate { login: login.clone() })).await;
