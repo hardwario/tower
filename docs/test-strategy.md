@@ -25,7 +25,7 @@ power-switching USB hub, the PPK2).
 | `tower nodes` and `tower net` end to end: the compiled binary against `tower gateway --service` on a simulated dongle (layer 8) | `cli/tests/network.rs`, in `just test` | CI, every push |
 | Frame snapshots of both TUIs at several terminal sizes: the screen, its colours and attributes (layer 8) | `cli/src/console/snapshots/`, `cli/src/gateway/tui/snapshots/`, in `just test` | CI, every push |
 | The LCD menus as pictures, every LED strip effect over time (layer 8) | `crates/hmi/tests/snapshots/`, `crates/strip/tests/snapshots/`, in `just test` | CI, every push |
-| The radio network when things go wrong: the firmware's own code for the gateway and its nodes, a process per board, on a simulated SPIRIT1, EEPROM and clock ([simulation](firmware/simulation.md)). Lost frames, resets at any moment (in the middle of an EEPROM write, too), an attacker who replays, key renewals, pairings; EU 868 and US 915. Afterwards every node works without being paired again, no nonce was used twice, nothing was taken twice | `crates/sim/tests/`, in `just test` (a dozen networks per test) and `just sim` (as many as wanted) | CI, every push; 3000 networks weekly |
+| The radio network when things go wrong: the firmware's own code for the gateway and its nodes, a process per board, on a simulated SPIRIT1, EEPROM and clock ([simulation](firmware/simulation.md)). Lost frames, resets at any moment (in the middle of an EEPROM write, too), an attacker who replays and forges hop beacons, key renewals, pairings; EU 868 and US 915. Afterwards every node works without being paired again, no nonce was used twice, nothing was taken twice | `crates/sim/tests/`, in `just test` (a dozen networks per test) and `just sim` (as many as wanted) | CI, every push; 4500 networks weekly |
 | The key renewal against every order of power cuts, failed writes, lost and late frames and reboots: a model of a node and its gateway walked exhaustively (75 000 states), with the real key decisions and the real registry in it | `crates/gateway/tests/renewal.rs`, in `just test` | CI, every push |
 | The X25519 of the module (hand-written Cortex-M0+ assembly) on an emulated Cortex-M0: RFC 7748, a plain reference over random and awkward inputs at every alignment, the field arithmetic in it on inputs solved for the rare carries, the registers it keeps, its stack. Of 261 planted mistakes (each carry instruction without its carry) it finds 259; the other two are in the rounding of the inversion's first estimate, where the result comes out right anyway | `just x25519` (needs QEMU) | CI, every push |
 | Fuzzing of the pure kernels (frames, radio envelopes, KV store, radio, network security and shell kernels) | `fuzz/`, `just fuzz` | CI, weekly (nightly toolchain) |
@@ -105,8 +105,11 @@ right after each attack, neither board may restart, replays and refused pairing 
 within their rate limit.
 Its first run found a gap: a removed node's replay counter came back up to 32 frames old
 (docs/firmware/results/2026-12-31.md).
+In the simulator (2027-01-01, `crates/sim/tests/network.rs`): a single forged hop beacon on US 915, while
+the node follows its gateway and while it looks for it. It used to shut the node out until its next
+reboot.
 **To add.** An attack over hours (the duty budget under a steady flood of retransmits), the same on
-US 915 (forged beacons, a rogue that follows the hop schedule), and an active attacker inside the
+US 915 on the bench (a rogue that follows the hop schedule), and an active attacker inside the
 pairing window, which the pairing does not claim to detect (docs/security-model.md, risk 1).
 
 ## Making the existing tests stronger
@@ -341,8 +344,8 @@ debounce and EXTI are covered, not only `button simulate`. Fail on a budget over
 SDR captures of channel frequencies, hop distribution, occupied bandwidth and duty cycle against
 EN 300 220 and FCC §15.247 (the rules the radio code cites), before the accredited lab run;
 packet loss against path loss with step attenuators (a range curve); coexistence with a jammer
-board (`radio_cw`). Note from 2026-10-18: `radio_afa` delivered 14 of 19 confirmed sends (an
-unsynchronized 8 x 80 ms scanner against 6 reps); tune it before any product uses AFA.
+board (`radio_cw`). `radio_afa` delivers little more than half of its confirmed sends, by its design
+(docs/firmware/radio.md, "EU 868 LBT + AFA"): that comes first if a product is to use AFA.
 
 ### 10. Environment
 

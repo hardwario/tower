@@ -613,6 +613,11 @@ the set and ACKs on the catching channel. `net.enable_afa(role, cfg)` →
 `afa_send` / `afa_serve`. Example `radio_afa` (verified: confirmed delivery + the
 agility channel sweep + gateway-scan rendezvous on two boards).
 
+It is a demonstration and not ready for a product: nothing tells the node where the gateway listens, so
+each try meets it on one channel of eight. Six tries are 1 - (7/8)^6, about 55 % of the confirmed sends;
+the bench had 20 of 31. A product would need a longer preamble and a scan for it, or a shared clock as on
+US 915.
+
 > **Verify before any product claim:** the EN 300 220 CCA time/threshold,
 > minimum channel count, and off-time here are bench defaults; confirm against the
 > current standard (and that the chosen sub-band permits LBT+AFA in lieu of duty).
@@ -664,24 +669,28 @@ sensor is served with:
 - **A random retry backoff.** Every synced node sends right after the slot's beacon, so two with
   something to say in the same slot collide, and would again on every retry (after a gateway
   restart every node locks onto the same rendezvous pass); `fhss_retry_backoff` lets a random
-  0..=3 slots pass first.
+  0..=3 slots pass first, 0..=7 before the later retries.
 - **Suspend for a fixed-channel exchange.** `fhss_suspend(band)` steps into duty mode on channel 0,
   which on US 915 is the rendezvous carrier (915.0 MHz); `fhss_resume` carries on with the same
   schedule. The products pair this way, at `config::PA_INDEX_LOW` (`Net::set_tx_power`, about
   -6 dBm, under FCC §15.249's field-strength limit), which needs no hopping.
 - **The network key.** Beacons are sealed under `gateway_network_key(gw_addr)`, derived from the
   gateway's address (public): `FhssConfig::network_key` gives it to a node that runs registered
-  peers only. It proves nothing cryptographically: a forged beacon can push a scanning node onto
-  a wrong schedule until its misses send it back to rescan (a desync, like jamming); the epoch
-  gate still refuses replays.
+  peers only. It proves nothing cryptographically: whoever knows the address can make beacons, so
+  what a node believes is limited (`tower_net::epoch`). While it follows its gateway, only the beacon
+  of the same session and of exactly the expected slot counts; while it scans, two consistent ones do,
+  and any other beacon takes the place of the first. Forged ones can lead it onto a wrong schedule
+  until its misses send it back to rescan, and it then remembers nothing of them: the attacker has to go
+  on sending, as a jammer does. (Until 2027-01-01 a node kept the highest session number it had seen, so
+  one forged beacon with the highest there is shut it out until its next reboot.)
 
 Costs: the first uplink after pairing or a reboot scans for the schedule, receiving, until the
 gateway next passes the rendezvous channel: 24 s at most, 12 s on average. One beacon is not
 believed (it may be a replayed one), but it says where the gateway is in the next slot, so the node
 goes there and has a second one 0.3 s later (`FOLLOW_SLOTS` in `fhss.rs`: up to four slots, then back
 to the rendezvous channel). Until 2026-12-31 it waited for the second beacon on the rendezvous
-channel, another 24 s, and a send, which scans for 28 s, gave up before it came. (One scan in a
-hundred still does: the beacon of the pass began just as one receive window ended.) Afterwards an uplink
+channel, another 24 s, and a send, which scans for 28 s, gave up before it came. (About one
+scan in fifty still does: the beacon of the pass began just as one receive window ended.) Afterwards an uplink
 waits for the next slot's beacon (about 0.3 s) and a remote-shell reply takes one slot per chunk.
 
 A sleeping node learns only from its sends that its gateway restarted and has another schedule: a
@@ -745,8 +754,9 @@ slot's plan (`tower_net::slot`, host-tested; pinned to the slot at compile time 
   then go up at once: `node: hop schedule locked`, and `node: hop schedule lost, scanning` when
   24 beacons in a row were missed. That happens when its gateway restarts, and also while the
   gateway is off the schedule for a pairing window and its commit grace: a listening node then
-  needs up to 24 s after the gateway is back, where a sleeping node (which seldom ticks) still
-  finds the schedule by prediction.
+  needs up to 24 s after the gateway is back, where a sleeping node that had nothing to send
+  meanwhile still finds the schedule by prediction. (A send meanwhile misses 8 beacons and scans, so
+  the next one may have to scan as well.)
 - **Latency.** A command queued on the gateway goes out at the next slot's send time (0.1 to
   0.4 s), and the node's report follows after the beacon of the slot after that: about 0.4 to
   0.7 s from queued to confirmed, one slot more per repeat (not measured on the bench yet).
@@ -790,7 +800,7 @@ Two-board examples are one source file built twice with a role feature (e.g.
 | `net_keyed_join` | gateway / node | keyed join (E4) under a per-node key both ends hold |
 | `net_star` | gateway / node[,node-2] | star: per-node keys + per-node replay lanes |
 | `net_collide` | gateway / node[,node-2], three boards | two nodes send in the same millisecond: how many frames get through with each retry spread |
-| `net_rogue` | a third board | a hostile board without a key: records, replays, forges, sends noise, asks to pair in a node's name, makes up acknowledgements (`hil/tests/rogue.rs` runs it against the product apps) |
+| `net_rogue` | a third board | a hostile board without a key: records, replays, forges, sends noise, asks to pair in a node's name, makes up acknowledgements and a hop beacon (`hil/tests/rogue.rs` runs it against the product apps) |
 | `net_p2p` | role-peer-a / role-peer-b | P2P bidirectional confirmed exchange |
 | `net_channel` | node / gateway | secured link on a non-default channel (VCO recal) |
 | `radio_band` | node / gateway | runtime 868↔915 switching via `set_band` (live retune) |

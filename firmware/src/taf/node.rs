@@ -81,8 +81,10 @@ const DOWNLINK_WINDOW: Duration = Duration::from_secs(1);
 /// How long a pairing node asks on one channel before it tries the next ([`Node::join`]): three
 /// requests, 0.6 s apart, after the 0.2 s its key pair takes.
 const JOIN_SLICE: Duration = Duration::from_millis(1_800);
-/// Remote-shell reply chunks go up with extra reps: the gateway may be busy retrying a downlink.
-const CHUNK_REPS: u8 = 5;
+/// Remote-shell reply chunks go up with extra reps: the gateway may be busy retrying a downlink, and
+/// another node may be answering the same question at the same moment. Simulated, two such answers of
+/// five chunks each on EU 868: with 5 reps one answer in 80 was cut short, with 8 none of 400.
+const CHUNK_REPS: u8 = 8;
 /// How long the node waits for the gateway's DONE in a key renewal: the gateway's key agreement
 /// (0.2 s), two EEPROM writes, and the frame with its repeats, on US 915 one per hop slot. A longer
 /// wait (its store compacts, 5 s at worst) is not worth the receive current: the gateway asks again.
@@ -108,10 +110,11 @@ const BOOT_FLASH_MS: u32 = 200;
 /// The gesture's first blink (released now: pairing) and its second (factory reset next).
 static GESTURE_PAIR: led::Pattern = &[led::Step::on(250), led::Step::off(250)];
 static GESTURE_RESET: led::Pattern = &[led::Step::on(50), led::Step::off(50)];
-/// An undelivered `Info` is retried this long after, doubling per `Info` lost in a row (never
-/// later than the heartbeat's own backoff): the host needs it soon (the node's kind after its own
-/// restart, a time sync), not a heartbeat (15 min) later.
-const INFO_RETRY: Duration = Duration::from_secs(30);
+/// A listening node begins its first round after a start (the `Info`, everything it reports) at a
+/// random moment within this time, on US 915 after it found the hop schedule: when the mains comes
+/// back, every one of them is ready at the same moment, and on US 915 they all send right after the
+/// same beacon. What is lost all the same goes again ([`tower_radio::repeat_after_ms`]).
+const ROUND_SPREAD_MS: u32 = 3_000;
 /// Unacknowledged uplinks in a row after which the node hints that its gateway may have forgotten
 /// it (once per streak).
 const UNACKED_HINT: u8 = 8;
@@ -135,9 +138,10 @@ const LISTEN_SLICE: Duration = Duration::from_millis(50);
 /// Hop-slot ticks one send may spend scanning for the schedule (US 915): ~28 s, a hop cycle (in which
 /// the gateway passes the rendezvous channel once) and some.
 const FHSS_SCAN_TICKS: u16 = 80;
-/// Ticks of a scan (350 ms each) with the button down after which it ends: that is no click but a hold,
-/// and the pairing hold needs the loop back before it is over (5 s).
-const FHSS_SCAN_HELD: u8 = 3;
+/// A button down for this long is no click but a hold, and a scan ends at its next tick (350 ms): the
+/// pairing hold needs the loop back when it is over (5 s). Counted from the press, not from the scan's
+/// start: with clicks waiting, each one's scan would take a second of the hold, and the last one its end.
+const FHSS_SCAN_HELD: Duration = Duration::from_secs(1);
 /// Slots in a row a send may miss the beacon before it gives up, or, on a sleeping node, takes it that
 /// the gateway restarted meanwhile and has another schedule.
 const FHSS_MISSED_BEACONS: u8 = 8;
@@ -181,8 +185,9 @@ struct Node {
     provision: Option<Provisioned>,
     /// Consecutive undelivered uplinks: the heartbeat backs off on them.
     misses: u8,
-    /// Consecutive undelivered `Info`s: the retry backs off on them ([`INFO_RETRY`]).
-    info_lost: u8,
+    /// How often the round (the `Info`, everything the node reports) was put on again since the
+    /// last one that arrived whole ([`repeat_round`](Self::repeat_round)).
+    repeats: u8,
     /// After an undelivered uplink, periodic reports wait until then: `report-period` doubled per
     /// miss in a row, at most the heartbeat (an undelivered value stays due, so without this every
     /// new sample would retry it, a confirmed uplink a period forever for a gateway that is gone).
@@ -371,7 +376,7 @@ async fn start(place: &mut Option<Node>, base: Base, kind: &'static Kind, settin
         channel,
         provision,
         misses: 0,
-        info_lost: 0,
+        repeats: 0,
         reports_after: Instant::MIN,
         next_heartbeat: Instant::now(),
         cue_until: None,
@@ -479,6 +484,7 @@ impl Node {
 
     /// The listening node's loop: receive slices, never cancelled; everything else between them.
     async fn listen(&mut self) -> ! {
+        self.spread_round();
         loop {
             {
                 let mut data = [0u8; MAX_RADIO_PAYLOAD];
@@ -577,10 +583,10 @@ impl Node {
             if locked {
                 // The gateway is on the air: what waited for the schedule goes up now
                 // (`radio_ready`), without the backoff an uplink lost on the way out earned,
-                // and an `Info` lost there with it.
+                // and a round lost there with it.
                 self.note(true);
-                if self.info_lost > 0 {
-                    self.next_heartbeat = Instant::now();
+                if self.repeats > 0 || Instant::now() >= self.next_heartbeat {
+                    self.spread_round();
                 }
                 WAKE.signal(());
             }
@@ -751,7 +757,8 @@ impl Node {
         if self.gesture_due().is_some_and(|t| now >= t) {
             self.gesture_tick();
         }
-        if now >= self.next_heartbeat && self.radio_ready() {
+        // (Not before a pairing that is due: on US 915 the round would look for the schedule first.)
+        if now >= self.next_heartbeat && self.radio_ready() && self.pair_due.is_none() {
             // The period, doubled per undelivered uplink in a row, capped at a day.
             let period = self.heartbeat_period().as_secs();
             let wait = tower_radio::uplink_backoff_s(period, 86_400, self.misses);
@@ -800,6 +807,12 @@ impl Node {
                 .uplink(&NodeMsg::Event { id, value, count }, UPLINK_REPS)
                 .await;
             self.note(ok);
+            if self.btn.is_some_and(|b| b.is_pressed()) {
+                // The loop's turn after each: a second of scanning for every event that waits
+                // (US 915) would take longer than the pairing hold, and nobody would see it end.
+                WAKE.signal(());
+                return;
+            }
         }
         if self.provision.is_some() && !self.downlink_due {
             self.send_reports(false).await;
@@ -858,7 +871,7 @@ impl Node {
             return;
         }
         // One writer clears it (this loop): a load and a store are enough on the M0+. A setting
-        // report that fails is not retried: the next heartbeat carries them all.
+        // report that fails is not retried by itself: the next round carries them all.
         if !(full || super::PARAMS_DUE.load(Ordering::Relaxed)) {
             return;
         }
@@ -881,7 +894,11 @@ impl Node {
                     break;
                 }
             }
-            if chunk.is_empty() || !self.send_report(chunk, now_s).await {
+            if chunk.is_empty() {
+                self.repeats = 0; // the round arrived whole
+                return;
+            }
+            if !self.send_report(chunk, now_s).await {
                 return;
             }
             if self.downlink_due {
@@ -944,18 +961,29 @@ impl Node {
             firmware_name: name.as_str(),
             ..self.info()
         };
-        let ok = self.uplink(&NodeMsg::Info(info), UPLINK_REPS).await;
-        if ok {
-            self.info_lost = 0;
-        } else {
-            // Retried by the heartbeat timer, brought forward (a later heartbeat stays later).
-            let retry = tower_radio::uplink_backoff_s(INFO_RETRY.as_secs(), 86_400, self.info_lost);
-            self.info_lost = self.info_lost.saturating_add(1);
-            self.next_heartbeat = self
-                .next_heartbeat
-                .min(Instant::now() + Duration::from_secs(retry));
-        }
-        ok
+        self.uplink(&NodeMsg::Info(info), UPLINK_REPS).await
+    }
+
+    /// An uplink was lost: the heartbeat, which is the whole round, comes soon, and ever later while
+    /// none arrives whole. The host needs the `Info` (the node's kind after its own restart, a time
+    /// sync) and the values (it shows the old ones until then), and not a heartbeat (15 min) later.
+    /// For a lost event too: the event is gone, but what it did, such as a relay that a click
+    /// switched, is a report that waits behind it ([`note`](Self::note) puts the reports off).
+    fn repeat_round(&mut self) {
+        let wait = tower_radio::repeat_after_ms(self.repeats, self.net.rand_u32());
+        self.repeats = self.repeats.saturating_add(1);
+        self.next_heartbeat = self
+            .next_heartbeat
+            .min(Instant::now() + Duration::from_millis(wait.into()));
+    }
+
+    /// The round that is due begins within [`ROUND_SPREAD_MS`], and the reports wait for it: the
+    /// `Info` goes first (the listening loop says why).
+    fn spread_round(&mut self) {
+        self.repeats = 0;
+        let wait = self.net.rand_u32() % ROUND_SPREAD_MS;
+        self.next_heartbeat = Instant::now() + Duration::from_millis(wait.into());
+        self.reports_after = self.next_heartbeat;
     }
 
     /// After an `Info` (a heartbeat, a `Describe`): the full report, unless a downlink came first
@@ -989,7 +1017,9 @@ impl Node {
             });
         // A hold ends a scan for the hop schedule (US 915): the one that may become a pairing, or one
         // that begins meanwhile. Not a button that has been down for longer: it may never come up.
-        let btn = self.btn.filter(|b| self.gesture.is_some() || !b.is_pressed());
+        let btn = self
+            .btn
+            .filter(|b| self.gesture.is_some() || b.pressed_for().is_none_or(|t| t < PAIR_HOLD));
         let result = {
             let mut buf = [0u8; MAX_RADIO_PAYLOAD];
             let Ok(n) = encode_node_msg(msg, &mut buf) else {
@@ -1002,6 +1032,7 @@ impl Node {
         if delivered {
             UNACKED.store(0, Ordering::Relaxed);
         } else {
+            self.repeat_round();
             let what = match msg {
                 NodeMsg::Info(_) => "info",
                 NodeMsg::Report(_) => "report",
@@ -1362,6 +1393,7 @@ impl Node {
             super::forget_sent();
             // The new gateway has seen nothing: the full picture, now.
             self.next_heartbeat = Instant::now();
+            self.repeats = 0;
         } else if self.provision.is_none() {
             self.show_unpaired();
         }
@@ -1688,22 +1720,18 @@ async fn radio_send(
     if net.access() != NetAccess::Fhss {
         return net.send_frame(dest, data, flags, reps).await;
     }
-    let (mut tries, mut scans, mut held, mut missed) = (0u8, 0u16, 0u8, 0u8);
+    let (mut tries, mut scans, mut missed) = (0u8, 0u16, 0u8);
     loop {
         let slot = net.fhss_node_tick().await;
         match slot.state {
             FhssState::Scanning => {
                 scans += 1;
-                held = if btn.is_some_and(|b| b.is_pressed()) {
-                    held + 1
-                } else {
-                    0
-                };
+                let held = btn.and_then(|b| b.pressed_for());
                 // A listening node does not scan inside a send: its loop does, a slice at a time
                 // (`listen_slice`), and a send that lost the schedule on its way gives the loop
                 // back at once (the button would wait a hop cycle otherwise).
                 if scans >= FHSS_SCAN_TICKS
-                    || held >= FHSS_SCAN_HELD
+                    || held.is_some_and(|t| t >= FHSS_SCAN_HELD)
                     || console::mgmt_pending()
                     || LISTENING.load(Ordering::Relaxed)
                 {
@@ -1735,7 +1763,7 @@ async fn radio_send(
                 if tries >= reps.max(1) {
                     return SendResult::NotDelivered;
                 }
-                net.fhss_retry_backoff().await;
+                net.fhss_retry_backoff(tries).await;
             }
             other => return other,
         }

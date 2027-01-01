@@ -61,11 +61,11 @@ pub(crate) fn ask(explicit: Option<String>, board: Option<Board>) -> Result<Opti
 
 /// `tower devices`: one port per line, macOS's dial-in twins folded away (see
 /// `tower_host::port::enumerate`) so the list shows the names `--device` should be given. The
-/// path comes first (`awk '{print $1}'` keeps working); a USB port adds what it is (a TOWER
-/// board, by its USB serial number) and that serial number. It deliberately lists *all* ports,
-/// not just the USB ones auto-detect picks from, the boards first ([`rank`]). STM32 ROM DFU
-/// bootloaders come after the boards as `dfu:<location>` (what `-d` takes to pick one), with their
-/// serial number.
+/// path comes first (`awk '{print $1}'` keeps working), then what it is (a TOWER board, by its USB
+/// serial number; a port that is not on USB, so that nobody takes a headset for a board) and that
+/// serial number. It deliberately lists *all* ports, not just the USB ones auto-detect picks from,
+/// the boards first ([`rank`]). STM32 ROM DFU bootloaders come after the boards as `dfu:<location>`
+/// (what `-d` takes to pick one), with their serial number.
 ///
 /// With `ask_them` each board says what it runs ([`identify`]) in the place of its serial number.
 /// The plain listing opens no port: a program may be starting on it.
@@ -130,10 +130,11 @@ fn device_line(p: &Port, width: usize) -> String {
 /// A port, what it is, and `more` about it: a serial number, or what the board says. Both come
 /// from the device.
 fn line(p: &Port, width: usize, more: Option<&str>) -> String {
-    if !p.usb {
-        return p.name.clone();
-    }
-    let what = p.board_name().unwrap_or("USB serial");
+    let what = match p.board_name() {
+        Some(board) => board,
+        None if p.usb => "USB serial",
+        None => "Not USB",
+    };
     let line = format!("{:width$}  {what:<14}", p.name);
     match more {
         Some(more) => format!("{line}  {}", sanitize_line(more)),
@@ -308,7 +309,10 @@ mod tests {
             usb_serial: None,
             usb_id: None,
         };
-        assert_eq!(device_line(&builtin, 40), "/dev/cu.Bluetooth-Incoming-Port");
+        assert_eq!(
+            device_line(&builtin, 32),
+            "/dev/cu.Bluetooth-Incoming-Port   Not USB"
+        );
         assert_eq!(
             dfu_line("dfu:1-2", Some("206E3A6B5048"), 7),
             "dfu:1-2  STM32 DFU       206E3A6B5048"

@@ -2927,8 +2927,8 @@ Repository: https://github.com/sveltejs/zimmerframe
 - yaml-rust2 0.8.1: MIT OR Apache-2.0, used under MIT, https://github.com/Ethiraric/yaml-rust2
 - yoke 0.8.4: Unicode-3.0, https://github.com/unicode-org/icu4x
 - yoke-derive 0.8.4: Unicode-3.0, https://github.com/unicode-org/icu4x
-- zbus 5.19.2: MIT, https://github.com/z-galaxy/zbus/
-- zbus_macros 5.19.2: MIT, https://github.com/z-galaxy/zbus/
+- zbus 5.19.3: MIT, https://github.com/z-galaxy/zbus/
+- zbus_macros 5.19.3: MIT, https://github.com/z-galaxy/zbus/
 - zbus_names 4.3.5: MIT, https://github.com/z-galaxy/zbus/
 - zcheapstr 1.4.0: MIT, https://github.com/z-galaxy/zcheapstr/
 - zerocopy 0.8.66: BSD-2-Clause OR Apache-2.0 OR MIT, used under MIT, https://github.com/google/zerocopy
@@ -10469,7 +10469,7 @@ Redistributions of this Work must include licenses of both Chen Yuheng and Ethir
 </details>
 
 <details>
-<summary>MIT: zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1</summary>
+<summary>MIT: zbus 5.19.3, zbus_macros 5.19.3, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1</summary>
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

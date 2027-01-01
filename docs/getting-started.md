@@ -137,7 +137,7 @@ TLS: [the gateway's options](cli/cli.md#gateway--mqtt-bridge).
 | `Permission denied` on Linux | You are not in the group `dialout` yet ([Install](cli/cli.md#install)) |
 | `in use by another program` | A port serves one program at a time, and the running gateway holds the dongle's |
 | `schema mismatch` | `tower` and the board's firmware are of different releases: flash the board with the firmware of `tower`'s release |
-| The LED blinks fast, then stops, and nothing is paired | The minute was over, the gateway is too far, or the two are not on the same band (step 3): press P again, then hold the button again |
+| The LED blinks fast, then stops, and nothing is paired | It is in the list of nodes already: to pair it anew, remove it there first (X). Or the minute was over, the gateway is too far, or the two are not on the same band (step 3): press P again, then hold the button again |
 | The LED does not blink fast | The node is paired already, and its gateway answers. To move it, remove it there first (X), then hold the button |
 | A node is silent (`○`) | Its batteries, or the distance. On a USB cable, `tower console` shows its log, and `node status` in its shell says whether the gateway answers it |
 

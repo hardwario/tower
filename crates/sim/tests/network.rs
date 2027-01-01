@@ -3,7 +3,8 @@
 mod common;
 
 use common::Network;
-use tower_protocol::mgmt::{MGMT_OK, MgmtOp};
+use tower_protocol::mgmt::{MGMT_OK, MgmtOp, QueueId};
+use tower_protocol::radio::{NodeCmd, NodeMsg, decode_node_msg};
 use tower_sim::link::App;
 use tower_sim::world::{Heard, MS, SECOND, World};
 
@@ -85,8 +86,16 @@ fn a_hopping_node_without_its_gateway_pairs_when_its_button_is_held() {
     assert!(net.click(0, 60 * SECOND), "a click with the gateway there");
     net.w.run(20 * SECOND);
     net.w.faults.loss = 100;
-    for held in 0..8 {
-        if held >= 4 {
+    for held in 0..12 {
+        if held >= 8 {
+            // Clicks that wait: the first one's send has looked for the schedule (28 s), the next one's
+            // does when the hold begins. It ends for that, and so must those of the others.
+            for _ in 0..4 {
+                net.w.press(net.nodes[0].id, 100 * MS);
+                net.w.run(400 * MS);
+            }
+            net.w.run(32 * SECOND + held * 90 * MS);
+        } else if held >= 4 {
             // It is in the middle of looking for the schedule, for a click: the five seconds count from
             // the press all the same, not from when the node gets to it.
             net.w.press(net.nodes[0].id, 100 * MS);
@@ -103,6 +112,62 @@ fn a_hopping_node_without_its_gateway_pairs_when_its_button_is_held() {
         for _ in 0..held.min(3) {
             net.click(0, 40 * SECOND);
         }
+    }
+}
+
+/// The same right after a start: the node looks for the schedule for its `Info`, and four clicks wait. Each
+/// ends its look for the hold, and none may take the moment at which the five seconds are over, nor may the
+/// next try of the `Info`. (Found on a board: a click's look that began at 4.9 s went on for a second, and
+/// the button was up by then.)
+#[test]
+fn a_pairing_hold_is_not_missed_behind_waiting_clicks() {
+    let mut net = Network::new(5, true, &[App::Button]);
+    net.w.faults.loss = 100;
+    for hold in 0..24 {
+        net.w.reset(net.nodes[0].id);
+        net.w.run(6 * SECOND);
+        for _ in 0..4 {
+            net.w.press(net.nodes[0].id, 100 * MS);
+            net.w.run(1_300 * MS);
+        }
+        net.w.run(SECOND + hold * 45 * MS);
+        net.w.press(net.nodes[0].id, 5_500 * MS);
+        let begun = net.w.hear(net.nodes[0].id, 7 * SECOND, |h| match h {
+            Heard::Log { text, .. } if text.starts_with("pairing: looking") => Some(()),
+            _ => None,
+        });
+        assert!(begun.is_some(), "hold {hold} did not start a pairing");
+    }
+}
+
+/// A beacon proves nothing: whoever knows the gateway's address can make one. A single one, with the
+/// highest session number there is, must not keep a node from its gateway for longer than the search for
+/// the schedule takes, whether the node follows the gateway just then or looks for it.
+#[test]
+fn a_forged_beacon_does_not_keep_a_node_from_its_gateway() {
+    for looking in [false, true] {
+        let mut net = Network::new(5, true, &[App::Control]);
+        let node = net.nodes[0].id;
+        assert!(net.set(0, 1, 60 * SECOND), "a command before the attack");
+        if looking {
+            // The node starts again and waits on the common channel for the gateway to come by.
+            net.w.reset(node);
+            net.w.run(SECOND);
+            while !net.w.forge_beacon(node, u32::MAX, 1) {
+                net.w.run(10 * MS);
+            }
+        } else {
+            // It follows the gateway: the beacon of the next slot, just before the real one.
+            let last = net.w.last_beacon();
+            assert!(net.w.run_until(SECOND, |w| w.last_beacon() != last));
+            net.w.run(292 * MS);
+            assert!(net.w.forge_beacon(node, u32::MAX, 1), "the node does not listen");
+        }
+        let from = net.w.now;
+        net.w.run(SECOND);
+        assert!(net.set(0, 0, 90 * SECOND), "looking {looking}: the node is lost");
+        println!("looking {looking}: {} ms", (net.w.now - from) / MS);
+        net.w.check();
     }
 }
 
@@ -136,6 +201,138 @@ fn nodes_paired_in_a_row_all_keep_their_keys() {
                 net.click_again(i, 60 * SECOND),
                 "us915 {us915}: node {i} does not work"
             );
+        }
+        net.w.check();
+    }
+}
+
+/// Two nodes asked at the same moment answer at the same moment, five frames each, and talk over each
+/// other and over the gateway: both answers arrive whole all the same. (With 5 tries a frame, one
+/// answer in 80 was cut short on EU 868.)
+#[test]
+fn two_nodes_answer_at_once() {
+    // EU 868 has the collisions: on US 915 a node's retry waits for another channel. A round a minute
+    // stays within its duty cycle.
+    for (us915, rounds, gap) in [(false, 40, 60 * SECOND), (true, 10, 30 * SECOND)] {
+        let mut net = Network::new(6, us915, &[App::Control, App::Control]);
+        net.w.run(40 * SECOND);
+        let (gateway, nodes) = (net.gateway, [net.nodes[0].addr, net.nodes[1].addr]);
+        for cmd_id in 1..=rounds {
+            let line = "system settings print";
+            let from = net.w.heard.len();
+            let end = net.w.now + gap;
+            let mut queued = Vec::new();
+            for (i, &node) in nodes.iter().enumerate() {
+                let command = NodeCmd::Shell {
+                    epoch: 1,
+                    cmd_id,
+                    line,
+                };
+                let push = net.command(i, &command, 60);
+                // A host has one request at a board at a time.
+                let (code, id) = net.w.answer(gateway, SECOND, push).expect("no answer");
+                assert_eq!(code, MGMT_OK, "us915 {us915}: not queued");
+                let id: QueueId = postcard::from_bytes(&id).unwrap();
+                queued.push((node, id.item));
+            }
+            // The bridge withdraws a command from the queue once its answer begins.
+            while let Some(k) = net.w.hear(gateway, 10 * SECOND, |h| match h {
+                Heard::Uplink { src, data, .. } if matches!(decode_node_msg(data), Ok(NodeMsg::Shell(_))) => {
+                    queued.iter().position(|(addr, _)| addr == src)
+                }
+                _ => None,
+            }) {
+                let (node_addr, item) = queued.remove(k);
+                let item = Some(item);
+                let drop = net.w.ask(gateway, MgmtOp::QueueDrop { node_addr, item });
+                net.w.answer(gateway, 2 * SECOND, drop);
+                if queued.is_empty() {
+                    break;
+                }
+            }
+            net.w.run(end.saturating_sub(net.w.now));
+            for addr in nodes {
+                let (mut next, mut whole) = (0, false);
+                for (_, id, heard) in &net.w.heard[from..] {
+                    let Heard::Uplink { src, data, .. } = heard else {
+                        continue;
+                    };
+                    // A frame after the last one is the node's word that it ran this command already.
+                    if *id == gateway
+                        && *src == addr
+                        && let Ok(NodeMsg::Shell(c)) = decode_node_msg(data)
+                        && c.cmd_id == cmd_id
+                        && c.chunk == next
+                        && !whole
+                    {
+                        next += 1;
+                        whole = c.last;
+                    }
+                }
+                assert!(
+                    whole,
+                    "us915 {us915}: the answer {cmd_id} of {addr:#010x} ends after {next} frames"
+                );
+            }
+        }
+        net.w.check();
+    }
+}
+
+/// The mains comes back: the gateway and six switches start at the same moment, and what they have to say
+/// collides. All the same the host has the whole picture soon: an `Info` and three reports of each. (With
+/// the same wait before every node's next try, some were not heard within three minutes on US 915.)
+#[test]
+fn a_power_cut_leaves_nobody_silent() {
+    for (us915, limit) in [(false, 60), (true, 150)] {
+        let mut net = Network::new(7, us915, &[App::Control; 6]);
+        net.w.run(60 * SECOND);
+        for cut in 0..4 {
+            for id in 0..=net.nodes.len() {
+                net.w.reset(id);
+            }
+            let from = net.w.heard.len();
+            net.w.run(limit * SECOND);
+            for node in &net.nodes {
+                // The reports after an `Info`, up to the three that are everything.
+                let mut reports = None;
+                for (_, id, heard) in &net.w.heard[from..] {
+                    let Heard::Uplink { src, data, .. } = heard else {
+                        continue;
+                    };
+                    if *id != net.gateway || *src != node.addr || reports == Some(3) {
+                        continue;
+                    }
+                    match decode_node_msg(data) {
+                        Ok(NodeMsg::Info(_)) => reports = Some(0),
+                        Ok(NodeMsg::Report(_)) => reports = reports.map(|n| n + 1),
+                        _ => {}
+                    }
+                }
+                assert_eq!(reports, Some(3), "us915 {us915}: cut {cut}, {:#010x}", node.addr);
+            }
+        }
+        net.w.check();
+    }
+}
+
+/// A click while the gateway restarts is lost, and what it did goes up soon all the same. (A relay switched
+/// that way stood in its old state at the host for three minutes: the lost click put the reports off, and
+/// nothing sent them but the next measurement after that.)
+#[test]
+fn a_lost_click_does_not_hold_back_the_reports() {
+    for (us915, limit) in [(false, 40), (true, 90)] {
+        let mut net = Network::new(8, us915, &[App::Control]);
+        net.w.run(60 * SECOND);
+        for round in 0..6 {
+            net.w.reset(net.gateway);
+            net.w.run(250 * MS);
+            net.w.press(net.nodes[0].id, 100 * MS);
+            let report = net.hear_node(0, limit * SECOND, |m| {
+                matches!(m, NodeMsg::Report(_)).then_some(())
+            });
+            assert!(report.is_some(), "us915 {us915}: round {round}");
+            net.w.run(30 * SECOND);
         }
         net.w.check();
     }

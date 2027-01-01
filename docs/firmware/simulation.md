@@ -29,7 +29,9 @@ handler) carry `#[cfg(target_os = "none")]`. A change of the firmware that uses 
 Every board is a process of its own (`sim-device`), so a reset is a real one: the process ends, its RAM
 is lost, the EEPROM stays. The test process holds the time. It does whatever comes next, a question of a
 board or an event on the air, and waits for that board's next question, so nothing depends on the
-computer's speed or on the order in which processes run.
+computer's speed or on the order in which processes run. (A build in the same target directory while a
+long run goes replaces `sim-device` under it: a run that fails with "Broken pipe" had that. Give one of
+the two a `CARGO_TARGET_DIR` of its own.)
 
 **Not in it**, so left to the bench: how long the CPU takes for cryptography, waking from STOP, the
 interrupt timing of the console's DMA, what the RAM and the stack hold, the LCD, the LED strip, the
@@ -40,8 +42,8 @@ relay, a real receiver's behaviour near its limit.
 - `tests/network.rs`: one thing at a time, each a case that was wrong once or could be.
 - `tests/chaos.rs`: one to three nodes, sleeping and listening, on EU 868 or US 915. For two minutes
   frames get lost (up to half of them), boards are reset at any moment, cables come out, an attacker
-  sends old frames again, while buttons are pressed, values set and keys renewed. Then it is quiet, and
-  every node has to work as it did, without being paired again.
+  sends old frames again and, on US 915, beacons of its own, while buttons are pressed, values set and
+  keys renewed. Then it is quiet, and every node has to work as it did, without being paired again.
 - `tests/pairing.rs`: pairings in the same conditions. A node that works is removed at its gateway and
   paired with it again, or told to pair with a second gateway that then goes out of reach. A node that
   says "paired" works with that gateway; one whose try did not come to its end works with the one before,
@@ -67,11 +69,16 @@ decrypted content, every reset and the attacker's frames, with the time. A chang
 choices or of the firmware's timing makes another run of the same number, so a case worth keeping
 becomes a test in `tests/network.rs`.
 
-## What it found
+## What it found, or showed to be real
 
 | | |
 |---|---|
 | 2026-12-31 | US 915: after a restart of the gateway, a sleeping node lost its first three or four uplinks (docs/firmware/radio.md, *In the product apps*) |
 | 2026-12-31 | US 915: the pairing hold did nothing on a node that was looking for the hop schedule |
 | 2026-12-31 | A pairing window opened right after a pairing (nodes added in a row) kept the new node from its acknowledgement: it threw its key away, and the gateway had it in its list (docs/firmware/gateway.md) |
+| 2027-01-01 | US 915: one forged hop beacon kept a node from its gateway until the node's next reboot (read in the code, shown here; docs/security-model.md, risk 8) |
+| 2027-01-01 | US 915: with the gateway gone and several clicks still to be sent, the pairing hold did nothing (found by a review, shown here) |
+| 2027-01-01 | EU 868: two nodes that answer a remote command at the same moment: one answer in 80 was cut short (5 tries a frame; 8 now, none of 400). Seen once on the bench in October and too rare to run down there |
+| 2027-01-01 | US 915: with clicks waiting right after a start, a pairing hold of 5.5 s could be missed (found on a board; the test that passed had its clicks at other moments) |
+| 2027-01-01 | The mains comes back, a gateway and six switches start together: the frames they lost to each other were sent again 30 s later, together again, and a lost state (a relay) after two minutes or more. On US 915 some were not heard within three minutes. Now a random wait from 3 s on, for everything the node reports (docs/firmware/taf.md, "The standard app contract") |
 | 2026-12-31 | US 915, a limit and not a fault: two gateways can pass the rendezvous channel at the same moment for half an hour, and a scanning node hears neither (docs/firmware/radio.md) |

@@ -613,7 +613,23 @@ goes to somebody outside.
 
 ## Tasks
 
-### T73. Two findings in the hub, for TOWER Playground's maintainer
+### T76. The gateway hears only new nodes while its pairing window is open
+
+Status: to do (found 2027-01-01, going through the getting-started guide on the boards). Known and written down
+in docs/firmware/gateway.md, but it costs more than that says:
+
+- A click, a motion or any other event of the nodes already there is lost in that minute (an event is sent
+  three times within two seconds and then dropped; values come again, T75).
+- A node that is paired with this gateway takes it for gone: its button held for 5 s starts a pairing, which
+  the gateway refuses (`already registered, remove it to re-pair`, in its log only). The pairing panel and
+  `tower nodes add --ota` count down to `no node joined` and say nothing of it.
+
+- [ ] The gateway takes frames of its registered nodes in the window as well: `open_pairing`'s listen slice
+      hands a frame that is no pairing frame to the ordinary receive path (EU 868; on US 915 the window stands on
+      the rendezvous channel and the nodes hop elsewhere). The simulator first: clicks during a window
+- [ ] The host hears of a refused request and says so in the panel and in `nodes add --ota`
+
+### T73. Three findings in the hub, for TOWER Playground's maintainer
 
 Status: open. Found by the reviews of T71 (2026-12-31), left alone there: the hub is worked on in T41 to T47.
 
@@ -629,6 +645,9 @@ Status: open. Found by the reviews of T71 (2026-12-31), left alone there: the hu
       `{"replaced": true}` for such a node since T71, and `tower_mqtt::pair::undo` decides by it whether to
       take the registration back and what to tell the user; `crates/hub/src/service.rs` removes the node
       always
+- [ ] **The assistant is told an old waiting time.** A listening node on US 915 finds the hop schedule within
+      24 s, no longer 24 to 48 s (T74): `crates/hub/src/mcp/tools/mod.rs` (two places), `tools/views.rs`,
+      docs/mcp.md (two places)
 
 ### T47. Phase 7: finish (GT8)
 
@@ -903,8 +922,8 @@ RAM: the main task's future 2712 B, the strip task's 1448 B, the shell's 1072 B.
       needs the Climate, CO2 and Relay Modules), then an MQTT soak of both boards as nodes
       (`tower gateway` on the Dongle, `mosquitto_sub` recording, `firmware/tools/hwtest/soak.py`).
       2026-12-31: both groups passed three times with a second Core Module as the gateway (T61,
-      docs/firmware/results/2026-12-31.md); `radio_control` on the r2 stands at 3288 B of flash
-      free and 144 B above the floor with the night's changes. The soak with the Dongle is left
+      docs/firmware/results/2026-12-31.md), and again on 2027-01-01, `listening` on US 915 too. The
+      soak with the Dongle is left
 
 **Why.** `radio_control` on the r2 has 1.0 KB of flash left (under the 2 KB warning line of
 `tools/check_ram_budget.py`: `just fw ci` warns, and passes) and 32 B above the RAM floor
@@ -957,10 +976,11 @@ T5, T6 and T29 are done on the console, over the radio and in the HIL group
 - [ ] **Unplugging a module while the app runs**: the value leaves the reports (`taf::forget`),
       the module is found again when it comes back (the CO2 Module after a full charge).
 - [ ] **A baseline correction of the LP8**: asked for after 8 days of uptime.
-- [ ] **T3 with the Dongle and a strip**: `hil/tests/listening.rs` on `us915` (the harness
-      cannot take an r1 as the gateway), and `radio_control` on the hop schedule with a real
-      LED strip running an effect (the strip task rendered throughout the bench runs, with no
-      strip attached: its refill interrupt and the beacon windows were not seen together).
+- [ ] **T3 with a strip** (`hil/tests/listening.rs` on `us915` passed on 2027-01-01 with a second
+      Core Module as the gateway, docs/firmware/results/2027-01-01.md): `radio_control` on the hop
+      schedule with a real LED strip running an effect (the strip task rendered throughout the
+      bench runs, with no strip attached: its refill interrupt and the beacon windows were not
+      seen together).
 - [ ] **The LP8's state across a reset**: it is kept in RAM, so a reboot starts the sensor's
       filter over (as the legacy SDK did). Keeping it in EEPROM would cost a 23-byte record per
       measurement; once a day, or before a planned reboot, would do.
@@ -968,8 +988,9 @@ T5, T6 and T29 are done on the console, over the radio and in the HIL group
 ### T26. Every component at its latest production version
 
 Status: waiting: the 2026-12-30 round is T58, done (TypeScript 7 and serde 1.0.230 taken there, so the
-notes on both below are history); from the first round, the release dry run still waits. Dependabot is gone (the maintainer,
-ea3eab6, 2026-12-12): until D28 names its successor, the rounds are by hand
+notes on both below are history); from the first round, the strip's timing and the STOP floor (a PPK2) still
+wait. Dependabot is gone (the maintainer, ea3eab6, 2026-12-12): until D28 names its successor, the rounds
+are by hand
 
 **The 2026-12-11 round.** Seven Dependabot PRs open, five red (#12, #20, #21, #22, #24 failing;
 #23, #25, #26 green). The maintainer's answers, 2026-12-11:
@@ -1086,7 +1107,7 @@ reason, not skipped silently.
       there; its driver passed on 2026-12-30, T56), the STOP floor (a PPK2). The HIL radio groups
       passed on 2026-12-31 with a second Core Module as the gateway (T61). ctutils 0.4.8 (under
       the pairing handshake): an OTA pairing passed. nusb 0.2.9: a DFU flash of the r1 passed
-- [ ] The release dry run again (it needs the commits pushed: D18)
+- [x] The release dry run again: green on 2026-12-31, after the round of T58
 - [x] The docs and comments that name a version: serialport 4.10 in four HIL comments, the
       free-flash figures in docs/firmware/taf.md; the rest did not move
 
@@ -1318,10 +1339,11 @@ and brown-out (a USB hub with per-port power switching, later the PPK2 in source
 energy per event (PPK2 and J-Link); 7 latency budgets (bench boards, a bench GPIO on the button line); 8 USB plug cycling
 (the power-switching hub); 9 radio pre-compliance and range (SDR, step attenuators, a jammer
 board); 10 environment (a temperature chamber, ESD); 11 end-of-line test (a fixture, a reference
-dongle); 12 release qualification (the bench, on release artifacts). Open findings to run down
-with it, unchanged: a remote shell reply chunk lost when two nodes answer at once (1 in 8 on
-the bench before the 2026-10-18 fixes, 0 in 48 in the soak after them), and `radio_afa`
-delivering 14 of 19 confirmed sends.
+dongle); 12 release qualification (the bench, on release artifacts). Its two open findings are explained
+(2027-01-01). A remote shell reply chunk lost when two nodes answer at once: the simulator has it too (one
+answer in 80 with 5 tries a frame, none of 400 with 8), so a node takes 8 now. `radio_afa` delivering 14 of
+19 confirmed sends: its two ends are not synchronized, and six tries at one channel of eight are 55 %
+(docs/firmware/radio.md)
 
 ### T11. STOP-mode regulator bits after every wake (power)
 
@@ -1618,6 +1640,18 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T75. Before the first release: a fault soak, a fresh review, the guide as a newcomer reads it.** Found
+  and fixed, each reproduced first: on US 915 **a single forged hop beacon shut a node out** until its next
+  reboot (docs/security-model.md, risk 8; `tower_net::epoch`; `rogue beacon` on the bench); **after a lost
+  uplink the host showed old values for up to three minutes**, now 7 to 11 s, as what was lost goes again
+  after a random 3 to 9 s, then ever later (`repeat_after_ms`), which after a power cut brings a house of six
+  switches back in 5 s on EU 868 (34 before) and 28 s on US 915 (113 before); the pairing hold was missed on
+  US 915 with the gateway gone and clicks waiting; one answer in 80 of two nodes at once was cut short. Also:
+  the getting-started guide done step by step as it is written, `tower devices` marks ports that are not on
+  USB, zbus 5.19.3 (RUSTSEC-2026-0752). Checked with the whole bench on EU 868, its radio groups on US 915 and
+  some thousands of simulated networks (docs/firmware/results/2027-01-01.md). Left: T76. 2027-01-01 (the
+  commit that adds `repeat_after_ms`).
 
 - **T74. The node and the gateway simulated on the computer.** `crates/sim` compiles the firmware's own
   files for the computer, over a simulated radio chip, EEPROM, clock and button, a process per board, and

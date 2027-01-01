@@ -128,12 +128,13 @@ The device is selected with `-d`/`--device`. Without it `tower` takes the one bo
 (`tower gateway` the one Radio Dongle among several boards); with several it lists them and asks
 which one, saying what each runs. A script (no terminal to ask on) gets an error naming them instead.
 List what's connected with `tower devices`, the boards before the computer's other ports: the path
-first, then for a USB port what it is (a TOWER board is recognised by its USB serial number) and
-that serial number:
+first, then what it is (a TOWER board is recognised by its USB serial number) and that serial
+number. A port marked `Not USB` is the computer's own or a Bluetooth one, never a board on its cable:
 
 ```
-/dev/cu.usbserial-2110  Core Module     hio-core-module-2416969388
-/dev/cu.usbserial-2120  Radio Dongle    bc-usb-dongle-r1.0-6435252593b5
+/dev/cu.usbserial-2110           Core Module     hio-core-module-2416969388
+/dev/cu.usbserial-2120           Radio Dongle    bc-usb-dongle-r1.0-6435252593b5
+/dev/cu.Bluetooth-Incoming-Port  Not USB
 ```
 
 `tower devices --ask` asks each board which firmware it runs, all of them at once (it takes up to

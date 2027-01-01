@@ -406,9 +406,11 @@ run node shell lines, publish on the broker.
 8. **US 915 hop beacons authenticate nothing.** The product apps hop on US 915 (FCC §15.247),
    and the beacons that carry the schedule are sealed under `gateway_network_key(gw_addr)`, which
    anyone can compute from the gateway's address (the node has no shared secret to use instead:
-   its link key is per node). A forged beacon can push a *scanning* node onto a wrong schedule
-   until its missed beacons send it back to rescan, a desync no worse than jamming; a tracking
-   node ignores beacons off its prediction and the epoch gate refuses replays. Data frames are
+   its link key is per node). Forged beacons can lead a node onto a wrong schedule; it misses its
+   gateway's beacons there, goes back to scanning and remembers nothing of the forged ones, so the
+   attacker has to go on sending, as a jammer does (`tower_net::epoch`: what a node believes). Until
+   2027-01-01 it kept the highest session number it had ever seen, and a single forged beacon with the
+   highest there is shut it out until its next reboot. Data frames are
    unaffected (per-node CCM). OTA pairing on US 915 runs on one fixed carrier at reduced power
    (FCC §15.249, the EIRP still to be measured), so it reaches only a few meters: no wider
    window than on EU 868. US 915 single-channel operation at full power stays bench-only.

@@ -35,10 +35,18 @@ build for both boards.
 What every taf app does, so a user meets the same device whatever it measures:
 
 - **Boot**: the SDK's boot banner, then (when paired) an `Info` uplink (firmware name and version,
-  the radio class, whether it wants the time) and a full report. An `Info` that is not delivered
-  is retried 30 s later, doubling per one lost in a row and never later than the heartbeat: a
-  thermostat gets its time, and a host that has not stored the node's kind in the gateway's
-  registry yet learns it, within about a minute.
+  the radio class, whether it wants the time) and a full report: the **round**. A listening node
+  begins it at a random moment within 3 s (on US 915 after it found the hop schedule), as when the
+  mains comes back every one of them starts at the same moment.
+- **After any lost uplink the round goes again**, whole, after a random 3 to 9 s, then 9 to 27 s,
+  27 to 81 s and so on, never later than the heartbeat (`tower_radio::repeat_after_ms`), until one
+  arrives whole. A lost event does not come back, but what it changed is in the round. So the host
+  does not show the old state of a relay for long, a thermostat gets its time, and nodes that lost
+  their frames to each other do not meet again. Simulated, a gateway and six switches that start
+  together, 48 times: on EU 868 the host has everything of a node after 5 s in the middle and 37 s
+  at worst, on US 915, the search for the hop schedule included, after 28 s and 108 s. (With a
+  fixed wait of 30 s: 34 s and 113 s in the middle, and some nodes were not heard within 200 s.)
+  With 16 switches, the most a gateway takes: 12 s and 69 s in the middle.
 - **Reports**: the app reports values; the runtime sends what is news (any change, or for the
   temperature a change of `report-delta`), batched into one uplink, and everything again every
   `heartbeat` (with an `Info`), settings included. After an undelivered uplink the periodic
@@ -58,8 +66,8 @@ What every taf app does, so a user meets the same device whatever it measures:
   gone); on a node whose gateway answers, a 5 s hold is an ordinary hold. The press is reported
   like any other (`press`, `hold`, `release`), and the uplink of its own `hold` event, 1 s in, is
   what asks the gateway: with the `hold` setting off, a node whose gateway forgot it needs a
-  click first. On US 915 such a node first looks for the hop schedule, so it can take up to
-  about 30 s before the LED blinks fast. A paired node keeps its pairing unless the new one
+  click first. On US 915 such a node looks for the hop schedule meanwhile, which the hold ends, so
+  the LED blinks fast after the same 5 s. A paired node keeps its pairing unless the new one
   commits, and a gateway refuses a node it still has registered (`tower nodes remove` it first).
 - **The power-up gesture of a paired node** (to move it from a gateway that still answers, or to
   reset it): the LED flashes once when the runtime is up, and a press within 3 s of it, held,

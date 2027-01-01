@@ -442,3 +442,22 @@ fn two_nodes_that_collide_get_through_with_the_wide_spread() {
         "{quick} %: then the wide spread is not worth its delay"
     );
 }
+
+#[test]
+fn a_lost_round_goes_again_soon_then_ever_later() {
+    for (repeats, from, to) in [
+        (0, 3_000, 9_000),
+        (1, 9_000, 27_000),
+        (2, 27_000, 81_000),
+        (8, 19_683_000, 59_049_000),
+        (9, 28_800_000, 86_400_000),
+        (255, 28_800_000, 86_400_000),
+    ] {
+        let spread = to - from;
+        assert_eq!(repeat_after_ms(repeats, 0), from);
+        assert_eq!(repeat_after_ms(repeats, spread), to);
+        assert_eq!(repeat_after_ms(repeats, spread + 1), from);
+        let any = repeat_after_ms(repeats, u32::MAX);
+        assert!((from..=to).contains(&any), "{repeats}: {any}");
+    }
+}

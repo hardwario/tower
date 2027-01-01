@@ -20,7 +20,9 @@
 //! rate limit; a frame that does not authenticate is dropped without a word.
 //!
 //! Skipped (with a note) on a bench without a `[rogue]` board. EU 868, channel 0: the rogue does not
-//! follow a hop schedule.
+//! follow a hop schedule. A test of its own is for a gateway on US 915 (`system settings set band=us915`),
+//! and each of the two skips the other's band: **one forged hop beacon**, while the node looks for the
+//! schedule, must not keep it from finding the real one.
 //!
 //! `#[ignore]`d: needs the bench + three boards in RF range; run with `just bench`.
 
@@ -35,6 +37,8 @@ use tower_protocol::radio::{self, NodeCmd, NodeMsg};
 const LISTEN_BUDGET: Duration = Duration::from_millis(2500);
 /// The longest attack: a dozen frames in fifteen variants each.
 const ATTACK_BUDGET: Duration = Duration::from_secs(60);
+/// How long a node on US 915 looks for the hop schedule at most: a cycle and the start of its board.
+const SCAN_BUDGET: Duration = Duration::from_secs(40);
 /// The network layer warns at most once in 10 s per kind of refusal (`NET_LOG_INTERVAL_S`).
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -230,7 +234,8 @@ impl Rogue {
 }
 
 /// Flash the two victims, pair the node over the cable, and wait out its first reports.
-fn victims(bench: &Bench, key: [u8; 16]) -> Victims {
+/// Both boards with the product firmware, paired and quiet; `None` if the gateway is on another band.
+fn victims(bench: &Bench, key: [u8; 16], band: u8) -> Option<Victims> {
     let gw_bin = build_image("app", "radio_gateway", "").expect("build gateway");
     bench.flash(Role::Dongle, &gw_bin).expect("flash gateway");
     let node_bin = build_image("app", "radio_control", "").expect("build radio_control");
@@ -246,10 +251,11 @@ fn victims(bench: &Bench, key: [u8; 16]) -> Victims {
 
     let gateway = describe(&mut gw);
     assert_eq!(gateway.role, DeviceRole::Gateway);
-    assert!(
-        gateway.band == mgmt::BAND_EU868 && gateway.channel == 0,
-        "the rogue attacks EU 868, channel 0: set the gateway's band and channel back"
-    );
+    if gateway.band != band {
+        println!("skipped: the gateway is on the other band");
+        return None;
+    }
+    assert_eq!(gateway.channel, 0, "set the gateway's channel back");
     let this = describe(&mut node);
     assert_eq!(this.role, DeviceRole::Node);
     let mut v = Victims {
@@ -287,7 +293,7 @@ fn victims(bench: &Bench, key: [u8; 16]) -> Victims {
     let addr = v.node_addr;
     let first =
         v.gw.wait_for(
-            Duration::from_secs(20),
+            SCAN_BUDGET,
             |f| matches!(f, Frame::Uplink { src, .. } if *src == addr),
         )
         .expect("gateway console read");
@@ -302,7 +308,7 @@ fn victims(bench: &Bench, key: [u8; 16]) -> Victims {
                 .expect("gateway console read");
         v.check_uplinks(&frames);
         if !frames.iter().any(|f| matches!(f, Frame::Uplink { .. })) {
-            return v;
+            return Some(v);
         }
         assert!(
             Instant::now() < quiet_by,
@@ -343,7 +349,9 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
     };
     let mut key = [0u8; 16];
     getrandom::fill(&mut key).expect("no entropy source for the bench node key");
-    let mut v = victims(&bench, key);
+    let Some(mut v) = victims(&bench, key, mgmt::BAND_EU868) else {
+        return;
+    };
     let sessions = (v.gw.session_id(), v.node.session_id());
     let node_name = format!("0x{:08x}", v.node_addr);
 
@@ -459,4 +467,61 @@ fn rogue_board_gets_nothing_accepted_and_breaks_nothing() {
         "neither board restarted"
     );
     assert_eq!(v.gw.seq_gaps(), 0, "no frames lost on the gateway console");
+}
+
+#[test]
+#[ignore = "requires the HIL bench + a third board ([rogue]) in RF range, the gateway on US 915"]
+fn one_forged_hop_beacon_does_not_hide_the_gateway() {
+    let bench = bench_or_fail();
+    if bench.rogue.is_none() {
+        println!("skipped: no [rogue] board in the bench's fixture (hil.toml)");
+        return;
+    }
+    let mut key = [0u8; 16];
+    getrandom::fill(&mut key).expect("no entropy source for the bench node key");
+    let Some(mut v) = victims(&bench, key, mgmt::BAND_US915) else {
+        return;
+    };
+    let port = bench.flash_rogue().expect("flash the rogue board");
+    let mut rogue = Rogue {
+        console: Console::open(&port).expect("open the rogue's console"),
+        next_id: 0,
+    };
+    let attack = format!("rogue beacon 0x{:08x}", v.gw_addr);
+    for round in 1..=3 {
+        // The node starts and looks for the schedule. If it is faster than the rogue, once more.
+        let hit = (0..5).any(|_| {
+            v.node.reset_into_app().expect("reset node");
+            std::thread::sleep(Duration::from_secs(3));
+            rogue.run(&attack);
+            let early = v
+                .node
+                .wait_for_text(Duration::from_millis(500), "hop schedule locked");
+            !early.expect("node console read")
+        });
+        assert!(hit, "the node found the schedule before each of five beacons");
+        let t0 = Instant::now();
+        let locked = v.node.wait_for_text(SCAN_BUDGET, "hop schedule locked");
+        assert!(
+            locked.expect("node console read"),
+            "the node does not find its gateway after one forged beacon"
+        );
+        println!(
+            "round {round}: found {:.1} s after it",
+            t0.elapsed().as_secs_f32()
+        );
+        // A start takes the next block of counters: the count goes on from the last uplink of this one.
+        let frames = v.gw.collect_for(Duration::from_secs(5)).expect("gateway console");
+        for f in &frames {
+            if let Frame::Uplink { src, counter, .. } = f
+                && *src == v.node_addr
+            {
+                assert!(*counter > v.last_uplink, "{counter} after {}", v.last_uplink);
+                v.last_uplink = *counter;
+            }
+        }
+        v.node.resync();
+        v.set_relay(true);
+        v.set_relay(false);
+    }
 }

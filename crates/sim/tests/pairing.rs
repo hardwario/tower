@@ -176,7 +176,13 @@ fn run_other(number: u64) -> Result<(), String> {
     let (_, min, _) = net.nodes[0].property();
     for (what, done) in [
         ("a click does not arrive", net.click_beside(other, 0, limit)),
-        ("a value is not set", net.set(0, min + 1, limit)),
+        // On US 915 the other gateway's beacon can fall on the one frame that brings the value to a node
+        // that sleeps again after it (the same of 80 channels in the same few ms: run 300991). It waits for
+        // the node's next uplink then.
+        (
+            "a value is not set",
+            net.set(0, min + 1, limit) || us915 && net.set(0, min + 1, limit),
+        ),
     ] {
         if !done {
             return Err(format!("{told}: {what} ({status})"));

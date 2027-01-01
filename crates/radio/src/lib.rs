@@ -243,5 +243,24 @@ pub fn uplink_backoff_s(period_s: u64, cap_s: u64, misses: u8) -> u64 {
     backed_off.min(cap_s.max(period))
 }
 
+/// How long (ms) until a node sends its round again (its `Info` and everything it reports) of which
+/// a frame was lost: `repeats` is how many times it did so already since the last round that
+/// arrived whole, `rand` any uniform value.
+///
+/// 3 to 9 s, then 9 to 27 s, 27 to 81 s and so on, up to a day: soon at first, as what was lost may
+/// be the state of a relay, and the host shows the old one until then; ever later for a gateway that
+/// is gone. At a random moment, over a spread that grows with the wait: when the mains comes back,
+/// every node of the house sends at the same moment, and those that lost their frames to each other
+/// would do so again after any fixed wait.
+#[must_use]
+pub fn repeat_after_ms(repeats: u8, rand: u32) -> u32 {
+    const DAY_MS: u32 = 86_400_000;
+    let least = 3u32
+        .saturating_pow(repeats.min(20) as u32 + 1)
+        .saturating_mul(1_000)
+        .min(DAY_MS / 3);
+    least + rand % (2 * least + 1)
+}
+
 #[cfg(test)]
 mod tests;

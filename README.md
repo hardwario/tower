@@ -35,6 +35,7 @@ for those who build TOWER.
 | [`crates/mqtt`](crates/mqtt) | `tower-mqtt` | The host MQTT bridge, shared by the CLI and TOWER Playground: the bridge engine, the embedded broker and its TLS front end, the MQTT API's topics and payloads, cable pairing, the RPC client. |
 | [`crates/hub`](crates/hub) | `tower-hub` | The headless service TOWER Playground runs: the gateway it supervises, the MQTT link it reads the network through, its settings and lock, a simulated dongle. |
 | [`crates/rules`](crates/rules) | `tower-rules` | The rules engine of the host side (no I/O, no clock): the rule data TOWER Playground edits, the engine, the `Rule` trait for rules written in Rust. |
+| [`crates/sim`](crates/sim) | `tower-sim` | The radio network simulated on the computer: the firmware's own files over a simulated radio, EEPROM and clock, thousands of networks with random faults (tests only; [`docs/firmware/simulation.md`](docs/firmware/simulation.md)). |
 | [`firmware/`](firmware) | `tower-sdk` (lib `tower`) | Embassy firmware SDK, `examples/` and the TOWER IoT Kit product `apps/`. Its own Cargo workspace for `thumbv6m-none-eabi`. |
 | [`cli/`](cli) | `tower-cli` (bin `tower`) | Host CLI/TUI: logs, events, shell, flash / erase / reset / chip / protect, `tower gateway` (radio to MQTT), `tower nodes`, `tower net`. |
 | [`gui/`](gui) | `tower-gui` | TOWER Playground, the desktop app (Tauri 2 + Svelte 5): pairing, watching, rules, MQTT and flashing in one window. A skeleton for now; the design is [`docs/gui/design.md`](docs/gui/design.md), the work in [`TASKS.md`](TASKS.md) (T36, T40 onwards). |
@@ -57,7 +58,7 @@ tower/
 ├── rustfmt.toml          the one house style (110 columns), applied everywhere
 ├── justfile              just check / test / fw / hil / gui
 ├── crates/               protocol, kv, net, radio, gateway, shell, hmi, strip, taf, modules,
-│                         flasher, host, mqtt, hub, rules
+│                         flasher, host, mqtt, hub, rules, sim
 ├── firmware/             tower-sdk: src/, examples/, apps/, tools/ (own workspace)
 ├── cli/                  tower-cli: the `tower` binary
 ├── gui/                  TOWER Playground: the npm project and src-tauri (tower-gui)

@@ -33,10 +33,10 @@
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::clock;
-// The beacon-epoch acceptance machine (reject-backwards epochs, the two-beacon acquisition
-// consistency guard, prediction-slack re-anchoring, the miss/rescan rule) lives in the
-// host-testable `tower_net::epoch` kernel, together with its tuning constants
-// (`ACQUIRE_SLOT_SLACK`, `FHSS_RESYNC_SLACK`, `REACQUIRE_LIMIT`). This module keeps the radio,
+// The beacon-epoch acceptance machine (the two-beacon acquisition consistency guard, the one
+// beacon a tracking node takes, the miss/rescan rule) lives in the host-testable
+// `tower_net::epoch` kernel, together with its tuning constants
+// (`ACQUIRE_SLOT_SLACK`, `REACQUIRE_LIMIT`). This module keeps the radio,
 // the crystal-time slot clock and the EEPROM epoch persistence, and delegates each
 // accept/reject/lock decision there. Zero behavioural change on target.
 use tower_net::epoch::{
@@ -90,14 +90,14 @@ const FOLLOW_SLOTS: u32 = 4;
 /// How long before a slot's boundary such a node listens. The first beacon's time can only be late (see
 /// `tracked_boundary_ms`), by an EEPROM write at worst, and so is the boundary computed from it.
 const FOLLOW_EARLY: Duration = Duration::from_millis(60);
-// `REACQUIRE_LIMIT` (misses ridden through before rescanning), `ACQUIRE_SLOT_SLACK` (the
-// two-beacon acquisition consistency slack) and `FHSS_RESYNC_SLACK` (the tracked-beacon
-// prediction slack) moved, docs and all, to `tower_net::epoch` with the decisions they tune.
+// `REACQUIRE_LIMIT` (misses ridden through before rescanning) and `ACQUIRE_SLOT_SLACK` (the
+// two-beacon acquisition consistency slack) are in `tower_net::epoch` with the decisions they tune.
 /// Beacon payload: epoch(4 LE) ‖ cycle(4 LE) ‖ slot_index(1). The leading `epoch` is the
-/// gateway's monotonic boot-id (see [`crate::radio::net`]'s `KEY_FHSS_EPOCH`): a node refuses to
-/// anchor to an epoch older than the highest it has seen, so a captured beacon replayed from a
-/// previous gateway session can't re-sync it.
+/// gateway's monotonic boot-id (see [`crate::radio::net`]'s `KEY_FHSS_EPOCH`): a node takes only
+/// beacons of one session for one schedule.
 const BEACON_PL_LEN: usize = 9;
+/// The highest cycle a beacon is believed to be of.
+const MAX_CYCLE: u32 = u32::MAX / 2 / FHSS_N as u32;
 /// Broadcast destination (beacons are network-wide).
 const BROADCAST: u32 = 0xFFFF_FFFF;
 
@@ -228,7 +228,7 @@ pub(crate) struct Fhss {
     /// ([`Net::fhss_node_listen`]): time alone does not say where the receiver is.
     tuned: u32,
     /// The epoch/freshness decision machine (`tower_net::epoch`): the session epoch
-    /// (master boot-id / node highest-seen), the miss counter, and the `(epoch, slot)` of the
+    /// (master boot-id / the one a node tracks), the miss counter, and the `(epoch, slot)` of the
     /// held acquisition candidate.
     gate: EpochGate,
     /// The gate's held acquisition candidate on this device's clock, as `anchor`: its slot and that
@@ -328,11 +328,11 @@ impl<const P: usize> Net<P> {
         self.access = Access::Fhss;
         match role {
             FhssRole::Master => {
-                // Bump + persist the monotonic epoch so this session's beacons are strictly newer
-                // than any previous session's; nodes reject the older ones as replays. Best
-                // effort: if the write fails we still advance in RAM (a reboot might then reuse the
-                // epoch, only weakening replay protection, never breaking sync). The bump rule is
-                // the kernel's (`next_master_epoch`); the EEPROM read/write is ours.
+                // Bump + persist the monotonic epoch, so that no node takes a beacon of this
+                // session and one of an earlier session for one schedule. Best effort: if the
+                // write fails we still advance in RAM (a reboot might then reuse the epoch, which
+                // costs a node a wrong lock at worst). The bump rule is the kernel's
+                // (`next_master_epoch`); the EEPROM read/write is ours.
                 let nkv = self.kv.scope(NS_NET);
                 let next = next_master_epoch(read_u32(nkv, KEY_FHSS_EPOCH));
                 let _ = nkv.set_bytes(KEY_FHSS_EPOCH, &next.to_le_bytes());
@@ -341,7 +341,7 @@ impl<const P: usize> Net<P> {
                 self.fhss.anchor = Some((0, Lse::now()));
             }
             FhssRole::Node => {
-                self.fhss.gate.reset(0); // no gateway epoch seen yet this session
+                self.fhss.gate.reset(0);
                 self.fhss.state = FhssState::Scanning;
                 self.fhss.anchor = None;
                 self.fhss.cur_channel = FHSS_RENDEZVOUS_CH;
@@ -578,12 +578,10 @@ impl<const P: usize> Net<P> {
             let open = t_start.checked_sub(GUARD + slack).unwrap_or(t_start);
             wait_until(open).await;
 
-            // Re-anchor only to a beacon the gate accepts ([`EpochGate::offer_tracked`]): not
-            // from an older gateway session (a replayed capture is ignored) and consistent with
-            // our prediction, so a stale replay can't yank our clock; see the kernel docs for
-            // the full argument. A genuinely restarted gateway carries a higher epoch but a slot
-            // near 0, so it fails the prediction check here and is recovered via the rescan path
-            // (below).
+            // Re-anchor only to the beacon the gate expects ([`EpochGate::offer_tracked`]): of the
+            // session we track and of this very slot, so a replayed or a forged one can't yank our
+            // clock; see the kernel docs for the full argument. A genuinely restarted gateway has
+            // another epoch and a slot near 0: it is recovered via the rescan path (below).
             if let Some((epoch, slot_abs, t_rx)) = self
                 .fhss_rx_beacon(Duration::from_millis(BEACON_RX_MS) + slack + slack)
                 .await
@@ -652,9 +650,8 @@ impl<const P: usize> Net<P> {
         let Some((epoch, slot_abs, t_rx)) = self.fhss_rx_beacon(Duration::from_millis(window)).await else {
             return scanning;
         };
-        // The reject/hold/lock decision (the older-session replay reject and the two-beacon
-        // consistency guard) is the gate's ([`EpochGate::offer_scanning`]; see the kernel docs
-        // for the full argument). We measure the elapsed wall-time since the held candidate in
+        // The hold/lock decision (the two-beacon consistency guard) is the gate's
+        // ([`EpochGate::offer_scanning`]; see the kernel docs for the full argument). We measure the elapsed wall-time since the held candidate in
         // whole slots and keep its time here (the kernel is time-free).
         let boundary = Self::fhss_boundary(t_rx);
         let elapsed_slots = self
@@ -662,7 +659,6 @@ impl<const P: usize> Net<P> {
             .candidate
             .map(|(_, t0)| (boundary.saturating_duration_since(t0).as_millis() / FHSS_SLOT_MS) as u32);
         match self.fhss.gate.offer_scanning(epoch, slot_abs, elapsed_slots) {
-            ScanVerdict::Reject => scanning,
             ScanVerdict::Lock => {
                 // The candidate is the first anchor: this beacon's time, too, may be late, and is
                 // held against what the candidate predicts.
@@ -679,10 +675,9 @@ impl<const P: usize> Net<P> {
             }
             ScanVerdict::Hold { replaced } => {
                 // Re-stamp the candidate-arrival clock ONLY if this beacon became the held
-                // candidate. A beacon behind the held one (`replaced == false`, e.g. a periodic
-                // replay) must not reset the reference, or the elapsed-time consistency check
-                // never converges and acquisition is denied. (Nor is it followed: a replayed
-                // capture takes the node off the rendezvous channel once at most.)
+                // candidate. The held one once more (`replaced == false`, a periodic replay) must
+                // not reset the reference, nor is it followed: a replayed capture takes the node
+                // off the rendezvous channel once, not every time it is sent.
                 if replaced {
                     self.fhss.candidate = Some((slot_abs, boundary));
                 }
@@ -698,6 +693,9 @@ impl<const P: usize> Net<P> {
     /// to wait until [`REACQUIRE_LIMIT`](tower_net::epoch::REACQUIRE_LIMIT) beacons were missed.
     pub fn fhss_rescan(&mut self) {
         self.fhss.anchor = None;
+        self.fhss.candidate = None;
+        // Nor is the session it had remembered: a forged beacon may have named it.
+        self.fhss.gate.reset(0);
         self.fhss.state = FhssState::Scanning;
     }
 
@@ -858,12 +856,13 @@ impl<const P: usize> Net<P> {
     }
 
     /// **Node:** back off before retrying an unacknowledged [`fhss_send`](Self::fhss_send): let a
-    /// random 0..=3 slots pass (ticking, so the clock stays aligned). Nodes synced to one schedule
-    /// all send right after the slot's beacon, so two with something to say in the same slot
-    /// collide, and would collide again on every retry, as after a gateway restart when every node
-    /// locks onto the same rendezvous pass. (In duty mode: [`set_retry_spread`](Self::set_retry_spread).)
-    pub async fn fhss_retry_backoff(&mut self) {
-        for _ in 0..(self.rand_u32() % 4) {
+    /// random 0..=3 slots pass before the first `retry`, 0..=7 before a later one (ticking, so the
+    /// clock stays aligned). Nodes synced to one schedule all send right after the slot's beacon,
+    /// so two with something to say in the same slot collide, and would collide again on every
+    /// retry, as after a gateway restart when every node locks onto the same rendezvous pass. (In duty mode: [`set_retry_spread`](Self::set_retry_spread).)
+    pub async fn fhss_retry_backoff(&mut self, retry: u8) {
+        let most = if retry <= 1 { 4 } else { 8 };
+        for _ in 0..self.rand_u32() % most {
             let _ = self.fhss_node_tick().await;
         }
     }
@@ -932,10 +931,9 @@ impl<const P: usize> Net<P> {
         }
     }
 
-    /// Receive + authenticate a beacon under the network key (broadcast dest OK). CCM auth proves
-    /// the beacon is genuine but NOT fresh (a captured beacon replayed later still authenticates),
-    /// so the caller enforces freshness via the monotonic `epoch` (reject-backwards) and the
-    /// two-beacon acquisition consistency check. Listens until a valid beacon arrives or the
+    /// Receive a beacon and open it under the network key (broadcast dest OK). That finds the errors of
+    /// the air and proves nothing else: the key is public, so the beacon may be recorded or forged,
+    /// and what it is good for is the gate's to say. Listens until a valid beacon arrives or the
     /// window elapses, ignoring any non-beacon frame in between (so a stray frame in the
     /// widened/early window doesn't count as a miss). Returns `(epoch, slot_abs, t_rx)`.
     async fn fhss_rx_beacon(&mut self, timeout: Duration) -> Option<(u32, u32, Lse)> {
@@ -961,8 +959,12 @@ impl<const P: usize> Net<P> {
                 let pl = &buf[range];
                 let epoch = u32::from_le_bytes([pl[0], pl[1], pl[2], pl[3]]);
                 let cycle = u32::from_le_bytes([pl[4], pl[5], pl[6], pl[7]]);
-                let slot_abs = cycle * FHSS_N as u32 + pl[8] as u32;
-                return Some((epoch, slot_abs, t_rx));
+                // No gateway gets there (20 years of slots): one that was made up, and the slot
+                // arithmetic would overflow on it.
+                if cycle > MAX_CYCLE || pl[8] >= FHSS_N {
+                    continue;
+                }
+                return Some((epoch, cycle * FHSS_N as u32 + pl[8] as u32, t_rx));
             }
         }
     }

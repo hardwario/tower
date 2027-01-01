@@ -51,6 +51,10 @@ pub type Id = usize;
 /// Who sends what is no board's: the attacker of [`World::replay`], and how strong it is.
 const ATTACKER: Id = Id::MAX;
 const ATTACKER_POWER: i32 = 10;
+/// As strong as from next to the board, over every other frame.
+const ATTACKER_BESIDE: i32 = 50;
+/// The channels of a hop cycle (`config::FHSS_N`): a beacon says the cycle and the slot in it.
+const HOPS: u32 = 80;
 /// How many frames the attacker remembers.
 const RECORDED: usize = 2_000;
 
@@ -168,6 +172,8 @@ pub struct World {
     trace: bool,
     /// What the attacker heard, and how often it sent one of them again.
     recorded: VecDeque<(u64, Vec<u8>)>,
+    /// The last beacon of a hopping gateway, and when it began.
+    beacon: Option<(u64, Vec<u8>)>,
     pub replayed: u32,
 }
 
@@ -200,6 +206,18 @@ struct Acked {
     boot: u64,
 }
 
+impl Faults {
+    /// Half of the lost frames are not heard at all.
+    fn unheard(&self) -> u32 {
+        self.loss / 2
+    }
+
+    /// The others end damaged: how many of those that were heard, in percent.
+    fn damaged(&self) -> u32 {
+        (self.loss - self.unheard()) * 100 / (100 - self.unheard())
+    }
+}
+
 impl World {
     /// A world without boards. `device` is the program `sim-device`; `number` makes the run again.
     #[must_use]
@@ -218,6 +236,7 @@ impl World {
             rules: Rules::default(),
             trace: std::env::var_os("TOWER_SIM_TRACE").is_some(),
             recorded: VecDeque::new(),
+            beacon: None,
             replayed: 0,
         }
     }
@@ -421,6 +440,38 @@ impl World {
             eprintln!("{} attacker {text}", clock(self.now));
         }
         self.put_on_air(ATTACKER, frequency, ATTACKER_POWER, bytes);
+    }
+
+    /// When the last beacon of a hopping gateway began.
+    pub fn last_beacon(&self) -> Option<u64> {
+        self.beacon.as_ref().map(|(at, _)| *at)
+    }
+
+    /// An attacker next to a board makes a beacon of its own, for the channel the board listens on: the
+    /// last one of its gateway with another session number (`epoch`) and `slots` further. It needs no
+    /// secret: the key the beacons are sealed under comes from the gateway's address
+    /// (docs/security-model.md). `false` if the board does not listen or no beacon was heard yet.
+    pub fn forge_beacon(&mut self, to: Id, epoch: u32, slots: u32) -> bool {
+        let chip = &self.boards[to].chip;
+        let (listens, frequency) = (chip.state == State::Rx, chip.frequency());
+        let Some((_, heard)) = self.beacon.clone().filter(|_| listens) else {
+            return false;
+        };
+        let (key, mut header, mut payload) = self.rules.open(&heard).expect("its key is known");
+        let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+        let slot = (word(4) * HOPS + u32::from(payload[8])).wrapping_add(slots);
+        payload[..4].copy_from_slice(&epoch.to_le_bytes());
+        payload[4..8].copy_from_slice(&(slot / HOPS).to_le_bytes());
+        payload[8] = (slot % HOPS) as u8;
+        header.counter += 1;
+        let mut bytes = vec![0; heard.len()];
+        frame::seal_frame(&mut self.rules.ccm, &key, &header, &payload, &mut bytes).expect("as long");
+        if self.trace {
+            let text = self.rules.describe(&bytes);
+            eprintln!("{} attacker {text}", clock(self.now));
+        }
+        self.put_on_air(ATTACKER, frequency, ATTACKER_BESIDE, bytes);
+        true
     }
 
     // --- running ------------------------------------------------------------------------------------
@@ -630,6 +681,9 @@ impl World {
             self.note(from, &text);
         }
         let (frequency, power) = (self.boards[from].chip.frequency(), self.boards[from].chip.power());
+        if Header::parse(&bytes).is_ok_and(|(h, _)| h.frame_type == FrameType::Beacon) {
+            self.beacon = Some((self.now, bytes.clone()));
+        }
         self.recorded.push_back((frequency, bytes.clone()));
         if self.recorded.len() > RECORDED {
             self.recorded.pop_front();
@@ -716,7 +770,7 @@ impl World {
                 && same_channel(frame.frequency, b.chip.frequency())
                 && self.signal(frame, id) > SENSITIVITY
                 && !self.jammed(frame, id);
-            if !hears || self.random.percent(self.faults.loss.div_ceil(2)) {
+            if !hears || self.random.percent(self.faults.unheard()) {
                 continue;
             }
             let level = self.signal(&self.air[at], id);
@@ -745,7 +799,7 @@ impl World {
             self.boards[id].receiving = None;
             let frame = &self.air[at];
             let bad = frame.cut || self.jammed(frame, id);
-            if bad || self.random.percent(self.faults.loss / 2) {
+            if bad || self.random.percent(self.faults.damaged()) {
                 self.boards[id].chip.raise(regs::IRQ_CRC_ERROR);
             } else {
                 self.boards[id].chip.received(&self.air[at].bytes);

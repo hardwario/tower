@@ -198,7 +198,7 @@ impl Network {
     }
 
     /// The first click after a time in which anything may have happened. On US 915 a node may have to
-    /// look for the hop schedule, and about one search in a hundred ends without it: the gateway's one
+    /// look for the hop schedule, and about one search in fifty ends without it: the gateway's one
     /// beacon in its time began right between two receive windows. Then the second click finds it.
     pub fn click_again(&mut self, i: usize, limit: u64) -> bool {
         self.click(i, limit) || self.us915 && self.click(i, limit)
@@ -223,8 +223,13 @@ impl Network {
     /// Put a value for a node into the gateway's queue, for `ttl` seconds.
     pub fn push(&mut self, i: usize, value: i32, ttl: u16) -> u16 {
         let (id, ..) = self.nodes[i].property();
+        self.command(i, &NodeCmd::Set { id, value }, ttl)
+    }
+
+    /// Put any command for a node there.
+    pub fn command(&mut self, i: usize, command: &NodeCmd<'_>, ttl: u16) -> u16 {
         let mut data = [0; MAX_RADIO_PAYLOAD];
-        let len = encode_node_cmd(&NodeCmd::Set { id, value }, &mut data).unwrap();
+        let len = encode_node_cmd(command, &mut data).unwrap();
         let op = MgmtOp::QueuePush {
             node_addr: self.nodes[i].addr,
             ttl,

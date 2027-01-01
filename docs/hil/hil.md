@@ -68,7 +68,7 @@ node app; no bridge, the tests speak the management channel on both consoles):
 | `tests/gateway.rs` | `radio_button` | Cable provisioning, a click bridged as a typed uplink, a remote shell line through the downlink queue, the stats stream; the gateway's stack peak with a full registry |
 | `tests/listening.rs` | `radio_control` | A listening node takes a `set` and a remote shell line at once: queued to answered within 2.5 s. Its key is replaced within 20 s and the next command goes under the new one. It restarts five times with a command waiting for it, which is answered within 2.5 s of its first uplink (it may arrive before that). On `us915` also (with one restart): the node's first uplink within 100 s of its boot (it found the hop schedule), then 24 sets in a row, every hop channel used and the busiest within 150 ms of the mean airtime (`gateway status`) |
 | `tests/sleeping.rs` | `radio_button` | OTA pairing without hands (`PairingOpen` on the gateway, `JoinOpen` on the node: each names the other, the node registered as a sleeping one, its `Info` under the new key, though the next window opens the moment the gateway has the node); a `set` queued while the node sleeps waits for the node's own next uplink, goes out in its window and is confirmed by the settings report, within the node's longest silence (`heartbeat` 60 s + `report-period` 5 s for the run, put back afterwards); a new key asked for while it sleeps, in place after that next uplink; `node status` right after a reset names the node and its gateway |
-| `tests/rogue.rs` | `radio_control` | An attacker in range: a third board (`[rogue]` in the fixture, [bench.md](bench.md)) records a relay switched on and off, sends it again, sends forged variants of it, noise, pairing requests in the node's name with the gateway's window closed and open, and made-up acknowledgements. Nothing is accepted (no forged frame even authenticates), a real `set` works right after each attack, neither board restarts, replays and refused pairing requests are logged within their rate limit. Skipped, with a note, on a bench without that board |
+| `tests/rogue.rs` | `radio_control` | An attacker in range: a third board (`[rogue]` in the fixture, [bench.md](bench.md)) records a relay switched on and off, sends it again, sends forged variants of it, noise, pairing requests in the node's name with the gateway's window closed and open, and made-up acknowledgements. Nothing is accepted (no forged frame even authenticates), a real `set` works right after each attack, neither board restarts, replays and refused pairing requests are logged within their rate limit. With the Dongle on `us915` another test runs instead: one forged hop beacon while the node looks for the schedule, and the node still finds its gateway. Skipped, with a note, on a bench without that board |
 
 One more group needs the Core alone, no Dongle (`bench_or_fail_core`): `tests/modules.rs`, the
 Core Module carrying a Climate, a CO2 and a Relay Module. `radio_climate` must find every sensor
@@ -81,8 +81,8 @@ One group alone: `cargo test --test sleeping -- --ignored --test-threads=1 --noc
 The band of these groups is the Dongle's: its `band` setting, which survives the flashing
 (`tower -d <dongle port> exec "system settings set band us915"`, or `eu868`), read with
 `Describe` and handed to the node with its credentials. On `us915` a node is first heard up to 24 s
-after its boot (it has to find the hop schedule) and the groups wait for that; `rogue` needs
-`eu868`, where the attacker can listen on one channel.
+after its boot (it has to find the hop schedule) and the groups wait for that; `rogue` has
+a test for each band (on `eu868` the attacker can listen on one channel).
 The Dongle of a bench that also serves a bridge is flashed and its registry entry of the Core
 replaced by these groups: stop the bridge first, and name the node again afterwards.
 

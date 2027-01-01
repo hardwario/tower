@@ -1,12 +1,18 @@
 //! FHSS beacon-epoch acceptance machine (moved from `firmware/src/radio/net/fhss.rs`; FCC §15.247
 //! hopping, the sync-security half).
 //!
-//! CCM auth proves a beacon is genuine but NOT fresh (a captured beacon replayed later still
-//! authenticates), so freshness is enforced here: the monotonic gateway **epoch** (boot-id,
-//! reject-backwards), the **two-beacon consistency guard** during acquisition, and the
-//! **prediction-slack** check while tracking. The [`EpochGate`] is the pure decision machine;
-//! the firmware keeps the radio, the slot clock (`Instant` anchor) and the EEPROM epoch
-//! persistence, and feeds received `(epoch, slot)` pairs plus elapsed-time measurements in.
+//! A beacon proves nothing: it is sealed under a key anyone can compute from the gateway's address
+//! (`gateway_network_key`), so it may be a recorded one or a made-up one. What a node can do about that
+//! is decided here: while it tracks, only the beacon of the same session (the gateway's **epoch**, its
+//! boot-id) and of exactly the slot it expects counts; while it scans, it takes **two consistent
+//! beacons**. And nothing a beacon said outlives the schedule it belonged to: one that kept the highest
+//! epoch it had ever seen, as this gate did until 2027-01-01, was lost until its next reboot after a single
+//! forged beacon of the epoch `u32::MAX`, as every real one counted as an old one from then on. So whoever
+//! wants to keep a node from its gateway has to go on sending, as a jammer does.
+//!
+//! The [`EpochGate`] is the pure decision machine; the firmware keeps the radio, the slot clock (`Instant`
+//! anchor) and the EEPROM epoch persistence, and feeds received `(epoch, slot)` pairs plus elapsed-time
+//! measurements in.
 
 /// Slots of slack allowed between the slot advance of two acquisition beacons and the real time
 /// elapsed between them. During acquisition the node parks on the rendezvous channel until the
@@ -16,14 +22,6 @@
 /// a second copy fails this check (its slot didn't advance) and the anchor is never committed:
 /// the two-beacon consistency guard.
 pub const ACQUIRE_SLOT_SLACK: u32 = 3;
-
-/// Slots of slack allowed between a beacon's slot index and the node's prediction before that
-/// beacon is trusted to re-anchor the clock (while Synced). Real beacons land on the predicted
-/// slot (drift across [`REACQUIRE_LIMIT`] is ≪ one slot), so this is tight; a beacon far off
-/// prediction (e.g. a stale *replayed* capture) is ignored as a miss rather than yanking the
-/// clock. A genuinely restarted gateway (epoch reset to ~0) is still recovered the normal way:
-/// misses accrue → rescan → a fresh acquisition (no anchor held) accepts any beacon.
-pub const FHSS_RESYNC_SLACK: u32 = 2;
 
 /// Consecutive missed beacons the node rides through on its predicted channel
 /// (keeping its clock anchor) before giving up and re-scanning from the rendezvous
@@ -59,7 +57,7 @@ pub fn reacquire_slack_ms(since_beacon_ms: u64, max_ms: u64) -> Option<u64> {
 /// be late, never early: by nothing most of the time, by tens of milliseconds when another task
 /// holds the processor just then (an EEPROM write). Anchoring on such a stamp moves every later
 /// beacon window late by as much; past the window's guard the node hears no beacon any more,
-/// cannot correct itself, and rescans (24 to 48 s) after [`REACQUIRE_LIMIT`] misses. A node that
+/// cannot correct itself, and rescans (up to 24 s) after [`REACQUIRE_LIMIT`] misses. A node that
 /// tracks every beacon (a listening one) met this about once in forty downlinks on the bench.
 /// Lateness beyond the drift is therefore not believed; an earlier stamp always is, so one
 /// on-time beacon undoes whatever lateness the anchor still holds.
@@ -70,8 +68,8 @@ pub fn tracked_boundary_ms(predicted_ms: u64, measured_ms: u64, since_beacon_ms:
 }
 
 /// Master epoch bump rule: the next session's epoch is the stored one + 1 (starting from 1 on a
-/// virgin store), saturating, strictly newer than any previous session's, so nodes reject the
-/// older sessions' beacons as replays.
+/// virgin store), saturating: another one than any previous session's, so that a node never takes the
+/// beacons of two sessions for one schedule.
 #[must_use]
 pub fn next_master_epoch(stored: Option<u32>) -> u32 {
     stored.unwrap_or(0).saturating_add(1)
@@ -80,10 +78,10 @@ pub fn next_master_epoch(stored: Option<u32>) -> u32 {
 /// Verdict on a beacon received while tracking (a clock anchor is held).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackVerdict {
-    /// Genuine and on-prediction: re-anchor the clock to it (→ Synced, misses reset).
+    /// The one expected: re-anchor the clock to it (→ Synced, misses reset).
     ReAnchor,
-    /// From an older session (replay) or off-prediction: do NOT touch the clock; the caller
-    /// treats the slot as a miss ([`EpochGate::beacon_missed`]).
+    /// Of another session or another slot: do NOT touch the clock; the caller treats the slot as a
+    /// miss ([`EpochGate::beacon_missed`]).
     Ignore,
 }
 
@@ -92,22 +90,19 @@ pub enum TrackVerdict {
 pub enum MissVerdict {
     /// Ride through on the kept anchor (drift ≪ the RX window for many slots).
     KeepPredicting,
-    /// The anchor is too stale to trust ([`REACQUIRE_LIMIT`] consecutive misses); drop it and
-    /// fall back to scanning the rendezvous channel.
+    /// The anchor is too stale to trust ([`REACQUIRE_LIMIT`] consecutive misses); drop it, forget the
+    /// session ([`EpochGate::reset`] to 0) and fall back to scanning the rendezvous channel.
     Rescan,
 }
 
 /// Verdict on a beacon received while scanning (acquisition, no anchor held).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanVerdict {
-    /// From an older gateway session (epoch below the highest we've locked to): a replay;
-    /// ignored entirely, not even held as a candidate.
-    Reject,
     /// Keep scanning for a time-consistent successor. `replaced` = this beacon became the held
-    /// candidate (first beacon, or it advanced past the one held), so the caller re-stamps its
-    /// candidate-arrival clock; `false` = the held candidate stands (this beacon was behind it,
-    /// e.g. a replayed capture), so the clock must NOT move or a periodic replay would reset the
-    /// elapsed-time reference and deny acquisition indefinitely.
+    /// candidate, so the caller re-stamps its candidate-arrival clock and follows its schedule;
+    /// `false` = it is the held one once more (a replayed capture): the clock must NOT move, and the
+    /// caller stays on the rendezvous channel, or one capture sent again and again would keep the node
+    /// from ever hearing the gateway there.
     Hold { replaced: bool },
     /// Two-beacon consistency satisfied: commit the anchor to THIS beacon (→ Synced).
     Lock,
@@ -116,9 +111,8 @@ pub enum ScanVerdict {
 /// The node/master epoch state plus the node's miss counter and acquisition candidate.
 ///
 /// Master: `epoch` is this gateway session's monotonic epoch (boot-id) stamped into every beacon.
-/// Node: `epoch` is the highest epoch it has anchored to (0 = none seen yet). A node ignores any
-/// beacon with `epoch < self.epoch` (a stale replay from an older gateway session); a genuine
-/// gateway restart carries a strictly higher epoch and is accepted.
+/// Node: `epoch` is the session whose schedule it tracks (0 = none, it scans). A gateway that
+/// restarted has another one, and another schedule: the node finds it by scanning.
 #[derive(Debug, Clone, Copy)]
 pub struct EpochGate {
     epoch: u32,
@@ -149,31 +143,30 @@ impl EpochGate {
         }
     }
 
-    /// Reset for a new FHSS session: master passes its bumped session epoch
-    /// ([`next_master_epoch`]), a node passes 0 (no gateway epoch seen yet this session).
+    /// Start over: a master passes its bumped session epoch ([`next_master_epoch`]), a node 0, when it
+    /// begins and whenever it gives its anchor up to scan. It keeps nothing of the schedule it had: its
+    /// epoch may have come from a forged beacon.
     pub fn reset(&mut self, epoch: u32) {
         self.epoch = epoch;
         self.miss = 0;
         self.candidate = None;
     }
 
-    /// The current epoch (master: stamped into every beacon; node: highest seen).
+    /// The current epoch (master: stamped into every beacon; node: the session it tracks).
     #[must_use]
     pub fn epoch(&self) -> u32 {
         self.epoch
     }
 
     /// Offer a beacon received while tracking (anchor held), against the node's
-    /// `predicted_slot`. Re-anchor only to a beacon that is (a) not from an older gateway
-    /// session (a replay carrying `epoch < self.epoch` is ignored) and (b) consistent with
-    /// our prediction: a stale replayed capture is far behind the predicted slot and falls to
-    /// the miss path, so it can't yank our clock. A real beacon lands on the predicted slot
-    /// (± a slot of timing slack, [`FHSS_RESYNC_SLACK`]). A genuinely restarted gateway carries
-    /// a higher epoch but a slot near 0, so it fails the prediction check here and is recovered
-    /// via the rescan path ([`beacon_missed`](Self::beacon_missed) → [`MissVerdict::Rescan`]).
+    /// `predicted_slot`. Re-anchor only to a beacon of (a) the session the node tracks and (b) exactly
+    /// the predicted slot. That is the only one a real gateway can send there: the node listens on the
+    /// predicted slot's channel, and the gateway is back on that one a cycle later. A restarted gateway
+    /// has another epoch and a slot near 0; it is recovered via the rescan path
+    /// ([`beacon_missed`](Self::beacon_missed) → [`MissVerdict::Rescan`]), and so is a node that
+    /// tracks a forged schedule.
     pub fn offer_tracked(&mut self, epoch: u32, slot_abs: u32, predicted_slot: u32) -> TrackVerdict {
-        if epoch >= self.epoch && slot_abs.abs_diff(predicted_slot) <= FHSS_RESYNC_SLACK {
-            self.epoch = epoch; // track the newest epoch seen
+        if epoch == self.epoch && slot_abs == predicted_slot {
             self.miss = 0; // re-anchored
             TrackVerdict::ReAnchor
         } else {
@@ -204,11 +197,6 @@ impl EpochGate {
     /// no anchor is committed. A real gateway's beacons advance one slot per 300 ms, whether the
     /// node hears the next one or that of the next rendezvous pass (`FHSS_N` slots later).
     pub fn offer_scanning(&mut self, epoch: u32, slot_abs: u32, elapsed_slots: Option<u32>) -> ScanVerdict {
-        // A beacon from an older gateway session (epoch below the highest we've locked to) is a
-        // replay; ignore it entirely, don't even hold it as a candidate.
-        if epoch < self.epoch {
-            return ScanVerdict::Reject;
-        }
         let consistent = match (self.candidate, elapsed_slots) {
             (Some((e0, s0)), Some(time_adv)) => {
                 e0 == epoch && slot_abs > s0 && (slot_abs - s0).abs_diff(time_adv) <= ACQUIRE_SLOT_SLACK
@@ -217,19 +205,16 @@ impl EpochGate {
         };
         if consistent {
             self.candidate = None;
-            self.epoch = epoch; // record the session we've now locked to
+            self.epoch = epoch; // the session we've now locked to
             self.miss = 0; // locked: misses reset
             ScanVerdict::Lock
         } else {
-            // Hold this beacon as the candidate ONLY if it advances past the one we already hold.
-            // A replayed capture repeats one fixed (older) slot_abs; if it could evict the genuine
-            // candidate, one replay every few slots would deny acquisition forever: the genuine
-            // successor never finds its predecessor still held (a keyless, cheaper-than-jamming
-            // DoS). A newer epoch, or a higher slot within the same epoch, legitimately wins.
-            let replaced = match self.candidate {
-                Some((e0, s0)) => epoch > e0 || (epoch == e0 && slot_abs > s0),
-                None => true,
-            };
+            // Any beacon but the held one once more becomes the candidate. None may be held against the
+            // others for good: until 2027-01-01 a lower epoch, or a lower slot of the same one, could not
+            // take the place of the candidate, so one forged beacon far ahead of the gateway's held that
+            // place until the node rebooted. The repeated one is a replayed capture; see
+            // [`ScanVerdict::Hold`].
+            let replaced = self.candidate != Some((epoch, slot_abs));
             if replaced {
                 self.candidate = Some((epoch, slot_abs));
             }
@@ -378,62 +363,71 @@ mod tests {
         }
     }
 
-    /// The #5 regression, end to end: a genuine first beacon is held, then a periodic replay of
-    /// an OLDER capture is interleaved with the genuine successor. The replay must not displace
-    /// the held candidate, so the successor still finds it and LOCKS; acquisition is not denied.
+    /// A capture sent again and again between the gateway's beacons does not deny acquisition: whichever
+    /// of the two came last is the candidate, and the gateway's next slots confirm its own.
     #[test]
     fn replay_does_not_deny_acquisition() {
         let mut g = EpochGate::new();
-        // Genuine beacon #1 (epoch 5, slot 1000) → held as the candidate.
-        assert_eq!(
-            g.offer_scanning(5, 1000, None),
-            ScanVerdict::Hold { replaced: true }
-        );
-        // Attacker replays an OLDER same-epoch capture (slot 700) between the genuine beacons.
-        assert_eq!(
-            g.offer_scanning(5, 700, Some(3)),
-            ScanVerdict::Hold { replaced: false }
-        );
-        // Genuine beacon #2, one cycle after #1, consistent with the STILL-held candidate → lock.
-        assert_eq!(
-            g.offer_scanning(5, 1000 + FHSS_N, Some(FHSS_N)),
-            ScanVerdict::Lock
-        );
+        for (epoch, slot) in [(5, 700), (4, 9000), (5, 50_000)] {
+            assert_eq!(
+                g.offer_scanning(epoch, slot, Some(3)),
+                ScanVerdict::Hold { replaced: true }
+            );
+            assert_eq!(
+                g.offer_scanning(epoch, slot, Some(3)),
+                ScanVerdict::Hold { replaced: false }
+            );
+            // The gateway comes by, and the node meets it in the next slot.
+            let mut g = g;
+            assert_eq!(
+                g.offer_scanning(5, 1000, Some(3)),
+                ScanVerdict::Hold { replaced: true }
+            );
+            assert_eq!(g.offer_scanning(5, 1001, Some(1)), ScanVerdict::Lock);
+            assert_eq!(g.epoch(), 5);
+        }
+    }
+
+    /// Nor does a single forged beacon, whatever session and slot it names: the gateway's own takes its
+    /// place, with a lower epoch and a lower slot as well.
+    #[test]
+    fn one_forged_beacon_does_not_deny_acquisition() {
+        for (epoch, slot) in [(u32::MAX, 1000), (u32::MAX, u32::MAX), (5, u32::MAX), (0, 0)] {
+            let mut g = EpochGate::new();
+            assert!(held(g.offer_scanning(epoch, slot, None)));
+            assert_eq!(
+                g.offer_scanning(5, 1000, Some(20)),
+                ScanVerdict::Hold { replaced: true },
+                "epoch {epoch} slot {slot}"
+            );
+            assert_eq!(g.offer_scanning(5, 1001, Some(1)), ScanVerdict::Lock);
+        }
+    }
+
+    /// Two of them, consistent, lock the node to a schedule nobody keeps (no gate can tell): it misses its
+    /// beacons, and a gate that starts over finds the gateway, whose epoch is lower.
+    #[test]
+    fn a_forged_schedule_ends_with_its_beacons() {
+        let mut g = locked_gate(u32::MAX, 1000);
+        for _ in 1..REACQUIRE_LIMIT {
+            assert_eq!(g.beacon_missed(), MissVerdict::KeepPredicting);
+        }
+        assert_eq!(g.beacon_missed(), MissVerdict::Rescan);
+        g.reset(0);
+        assert!(held(g.offer_scanning(5, 2000, None)));
+        assert_eq!(g.offer_scanning(5, 2001, Some(1)), ScanVerdict::Lock);
         assert_eq!(g.epoch(), 5);
     }
 
-    /// A replayed *older-session* beacon (epoch below the highest locked-to) is rejected in the
-    /// scanning state, not even held as a candidate that could displace a genuine one.
-    #[test]
-    fn scanning_rejects_older_epoch_entirely() {
-        let mut g = locked_gate(5, 1000);
-        // …gateway fades, node rescans (state machine handled by the caller; gate keeps epoch).
-        for old in [0u32, 1, 4] {
-            assert_eq!(
-                g.offer_scanning(old, 50_000, Some(FHSS_N)),
-                ScanVerdict::Reject,
-                "epoch {old}"
-            );
-        }
-        // The held candidate is untouched by rejected replays: a genuine pair still locks.
-        assert!(held(g.offer_scanning(6, 2000, None)));
-        assert_eq!(g.offer_scanning(4, 9999, Some(1)), ScanVerdict::Reject);
-        assert_eq!(
-            g.offer_scanning(6, 2000 + FHSS_N, Some(FHSS_N)),
-            ScanVerdict::Lock
-        );
-    }
-
     /// The everyday loss of sync: a fade, not a gateway restart. The node rescans and hears the
-    /// SAME session (the epoch it is locked to) again: only an epoch *below* the locked one is a
-    /// replay, so the equal one is held and its consistent successor locks. Rejecting it would
-    /// keep a node off the air until its gateway next rebooted.
+    /// SAME session again: held, and its consistent successor locks.
     #[test]
     fn same_session_relocks_after_a_rescan() {
         let mut g = locked_gate(5, 1000);
         for _ in 0..REACQUIRE_LIMIT {
             let _ = g.beacon_missed();
         }
+        g.reset(0);
         assert_eq!(
             g.offer_scanning(5, 9000, None),
             ScanVerdict::Hold { replaced: true }
@@ -478,24 +472,25 @@ mod tests {
             g.offer_scanning(3, 100, None),
             ScanVerdict::Hold { replaced: true }
         ); // first
-        // Equal and backward slots hold but do NOT displace the candidate (`replaced: false`).
+        // Neither locks; the equal one is the candidate once more, the other takes its place.
         assert_eq!(
             g.offer_scanning(3, 100, Some(0)),
             ScanVerdict::Hold { replaced: false }
         ); // equal
         assert_eq!(
             g.offer_scanning(3, 99, Some(0)),
-            ScanVerdict::Hold { replaced: false }
+            ScanVerdict::Hold { replaced: true }
         ); // backwards
     }
 
-    /// A candidate/second-beacon epoch mismatch (both current-or-newer) can't lock; the newer
-    /// beacon replaces the candidate, and a consistent successor of the SAME epoch then locks.
+    /// Beacons of two sessions can't lock, however well their slots agree; the second replaces the
+    /// candidate, and a consistent successor of the SAME epoch then locks.
     #[test]
     fn epoch_mismatch_replaces_candidate() {
         let mut g = EpochGate::new();
         assert!(held(g.offer_scanning(3, 100, None)));
-        // Newer session appears mid-acquisition: held instead (e0 == epoch fails → Hold).
+        // A newer session appears mid-acquisition: held instead (e0 == epoch fails → Hold).
+        assert!(held(g.offer_scanning(4, 101, Some(1))));
         assert!(held(g.offer_scanning(4, 20, Some(FHSS_N))));
         assert_eq!(g.offer_scanning(4, 20 + FHSS_N, Some(FHSS_N)), ScanVerdict::Lock);
         assert_eq!(g.epoch(), 4);
@@ -515,51 +510,48 @@ mod tests {
     }
 
     /// After a gateway restart (epoch bump), a locked-then-lost node re-locks onto the NEW
-    /// session, and from then on the old session's beacons are replays.
+    /// session, and tracks that one only.
     #[test]
-    fn epoch_bump_relocks_and_invalidates_old_session() {
+    fn epoch_bump_relocks_onto_the_new_session() {
         let mut g = locked_gate(5, 1000);
-        // New session: epoch 6 accepted through a fresh two-beacon acquisition.
+        g.reset(0);
         assert!(held(g.offer_scanning(6, 10, None)));
         assert_eq!(g.offer_scanning(6, 10 + FHSS_N, Some(FHSS_N)), ScanVerdict::Lock);
         assert_eq!(g.epoch(), 6);
-        // Captures of the previous session are now dead in both states.
-        assert_eq!(g.offer_scanning(5, 99_999, Some(FHSS_N)), ScanVerdict::Reject);
         assert_eq!(g.offer_tracked(5, 1000, 1000), TrackVerdict::Ignore);
     }
 
     // --- tracking (anchored) ---------------------------------------------------------------
 
-    /// While tracking, an equal-epoch beacon on the predicted slot (± FHSS_RESYNC_SLACK)
-    /// re-anchors; the exact boundary: slack slots off still re-anchors, slack + 1 is ignored.
+    /// While tracking, only the predicted slot's beacon re-anchors: one slot off is no beacon a gateway
+    /// sends on that channel then.
     #[test]
-    fn resync_slack_exact_boundary() {
-        for (delta, accept) in [
-            (0u32, true),
-            (FHSS_RESYNC_SLACK, true),
-            (FHSS_RESYNC_SLACK + 1, false),
-        ] {
-            let mut g = locked_gate(5, 1000);
-            let predicted = 2000u32;
-            for slot in [predicted - delta, predicted + delta] {
-                let v = g.offer_tracked(5, slot, predicted);
-                let want = if accept {
-                    TrackVerdict::ReAnchor
-                } else {
-                    TrackVerdict::Ignore
-                };
-                assert_eq!(v, want, "slot {slot} vs predicted {predicted}");
-            }
+    fn only_the_predicted_slot_re_anchors() {
+        let mut g = locked_gate(5, 1000);
+        for slot in [0, 1999, 2001, 2000 + FHSS_N, u32::MAX] {
+            assert_eq!(
+                g.offer_tracked(5, slot, 2000),
+                TrackVerdict::Ignore,
+                "slot {slot}"
+            );
         }
+        assert_eq!(g.offer_tracked(5, 2000, 2000), TrackVerdict::ReAnchor);
     }
 
-    /// A replayed older-epoch beacon is ignored in the tracked state even if it happens to land
-    /// on the predicted slot; the epoch test comes first.
+    /// Nor does the predicted slot's beacon of any other session, older or newer: a node that took a
+    /// newer one for its own (until 2027-01-01) was led away by a single forged beacon.
     #[test]
-    fn tracked_rejects_older_epoch_on_prediction() {
+    fn only_the_tracked_session_re_anchors() {
         let mut g = locked_gate(5, 1000);
-        assert_eq!(g.offer_tracked(4, 2000, 2000), TrackVerdict::Ignore);
-        assert_eq!(g.offer_tracked(0, 2000, 2000), TrackVerdict::Ignore);
+        for epoch in [0, 4, 6, u32::MAX] {
+            assert_eq!(
+                g.offer_tracked(epoch, 2000, 2000),
+                TrackVerdict::Ignore,
+                "epoch {epoch}"
+            );
+            assert_eq!(g.epoch(), 5);
+        }
+        assert_eq!(g.offer_tracked(5, 2000, 2000), TrackVerdict::ReAnchor);
     }
 
     /// A restarted gateway (higher epoch, slot near 0) fails the prediction check while an
@@ -568,16 +560,6 @@ mod tests {
     fn tracked_ignores_restarted_gateway_off_prediction() {
         let mut g = locked_gate(5, 100_000);
         assert_eq!(g.offer_tracked(6, 3, 101_000), TrackVerdict::Ignore);
-    }
-
-    /// A higher epoch ON prediction is accepted and tracked (the "track the newest epoch seen"
-    /// rule); after it, the previous epoch's beacons are replays.
-    #[test]
-    fn tracked_follows_newest_epoch() {
-        let mut g = locked_gate(5, 1000);
-        assert_eq!(g.offer_tracked(6, 2001, 2000), TrackVerdict::ReAnchor);
-        assert_eq!(g.epoch(), 6);
-        assert_eq!(g.offer_tracked(5, 3000, 3000), TrackVerdict::Ignore);
     }
 
     /// Misses accrue to REACQUIRE_LIMIT before the anchor is given up: 23 misses ride through,

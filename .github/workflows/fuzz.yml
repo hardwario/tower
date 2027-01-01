@@ -57,7 +57,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: 3000 networks
+      - name: 4500 networks
         env:
           TOWER_SIM_RUNS: 1500
           RUN_NUMBER: ${{ github.run_number }}

@@ -37,9 +37,9 @@ pub use fhss::{FhssConfig, FhssRole, FhssState, MasterSlot, NodeSlot, hop_channe
 /// never opens a data frame. Its one use is US 915 hopping: FHSS beacons are sealed under it (the
 /// gateway's default key, and a node's [`FhssConfig::network_key`]), so a node that knows its
 /// gateway's address can follow the schedule, and the hop seed derives from it. Beacons therefore
-/// prove nothing cryptographically: a forged one can only push a scanning node onto a wrong
-/// schedule until its misses send it back to rescan (a desync, no worse than jamming; a tracking
-/// node ignores beacons off its prediction, and the epoch gate refuses replays).
+/// prove nothing cryptographically: forged ones can lead a node onto a wrong schedule until its
+/// misses send it back to rescan. What a node believes, and that nothing of it stays, is
+/// `tower_net::epoch`'s to decide.
 #[must_use]
 pub fn gateway_network_key(addr: u32) -> [u8; 16] {
     let mut k = [0u8; 16];
@@ -141,9 +141,8 @@ impl LogLimit {
 /// EEPROM local keys (within `NS_NET`) for the persisted counter state.
 const KEY_WATERMARK: u8 = 0x00;
 const KEY_LASTSEEN: u8 = 0x01;
-/// FHSS gateway epoch (boot-id): a master bumps + persists it each session so its beacons are
-/// strictly newer than any previous session's, and a node refuses to anchor to an older epoch,
-/// defeating a replayed beacon capture. `0x02` is free (peer lanes start at `KEY_LASTSEEN_BASE`).
+/// FHSS gateway epoch (boot-id): a master bumps + persists it each session, so that a node never
+/// takes the beacons of two sessions for one schedule (`tower_net::epoch`). `0x02` is free (peer lanes start at `KEY_LASTSEEN_BASE`).
 const KEY_FHSS_EPOCH: u8 = 0x02;
 
 /// Peer-table capacity. A gateway in a star holds up to 16 nodes; a P2P device

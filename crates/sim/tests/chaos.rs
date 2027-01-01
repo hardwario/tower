@@ -59,7 +59,14 @@ fn run(number: u64) -> Result<(), String> {
         }
         while attacked && random.percent(80) {
             net.w.run(random.below(200) * MS);
-            net.w.replay();
+            if us915 && random.percent(30) {
+                // Any session, and a slot near the gateway's or anywhere.
+                let epoch = [0, 1, 2, u32::MAX][random.below(4) as usize];
+                let slots = [random.below(4), random.below(1 << 32)][random.below(2) as usize];
+                net.w.forge_beacon(node, epoch, slots as u32);
+            } else {
+                net.w.replay();
+            }
         }
         // Another reset soon after, before the board has got over the first one.
         if resets && random.percent(10) {
