@@ -328,9 +328,15 @@
     color: var(--text-muted);
     font-size: 11.5px;
   }
+  /* A column: a note on top takes its own height, and the page gets the rest. */
   main {
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
     min-width: 0;
+  }
+  main > * {
+    flex-shrink: 0;
   }
   .closing {
     position: sticky;
@@ -374,6 +380,7 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+    width: 100%;
     max-width: 1080px;
     margin: 0 auto;
     padding: 22px 26px 32px;
@@ -391,7 +398,8 @@
   /* A page that is a tool, not a text: it fills the window, and a list in it scrolls (`fills`). In a
      window too low for that the page scrolls. */
   main :global(.view.full) {
-    height: 100%;
+    flex: 1 1 0;
+    min-height: 0;
     max-width: none;
     padding-bottom: 18px;
   }
@@ -403,14 +411,17 @@
     min-height: 0;
   }
   .kept {
-    height: 100%;
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
   }
   .kept[hidden] {
     display: none;
   }
   .center {
     display: grid;
+    flex: 1;
     place-items: center;
-    height: 100%;
   }
 </style>

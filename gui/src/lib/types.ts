@@ -199,6 +199,12 @@ export interface FlowsLine {
   text: string;
 }
 
+/** A file that the editor of the Flows page exported, or could not. */
+export interface Download {
+  path: string;
+  saved: boolean;
+}
+
 export interface AppInfo {
   version: string;
   data_dir: string;

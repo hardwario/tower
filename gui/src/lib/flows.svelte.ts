@@ -3,7 +3,7 @@
 
 import { api, on } from "./api";
 import { SeqFeed } from "./seq-feed.svelte";
-import type { FlowsLine } from "./types";
+import type { Download, FlowsLine } from "./types";
 
 /** The log lines the window keeps, as many as the service. */
 const LINES = 500;
@@ -21,12 +21,15 @@ class Flows {
   /** The page was opened: from then on it stays, hidden, as the editor in it keeps what was not deployed. */
   visited = $state(false);
   unsaved = $state(false);
+  /** The last file the editor exported, until the user closes the note. */
+  download = $state.raw<Download | null>(null);
 
   /** Where the editor and the dashboard are. */
   readonly origin = $derived(this.address === null ? null : new URL(this.address).origin);
 
   async start(): Promise<void> {
     await on("flows-log", (lines) => this.feed.receive(lines));
+    await on("download", (file) => (this.download = file));
     await this.feed.load();
   }
 

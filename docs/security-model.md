@@ -321,9 +321,11 @@ editor has the user's account. What keeps others out:
   handed over: with such a broker the user sets the block up by hand.
 - **In the app's window** the editor is a frame of another origin, with a `sandbox` that keeps it from leading the window
   elsewhere; the window's own commands (Tauri's IPC) are for the app's pages only. A new window opens in the
-  system's browser, http(s) addresses only. On Linux, WebKitGTK does not tell Tauri which frame a message came from: there
-  the capabilities (the app's own origin) are what keeps the frame from the commands, and a block that puts a
-  script into the editor must be counted as having them.
+  system's browser, http(s) addresses only. Frames may load loopback addresses and `data:` ones, which is how the
+  editor saves a file it exports; such a page has an origin of its own and can do less than the editor. On Linux,
+  WebKitGTK does not tell Tauri which frame a message came from: there the capabilities (the app's own origin) are
+  what keeps the frame from the commands, and a block that puts a script into the editor must be counted as having
+  them.
 - **What it is made of**: a lockfile of its own, installed without running any package's scripts; the official Node.js,
   checked against a checksum in the repository. CI checks the packages for known vulnerabilities
   (`gui/scripts/flows-audit.ts`); fixed versions Node-RED does not name yet are taken through `overrides`. The

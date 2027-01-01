@@ -331,6 +331,8 @@ export const cs: Messages = {
     unsaved: "Ve Flows jsou změny, které jste nenasadili (Deploy). Přišli byste o ně.",
     turnOffAnyway: "Vypnout bez nich",
     closeAnyway: "Zavřít bez nich",
+    saved: "Uloženo: {path}",
+    notSaved: "Soubor se nepodařilo uložit: {path}",
     failedTitle: "Flows neběží",
     failed: {
       missing: "Toto sestavení aplikace nemá Node-RED.",

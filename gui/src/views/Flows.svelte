@@ -7,7 +7,7 @@
   import { api } from "../lib/api";
   import { flows } from "../lib/flows.svelte";
   import { explain } from "../lib/format";
-  import { t } from "../lib/i18n/index.svelte";
+  import { fill, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
   import FlowsLog from "./flows/FlowsLog.svelte";
 
@@ -121,6 +121,17 @@
     </div>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if flows.download}
+    <div class="card ask" role={flows.download.saved ? "status" : "alert"} data-download>
+      <Icon name={flows.download.saved ? "check" : "warning"} size={16} />
+      <span class="path">
+        {fill(flows.download.saved ? t().flows.saved : t().flows.notSaved, { path: flows.download.path })}
+      </span>
+      <button class="btn ghost" type="button" aria-label={t().common.close} title={t().common.close} onclick={() => (flows.download = null)}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  {/if}
   {#if state_.state === "running" && state_.safe}
     <div class="card ask" role="alert">
       <Icon name="warning" size={16} /><span>{t().flows.safe}</span>
@@ -233,6 +244,9 @@
   }
   .ask span {
     flex: 1 1 240px;
+  }
+  .ask .path {
+    overflow-wrap: anywhere;
   }
   .empty p {
     max-width: 58ch;

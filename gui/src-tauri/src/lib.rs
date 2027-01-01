@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{App, AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tower_hub::scenario::Scenario;
 use tower_hub::settings::Language;
@@ -207,9 +207,18 @@ fn resources(app: &AppHandle, name: &str, env: &str) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// The event `download`: a file the Flows page's editor exported.
+#[derive(Clone, serde::Serialize)]
+struct Download {
+    path: PathBuf,
+    saved: bool,
+}
+
 /// The window is created at run time (`app.windows` in `tauri.conf.json` is empty), so its
 /// size and its options live in one place.
 fn open_main_window(app: &App) -> tauri::Result<()> {
+    // Where the file goes: only the start of a download says so on every system.
+    let saving = Mutex::new(None::<PathBuf>);
     WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::default())
         .title("TOWER Playground")
         .inner_size(1060.0, 820.0)
@@ -225,7 +234,23 @@ fn open_main_window(app: &App) -> tauri::Result<()> {
             NewWindowResponse::Deny
         })
         // The flows it exports to a file. Without a handler macOS downloads nothing.
-        .on_download(|_, _| true)
+        .on_download(move |window, event| {
+            match event {
+                DownloadEvent::Requested { destination, .. } => {
+                    *saving.lock().unwrap_or_else(|e| e.into_inner()) = Some(destination.clone());
+                }
+                DownloadEvent::Finished { success, .. } => {
+                    let path = saving.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let path = path.unwrap_or_default();
+                    if !success {
+                        tracing::warn!("{} was not saved", path.display());
+                    }
+                    let _ = window.emit("download", Download { path, saved: success });
+                }
+                _ => {}
+            }
+            true
+        })
         .build()?;
     Ok(())
 }

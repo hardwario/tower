@@ -7,6 +7,7 @@ import type {
   BrokerState,
   Completions,
   Console,
+  Download,
   EventSample,
   GatewayState,
   GatewayStats,
@@ -97,6 +98,8 @@ export interface Events {
   "flows-state": FlowsState;
   /** New lines of Node-RED's log, in batches. */
   "flows-log": FlowsLine[];
+  /** A file that a page in a frame had saved (the editor's Export). */
+  download: Download;
 }
 
 export function on<K extends keyof Events>(event: K, handler: (payload: Events[K]) => void): Promise<UnlistenFn> {

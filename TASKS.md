@@ -99,8 +99,9 @@ docs/gui/design.md, *Flows*; for its users docs/gui/flows.md; who can open it: d
 - [x] A guide for flows of the previous Playground (docs/gui/flows.md)
 - [x] Tried in the built app on the Mac: the editor in the frame, the examples; the dashboard with its chart in a frame
       in WebKit
-- [ ] The rest of it in the built app: a download (the editor's Export), a new window, closing with changes that were
-      not deployed
+- [x] The editor's Export in the built app (the page's policy kept it out of WebKit without a word), and closing with
+      changes that were not deployed
+- [ ] A new window of the editor in the built app (the menu's "Node-RED website"): it belongs in the system's browser
 - [ ] The installers of Linux and Windows from a dry run of the release, and their sizes
 - [ ] The first signed run: that Apple's notary takes the app with Node.js in it (its makers' signature has the hardened
       runtime, but also `get-task-allow`)

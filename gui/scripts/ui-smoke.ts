@@ -11,6 +11,9 @@
 // Node runs this file as it is (type stripping): erasable TypeScript only, no enums or
 // parameter properties; svelte-check type-checks it with the rest (tsconfig.json).
 
+import { readFileSync } from "node:fs";
+import { createServer as serve } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, type Page, chromium, webkit } from "playwright-core";
@@ -385,6 +388,41 @@ const ALL: Case[] = [
     },
   },
   {
+    query: "flows=running&download=saved",
+    ready: "kitchen",
+    small: true,
+    steps: async (page) => {
+      await page.locator('[data-tab="flows"]').click();
+      await page.getByText("Saved: /Users/eva/Downloads/flows.json").waitFor();
+      await page.locator("[data-download] button").click();
+      await page.locator("[data-download]").waitFor({ state: "detached" });
+    },
+  },
+  {
+    query: "flows=running&download=failed&lang=cs",
+    ready: "Spárovat uzel",
+    steps: async (page) => {
+      await page.locator('[data-tab="flows"]').click();
+      await page.getByText("Soubor se nepodařilo uložit: /Users/eva/Downloads/flows.json").waitFor();
+    },
+  },
+  {
+    // The question on top takes its place from the page, which still fits the window.
+    query: "flows=running&closing=flows_unsaved",
+    ready: "changes in Flows that you have not deployed",
+    steps: async (page) => {
+      await page.locator('[data-tab="flows"]').click();
+      await page.locator('iframe[title="Editor"]').waitFor();
+      const over = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        return main === null ? 0 : main.scrollHeight - main.clientHeight;
+      });
+      if (over > 0) throw new Error(`the page is ${over} px too high for the window`);
+      await page.locator('main [data-action="no"]').click();
+      await page.getByText("changes in Flows that you have not deployed").waitFor({ state: "detached" });
+    },
+  },
+  {
     query: "console=mismatch",
     ready: "kitchen",
     steps: async (page) => {
@@ -583,8 +621,40 @@ async function run({ query, ready, small, steps }: Case): Promise<string[]> {
   return [...new Set(problems)];
 }
 
+/** The editor of the Flows page exports a file by opening a `data:` address in its frame. WebKit asks the
+ * app's content security policy about that, and says nothing when it refuses. */
+async function exportsFromAFrame(): Promise<string[]> {
+  const config = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json"), "utf8"));
+  const html = { "content-type": "text/html" };
+  const link = `<a href="data:application/json,%5B%5D" download="flows.json">Export</a>`;
+  const editor = serve((_, res) => res.writeHead(200, html).end(link)).listen(0, "127.0.0.1");
+  await new Promise((done) => editor.once("listening", done));
+  const frame = `<iframe src="http://127.0.0.1:${(editor.address() as AddressInfo).port}/"></iframe>`;
+  const headers = { ...html, "content-security-policy": config.app.security.csp };
+  const app = serve((_, res) => res.writeHead(200, headers).end(frame)).listen(0, "127.0.0.1");
+  await new Promise((done) => app.once("listening", done));
+  const page = await browser.newPage();
+  try {
+    await page.goto(`http://127.0.0.1:${(app.address() as AddressInfo).port}/`);
+    const download = page.waitForEvent("download", { timeout: 10_000 });
+    await page.frameLocator("iframe").getByText("Export").click();
+    return (await download).suggestedFilename() === "flows.json" ? [] : ["another file"];
+  } catch (e) {
+    return [e instanceof Error ? e.message : String(e)];
+  } finally {
+    await page.close();
+    editor.close();
+    app.close();
+  }
+}
+
 const failures: string[] = [];
 try {
+  if (only === undefined) {
+    const problems = await exportsFromAFrame();
+    if (problems.length) failures.push(`a file exported from a frame\n  ${problems.join("\n  ")}`);
+    else console.log("ok  a file exported from a frame");
+  }
   // The first one alone: it has Vite transform the app for all of them.
   const queue = [...CASES];
   const work = async () => {

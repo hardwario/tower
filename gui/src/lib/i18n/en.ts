@@ -327,6 +327,8 @@ export const en = {
     unsaved: "There are changes in Flows that you have not deployed. They would be lost.",
     turnOffAnyway: "Turn off without them",
     closeAnyway: "Close without them",
+    saved: "Saved: {path}",
+    notSaved: "The file could not be saved: {path}",
     failedTitle: "Flows do not run",
     failed: {
       missing: "This build of the app has no Node-RED.",

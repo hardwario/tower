@@ -17,6 +17,8 @@
 //   &flash=fail                                          a flash that fails
 //   &console=busy|mismatch                               another program has the boards' ports | firmware from another version
 //   &flows=running|safe|failed|unpacking                 Node-RED, turned on (off by default)
+//   &download=saved|failed                               its editor exports a file
+//   &closing=flashing|flows_unsaved                      the window was asked to close, and stays
 //   &board=orphan|lost_key|elsewhere                     the plugged node's pairing (here by default)
 //   &lang=en|cs  &theme=system|light|dark
 
@@ -138,6 +140,8 @@ let pairing: PairingState =
       ? { state: "open", remaining: 87, refused: "0x0000ab10" }
       : { state: "idle" };
 // A join is news only of a window the app saw open.
+const closing = params.get("closing");
+if (closing !== null) setTimeout(() => void emit("closing", closing), 400);
 if (params.get("pairing") === "joined") setTimeout(() => setPairing({ state: "idle", joined: "0x0000cd34" }), 400);
 
 const settings: Settings = {
@@ -695,6 +699,8 @@ mockIPC(
         return flowsLog;
       case "flows_address":
         if (f.state !== "running") throw { code: "flows_not_running", message: "Node-RED does not run" };
+        if (params.has("download"))
+          void emit("download", { path: "/Users/eva/Downloads/flows.json", saved: params.get("download") === "saved" });
         return `${location.origin}/preview-flows.html?access_token=preview`;
       case "open_flows":
       case "flows_unsaved":

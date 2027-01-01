@@ -367,7 +367,7 @@ contract below.
   safe}`, where `safe` means that the flows ended Node-RED twice and are shown without running, until Deploy;
   `failed {why, error}` with the log below it and "Start again".
 - **Uses**: `flows_address`, `open_flows {page}`, `restart_flows`, `get_flows_log`, `flows_unsaved`; the events
-  `flows-state`, `flows-log`, `closing`; `lib/flows.svelte.ts`, `views/flows/FlowsLog.svelte`.
+  `flows-state`, `flows-log`, `download`, `closing`; `lib/flows.svelte.ts`, `views/flows/FlowsLog.svelte`.
 
 **How it runs** (`tower_hub::flows`, `gui/node-red/`). Node-RED is JavaScript, so the app brings the official
 Node.js program and one archive: Node-RED, Dashboard 2.0, the packages they need (pruned of what only builds
@@ -660,7 +660,7 @@ MqttMessage[]` (in batches); `rules-changed: Rule[]`; `rule-fired: RuleLogEntry`
 UsbDevice[]`; `flash-progress {step: connecting | identified | erase | write | verify |
 starting, done, total, attempt?, of?, detail?}`; `cable-pairing-progress {step, text, done,
 addr?, error?}`; `console {console, lines}` (the state and the new lines, in batches);
-`flows-state: FlowsState`; `flows-log: FlowsLine[]`; `closing: flashing | flows_unsaved` (why the
+`flows-state: FlowsState`; `flows-log: FlowsLine[]`; `download {path, saved}` (the editor's Export); `closing: flashing | flows_unsaved` (why the
 window did not close); `dashboard-changed`; `settings-changed`; `update-state`;
 `export-progress {done, total}`.
 
