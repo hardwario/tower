@@ -201,7 +201,7 @@ SOFTWARE.
 - num-traits 0.2.19: MIT OR Apache-2.0, used under MIT, https://github.com/rust-num/num-traits
 - pin-project-lite 0.2.19: Apache-2.0 OR MIT, used under MIT, https://github.com/taiki-e/pin-project-lite
 - portable-atomic 1.15.0: Apache-2.0 OR MIT, used under MIT, https://github.com/taiki-e/portable-atomic
-- postcard 1.1.3: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
+- postcard 1.2.0: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
 - postcard-derive 0.2.2: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
 - postcard-schema 0.2.5: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
 - proc-macro2 1.0.113: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/proc-macro2
@@ -1262,7 +1262,7 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: postcard 1.1.3, postcard-derive 0.2.2, postcard-schema 0.2.5</summary>
+<summary>MIT: postcard 1.2.0, postcard-derive 0.2.2, postcard-schema 0.2.5</summary>
 
 ```text
 Copyright (c) 2019 Anthony James Munns

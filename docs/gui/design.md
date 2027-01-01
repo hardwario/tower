@@ -27,6 +27,8 @@ The window is the app, and it behaves the same on macOS, Windows and Linux (D30,
 
 - The window opens at every launch; closing it quits the app, as do Cmd+Q and Ctrl+Q. A second
   launch while it runs brings the window to the front.
+- Two things hold it open: a board that is being flashed (it says so, and closes by itself after that), and
+  changes in the Flows editor that were not deployed (it asks once).
 - There is no tray icon. The OS habits differ (macOS keeps an app alive in the Dock after its
   last window closes; Windows and Linux quit unless the program sits in the tray), and on Linux
   the tray belongs to the desktop: stock GNOME shows tray icons only with an extension. A design
@@ -41,9 +43,9 @@ The window is the app, and it behaves the same on macOS, Windows and Linux (D30,
 ## The sidebar and the pages
 
 The sidebar: the brand logo (the symbol when folded, reversed in dark); the navigation, in
-order: **Dashboard** (gauge), **Nodes** (radio), **Rules** (bell), **Functions** (Node-RED, new icon
-`flow`), **History** (table), **MQTT** (new icon `message`), **Devices** (plug), **Connect** (new icon `link`), **Settings** (sliders),
-**Manual** (book); badges: Nodes = the count of nodes needing attention (unnamed, or silent
+order: **Dashboard** (gauge), **Nodes** (radio), **Rules** (bell), **Flows** (`flow`), **History**
+(table), **Messages** (`message`), **Devices** (plug), **Console** (`terminal`), **Connect**
+(new icon `link`), **Settings** (sliders), **Manual** (book); badges: Nodes = the count of nodes needing attention (unnamed, or silent
 beyond 3 x their heartbeat), Devices = 1 while the dongle needs flashing (`wrong_firmware`,
 `schema_mismatch`); the `PrefsSwitcher` (theme, language), copied; a status block: the
 `StatusPill` of the gateway, then one line per node (name, health dot; a click opens the node
@@ -57,9 +59,9 @@ detail; the sidebar scrolls when 16 do not fit), then "Broker 127.0.0.1:1883" an
 | Dashboard | generated cards, one per node, charts, controls | the Node-RED dashboard, for what needs no design of its own |
 | Nodes | pairing, the registry, rename, remove, node detail (properties by access, events, remote shell), the gateway card | Devices + Radio manager; the gateway TUI's nodes table, shell dialog, pairing menu |
 | Rules | when / and only if / then rules, notifications, rule log, examples | the simple Node-RED flows; Blockly (dropped) |
-| Functions | Node-RED inside the app: the editor, its dashboard, example flows (D46, T83) | Functions and Dashboard |
+| Flows | Node-RED inside the app: the editor, its dashboard, example flows (D46, T83) | Functions and Dashboard |
 | History | charts and table of stored values, events, CSV / XLSX export | nothing (new) |
-| MQTT | the explorer: a ring of every message, filters, retained flag, pins, publish | Messages (50-message limit, no search or export: fixed) |
+| Messages | the explorer: a ring of every message, filters, retained flag, pins, publish | Messages (50-message limit, no search or export: fixed) |
 | Devices | USB boards: the dongle and Core Modules; flash from the matched set or a file; console; cable pairing | Firmware; `tower devices`, `tower console`, `tower nodes add --cable` |
 | Connect | the broker, the REST API, tokens, example flows, Home Assistant, Node-RED | Settings' connection info |
 | Settings | General, Gateway, Broker, History, API, MQTT explorer, Notifications, About | Settings |
@@ -142,7 +144,7 @@ contract below.
 
 - **Purpose**: see every node at a glance and act on it without leaving the page; the
   ready-made counterpart of a Node-RED dashboard, with no configuration: pairing a node
-  creates its card. A dashboard of one's own design is made in Functions (D46).
+  creates its card. A dashboard of one's own design is made in Flows (D46).
 - **Page head**: the last-update chip (the newest `ts` of any state, mono), a span
   `SegmentedControl` (1h, 6h, 24h, 7d, 30d, 90d, 365d; localStorage), "Reset zoom".
 - **Body**: a 2-column grid (1 column under 860 px) of `NodeCard`s in the stored order (*Dashboard
@@ -217,7 +219,7 @@ contract below.
 
 - **Purpose**: the "when / and only if / then" rules a user composes, the examples, the
   notifications section and the rule log: what most old Node-RED flows did, as a form. What a
-  form cannot do is a flow in Functions (D46). The data is `tower-rules`' (`crates/rules`). Rules run while
+  form cannot do is a flow in Flows (D46). The data is `tower-rules`' (`crates/rules`). Rules run while
   TOWER Playground is open; the page says so under its head.
 - **Page head**: "New rule"; "Examples" (the base examples, each opening the editor prefilled
   with the user's nodes substituted for the placeholder addresses).
@@ -267,7 +269,7 @@ contract below.
 - **Uses**: `get_data_range`, `get_history`, `get_events`, `export_csv`, `export_xlsx`,
   `export-progress`; `lib/format.ts` for the time, decimal and unit formats of the settings.
 
-### MQTT
+### Messages
 
 - **Purpose**: the explorer: every message in both directions, filters, pins and a publish form;
   the replacement for Playground's Messages tab without its limits.
@@ -290,16 +292,15 @@ contract below.
   subscription.
 - **States**: paused (the counter of messages missed while paused); empty ("No messages yet");
   the link down (the chip and the form disabled).
-- **Uses**: the ring is loaded once with `get_mqtt_log` and followed by `mqtt-message`; a
+- **Uses**: the ring is loaded once with `get_mqtt_log` and followed by `mqtt-messages`; a
   sequence gap reloads; `mqtt_publish`, `clear_mqtt_log`, `export_mqtt_log`;
-  `lib/mqtt-log.svelte.ts` (the capped ring, the `$derived` filter) and `lib/topic-filter.ts`.
+  `lib/mqtt-feed.svelte.ts` (the capped ring, the filter, the draft) and `lib/topic-filter.ts`.
 
 ### Devices
 
 - **Purpose**: the boards on USB (the Radio Dongle and Core Modules): what each runs, flashing
-  from the matched firmware set or a file, reset, cable pairing, and the console (phase 7, D34);
-  the replacement for Playground's Firmware tab and for `tower devices`, `tower flash`, `tower
-  console`.
+  from the matched firmware set or a file, reset, cable pairing;
+  the replacement for Playground's Firmware tab and for `tower devices` and `tower flash`.
 - **Page head**: Refresh (the list is also polled), "Boards on USB".
 - **Cards, one per board**: the product (Core Module, Radio Dongle, Core Module r1, STM32 DFU), the port
   (mono, copy), the serial, what it runs (`Describe` when the port is free, which takes a board that was
@@ -320,29 +321,69 @@ contract below.
   radio_climate (94 KB) in 31 s"; a node image ends with "Next: pair it on the Nodes page") or
   an error with hints (no bootloader answer; readout protected; probably unplugged; the udev
   rule; Zadig on Windows for DFU).
-- **`Console` sub-view** (phase 7): Logs (pause, clear, text and level filters), Events, Shell
-  (Tab completion through `console_complete`, history), Reset / Reset into bootloader; opening
-  the console takes the port (the gateway is paused if it is the dongle).
+- **Console** on a card opens the board on the Console page.
 - **States**: empty: "No TOWER boards on USB" with per-OS hints; non-TOWER ports are never
   listed; a board held by the gateway shows "in use by the gateway" and offers Flash (with the
-  pause) but not Console. The simulated mode leaves the boards on USB alone (a real node paired
+  pause) and Console (which shares its cable). The simulated mode leaves the boards on USB alone (a real node paired
   to the simulated gateway would lose its real pairing): the page shows its refusal
   (`errors.simulated`) instead of a list.
 - **Uses**: `list_devices`, `list_bundled_firmware`, `flash_firmware`, `cancel_flash`,
-  `reset_device`, `open_console`, `close_console`, `console_send`, `console_complete`; the
-  events `flash-progress`, `devices-changed`, `console-line`, `console-state`;
-  `lib/devices.ts`.
+  `reset_device`; the events `flash-progress`, `devices-changed`; `lib/devices.ts`, and
+  `lib/boards.svelte.ts`, which keeps a flash or a pairing by cable while another page is shown.
 
-### Functions
+### Console
+
+- **Purpose**: a board's console as `tower console` shows it in a terminal (D34), for a beginner too: what the
+  firmware logs, its events, and its shell. Both programs run the same session
+  (`tower_host::console::Session`: which line is the answer to which command, completion, restarts and
+  reconnects), which does no I/O of its own.
+- **One console at a time**, on any board of the Devices page. On the gateway's dongle it shares the cable: the
+  bridge hands it what the dongle says and sends its lines, so the gateway goes on. On another board it takes
+  the port (`busy` when another program has it). It stays open while another page is shown, steps aside while
+  the board is flashed or paired by cable, and comes back.
+- **The head**: the board, its firmware, the state of the link, Restart, Disconnect. A board built from another
+  version says so (`mismatch`), as its frames cannot be read.
+- **Log** (`LogPane`): time, level, module, text; level and text filters, Pause, Clear; events and restarts
+  between the lines. Scrolled up, it stays there and counts what is new below (`FollowList`).
+- **Shell** (`ShellPane`): the line, Tab (what fits; the arrows choose among several), the history with the arrow
+  up, "What can it do?" (`help`), the answer with its result in words.
+- **Uses**: `get_console`, `open_console`, `close_console`, `console_run`, `console_complete`,
+  `console_restart`, `clear_console`; the event `console` (the state with the new lines, in batches);
+  `lib/console.svelte.ts`. Opened from the page or the board's card.
+
+### Flows
 
 - **Purpose**: Node-RED inside the app (D46): wiring flows by hand, integrations, a dashboard of
-  one's own design. The plan and the security rules are T83 in [TASKS.md](../../TASKS.md).
-- **Body**: the Node-RED editor in a frame filling the page; above it the state (off, starting, running,
-  failed), "Open in the browser", "Open the dashboard", "Examples", Restart.
-- **States**: never opened (what Node-RED is, one button to start it); starting; failed (the last lines
-  of its log, Restart); turned off in Settings.
-- **Runs** from the first time the page is opened, and then with the app, so flows work while another page
-  is shown. Closing the app ends it, like the rules.
+  one's own design. For its user: [Flows](flows.md).
+- **Off until the user turns it on**: what Node-RED is, and one button. From then on it runs with the app,
+  whichever page is open (`settings.flows.enabled`); the button in the head turns it off. Closing the app ends
+  it, like the rules.
+- **The head**: Editor / Dashboard, Open in browser (the one that is shown), the log, Restart, Turn off.
+- **The body**: the editor in a frame. The page stays, hidden, once it was opened, because the editor keeps what
+  was not deployed; the frame is loaded again only when its address changes. Turning Flows off and closing the
+  window ask when there are changes that were not deployed (the editor says so to the window,
+  `node-red/src/editor.ts`).
+- **States** (`FlowsState`): `off`; `unpacking` (the first start of a version); `starting`; `running {port,
+  safe}`, where `safe` means that the flows ended Node-RED twice and are shown without running, until Deploy;
+  `failed {why, error}` with the log below it and "Start again".
+- **Uses**: `flows_address`, `open_flows {page}`, `restart_flows`, `get_flows_log`, `flows_unsaved`; the events
+  `flows-state`, `flows-log`, `closing`; `lib/flows.svelte.ts`, `views/flows/FlowsLog.svelte`.
+
+**How it runs** (`tower_hub::flows`, `gui/node-red/`). Node-RED is JavaScript, so the app brings the official
+Node.js program and one archive: Node-RED, Dashboard 2.0, the packages they need (pruned of what only builds
+them), and a small program of ours around them. `just gui flows` makes both from a lockfile and a pinned
+checksum (`gui/scripts/flows.ts`); they are resources of the bundle beside the firmware images
+(`tauri.release.conf.json`). The hub unpacks the archive once per version into the data folder
+(`flows-runtime/`), starts the program, gives it its settings as the first line of its input, and reads what it
+says line by line. It ends when that input closes, so nothing is left running however the app ends. A start that
+dies is tried again after a second; the second short life in a row starts without running the flows, the third
+is the end (`failed`); one that stops answering for 20 s is started again. The user's flows, their logins and the
+nodes they add are in `flows/` of the data folder, which an update never touches.
+
+The flows reach the app's broker, embedded or remote, through one MQTT node whose address and login are
+variables (`${TOWER_MQTT_URL}`, ...), so no password is written into the flows and a change in the settings
+applies by itself (Node-RED is started again). Who can open it is in the
+[security model](../security-model.md), 4.4.2.
 
 ### Connect
 
@@ -358,7 +399,7 @@ contract below.
   with `availability` on `gateway/status`, or a `switch:` with `command_topic` on `set/{prop}`;
   copy. MQTT discovery (config topics published by the bridge) stays open, as
   [node-red.md](node-red.md) says; the generator is the interim.
-- **Node-RED**: a link to Functions; for a Node-RED that runs elsewhere, how to point its mqtt-broker
+- **Node-RED**: a link to Flows; for a Node-RED that runs elsewhere, how to point its mqtt-broker
   node at the app's broker.
 - **Webhooks**: one sentence pointing at the Rules page.
 - **States**: the API off (the section shows how to turn it on); the broker external (the
@@ -540,8 +581,10 @@ in `api.ts`).
 ### Types (a sketch of `lib/types.ts`)
 
 - `GatewayState`: `off` | `asking {dongles: {port, usb_serial}[]}` | `starting {port, usb_serial}` |
-  `running {port, usb_serial, addr}` | `refused {port, reason}` | `busy {port, error}` | `lost
-  {error}`.
+  `running {port, usb_serial, addr}` | `refused {port, why, reason}` | `busy {port, error}` | `lost
+  {why, error}`. `why` is the cause as a code, which the window has a text for; the message is for the details.
+- `ConsoleState {port, board, link, firmware, mismatch, starting, busy, lost}`; `ConsoleLine {seq, ts_ms,
+  kind, ...}`; `FlowsState` (*Flows*); `FlowsLine {seq, ts_ms, level, text}`.
 - `GatewayInfo {addr, firmware, firmware_version, session_id, serial_port, band, channel,
   schema, uptime_ms, uplinks, queued, rssi}`.
 - `BrokerState`: `embedded {address, tls, login}` | `external {address, connected, error}` |
@@ -581,9 +624,13 @@ in `api.ts`).
   enabled}`; `test_rule_actions {actions} -> {results}`; `get_rule_log {limit}`.
 - Devices: `list_devices`; `choose_dongle {usb_serial}` (*The gateway's dongle*); `list_bundled_firmware -> {name, size, description_key, fits}[]`;
   `flash_firmware {port, source: {bundled} | {file}, run} -> {bytes, elapsed_ms}`;
-  `cancel_flash`; `reset_device {port, bootloader}`; `open_console {port}`; `close_console`;
-  `console_send {line} -> {id}`; `console_complete {partial} -> {completions}`.
-- Functions: the state of Node-RED, start, restart, the address with its token; set with T83.
+  `cancel_flash`; `reset_device {port, bootloader}`.
+- Console: `get_console {after?} -> {console, lines}`; `open_console {port}`; `close_console`;
+  `console_run {line}` (the answer comes as lines); `console_complete {before, after} -> Completions | null`;
+  `console_restart`; `clear_console`.
+- Flows: `get_flows_log {after?}`; `flows_address -> string` (the editor's, with the token);
+  `open_flows {page: editor | dashboard}` (in the browser); `restart_flows`; `flows_unsaved {unsaved}`.
+- The window: `close_window` (although there are changes in Flows).
 
 The Rust side (`gui/src-tauri/src/commands.rs`): the app owns the service
 (`tower_hub::Service`, stopped at the exit) and every command calls it through a handle
@@ -592,9 +639,12 @@ the gateway is a `tower_hub::Request`. A call that waits (a request the service 
 action on a board) runs off the UI thread through one helper; a command that only reads the
 state answers at once.
 
-A command fails with `{code?, message}`. The code is the service's own
-(`tower_hub::Error::code()`): `link_down`, `link_lost`, `timeout`, `failed` (the gateway's
-refusal, in its words), `retain_forbidden`, `invalid`, `io`, `stopped`, and a board's (`busy`,
+The window never gets a stored secret: in the settings it sees, a password or the API's token is `true` or
+`false` (there is one or not), and sending `true` back keeps it (`window_settings.rs`).
+
+A command fails with `{code?, message, refusal?}`. The code is the service's own
+(`tower_hub::Error::code()`): `link_down`, `link_lost`, `timeout`, `refused` (by the gateway, whose own code is
+`refusal`, with a text of its own: `refusals.<code>`), `flows_not_running`, `retain_forbidden`, `invalid`, `io`, `stopped`, and a board's (`busy`,
 `held_by_gateway`, `unplugged`, `no_bootloader`, `gateway`, `not_a_gateway`, `same_number`, ...),
 `pairing` (a change that would stop the gateway while a node is being paired); or the app's `not_started`
 when the service did not start (another instance holds the data folder), which every command
@@ -605,13 +655,13 @@ has a text for (`errors.<code>`) and shows the message otherwise.
 
 `gateway-state: GatewayState`; `broker-state`; `api-state`; `pairing` (every change and every
 second while open); `nodes: Node[]` (whole, 16 at most); `node-state: StateUpdate`;
-`node-event: EventRecord`; `shell-response {addr, id, chunk, text, done, result, truncated,
-error?}`; `radio-sample` (only while watched); `mqtt-message:
-MqttMessage`; `rules-changed: Rule[]`; `rule-fired: RuleLogEntry`; `devices-changed:
+`node-event: EventRecord`; `radio-sample` (only while watched); `mqtt-messages:
+MqttMessage[]` (in batches); `rules-changed: Rule[]`; `rule-fired: RuleLogEntry`; `devices-changed:
 UsbDevice[]`; `flash-progress {step: connecting | identified | erase | write | verify |
 starting, done, total, attempt?, of?, detail?}`; `cable-pairing-progress {step, text, done,
-addr?, error?}`; `console-line {kind: log | event | shell, ts, text, id?}`; `console-state
-{port, connected, session_id?}`; `dashboard-changed`; `settings-changed`; `update-state`;
+addr?, error?}`; `console {console, lines}` (the state and the new lines, in batches);
+`flows-state: FlowsState`; `flows-log: FlowsLine[]`; `closing: flashing | flows_unsaved` (why the
+window did not close); `dashboard-changed`; `settings-changed`; `update-state`;
 `export-progress {done, total}`.
 
 The Rust side (`gui/src-tauri/src/observer.rs`, the `AppObserver`) turns the hub's Observer
@@ -625,9 +675,11 @@ it runs on.
 `$state` for the small objects (`ready`, `app`, `gateway`, `broker`, `api`, `pairing`,
 `update`, `openAtLogin`, `saveError`), `nodes` (16 at most), `states: Record<addr,
 Record<prop, PropValue>>` (fine-grained: one `node-state` re-renders one widget), `pending`,
-`dashboard`, `rules`, `settings`, `flash`, `console`, `cable`, `tick`; `$state.raw` for
-`events` (newest first, capped at 500), `kinds`, `ruleLog`, `devices`, `consoleLines`; the MQTT
-log in its own `$state.raw` ring store with a `$derived` filter. `init()` keeps tower-bridge's
+`dashboard`, `rules`, `settings`, `flows`, `closing`, `tick`; `$state.raw` for
+`events` (newest first, capped at 500), `kinds`, `ruleLog`. What a page or a job of its own needs is a store
+of its own, which outlives the page: `boards` (flashes, cable pairings), `console`, `flows`, `mqtt-feed`
+(the explorer with its filter and draft), `nav`. The ones fed by numbered lines (the console, the MQTT
+messages, Node-RED's log) share `seq-feed`: load once, follow the event, load again after a gap. `init()` keeps tower-bridge's
 pattern (subscribe first, remember which keys an event touched, then apply the snapshot only
 where no event beat it); `states` merges per property by `ts`; history and the MQTT ring are
 loaded by their pages.
@@ -665,8 +717,8 @@ parameters: `tab`, `node=<addr>`, `rule=new`, `console=1`, `lang`, `theme`, `dat
 `decimal`, `gateway` (running | asking | busy | refused | lost | off), `dongles` (0..2: the free ones on USB),
 `choose=fail`, `nodes` (all | 0 | 16 | a list; `unknown=1`, `silent=1`),
 `pairing` (idle | open | joined | expired | failed; `pair=auto`), `pending=1` (`confirm=1`,
-`unconfirmed=1`), `broker` (embedded | external | external_down | port_taken), `api` (off | on |
-error), `history` (14d | 0 | gap=<hours>), `events=stream`, `mqtt=stream | empty`, `rules` (3 |
+`unconfirmed=1`), `flows` (running | safe | failed | unpacking), `broker` (embedded | external | external_down | port_taken), `api` (off | on |
+error), `history` (14d | 0 | gap=<hours>), `events=stream`, `messages=empty | quiet`, `rules` (3 |
 0; `removed_node=1`), `devices` (both | none | dongle | core | dfu | mismatch; `flash=running |
 done | error`), `update`, `notify`, `simulated`.
 
@@ -688,14 +740,14 @@ the release line) come before phase 1.
 | Phase | Pages and features | Back end needed | Deferred | Size |
 |---|---|---|---|---|
 | 1. Shell and nodes | `gui/` scaffold (the copied shell, tokens, fonts, i18n en + cs, preview, ui-smoke, the `gui` CI job); every nav entry (unbuilt pages show "Coming in a later version"); **Nodes**: pairing panel (OTA, cancel), table, rename, remove, gateway card; the banners (not the API one); **Settings** General, Gateway, About; simulated mode | the gateway library embedded in the app process (embedded broker, RPC, registry mirror, pairing), serial discovery, the schema tag check, the settings file, the update check, the simulator | everything else | M |
-| 2. Control and see | **Node detail** (state, controls with pending, settings, live events, remote shell); **MQTT** explorer; `TopicInfo` | the property tables in the snapshot, `set_property` validation, the shell surface, the MQTT ring, `mqtt_publish` | charts, history, rules | M |
+| 2. Control and see | **Node detail** (state, controls with pending, settings, live events, remote shell); **Messages**; `TopicInfo` | the property tables in the snapshot, `set_property` validation, the shell surface, the MQTT ring, `mqtt_publish` | charts, history, rules | M |
 | 3. Firmware | **Devices**: USB list, flash from the bundled matched set or a file, reset, cable pairing; the `wrong_firmware` / `schema_mismatch` banner actions; the first-run card | `tower-flasher` in the app (UART and DFU), the matched images bundled at build time, port discovery with `Describe`, the gateway pause around flashing its dongle, cable pairing | console | M |
 | 4. Dashboard and history | **Dashboard** (generated `NodeCard`s, sparklines, a chart per card, maximize, drag, the stored layout); **History** (series picker, charts, table, events, CSV / XLSX, data range); sidebar node lines with health | SQLite history, `get_history` bucketing, `get_events`, export, `dashboard.json` | property cards, pages, hidden props, °F | L |
 | 5. Rules | **Rules** (list, inline editor, examples, test actions, log, OS notifications, webhooks); the "node silent" notification | `tower-rules` and its runner (timers, notify, webhooks), `rules.json`, the rule log, the fuzz target | thresholds drawn in charts | M |
 | 6. Connect | **Connect** (broker, REST API with token, Home Assistant generator, an outside Node-RED); Settings Broker (network, login, TLS, external), API, retention, explorer size; "Reveal key" | the REST API (`/api/v1`, OpenAPI, the token on every request, the loopback rules), `/metrics`, the broker modes, retention, `docs/rest-api.md`, the security-model additions | MQTT discovery, `/mcp` | M |
-| 7. Finish | **Manual** (`docs/gui/manual/`, screenshots), `sk` / `de` / `pl`, the **Console**, the radio sparkline, dashboard customisation, open at login, notices, release packaging and the signing dry run | console framing in the app, radio samples, the notices script, `release.yml` | a phone dashboard, Rust-written rules, `/mcp` | L |
+| 7. Finish | **Manual** (`docs/gui/manual/`, screenshots), `sk` / `de` / `pl`, the radio sparkline, dashboard customisation, open at login, notices, release packaging and the signing dry run | radio samples, the notices script, `release.yml` | a phone dashboard, Rust-written rules, `/mcp` | L |
 
 Phases 1 and 2 prove the architecture; phase 3 is early because a fresh user cannot reach phase
 4 without flashing a node image. Node-RED (T83) comes after phase 3 and waits for none of the later
-phases: with it the app replaces Playground for flows, and for dashboards built by hand; phase 4 adds the ready-made
+phases, nor does the Console (T84): with Node-RED the app replaces Playground for flows, and for dashboards built by hand; phase 4 adds the ready-made
 dashboard and history, phase 5 the rules.

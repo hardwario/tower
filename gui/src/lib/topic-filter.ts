@@ -1,4 +1,4 @@
-// The MQTT page's topic helpers (docs/gui/design.md, *MQTT*): the prefix as the bridge normalizes
+// The Messages page's topic helpers (docs/gui/design.md, *Messages*): the prefix as the bridge normalizes
 // it, MQTT wildcard matching for the filter box, and the request topics the bridge refuses
 // retained. Pure, so the unit tests cover them.
 
@@ -28,13 +28,14 @@ export function topicMatches(filter: string, topic: string): boolean {
 }
 
 /**
- * The filter box: with `+` or `#` in it, an MQTT filter on the topic (under the prefix or whole);
- * otherwise words that must all appear in the topic or the payload, case ignored.
+ * The filter box: with `+` or `#` for a whole level, an MQTT filter on the topic (under the prefix or
+ * whole); otherwise words that must all appear in the topic or the payload, case ignored (`#00ff00` is
+ * a word).
  */
 export function textMatches(query: string, message: MqttMessage, prefix: string): boolean {
   const q = query.trim();
   if (!q) return true;
-  if (/[+#]/.test(q)) {
+  if (!/\s/.test(q) && q.split("/").some((level) => level === "+" || level === "#")) {
     return topicMatches(q, message.topic) || topicMatches(q, shortTopic(message.topic, prefix));
   }
   const haystack = `${message.topic}\n${message.payload ?? ""}`.toLowerCase();
@@ -49,6 +50,32 @@ export function isRequestTopic(topic: string, prefix: string): boolean {
   if (prefix && !topic.startsWith(prefix)) return false;
   const rest = shortTopic(topic, prefix);
   return rest === "gateway/cmd" || /^nodes\/[^/]+\/set\/[^/]+$/.test(rest) || /^nodes\/[^/]+\/shell\/req$/.test(rest);
+}
+
+/** What the service writes in place of a secret value (`tower_mqtt::payload::redact_secrets`). */
+const REDACTED = '"<redacted>"';
+
+/** Whether a message can be published again: the whole of it is here, as text and with its secrets. */
+export function repeatable(m: MqttMessage): boolean {
+  return m.payload !== null && !m.truncated && !m.payload.includes(REDACTED);
+}
+
+/**
+ * A message's payload to publish again. A request gets a new id: the bridge drops one it has seen as a
+ * redelivery (the MQTT API, *Request ids*).
+ */
+export function again(m: MqttMessage, prefix: string): string {
+  const payload = m.payload ?? "";
+  if (!isRequestTopic(m.topic, prefix)) return payload;
+  try {
+    const request: unknown = JSON.parse(payload);
+    if (request && typeof request === "object" && "id" in request) {
+      return JSON.stringify({ ...request, id: crypto.randomUUID() });
+    }
+  } catch {
+    // Not a request the bridge would take either.
+  }
+  return payload;
 }
 
 /** Whether a topic belongs to a node (`nodes/{addr}` and under it). */

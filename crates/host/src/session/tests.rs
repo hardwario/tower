@@ -393,7 +393,7 @@ fn request_completions_matches_req_id() {
     assert_eq!(r.common_prefix, "sys");
     assert_eq!(r.candidates.len(), 1);
     // And a ShellComplete was actually written to the wire.
-    assert!(!sp.written.is_empty());
+    assert!(!sp.written().lock().unwrap().is_empty());
 }
 
 #[test]
@@ -414,4 +414,20 @@ fn request_completions_ignores_wrong_req_id() {
     let mut dec = FrameDecoder::new();
     // We asked for req_id 2, device answered 1 → no match, times out.
     assert!(request_completions(&mut sp, &mut dec, "", 0, 2, SHORT).is_none());
+}
+
+/// The line that a shell refuses by itself is the one that would not be sent: the prompt says how
+/// long one may be, instead of a session that ends with an encoding error.
+#[test]
+fn the_longest_line_fits_one_frame() {
+    let encoded = |len: usize| {
+        let line = &"x".repeat(len);
+        let command = tower_protocol::msg::ShellCommand {
+            cmd_id: u16::MAX,
+            line,
+        };
+        encode_frame(MsgType::ShellCommand, 0, &command, &mut [0; MAX_WIRE])
+    };
+    assert!(encoded(MAX_LINE).is_ok());
+    assert!(encoded(MAX_LINE + 1).is_err());
 }

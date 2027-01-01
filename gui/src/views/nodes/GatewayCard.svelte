@@ -3,18 +3,29 @@
   // reboot, and the log of what the service saw happen to it.
   import { onDestroy } from "svelte";
   import { api, on } from "../../lib/api";
+  import Confirm from "../../lib/components/Confirm.svelte";
   import Icon from "../../lib/components/Icon.svelte";
   import { explain, shortAddr, uptime } from "../../lib/format";
   import { t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
 
   const LOG_KEPT = 200;
+  /** A gateway that logs a lot is read this often. */
+  const LOG_EVERY_MS = 250;
 
   let confirming = $state(false);
   let rebooting = $state(false);
-  let message = $state<{ error: boolean; text: string } | null>(null);
-  let log = $state<string[] | null>(null);
-  let unlisten: (() => void) | null = null;
+  let restarting = $state(false);
+  let error = $state.raw<unknown>(null);
+  let showLog = $state(false);
+  let log = $state.raw<string[] | null>(null);
+  let copied = $state(false);
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  onDestroy(() => timers.forEach(clearTimeout));
+
+  function later(ms: number, what: () => void) {
+    timers.push(setTimeout(what, ms));
+  }
 
   const brokerAddr = $derived(live.broker.state === "listening" ? live.broker.addr : null);
   const port = $derived(
@@ -23,60 +34,90 @@
 
   async function reboot() {
     rebooting = true;
+    error = null;
     try {
       await api.rebootGateway();
-      message = { error: false, text: t().gateway.rebooted };
+      restarting = true;
+      later(5000, () => (restarting = false));
     } catch (e) {
-      message = { error: true, text: explain(t(), e) };
+      error = e;
     } finally {
       rebooting = false;
       confirming = false;
     }
   }
 
-  async function toggleLog() {
-    if (log) {
+  // The lines have no numbers, so what is new is read with what was there: both are in this process.
+  $effect(() => {
+    if (!showLog) return;
+    let waits: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      waits = undefined;
+      try {
+        log = await api.gatewayLog(LOG_KEPT);
+      } catch (e) {
+        error = e;
+        showLog = false;
+      }
+    };
+    const listening = on("gateway-log", () => (waits ??= setTimeout(read, LOG_EVERY_MS)));
+    void listening.then(read);
+    return () => {
+      clearTimeout(waits);
+      void listening.then((unlisten) => unlisten());
       log = null;
-      unlisten?.();
-      unlisten = null;
-      return;
-    }
-    // Subscribe first, so nothing between the fetch and the subscription is lost twice or missed.
-    const early: string[] = [];
-    let loaded = false;
-    unlisten = await on("gateway-log", (line) => {
-      if (loaded && log) log = [...log, line].slice(-LOG_KEPT);
-      else early.push(line);
-    });
-    const lines = await api.gatewayLog(LOG_KEPT);
-    log = [...lines, ...early.filter((l) => !lines.includes(l))].slice(-LOG_KEPT);
-    loaded = true;
+    };
+  });
+
+  /** The newest line stays in view, unless the user scrolled up to read. */
+  function newestInView(el: HTMLPreElement) {
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.textContent = log?.length ? log.join("\n") : t().gateway.logEmpty;
+    if (atEnd || !el.dataset.read) el.scrollTop = el.scrollHeight;
+    el.dataset.read = "1";
   }
 
-  onDestroy(() => unlisten?.());
+  async function copyLog() {
+    try {
+      await navigator.clipboard.writeText((log ?? []).join("\n"));
+      copied = true;
+      later(1500, () => (copied = false));
+    } catch (e) {
+      error = e;
+    }
+  }
 </script>
 
 <section class="card gateway" aria-labelledby="gateway-title">
   <header>
     <h2 id="gateway-title">{t().gateway.title}</h2>
     <div class="actions">
-      <button class="btn ghost" type="button" onclick={toggleLog}>
+      <button class="btn ghost" type="button" aria-expanded={showLog} onclick={() => (showLog = !showLog)}>
         <Icon name="log" size={14} />
-        {log ? t().gateway.hideLog : t().gateway.log}
+        {showLog ? t().gateway.hideLog : t().gateway.log}
       </button>
       {#if confirming}
-        <button class="btn danger" type="button" disabled={rebooting} onclick={reboot}>{t().common.yes}</button>
-        <button class="btn ghost" type="button" onclick={() => (confirming = false)}>{t().common.no}</button>
+        <Confirm yes={t().gateway.reboot} busy={rebooting} onyes={reboot} onno={() => (confirming = false)} />
       {:else}
-        <button class="btn" type="button" disabled={!live.online} onclick={() => ((confirming = true), (message = null))}>
-          <Icon name="refresh" size={14} />
+        <button
+          class="btn"
+          type="button"
+          data-action="reboot"
+          disabled={!live.online}
+          onclick={() => {
+            confirming = true;
+            error = null;
+          }}
+        >
+          <Icon name="reset" size={14} />
           {t().gateway.reboot}
         </button>
       {/if}
     </div>
   </header>
-  {#if confirming}<p class="note">{t().gateway.rebootConfirm}</p>{/if}
-  {#if message}<p class={["note", { error: message.error }]} role="status">{message.text}</p>{/if}
+  {#if confirming}<p class="note" role="status">{t().gateway.rebootConfirm}</p>{/if}
+  {#if restarting}<p class="note" role="status">{t().gateway.rebooted}</p>{/if}
+  {#if error !== null}<p class="error" role="alert">{explain(t(), error)}</p>{/if}
 
   <dl>
     {#if live.status}
@@ -99,7 +140,13 @@
   </dl>
 
   {#if log}
-    <pre class="log mono">{log.length ? log.join("\n") : t().gateway.logEmpty}</pre>
+    <div class="log">
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (a list that scrolls is read with the arrow keys) -->
+      <pre class="mono" aria-label={t().gateway.log} tabindex="0" {@attach newestInView}></pre>
+      <button class="btn ghost icon" type="button" aria-label={t().common.copy} title={t().common.copy} onclick={copyLog}>
+        <Icon name={copied ? "check" : "copy"} size={14} />
+      </button>
+    </div>
   {/if}
 </section>
 
@@ -114,6 +161,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 10px;
   }
   h2 {
@@ -121,14 +169,12 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
   }
   .note {
     margin: 0;
     color: var(--text-2);
-  }
-  .note.error {
-    color: var(--critical);
   }
   dl {
     display: grid;
@@ -142,15 +188,20 @@
   }
   dd {
     margin: 0;
+    overflow-wrap: anywhere;
     -webkit-user-select: text;
     user-select: text;
   }
-  .btn.danger {
-    background: var(--critical);
-    border-color: var(--critical);
-    color: #fff;
-  }
   .log {
+    position: relative;
+  }
+  .log .btn {
+    position: absolute;
+    top: 6px;
+    right: 12px;
+    background: var(--surface-2);
+  }
+  pre {
     max-height: 260px;
     overflow: auto;
     margin: 0;

@@ -50,6 +50,7 @@ fn start(
         program: "tower-hub-test".into(),
         version: "0".into(),
         firmware_dir: None,
+        flows: None,
         observer,
     })
 }

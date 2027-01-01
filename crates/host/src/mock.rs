@@ -13,7 +13,7 @@ use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBit
 pub struct MockPort {
     to_read: Mutex<VecDeque<u8>>,
     /// Everything written (host to device).
-    pub written: Vec<u8>,
+    written: Arc<Mutex<Vec<u8>>>,
     /// Cap each read to this many bytes (a UART delivers them in reads of any size); 0 = no cap.
     read_chunk: usize,
     /// What the next read fails with.
@@ -51,6 +51,11 @@ impl MockPort {
         self.queue().is_empty()
     }
 
+    /// A view of everything written (host to device), which outlives the port's move too.
+    pub fn written(&self) -> Arc<Mutex<Vec<u8>>> {
+        self.written.clone()
+    }
+
     /// A view of the modem lines driven, which outlives the port's move into the code under test.
     pub fn lines(&self) -> Arc<Mutex<Vec<(char, bool)>>> {
         self.lines.clone()
@@ -84,7 +89,7 @@ impl Read for MockPort {
 
 impl Write for MockPort {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.written.extend_from_slice(buf);
+        self.written.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
 

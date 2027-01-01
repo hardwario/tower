@@ -93,16 +93,19 @@
   --accent: #e4002b;
   --accent-hover: #c70025;
   --accent-weak: rgba(228, 0, 43, 0.08);
-  --series: #2a78d6;
-  --series-band: rgba(42, 120, 214, 0.1);
+  /* Under white text. */
+  --accent-fill: #e4002b;
+  --critical-fill: #c93535;
+  --series: #2570cb;
+  --series-band: rgba(37, 112, 203, 0.1);
   --grid: #ececef;
   --axis: #c9c9cf;
-  --critical: #d03b3b;
-  --critical-weak: rgba(208, 59, 59, 0.1);
+  --critical: #c93535;
+  --critical-weak: rgba(201, 53, 53, 0.1);
   --good: #0ca30c;
   --warning: #b77900;
   --warning-weak: rgba(250, 178, 25, 0.14);
-  --focus: #2a78d6;
+  --focus: #2570cb;
   /* Hover: neutral, quieter than the selected item. */
   --hover: rgba(37, 37, 50, 0.06);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236a6a74' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -129,10 +132,12 @@
     --border-strong: rgba(255, 255, 255, 0.16);
     --text: #ececf1;
     --text-2: #b4b4be;
-    --text-muted: #85858f;
+    --text-muted: #8c8c96;
     --accent: #ff1f4b;
     --accent-hover: #ff4366;
     --accent-weak: rgba(255, 31, 75, 0.12);
+    --accent-fill: #e01238;
+    --critical-fill: #c83e3e;
     --series: #3987e5;
     --series-band: rgba(57, 135, 229, 0.14);
     --grid: #26262e;
@@ -161,10 +166,12 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #ececf1;
   --text-2: #b4b4be;
-  --text-muted: #85858f;
+  --text-muted: #8c8c96;
   --accent: #ff1f4b;
   --accent-hover: #ff4366;
   --accent-weak: rgba(255, 31, 75, 0.12);
+  --accent-fill: #e01238;
+  --critical-fill: #c83e3e;
   --series: #3987e5;
   --series-band: rgba(57, 135, 229, 0.14);
   --grid: #26262e;
@@ -247,6 +254,72 @@ textarea {
   color: var(--text-muted);
 }
 
+.small {
+  font-size: 12px;
+}
+
+.warn-text {
+  color: var(--warning-text);
+}
+
+.error {
+  margin: 0;
+  color: var(--critical);
+}
+
+/* For a screen reader alone. */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The state of something, beside its words. */
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.dot.on {
+  background: var(--good);
+}
+
+.dot.warn {
+  background: var(--warning);
+}
+
+.dot.bad {
+  background: var(--critical);
+}
+
+/* What a page shows while it has nothing else. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 32px 18px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.empty h2 {
+  font-size: 15px;
+  color: var(--text);
+}
+
+.empty p {
+  margin: 0;
+  max-width: 52ch;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -275,13 +348,36 @@ textarea {
 }
 
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+.btn.danger {
+  background: var(--critical-fill);
+  border-color: var(--critical-fill);
+  color: #fff;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--critical-fill) 88%, #000);
+}
+
+/* A button that is only its icon. */
+.btn.icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.btn.icon:hover:not(:disabled) {
+  color: var(--text);
 }
 
 .btn.ghost {

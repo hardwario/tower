@@ -59,7 +59,7 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
         (GatewayMode::Local, GatewayState::Busy { error, .. }, _) => {
             format!("the gateway is not running, its port is busy: {error}")
         }
-        (GatewayMode::Local, GatewayState::Lost { error }, _) => {
+        (GatewayMode::Local, GatewayState::Lost { error, .. }, _) => {
             format!("the gateway is not running: {error}")
         }
         (
@@ -448,6 +448,7 @@ mod tests {
     use super::*;
     use crate::ErrorCode;
     use crate::payload::Class::{Listening, Sleeping};
+    use crate::state::RefusedWhy;
 
     fn node(kind: &str, class: Class) -> NodeState {
         NodeState {
@@ -707,17 +708,16 @@ mod tests {
         );
     }
 
+    /// The state of a service that never ran.
+    fn nowhere() -> ServiceState {
+        let config = crate::ServiceConfig::test(crate::Paths::at("/nowhere"));
+        let usb = std::sync::Arc::new(crate::usb::Computer);
+        ServiceState::new(config, usb, crate::Settings::default(), false)
+    }
+
     #[test]
     fn the_gateway_names_its_dongle() {
-        let state = ServiceState::new(
-            crate::Paths::at(std::path::Path::new("/nowhere")),
-            std::sync::Arc::new(crate::usb::Computer),
-            "test".into(),
-            "0".into(),
-            None,
-            crate::Settings::default(),
-            false,
-        );
+        let state = nowhere();
         let mut s = state.snapshot();
         s.gateway = GatewayState::Running {
             port: "/dev/ttyUSB0".into(),
@@ -733,15 +733,7 @@ mod tests {
 
     #[test]
     fn an_answer_says_when_the_app_does_not_see_the_network() {
-        let state = ServiceState::new(
-            crate::Paths::at(std::path::Path::new("/nowhere")),
-            std::sync::Arc::new(crate::usb::Computer),
-            "test".into(),
-            "0".into(),
-            None,
-            crate::Settings::default(),
-            false,
-        );
+        let state = nowhere();
         let mut s = state.snapshot();
         s.link = LinkState::Connected {
             target: "mqtt://127.0.0.1:1883".into(),
@@ -769,6 +761,7 @@ mod tests {
 
         s.gateway = GatewayState::Refused {
             port: None,
+            why: RefusedWhy::OtherBoard,
             reason: "a node".into(),
         };
         assert!(unseen(&s).unwrap().contains("its port was refused: a node"));

@@ -62,9 +62,9 @@ the schema's types, and a board or a program from another checkout is refused in
 | Crate | What it is |
 |---|---|
 | `flasher` | The STM32 ROM bootloader, over UART and USB DFU: flash, erase, verify, chip, readout protection |
-| `host` | The computer's end of the serial console: ports, sessions, the management channel, safe text, the data folder |
+| `host` | The computer's end of the serial console: ports, sessions, the console as `tower` and the app show it (`console`, no I/O), the management channel, safe text, the data folder |
 | `mqtt` | The bridge: its engine (no I/O), its serial and MQTT threads, the embedded broker and TLS, the MQTT API's topics and payloads, the client of `tower nodes` |
-| `hub` | The service TOWER Playground runs: the gateway it supervises, its settings, the MCP server, the simulated dongle |
+| `hub` | The service TOWER Playground runs: the gateway it supervises, its settings, the console of a board, the Node-RED it runs for the Flows page, the MCP server, the simulated dongle |
 | `rules` | The rules engine, no I/O and no clock |
 | `sim` | The radio network in simulation: the firmware's own files over a simulated radio, EEPROM and clock (tests only) |
 
@@ -76,7 +76,7 @@ Those crates are libraries that never print; a program decides what its user see
 |---|---|---|
 | [`firmware/`](../firmware) | `tower-sdk` (library `tower`) | The Embassy SDK (`src/`), the examples to learn from (`examples/`), tests and instruments for the boards (`bench/`), the TOWER IoT Kit's products (`apps/`). A Cargo workspace of its own, for thumbv6m |
 | [`cli/`](../cli) | `tower-cli` (binary `tower`) | The command line and the terminal screens |
-| [`gui/`](../gui) | `tower-gui` | TOWER Playground, the desktop app (Tauri 2, Svelte 5) |
+| [`gui/`](../gui) | `tower-gui` | TOWER Playground, the desktop app (Tauri 2, Svelte 5); `node-red/` in it is the program around Node-RED that the app starts for [Flows](gui/flows.md) |
 | [`hil/`](../hil) | `tower-hil` | The bench: builds images, flashes real boards, reads their consoles, measures power |
 | [`fuzz/`](../fuzz) | | Fuzz targets for the decoders and the decisions, on nightly |
 

@@ -117,6 +117,12 @@ carried along for the sake of the past; but the mechanisms are to be ready on th
 
 D29 to D34 were GD1 to GD6 in the GUI's own list until 2026-12-15 (T48).
 
+- **D49. TOWER Playground on Windows: an installer, and a folder in a zip beside it.** Until Node-RED came it was one
+  exe to copy anywhere; Node.js, Node-RED and the firmware images lie beside the program now. The installer (NSIS,
+  Tauri's own) is the one file most users want: for the user alone, so without an administrator, with an entry in the
+  Start menu and an uninstaller that keeps the data unless told otherwise. The zip stays for computers where nothing
+  may be installed. Passed over: everything in one portable exe. It would have to write Node.js to the disk at its
+  first start and run it from there, which is how malware behaves, and virus scanners stop it. 2027-01-01.
 - **D47. The embedded broker.** rmqtt ([rmqtt/rmqtt](https://github.com/rmqtt/rmqtt)) in place of rumqttd, as
   a library inside the program. It lets a client that subscribes at QoS 0 have all retained messages,
   speaks MQTT 5 besides 3.1.1, and ends when it is told to, so a stopped bridge frees its ports; rumqttd
@@ -125,12 +131,15 @@ D29 to D34 were GD1 to GD6 in the GUI's own list until 2026-12-15 (T48).
   Mosquitto beside the program (another thing to install). 2027-01-01.
 - **D46. Node-RED is a key component of TOWER Playground (revises D21).** The maintainer: Node-RED
   belongs in the app. Its form is the sidecar that D21 passed over, taken further: Node-RED and its
-  dashboard ship in every installer, the Functions page opens the editor, and it runs from the first
-  time somebody opens it. What D21 says about the core stays: the generated dashboard, the rules and the
+  dashboard ship with every copy of the app, the Flows page opens the editor, and it runs with the app
+  once the user has turned it on there. What D21 says about the core stays: the generated dashboard, the rules and the
   history work without Node-RED, and an outside Node-RED or Home Assistant connects as before. The
   price: roughly 75 MB more per installer (about 100 MB together; the macOS installer of HARDWARIO
   Playground 1.6.0 has 114 MB), a second process to run, and a release of the app for every security
   release of Node.js or Node-RED. The work is T83. 2027-01-01.
+- **D34. The console in the GUI** (GD6). Now, as a page of its own in the menu (T84): what `tower console`
+  does in a terminal, in the app. Passed over: a sub-view of the Devices page; leaving it to the last
+  phase, as the terminal has it. 2027-01-01.
 - **D33. Dashboard cards per node or per property** (GD5). One card per node in phase 4 (pairing creates
   it; every kind works without configuration); property cards (several nodes in one chart) added by the
   user in phase 7. The stored model has both card kinds from the start. Passed over: property cards only,

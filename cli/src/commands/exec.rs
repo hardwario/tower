@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use tower_host::session::{ReadOutcome, Transport, read_response, result_tag};
+use tower_host::session::{MAX_LINE, ReadOutcome, Transport, read_response, result_tag};
+use tower_host::term::device_text;
 use tower_protocol::msg::{ShellCommand, ShellResult};
 use tower_protocol::{FrameDecoder, MAX_WIRE, MsgType, encode_frame};
 
-use super::{MAX_LINE, attach};
+use super::attach;
 use crate::args::Device;
 use crate::exit::{self, BoardError};
-use crate::render::device_text;
 
 /// A per-invocation `cmd_id` for the one-shot `exec`: the low 15 bits of the PID, never 0.
 /// A previous `tower exec` (a *different* process) used a different PID, so its late/queued
@@ -110,7 +110,7 @@ mod tests {
         let mut dec = FrameDecoder::new();
         assert_eq!(exec_line(&mut sp, &mut dec, "/x", SHORT).unwrap(), exit::OK);
         // The command line was actually put on the wire before we read.
-        assert!(!sp.written.is_empty());
+        assert!(!sp.written().lock().unwrap().is_empty());
     }
 
     #[test]

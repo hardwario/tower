@@ -15,17 +15,27 @@
   /** Waiting for `start_pairing` to answer. */
   let running = $state(false);
   let cancelled = false;
+  let cancelling = $state(false);
+  /** The node that was refused and removed since: its turn to ask again. */
+  let removed = $state<string | null>(null);
+  let removing = $state(false);
   let expired = $state(false);
   let error = $state<string | null>(null);
 
   const open = $derived(live.pairing?.state === "open");
   const joined = $derived(live.join);
+  /** A node that asked to join and is in the list already: the gateway refuses it until it is removed. */
+  const refused = $derived(live.pairing?.refused ?? null);
+  const refusedName = $derived(
+    live.nodes.find((n) => n.addr === refused)?.name ?? (refused ? shortAddr(refused) : ""),
+  );
 
   async function start() {
     error = null;
     expired = false;
-    cancelled = false;
+    removed = null;
     running = true;
+    cancelled = false;
     try {
       const r = await api.startPairing(windowS);
       if (!r.joined && !cancelled) expired = true;
@@ -37,11 +47,28 @@
   }
 
   async function cancel() {
-    cancelled = true;
+    cancelled = cancelling = true;
+    error = null;
     try {
       await api.cancelPairing();
     } catch (e) {
       error = explain(t(), e);
+    } finally {
+      cancelling = false;
+    }
+  }
+
+  /** The node that asks is the one in the list: forget it, so that it can join again. */
+  async function remove(addr: string) {
+    removing = true;
+    error = null;
+    try {
+      await api.removeNode(addr);
+      removed = addr;
+    } catch (e) {
+      error = explain(t(), e);
+    } finally {
+      removing = false;
     }
   }
 
@@ -84,7 +111,19 @@
       <button class="btn primary" type="button" onclick={close}>{t().pairing.done}</button>
     </div>
   {:else if open || running}
-    {@render steps()}
+    {#if refused && refused === removed}
+      <p class="refused" role="status">{fill(t().pairing.refusedRemoved, { name: shortAddr(refused) })}</p>
+    {:else if refused}
+      <div class="refused" role="alert">
+        <span>{fill(t().pairing.refused, { name: refusedName })}</span>
+        <button class="btn" type="button" data-action="remove-refused" disabled={removing} onclick={() => remove(refused)}>
+          <Icon name="trash" size={14} />{t().pairing.refusedRemove}
+        </button>
+      </div>
+    {:else}
+      {@render steps()}
+    {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="row">
       <Icon name="loader" size={16} />
       <span>{t().pairing.waiting}</span>
@@ -94,7 +133,7 @@
         </span>
       {/if}
       <span class="grow"></span>
-      <button class="btn" type="button" onclick={cancel}>{t().common.cancel}</button>
+      <button class="btn" type="button" disabled={cancelling} onclick={cancel}>{t().common.cancel}</button>
     </div>
   {:else}
     {@render steps()}
@@ -161,14 +200,14 @@
     align-items: center;
     gap: 8px;
   }
-  .btn.icon {
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    justify-content: center;
-  }
-  .error {
-    color: var(--critical);
+  .refused {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warning-weak);
   }
   .joined {
     display: flex;

@@ -8,6 +8,7 @@
   const g = $derived(live.gateway);
   const l = $derived(live.link);
   const b = $derived(live.broker);
+  const chosen = $derived(live.settings?.gateway.dongle);
 </script>
 
 <div class="banners">
@@ -15,15 +16,17 @@
     <Banner title={t().banners.simulatedTitle}>{t().banners.simulatedBody}</Banner>
   {/if}
   {#if g.state === "asking" && g.dongles.length === 0}
-    <Banner kind="warning" title={t().banners.plugTitle}>{t().banners.plugBody}</Banner>
+    <Banner kind="warning" title={t().banners.plugTitle}>
+      {chosen ? fill(t().banners.plugChosen, { serial: chosen }) : t().banners.plugBody}
+    </Banner>
   {:else if g.state === "asking"}
     <Banner kind="warning" title={t().banners.chooseTitle}>
-      {t().banners.chooseBody}
+      {chosen ? fill(t().banners.chooseOther, { serial: chosen }) : t().banners.chooseBody}
       <ul class="dongles">
         {#each g.dongles as d (d.port)}
           <li data-dongle={d.usb_serial}>
             <span class="which"><span class="mono">{d.port}</span>{` · ${d.usb_serial}`}</span>
-            <UseAsGateway usbSerial={d.usb_serial} />
+            <UseAsGateway port={d.port} usbSerial={d.usb_serial} />
           </li>
         {/each}
       </ul>
@@ -31,14 +34,17 @@
   {:else if g.state === "busy"}
     <Banner kind="warning" title={t().banners.busyTitle}>{fill(t().banners.busyBody, { error: g.error })}</Banner>
   {:else if g.state === "refused"}
-    <Banner kind="error" title={t().banners.refusedTitle}>{fill(t().banners.refusedBody, { reason: g.reason })}</Banner>
-  {:else if g.state === "lost"}
-    <Banner kind="error" title={t().banners.lostTitle}>{fill(t().banners.lostBody, { error: g.error })}</Banner>
+    <Banner kind="error" title={t().banners.refusedTitle}>
+      {fill(t().banners.refused[g.why], { reason: g.reason })}
+    </Banner>
+  {:else if g.state === "lost" && !(g.why === "broker" && b.state === "error")}
+    <!-- A broker that did not start says so itself, below. -->
+    <Banner kind="error" title={t().banners.lostTitle}>{fill(t().banners.lost[g.why], { error: g.error })}</Banner>
   {:else if g.state === "off" && live.status?.state === "degraded"}
     <Banner kind="warning" title={t().banners.degradedTitle}>{t().banners.degradedBody}</Banner>
   {/if}
   {#if b.state === "error"}
-    <Banner kind="error" title={t().banners.brokerTitle}>{b.message}</Banner>
+    <Banner kind="error" title={t().banners.brokerTitle}>{fill(t().banners.lost.broker, { error: b.message })}</Banner>
   {/if}
   {#if l.state === "schema_mismatch"}
     <Banner kind="error" title={t().banners.mismatchTitle}>

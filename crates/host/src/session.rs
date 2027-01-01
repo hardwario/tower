@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use tower_protocol::msg::{CandidateKind, ShellComplete, ShellResult};
 use tower_protocol::{
-    CONSOLE_TAG, Error, FrameDecoder, MAX_WIRE, Msg, MsgType, decode_foreign_hello, decode_frame, decode_msg,
-    encode_frame,
+    CONSOLE_TAG, Error, FrameDecoder, MAX_PAYLOAD, MAX_WIRE, Msg, MsgType, decode_foreign_hello,
+    decode_frame, decode_msg, encode_frame,
 };
 
 use crate::term::sanitize_line;
@@ -29,7 +29,7 @@ mod tests;
 /// treats it the same way: the mismatch banner, exit code 125, and none of the device's frames
 /// interpreted. The tag is a hash, not a counter: it cannot say which side is older, so the
 /// remedy is always to rebuild both from the same checkout.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize)]
 pub struct Mismatch {
     /// The console schema tag the device's frames carry.
     pub tag: u16,
@@ -169,6 +169,21 @@ pub fn result_tag(result: ShellResult) -> String {
 /// without a cap the host would buffer without limit). Over the cap the response is cut off and
 /// flagged incomplete.
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// How long a command may stay without a sign of its answer.
+///
+/// Sized above the firmware's worst-case EEPROM compaction stall (~5.2 s with the whole
+/// chip frozen; see docs/firmware/storage.md): any command that writes EEPROM
+/// (`settings set`, …) can land on the append that fills the KV half and pay for the whole
+/// compaction before it can respond. With the old 1.5 s default such a command *executed*
+/// but the CLI reported "no response (timeout)": a phantom failure (2026-07-05). It is an
+/// *idle* timeout, so healthy commands still return in milliseconds; only a genuinely mute
+/// link waits the full 7 s.
+pub const REPLY_WAIT: Duration = Duration::from_secs(7);
+
+/// How many bytes one command line may have: what one frame carries, without the other fields of a
+/// `ShellCommand` (a `cmd_id` varint of up to 3 bytes, the line's length varint of 2).
+pub const MAX_LINE: usize = MAX_PAYLOAD - 5;
 
 /// How long to wait for the boot `Hello` before sending without one.
 ///

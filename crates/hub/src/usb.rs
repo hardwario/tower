@@ -5,9 +5,11 @@
 
 use std::sync::mpsc::Sender;
 
-use tower_host::port::{Board, Port, enumerate};
+use tower_host::link::Link;
+use tower_host::port::{Board, OpenError, Port, enumerate};
 use tower_mqtt::bridge::{Bridge, BridgeConfig, StartError};
 
+use crate::console::{self, Cable};
 use crate::devices::{self, Described, DeviceError};
 use crate::msg::HubMsg;
 use crate::state::SeenDongle;
@@ -25,6 +27,9 @@ pub(crate) trait Usb: Send + Sync + 'static {
     /// What the board on `port` runs. Blocks for seconds when it has just started.
     fn describe(&self, port: &str) -> Result<Described, DeviceError>;
 
+    /// Open `port` for a console, without a reset.
+    fn console(&self, port: &str) -> Result<Box<dyn Cable>, OpenError>;
+
     /// Start the gateway on `port`. What drives the simulated dongle goes to `hub`.
     fn start(&self, port: &str, config: BridgeConfig, hub: &Sender<HubMsg>) -> Result<Bridge, StartError>;
 }
@@ -39,6 +44,10 @@ impl Usb for Computer {
 
     fn describe(&self, port: &str) -> Result<Described, DeviceError> {
         devices::describe(port)
+    }
+
+    fn console(&self, port: &str) -> Result<Box<dyn Cable>, OpenError> {
+        Ok(Box::new(Link::open(port, false, console::READ_TIMEOUT)?))
     }
 
     fn start(&self, port: &str, config: BridgeConfig, _hub: &Sender<HubMsg>) -> Result<Bridge, StartError> {

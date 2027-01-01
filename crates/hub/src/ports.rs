@@ -3,19 +3,26 @@
 //! A port the app is working on is **claimed** for the time of the [`Action`], the supervisor's
 //! start of the gateway among them, so no two of them open it at once (a dongle being flashed would
 //! read as a mute device); a port a running gateway holds is refused before that, by the gateway's
-//! state. After a flash the supervisor is **nudged**: a dongle it refused (other firmware, another
+//! state. An open console gives its port up to whoever wants it. After a flash the supervisor is **nudged**: a dongle it refused (other firmware, another
 //! schema) waits for the USB ports to change, and a re-flashed dongle does not change them.
+//!
+//! The running gateway's dongle has a console all the same, which the gateway **shares** here.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tower_host::mgmt::BOOT_ANSWER;
+use tower_mqtt::bridge::Consoles;
+use tower_mqtt::serial::Tapped;
 
 /// How long an action waits for its port: the Devices page may just be asking the board what it
 /// runs.
 pub(crate) const WAIT_FOR_PORT: Duration = BOOT_ANSWER.saturating_add(Duration::from_secs(1));
+
+/// How long an open console may take to give its port up, whatever the action is ready to wait for.
+const CONSOLE_YIELDS: Duration = Duration::from_secs(2);
 
 /// What the app does on a port it claimed. Its text completes "the app is ...".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,13 +37,28 @@ pub(crate) enum Action {
     /// The image's name.
     Flash(String),
     PairByCable,
+    /// The open console, which gives the port up to any other action.
+    Console,
 }
 
 impl Action {
+    /// The name the window has words for (`console.aside.<code>`).
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Describe => "describe",
+            Self::CheckGateway => "check_gateway",
+            Self::StartGateway => "start_gateway",
+            Self::Reset => "reset",
+            Self::Flash(_) => "flash",
+            Self::PairByCable => "pair_by_cable",
+            Self::Console => "console",
+        }
+    }
+
     /// Whether it ends within seconds, so that another action waits for it.
     fn is_brief(&self) -> bool {
         match self {
-            Self::Describe | Self::CheckGateway | Self::StartGateway | Self::Reset => true,
+            Self::Describe | Self::CheckGateway | Self::StartGateway | Self::Reset | Self::Console => true,
             Self::Flash(_) | Self::PairByCable => false,
         }
     }
@@ -51,6 +73,7 @@ impl std::fmt::Display for Action {
             Self::Reset => f.write_str("resetting it"),
             Self::Flash(image) => write!(f, "flashing {image}"),
             Self::PairByCable => f.write_str("pairing it by cable"),
+            Self::Console => f.write_str("showing its console"),
         }
     }
 }
@@ -58,13 +81,21 @@ impl std::fmt::Display for Action {
 /// The action that holds a port, and since when (`flashing blinky since 15:54:54`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Held {
-    action: Action,
+    pub(crate) action: Action,
     since: String,
 }
 
 impl Held {
     pub(crate) fn is_brief(&self) -> bool {
         self.action.is_brief()
+    }
+
+    /// How long its end is waited for by an action that gives it `wait`.
+    fn worth(&self, wait: Duration) -> Duration {
+        match self.action {
+            Action::Console => wait.max(CONSOLE_YIELDS),
+            _ => wait,
+        }
     }
 }
 
@@ -74,37 +105,57 @@ impl std::fmt::Display for Held {
     }
 }
 
-/// The ports the app is working on (by [`port_key`]), and the supervisor's nudge.
+/// A claimed port: who holds it, and whether somebody else asked for it since.
+struct Entry {
+    held: Held,
+    wanted: Arc<AtomicBool>,
+}
+
+/// The ports the app is working on (by [`port_key`]), the supervisor's nudge, and the running gateway's
+/// console.
 #[derive(Default)]
 pub(crate) struct Ports {
-    claimed: Mutex<HashMap<String, Held>>,
+    claimed: Mutex<HashMap<String, Entry>>,
     nudge: AtomicBool,
+    /// By the dongle's USB serial number.
+    shared: Mutex<Option<(String, Consoles)>>,
 }
 
 impl Ports {
-    fn claimed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
+    fn claimed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.claimed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Claim `port` for one action; while another one holds it, that one.
+    /// Claim `port` for one action; while another one holds it, that one, which then knows that its port is
+    /// [wanted](Claim::is_wanted).
     pub(crate) fn claim(&self, port: &str, action: Action) -> Result<Claim<'_>, Held> {
         let key = port_key(port);
         let mut claimed = self.claimed();
-        if let Some(held) = claimed.get(&key) {
-            return Err(held.clone());
+        if let Some(entry) = claimed.get(&key) {
+            entry.wanted.store(true, Ordering::Relaxed);
+            return Err(entry.held.clone());
         }
         let since = chrono::Local::now().format("%H:%M:%S").to_string();
-        claimed.insert(key.clone(), Held { action, since });
-        Ok(Claim { ports: self, key })
+        let wanted = Arc::<AtomicBool>::default();
+        let entry = Entry {
+            held: Held { action, since },
+            wanted: wanted.clone(),
+        };
+        claimed.insert(key.clone(), entry);
+        Ok(Claim {
+            ports: self,
+            key,
+            wanted,
+        })
     }
 
     /// [`claim`](Self::claim), giving a brief action on `port` up to `wait` to end. One that takes
     /// long (a flash) is not waited for.
     pub(crate) fn claim_within(&self, port: &str, action: Action, wait: Duration) -> Result<Claim<'_>, Held> {
-        let until = Instant::now() + wait;
+        let begun = Instant::now();
         loop {
             match self.claim(port, action.clone()) {
-                Err(held) if held.is_brief() && Instant::now() < until => {
+                Err(held) if held.is_brief() && begun.elapsed() < held.worth(wait) => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 claimed => return claimed,
@@ -116,7 +167,21 @@ impl Ports {
     pub(crate) fn pairing_by_cable(&self) -> bool {
         self.claimed()
             .values()
-            .any(|held| held.action == Action::PairByCable)
+            .any(|entry| entry.held.action == Action::PairByCable)
+    }
+
+    /// The gateway runs on the dongle with this USB serial number: from now on a console on that dongle
+    /// goes through it.
+    pub(crate) fn share(&self, usb_serial: &str, consoles: Consoles) {
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        *shared = Some((usb_serial.to_string(), consoles));
+    }
+
+    /// A console on the dongle with this USB serial number, while the gateway runs on it.
+    pub(crate) fn shared(&self, usb_serial: &str) -> Option<Tapped> {
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let (serial, consoles) = shared.as_ref()?;
+        (serial == usb_serial).then(|| consoles.open()).flatten()
     }
 
     /// Ask the supervisor to try again now (a dongle it refused was flashed).
@@ -134,6 +199,14 @@ impl Ports {
 pub(crate) struct Claim<'a> {
     ports: &'a Ports,
     key: String,
+    wanted: Arc<AtomicBool>,
+}
+
+impl Claim<'_> {
+    /// Whether another action asked for the port: the console then lets go of it.
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Claim<'_> {

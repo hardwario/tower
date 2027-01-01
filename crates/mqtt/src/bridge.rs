@@ -23,7 +23,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -104,8 +104,24 @@ pub struct Bridge {
     pub port: String,
     /// The gateway's radio address.
     pub addr: u32,
+    /// The dongle's own console, which the bridge shares.
+    pub consoles: Consoles,
     /// The bridge itself: what runs until it is dropped.
     pub running: Running,
+}
+
+/// The way to the console of the dongle the gateway runs on. It keeps nothing running, and may outlive
+/// its bridge.
+#[derive(Clone, Debug)]
+pub struct Consoles(Weak<mpsc::Sender<serial::Outbound>>);
+
+impl Consoles {
+    /// Listen in on the dongle, in place of the console that did before; `None` once the bridge ended.
+    pub fn open(&self) -> Option<serial::Tapped> {
+        let (tap, tapped) = serial::tap();
+        self.0.upgrade()?.send(serial::Outbound::Tap(tap)).ok()?;
+        Some(tapped)
+    }
 }
 
 /// The threads of a bridge, and the broker they publish to. Dropping it ends them, the broker last (it is
@@ -308,7 +324,10 @@ impl Bridge {
         // Every one ends when the engine's thread does, whichever way that ends: so a start that fails
         // between two of them leaves none behind.
         let (input_tx, input_rx) = mpsc::channel::<Input>();
+        // The engine's thread holds the one strong end, so the serial thread ends with it.
         let (frame_tx, frame_rx) = mpsc::channel::<serial::Outbound>();
+        let frame_tx = Arc::new(frame_tx);
+        let consoles = Consoles(Arc::downgrade(&frame_tx));
         let (event_tx, event_rx) = mpsc::channel::<Event>();
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
 
@@ -382,6 +401,7 @@ impl Bridge {
             prefix,
             port,
             addr,
+            consoles,
             running: Running {
                 stop: input_tx,
                 clear: false,

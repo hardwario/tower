@@ -42,6 +42,8 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # `ShellCompletions` and `Event` carry `heapless::Vec` fields: the one tower-protocol builds with.
 heapless.workspace = true
+# What the app's window gets of a console.
+serde_json.workspace = true
 
 [lints]
 workspace = true

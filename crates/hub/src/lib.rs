@@ -45,6 +45,9 @@
 //! - `devices`: the boards on USB and the firmware images (nothing of the service);
 //!   `ports`: the ports an action holds; `usb`: the seam between the service and the USB ports,
 //!   where the simulated dongle stands in for them.
+//! - `console`: a board's log and shell, on a port it gives up to any other action or through the running
+//!   gateway.
+//! - `flows`: Node-RED, a program of its own for the Flows page, kept running on a thread of its own.
 //! - `api`: the local HTTP server (`POST /mcp`, its access policy), which the hub thread owns;
 //!   `mcp`: the protocol without I/O, and its tools, which reach the service only through a
 //!   [`ServiceHandle`].
@@ -85,8 +88,10 @@
 //! events.
 
 mod api;
+pub mod console;
 pub mod devices;
 mod error;
+pub mod flows;
 mod hub;
 mod link;
 pub mod lock;
@@ -106,6 +111,7 @@ mod supervisor;
 mod usb;
 
 pub use error::Error;
+pub use flows::FlowsConfig;
 pub use lock::{Holder, InstanceLock};
 pub use mqtt_log::{Direction, MqttMessage};
 pub use observer::{Observer, Silent};

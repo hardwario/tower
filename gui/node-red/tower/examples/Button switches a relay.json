@@ -1,0 +1,285 @@
+[
+  {
+    "id": "tower-relay",
+    "type": "tab",
+    "label": "Button switches a relay",
+    "disabled": false,
+    "info": "",
+    "env": []
+  },
+  {
+    "id": "tower-broker",
+    "type": "mqtt-broker",
+    "name": "TOWER Playground",
+    "broker": "${TOWER_MQTT_URL}",
+    "port": "",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": true,
+    "tls": "tower-tls",
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "autoUnsubscribe": true
+  },
+  {
+    "id": "tower-tls",
+    "type": "tls-config",
+    "name": "TOWER Playground",
+    "verifyservercert": true
+  },
+  {
+    "id": "tower-dashboard",
+    "type": "ui-base",
+    "name": "Dashboard",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false,
+    "allowDebugView": true
+  },
+  {
+    "id": "tower-theme",
+    "type": "ui-theme",
+    "name": "TOWER",
+    "colors": {
+      "surface": "#fcfcfd",
+      "primary": "#0d74ce",
+      "bgPage": "#f9f9fb",
+      "groupBg": "#ffffff",
+      "groupOutline": "#d9d9e0"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "4px",
+      "widgetGap": "12px"
+    }
+  },
+  {
+    "id": "tower-page",
+    "type": "ui-page",
+    "name": "My nodes",
+    "ui": "tower-dashboard",
+    "path": "/nodes",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "tower-theme",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "3"
+      },
+      {
+        "name": "Tablet",
+        "px": "576",
+        "cols": "6"
+      },
+      {
+        "name": "Small Desktop",
+        "px": "768",
+        "cols": "9"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "tower-relay-group",
+    "type": "ui-group",
+    "name": "Relay",
+    "page": "tower-page",
+    "width": "6",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "tower-relay-about",
+    "type": "comment",
+    "z": "tower-relay",
+    "name": "A click of any node's button switches the relay of every\\n actuator node, and so does the switch on the Dashboard.",
+    "info": "",
+    "x": 240,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "tower-relay-button",
+    "type": "mqtt in",
+    "z": "tower-relay",
+    "name": "buttons",
+    "topic": "tower/nodes/+/event/button",
+    "qos": "1",
+    "datatype": "auto-detect",
+    "broker": "tower-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 90,
+    "y": 140,
+    "wires": [
+      [
+        "tower-relay-toggle"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-toggle",
+    "type": "function",
+    "z": "tower-relay",
+    "name": "the other way",
+    "func": "if (msg.payload.value !== \"click\") return null;\nreturn { payload: !flow.get(\"on\") };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 250,
+    "y": 140,
+    "wires": [
+      [
+        "tower-relay-each"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-state",
+    "type": "mqtt in",
+    "z": "tower-relay",
+    "name": "the relays",
+    "topic": "tower/nodes/+/state/power-relay",
+    "qos": "1",
+    "datatype": "auto-detect",
+    "broker": "tower-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 100,
+    "y": 220,
+    "wires": [
+      [
+        "tower-relay-known"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-known",
+    "type": "function",
+    "z": "tower-relay",
+    "name": "remember it",
+    "func": "// A node that was removed says so with an empty message.\nconst relays = flow.get(\"relays\") || {};\nconst addr = msg.topic.split(\"/\").slice(-3)[0];\nif (typeof msg.payload.value === \"boolean\") relays[addr] = msg.payload.value;\nelse delete relays[addr];\nflow.set(\"relays\", relays);\nconst on = Object.values(relays).includes(true);\nflow.set(\"on\", on);\nreturn { payload: on };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 250,
+    "y": 220,
+    "wires": [
+      [
+        "tower-relay-switch"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-switch",
+    "type": "ui-switch",
+    "z": "tower-relay",
+    "name": "",
+    "label": "Relay",
+    "group": "tower-relay-group",
+    "order": 1,
+    "width": "6",
+    "height": "1",
+    "passthru": false,
+    "decouple": true,
+    "topic": "topic",
+    "topicType": "msg",
+    "style": "",
+    "className": "",
+    "layout": "row-spread",
+    "clickableArea": "switch",
+    "onvalue": "true",
+    "onvalueType": "bool",
+    "onicon": "",
+    "oncolor": "",
+    "offvalue": "false",
+    "offvalueType": "bool",
+    "officon": "",
+    "offcolor": "",
+    "x": 400,
+    "y": 220,
+    "wires": [
+      [
+        "tower-relay-each"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-each",
+    "type": "function",
+    "z": "tower-relay",
+    "name": "every relay",
+    "func": "const relays = flow.get(\"relays\") || {};\nreturn [Object.keys(relays).map((addr) => ({\n    topic: `tower/nodes/${addr}/set/power-relay`,\n    payload: { value: msg.payload },\n}))];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 550,
+    "y": 140,
+    "wires": [
+      [
+        "tower-relay-set"
+      ]
+    ]
+  },
+  {
+    "id": "tower-relay-set",
+    "type": "mqtt out",
+    "z": "tower-relay",
+    "name": "switch it",
+    "topic": "",
+    "qos": "1",
+    "retain": "false",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "tower-broker",
+    "x": 690,
+    "y": 140,
+    "wires": []
+  }
+]

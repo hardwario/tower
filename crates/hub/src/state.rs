@@ -12,9 +12,12 @@ use serde::Serialize;
 use tower_mqtt::payload;
 
 use crate::Paths;
+use crate::console::{ConsoleLine, ConsoleLog, ConsoleState};
+use crate::flows::{FlowsConfig, FlowsLine, FlowsLog, FlowsState};
 use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::ports::Ports;
-use crate::settings::Settings;
+use crate::service::ServiceConfig;
+use crate::settings::{Settings, generate_token};
 use crate::usb::Usb;
 
 /// The gateway log lines kept (the Nodes page's "Gateway log", MCP's `get_gateway_log`).
@@ -43,11 +46,46 @@ pub enum GatewayState {
     },
     /// The chosen dongle is not a gateway this build can drive (other firmware, another schema), or
     /// two dongles have its number: tried again when the USB ports change.
-    Refused { port: Option<String>, reason: String },
+    Refused {
+        port: Option<String>,
+        /// For a front end to say it in its own words; `reason` has the details, for people.
+        why: RefusedWhy,
+        reason: String,
+    },
     /// The port is open by another program (`tower gateway`, `tower console`).
     Busy { port: Option<String>, error: String },
     /// It could not start, or stopped (the configuration, the broker, the engine).
-    Lost { error: String },
+    Lost { why: LostWhy, error: String },
+}
+
+/// What is wrong with the chosen dongle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedWhy {
+    /// A Radio Dongle with other firmware than the gateway's: flashing it helps.
+    OtherFirmware,
+    /// A board of another kind: flashing it would overwrite a node.
+    OtherBoard,
+    /// Firmware of another schema.
+    Mismatch,
+    /// It says nothing.
+    Silent,
+    /// Several dongles have the chosen number.
+    SameNumber,
+    /// It was asked, and the answer was not one (refused, damaged, the link failed).
+    NoAnswer,
+}
+
+/// What kept the gateway from running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LostWhy {
+    /// A setting is wrong: it waits for another one.
+    Settings,
+    /// The embedded broker ([`BrokerState::Error`] says so too).
+    Broker,
+    /// Anything else: tried again.
+    Other,
 }
 
 /// A Radio Dongle on USB, one the user can choose as the gateway's.
@@ -161,6 +199,10 @@ pub struct Snapshot {
     pub stats: Option<payload::Stats>,
     pub pairing: Option<payload::Pairing>,
     pub nodes: BTreeMap<u32, NodeState>,
+    /// The open console.
+    pub console: Option<ConsoleState>,
+    /// Node-RED, for the Flows page.
+    pub flows: FlowsState,
 }
 
 /// The service's state, shared by the hub thread (its only writer), the service's handles and
@@ -174,9 +216,16 @@ pub struct ServiceState {
     pub version: String,
     /// The matched firmware set ([`ServiceConfig::firmware_dir`](crate::ServiceConfig)).
     pub firmware_dir: Option<PathBuf>,
+    /// Where the program has Node-RED, if it does ([`ServiceConfig::flows`](crate::ServiceConfig)).
+    pub(crate) flows: Option<FlowsConfig>,
+    /// Opens Node-RED's editor: new for each run of the service, and written nowhere.
+    pub(crate) flows_token: String,
     pub(crate) inner: RwLock<Snapshot>,
     /// The MQTT explorer's feed, apart from the snapshot (it is large and read by sequence).
     pub(crate) mqtt: Mutex<MqttLog>,
+    /// The console's lines, apart for the same reasons.
+    console: Mutex<ConsoleLog>,
+    flows_log: Mutex<FlowsLog>,
     /// The last lines the dongle logged (local mode), oldest first.
     gateway_log: Mutex<VecDeque<String>>,
     /// The USB ports and the gateway's dongle: the computer's, or the simulated ones.
@@ -189,23 +238,19 @@ pub struct ServiceState {
 }
 
 impl ServiceState {
-    pub(crate) fn new(
-        paths: Paths,
-        usb: Arc<dyn Usb>,
-        program: String,
-        version: String,
-        firmware_dir: Option<PathBuf>,
-        settings: Settings,
-        first_run: bool,
-    ) -> Self {
+    pub(crate) fn new(config: ServiceConfig, usb: Arc<dyn Usb>, settings: Settings, first_run: bool) -> Self {
         let mqtt = Mutex::new(MqttLog::new(settings.mqtt_log_size as usize));
         Self {
-            paths,
+            paths: config.paths,
             simulated: usb.simulated(),
-            program,
-            version,
-            firmware_dir,
+            program: config.program,
+            version: config.version,
+            firmware_dir: config.firmware_dir,
+            flows: config.flows,
+            flows_token: generate_token(),
             mqtt,
+            console: Mutex::default(),
+            flows_log: Mutex::default(),
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             usb,
             ports: Arc::default(),
@@ -222,6 +267,8 @@ impl ServiceState {
                 stats: None,
                 pairing: None,
                 nodes: BTreeMap::new(),
+                console: None,
+                flows: FlowsState::Off,
             }),
         }
     }
@@ -276,6 +323,25 @@ impl ServiceState {
             log.pop_front();
         }
         log.push_back(line.to_string());
+    }
+
+    /// The console's lines after number `after` (all with `None`), oldest first. They stay when it is
+    /// closed, until one is opened on another board.
+    pub fn console_lines(&self, after: Option<u64>) -> Vec<ConsoleLine> {
+        self.console_log().since(after)
+    }
+
+    pub(crate) fn console_log(&self) -> std::sync::MutexGuard<'_, ConsoleLog> {
+        self.console.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lines of Node-RED's log after number `after` (all with `None`), oldest first.
+    pub fn flows_log(&self, after: Option<u64>) -> Vec<FlowsLine> {
+        self.flows_lines().since(after)
+    }
+
+    pub(crate) fn flows_lines(&self) -> std::sync::MutexGuard<'_, FlowsLog> {
+        self.flows_log.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn mqtt_ring(&self) -> std::sync::MutexGuard<'_, MqttLog> {

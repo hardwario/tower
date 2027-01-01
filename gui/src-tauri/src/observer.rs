@@ -5,11 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
-use tower_hub::payload::{self, Pairing, ShellRsp};
+use tower_hub::console::{ConsoleLine, ConsoleState};
+use tower_hub::flows::{FlowsLine, FlowsState};
+use tower_hub::payload::{self, Pairing};
 use tower_hub::state::{
     BrokerState, EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample,
 };
 use tower_hub::{MqttMessage, Observer, Settings};
+
+use crate::commands::Console;
+use crate::window_settings;
 
 /// The MQTT explorer's messages go to the window in batches this often: one event per message
 /// would cost a webview round trip each when a gateway reconnects and replays its retained tree.
@@ -101,22 +106,12 @@ impl Observer for AppObserver {
         self.emit("pairing", pairing);
     }
 
-    fn shell(&self, _: &ServiceState, node: u32, rsp: &ShellRsp) {
-        #[derive(Clone, serde::Serialize)]
-        struct Shell<'a> {
-            addr: u32,
-            #[serde(flatten)]
-            rsp: &'a ShellRsp,
-        }
-        self.emit("shell-response", Shell { addr: node, rsp });
-    }
-
     fn gateway_log(&self, _: &ServiceState, line: &str) {
         self.emit("gateway-log", line);
     }
 
     fn settings_changed(&self, _: &ServiceState, _old: &Settings, new: &Settings) {
-        self.emit("settings-changed", new);
+        self.emit("settings-changed", window_settings::shown(new));
     }
 
     fn mqtt_message(&self, _: &ServiceState, message: &MqttMessage) {
@@ -124,5 +119,20 @@ impl Observer for AppObserver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(message.clone());
+    }
+
+    /// Batched by the service.
+    fn console(&self, _: &ServiceState, console: Option<&ConsoleState>, new: &[ConsoleLine]) {
+        let (console, lines) = (console.cloned(), new.to_vec());
+        self.emit("console", Console { console, lines });
+    }
+
+    fn flows(&self, _: &ServiceState, flows: &FlowsState) {
+        self.emit("flows-state", flows);
+    }
+
+    /// Batched by the service.
+    fn flows_log(&self, _: &ServiceState, new: &[FlowsLine]) {
+        self.emit("flows-log", new);
     }
 }

@@ -17,12 +17,12 @@ default:
 install:
     npm ci
 
-# What CI's `gui` job runs: svelte-check (the app, the scripts and the configs: all
+# What CI's `gui` job runs: svelte-check (the app, Node-RED's side, the scripts and the configs: all
 # TypeScript), the unit tests, the UI smoke test in the browser preview (Chrome; `npm run
 # test:ui:webkit` for WebKit), the production bundle, then clippy and the tests of the Tauri crate
-# (in dev mode it embeds no bundle, so it needs no `dist`).
-# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui.
-check: install
+# (in dev mode it embeds no bundle, so it needs no `dist`), and the real Node-RED behind the Flows page.
+# The app's gates: front-end check, tests, UI smoke, bundle, clippy and tests of tower-gui, Node-RED.
+check: install && flows-test
     npm run check
     npm test
     npm run test:ui
@@ -32,7 +32,7 @@ check: install
 
 # Extra args go to `tauri dev`. `TOWER_SIMULATE=1` starts the app on a simulated dongle,
 # `TOWER_SIMULATE=<file>` on a scenario (docs/gui/simulate.md); the Devices page offers the
-# images `just firmware` builds.
+# images `just firmware` builds, and the Flows page runs what `just flows` does.
 # Run the app in development mode (hot reload of the front end, the Rust side rebuilt on change).
 dev *args:
     npm run tauri -- dev {{args}}
@@ -43,7 +43,26 @@ dev *args:
 firmware *names:
     {{just_executable()}} -f ../firmware/justfile bundle src-tauri/firmware {{names}}
 
-# e.g. `just build --bundles app`. The release workflow builds the published installers.
+# What the Flows page runs, into src-tauri/flows/: Node-RED with its dashboard, our program around it
+# (node-red/) and the official Node.js, which is downloaded once (scripts/flows.ts). `--target` is for
+# another computer than this one, e.g. `just flows --target universal-apple-darwin`.
+# Build Node-RED and its Node.js for the Flows page.
+flows *args:
+    node scripts/flows.ts {{args}}
+
+# Who may open it, its broker login, the examples, a flow that ends it, and that nothing is left running
+# (crates/hub/tests/flows.rs).
+# Test the real Node-RED as the app runs it, on a simulated gateway.
+flows-test: flows
+    cargo test -p tower-hub --test flows --locked -- --ignored
+
+# The root's `just audit` runs it (scripts/flows-audit.ts has the exceptions and their reasons).
+# Check Node-RED's packages for known vulnerabilities.
+flows-audit:
+    node scripts/flows-audit.ts
+
+# e.g. `just build --bundles app`: the app with the firmware images and Node-RED in it, as the release
+# workflow builds the published files (src-tauri/tauri.release.conf.json).
 # Build the app's release bundle for this machine.
-build *args:
-    npm run tauri -- build {{args}}
+build *args: install flows firmware
+    npm run tauri -- build --config src-tauri/tauri.release.conf.json {{args}} -- --locked

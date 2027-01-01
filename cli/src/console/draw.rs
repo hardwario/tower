@@ -1,15 +1,18 @@
 //! The screen of the console.
 
+use std::time::Instant;
+
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear};
+use tower_host::console::{BOOT_LIMIT, Candidate};
 use tower_protocol::msg::{CandidateKind, Level};
 
 use super::keys::{level_name, live};
-use super::{App, BOOT_LIMIT, EventLine, LogLine, Modal, Pane, Places};
+use super::{App, EventLine, LogLine, Modal, Pane, Places};
 use crate::history::SEARCH_HINT;
 use crate::ui::{self, Dialog, Key, Tone, theme};
 
@@ -128,20 +131,21 @@ pub(super) fn ui(f: &mut Frame, app: &mut App) {
 /// What is wrong with what the cable brings, or `None` when everything is clean.
 fn trouble(app: &App) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(m) = &app.mismatch {
+    let health = &app.session.health;
+    if let Some(m) = &health.mismatch {
         let ours = tower_protocol::CONSOLE_TAG;
         parts.push(format!("schema {:#06x}, not {ours:#06x}", m.tag));
     }
-    if app.decode_failures > 0 {
-        let framing = app.framing.reported() && app.mismatch.is_none();
-        let bad = ui::count(app.decode_failures as usize, "bad frame");
+    if health.bad_frames > 0 {
+        let framing = health.framing && health.mismatch.is_none();
+        let bad = ui::count(health.bad_frames as usize, "bad frame");
         parts.push(format!("{bad}{}", if framing { " (framing?)" } else { "" }));
     }
-    if app.seq_gaps > 0 {
-        parts.push(ui::count(app.seq_gaps as usize, "gap"));
+    if health.gaps > 0 {
+        parts.push(ui::count(health.gaps as usize, "gap"));
     }
-    if app.payload_errors > 0 {
-        parts.push(format!("{} unreadable", app.payload_errors));
+    if health.unreadable > 0 {
+        parts.push(format!("{} unreadable", health.unreadable));
     }
     (!parts.is_empty()).then(|| format!("✖ {}  ", parts.join(", ")))
 }
@@ -151,9 +155,10 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     let bad = Style::new().fg(t.bad);
     let mut left = Vec::new();
     // What it runs, once it said so.
-    let firmware = match (&app.mismatch, &app.device) {
+    let health = &app.session.health;
+    let firmware = match (&health.mismatch, &health.firmware) {
         (Some(m), _) => m.device.clone(),
-        (None, device) => device.as_ref().map(|(firmware, _)| firmware.clone()),
+        (None, firmware) => firmware.as_ref().map(|f| f.name.clone()),
     };
     if let Some(firmware) = firmware {
         left.push(Span::styled(format!("{firmware}  "), t.soft()));
@@ -161,7 +166,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     // After a restart: counting while the board (possibly slowly) starts, loud once it takes
     // longer than the worst case (a fallback EEPROM compaction can legitimately hold the chip
     // ~5 s; see docs/firmware/storage.md).
-    if let Some(waited) = app.boot_wait.map(|at| at.elapsed()) {
+    if let Some(waited) = health.starting.map(|at| at.elapsed()) {
         left.push(if waited < BOOT_LIMIT {
             let text = format!(
                 "{} starting, {:.0} s  ",
@@ -448,7 +453,7 @@ fn draw_shell(f: &mut Frame, app: &mut App, area: Rect, title: Vec<Span<'static>
     let focused = app.focus == Pane::Shell;
     let mut block = ui::pane(title, focused);
     // The command being run, when it takes long enough to be asked about.
-    if let Some(waited) = app.pending.front().map(|p| p.sent.elapsed())
+    if let Some(waited) = app.session.running_for(Instant::now())
         && waited.as_millis() >= 500
     {
         let text = format!(" {} running, {} s ", ui::spinner(app.tick), waited.as_secs());
@@ -494,7 +499,7 @@ fn draw_completions(f: &mut Frame, app: &mut App, past: Rect) {
     let longest = list
         .items
         .iter()
-        .map(|(s, _)| s.chars().count())
+        .map(|item| item.text.chars().count())
         .max()
         .unwrap_or(0) as u16;
     let cell = (longest + 2).min(past.width.max(1));
@@ -508,7 +513,7 @@ fn draw_completions(f: &mut Frame, app: &mut App, past: Rect) {
     };
     f.render_widget(Clear, area);
     f.render_widget(Block::new().style(Style::new().bg(t.raised)), area);
-    for (i, (text, kind)) in list.items.iter().enumerate() {
+    for (i, Candidate { text, kind, .. }) in list.items.iter().enumerate() {
         // Down the columns, as `ls` lists: the order they were given in.
         let (column, row) = (i as u16 / rows, i as u16 % rows);
         if row >= area.height {

@@ -362,7 +362,9 @@ mod tests {
         // The request went out as a MgmtRequest frame.
         let mut dec = FrameDecoder::new();
         let inner: Vec<u8> = m
-            .written
+            .written()
+            .lock()
+            .unwrap()
             .iter()
             .find_map(|&b| dec.push(b).map(|s| s.to_vec()))
             .expect("one request frame");

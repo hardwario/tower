@@ -27,6 +27,8 @@ serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 # The language of the system, for the "System" language.
 sys-locale = "0.3"
+# Opens the browser at Node-RED's editor and its dashboard, and at the links in them.
+open = "5.4"
 tracing.workspace = true
 # stderr and a daily rolling file in the data folder's logs/.
 tracing-appender = "0.2"

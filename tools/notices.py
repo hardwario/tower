@@ -4,7 +4,8 @@
 - THIRD-PARTY-NOTICES.md, the programs for the computer: the Rust crates built into TOWER
   Playground (tower-gui) or the `tower` CLI (tower-cli) for the release targets, the npm packages
   in the app's front-end bundle, and the other components (the AppImage's system libraries). The
-  app shows it from its About page and the CLI archives carry it.
+  app shows it from its About page and the CLI archives carry it. Node-RED and its Node.js have a list
+  of their own, written with them (gui/scripts/flows.ts).
 - firmware/THIRD-PARTY-NOTICES.md, the firmware images: the crates of the firmware workspace, and
   Rust's core library, which is linked into every image. The firmware archive carries it.
 
@@ -608,6 +609,18 @@ def host_assets() -> list[Asset]:
                 "under its own license, most under the GNU Lesser General Public License 2.1 or later. Their\n"
                 "license texts and source code are in the Ubuntu packages of the same names, at\n"
                 "https://packages.ubuntu.com/jammy/ and https://launchpad.net/ubuntu/jammy."
+            ],
+        ),
+        Asset(
+            name="Node.js and Node-RED",
+            what="what the Flows page of TOWER Playground runs, a program of its own beside the app",
+            url="https://nodejs.org/ and https://nodered.org/",
+            expression="MIT, Apache-2.0 and others",
+            texts=[
+                "TOWER Playground brings the official Node.js and Node-RED with its dashboard. The list of their\n"
+                "parts, each with its license text, is the file THIRD-PARTY-NOTICES.md in the app's folder\n"
+                "`flows` (macOS: TOWER Playground.app/Contents/Resources/flows). It is written with them, by\n"
+                "gui/scripts/flows.ts."
             ],
         ),
     ]

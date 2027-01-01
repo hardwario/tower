@@ -1,0 +1,211 @@
+[
+  {
+    "id": "tower-webhook",
+    "type": "tab",
+    "label": "Motion calls a web address",
+    "disabled": false,
+    "info": "",
+    "env": []
+  },
+  {
+    "id": "tower-broker",
+    "type": "mqtt-broker",
+    "name": "TOWER Playground",
+    "broker": "${TOWER_MQTT_URL}",
+    "port": "",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": true,
+    "tls": "tower-tls",
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "autoUnsubscribe": true
+  },
+  {
+    "id": "tower-tls",
+    "type": "tls-config",
+    "name": "TOWER Playground",
+    "verifyservercert": true
+  },
+  {
+    "id": "tower-webhook-about",
+    "type": "comment",
+    "z": "tower-webhook",
+    "name": "Motion at any node calls a web address. Here it is an address\\n of the flow below; put your own into the block \"call it\".",
+    "info": "",
+    "x": 240,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "tower-webhook-motion",
+    "type": "mqtt in",
+    "z": "tower-webhook",
+    "name": "motion",
+    "topic": "tower/nodes/+/event/motion",
+    "qos": "1",
+    "datatype": "auto-detect",
+    "broker": "tower-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 90,
+    "y": 140,
+    "wires": [
+      [
+        "tower-webhook-text"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-try",
+    "type": "inject",
+    "z": "tower-webhook",
+    "name": "try it by hand",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      },
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "tower/nodes/0x00000000/event/motion",
+    "payload": "{\"value\":1}",
+    "payloadType": "json",
+    "x": 150,
+    "y": 200,
+    "wires": [
+      [
+        "tower-webhook-text"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-text",
+    "type": "function",
+    "z": "tower-webhook",
+    "name": "what to send",
+    "func": "const addr = msg.topic.split(\"/\").slice(-3)[0];\nreturn {\n    headers: { \"content-type\": \"application/json\" },\n    payload: { node: addr, motions: msg.payload.value, at: new Date().toISOString() },\n};",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 140,
+    "wires": [
+      [
+        "tower-webhook-call"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-call",
+    "type": "http request",
+    "z": "tower-webhook",
+    "name": "call it",
+    "method": "POST",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "http://127.0.0.1:1880/motion",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 480,
+    "y": 140,
+    "wires": [
+      [
+        "tower-webhook-answer"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-answer",
+    "type": "debug",
+    "z": "tower-webhook",
+    "name": "the answer",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 620,
+    "y": 140,
+    "wires": []
+  },
+  {
+    "id": "tower-webhook-here",
+    "type": "comment",
+    "z": "tower-webhook",
+    "name": "The other side, as an example: an address\\n other programs on this computer can call.",
+    "info": "",
+    "x": 240,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "tower-webhook-in",
+    "type": "http in",
+    "z": "tower-webhook",
+    "name": "",
+    "url": "/motion",
+    "method": "post",
+    "upload": false,
+    "skipBodyParsing": false,
+    "swaggerDoc": "",
+    "x": 120,
+    "y": 380,
+    "wires": [
+      [
+        "tower-webhook-thanks"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-thanks",
+    "type": "function",
+    "z": "tower-webhook",
+    "name": "thank for it",
+    "func": "msg.payload = { thanks: `Motion at ${msg.payload.node} noted.` };\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 380,
+    "wires": [
+      [
+        "tower-webhook-out"
+      ]
+    ]
+  },
+  {
+    "id": "tower-webhook-out",
+    "type": "http response",
+    "z": "tower-webhook",
+    "name": "",
+    "statusCode": "200",
+    "headers": {},
+    "x": 500,
+    "y": 380,
+    "wires": []
+  }
+]

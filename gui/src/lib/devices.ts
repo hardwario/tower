@@ -22,19 +22,14 @@ function rank(name: string): number {
 
 /**
  * The images the wizard offers for a board: those made for it (the gateway for a Radio Dongle,
- * the rest for a Core Module), or all with `showAll`; in the products' order, unknown names last.
+ * the rest for a Core Module; the service refuses the others), in the products' order, unknown names last.
  */
-export function imagesFor(images: FirmwareImage[], board: BoardKind, showAll: boolean): FirmwareImage[] {
+export function imagesFor(images: FirmwareImage[], board: BoardKind): FirmwareImage[] {
   const fits = (i: FirmwareImage) =>
     board === "radio_dongle" ? i.board === "radio_dongle" : i.board !== "radio_dongle";
   return images
-    .filter((i) => showAll || fits(i))
+    .filter(fits)
     .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
-}
-
-/** Whether an image is a node's: one to pair after flashing. */
-export function isNodeImage(name: string): boolean {
-  return name.startsWith("radio_") && name !== "radio_gateway";
 }
 
 /**

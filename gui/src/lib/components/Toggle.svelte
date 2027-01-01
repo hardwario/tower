@@ -1,25 +1,49 @@
 <script lang="ts">
+  // A switch with its words; a click on them switches it too.
   let {
     checked,
     disabled = false,
     label,
+    hint,
     onchange,
-  }: { checked: boolean; disabled?: boolean; label: string; onchange: (v: boolean) => void } = $props();
+  }: {
+    checked: boolean;
+    disabled?: boolean;
+    label: string;
+    /** More about it, or why it is disabled. */
+    hint?: string;
+    onchange: (v: boolean) => void;
+  } = $props();
 </script>
 
-<button
-  type="button"
-  role="switch"
-  class="toggle"
-  aria-checked={checked}
-  aria-label={label}
-  {disabled}
-  onclick={() => onchange(!checked)}
->
-  <span class="knob"></span>
-</button>
+<label class={{ disabled }} title={hint}>
+  <button
+    type="button"
+    role="switch"
+    class="toggle"
+    aria-checked={checked}
+    aria-label={label}
+    {disabled}
+    onclick={() => onchange(!checked)}
+  >
+    <span class="knob"></span>
+  </button>
+  <span aria-hidden="true">{label}</span>
+</label>
 
 <style>
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  label.disabled {
+    color: var(--text-muted);
+    cursor: default;
+  }
   .toggle {
     position: relative;
     width: 36px;

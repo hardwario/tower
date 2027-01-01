@@ -2,13 +2,13 @@
 // `Live`, docs/gui/design.md, *`Live`*): subscribe first, remember which keys an event touched,
 // then apply the snapshot only where no event beat it.
 
-import { api, errorMessage, on } from "./api";
+import { api, on, type Events } from "./api";
 import { i18n, resolveLang } from "./i18n/index.svelte";
 import { theme } from "./theme.svelte";
 import type {
   AppInfo,
   BrokerState,
-  EventSample,
+  FlowsState,
   GatewayState,
   GatewayStats,
   GatewayStatus,
@@ -18,13 +18,9 @@ import type {
   Settings,
 } from "./types";
 
-/** Live events kept, newest first. */
-const EVENTS_KEPT = 500;
-
 class Live {
   ready = $state(false);
   app = $state<AppInfo | null>(null);
-  firstRun = $state(false);
   gateway = $state<GatewayState>({ state: "off" });
   link = $state<LinkState>({ state: "disconnected" });
   broker = $state<BrokerState>({ state: "off" });
@@ -33,19 +29,25 @@ class Live {
   pairing = $state<PairingState | null>(null);
   /** The registry in address order; replaced whole by the `nodes` event. */
   nodes = $state.raw<Node[]>([]);
-  events = $state.raw<EventSample[]>([]);
-  settings = $state<Settings | null>(null);
-  /** Why the last settings save failed, until the next one works. */
-  saveError = $state<string | null>(null);
+  /** What is stored, with the changes still on their way to it. */
+  settings = $state.raw<Settings | null>(null);
+  /** Why a change of the settings was not stored, until the next change. */
+  saveError = $state.raw<unknown>(null);
   /**
-   * The node whose join the user acknowledged, so the retained `gateway/pairing` stops showing it.
-   * It lasts until a window opens: a join comes only of a window, so the same node paired again
-   * shows again.
+   * Whether the join on the retained `gateway/pairing` is news. It is once a window was open while the app
+   * ran, whoever opened it, until the user acknowledges it: what a remote gateway retained from before is
+   * not, and the same node paired again is.
    */
-  private seenJoin = $state<string | null>(null);
+  private joinIsNews = $state(false);
+  /** Node-RED, for the Flows page. */
+  flows = $state.raw<FlowsState>({ state: "off" });
+  /** Why the window did not close when the user closed it. */
+  closing = $state<Events["closing"] | null>(null);
   /** Counts seconds, so relative times re-render. */
   tick = $state(0);
-  private pendingSaves = 0;
+  private stored: Settings | null = null;
+  /** The changes that are not stored yet, oldest first. */
+  private changes: ((s: Settings) => void)[] = [];
   private saving: Promise<void> = Promise.resolve();
 
   async init(): Promise<void> {
@@ -85,25 +87,27 @@ class Live {
         );
       }),
       on("node-event", (e) => {
-        this.events = [e, ...this.events].slice(0, EVENTS_KEPT);
         this.nodes = this.nodes.map((n) =>
           n.addr_num === e.addr ? { ...n, heard_ts: Math.max(n.heard_ts ?? 0, e.ts) } : n,
         );
       }),
       on("pairing", (p) => {
         fresh.add("pairing");
-        if (p?.state === "open") this.seenJoin = null;
+        if (p?.state === "open") this.joinIsNews = true;
         this.pairing = p;
       }),
+      on("flows-state", (f) => {
+        fresh.add("flows");
+        this.flows = f;
+      }),
+      on("closing", (why) => (this.closing = why)),
       on("settings-changed", (s) => {
         fresh.add("settings");
-        // An echo of a save still under way would undo later changes.
-        if (this.pendingSaves === 0) this.setSettings(s);
+        this.setStored(s);
       }),
     ]);
     const s = await api.snapshot();
     this.app = s.app;
-    this.firstRun = s.first_run;
     if (!fresh.has("gateway")) this.gateway = s.gateway;
     if (!fresh.has("link")) this.link = s.link;
     if (!fresh.has("broker")) this.broker = s.broker;
@@ -112,58 +116,57 @@ class Live {
       this.stats = s.stats;
     }
     if (!fresh.has("nodes")) this.nodes = sortNodes(s.nodes);
-    if (!fresh.has("pairing")) this.pairing = s.pairing;
-    if (!fresh.has("settings") || !this.settings) this.setSettings(s.settings);
+    if (!fresh.has("pairing")) {
+      this.pairing = s.pairing;
+      this.joinIsNews = s.pairing?.state === "open";
+    }
+    if (!fresh.has("flows")) this.flows = s.flows;
+    if (!fresh.has("settings")) this.setStored(s.settings);
     setInterval(() => this.tick++, 1000);
     this.ready = true;
   }
 
-  /** Store settings and apply the theme and the language at once. */
-  private setSettings(s: Settings) {
-    this.settings = s;
-    theme.apply(s.theme);
-    i18n.set(resolveLang(s.language, this.app?.system_language));
+  /** What is stored now; the changes on their way to it are shown on top. */
+  private setStored(stored: Settings) {
+    this.stored = stored;
+    const shown = structuredClone(stored);
+    for (const change of this.changes) change(shown);
+    this.settings = shown;
+    theme.apply(shown.theme);
+    i18n.set(resolveLang(shown.language, this.app?.system_language));
   }
 
   /**
-   * Persist settings: shown at once, saved one after another; only the reply to the last save
-   * replaces what the page shows. A failed save puts back what the back end has and says why.
+   * Change the settings: shown at once, stored one change after another, each on what is stored by then. One
+   * that cannot be stored is put back, which says why, and the others stay.
    */
-  async save(mutate: (s: Settings) => void): Promise<void> {
-    if (!this.settings) return;
-    const next = structuredClone($state.snapshot(this.settings)) as Settings;
-    mutate(next);
-    this.setSettings(next);
-    this.pendingSaves++;
-    const run = this.saving.then(async () => {
+  async save(change: (s: Settings) => void): Promise<void> {
+    if (!this.stored) return;
+    this.saveError = null;
+    this.changes.push(change);
+    this.setStored(this.stored);
+    this.saving = this.saving.then(async () => {
       try {
-        const saved = await api.saveSettings(structuredClone($state.snapshot(this.settings)) as Settings);
-        this.saveError = null;
-        if (this.pendingSaves === 1) this.setSettings(saved);
+        const next = structuredClone(this.stored as Settings);
+        change(next);
+        this.stored = await api.saveSettings(next);
       } catch (e) {
-        this.saveError = errorMessage(e);
-        try {
-          this.setSettings((await api.snapshot()).settings);
-        } catch {
-          // The back end is gone; the page shows the error.
-        }
-      } finally {
-        this.pendingSaves--;
+        this.saveError = e;
       }
+      this.changes.shift();
+      this.setStored(this.stored as Settings);
     });
-    this.saving = run;
-    return run;
+    return this.saving;
   }
 
   /** The node of a join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
   get join(): string | null {
-    const joined = this.pairing?.joined;
-    return joined && joined !== this.seenJoin ? joined : null;
+    return (this.joinIsNews && this.pairing?.joined) || null;
   }
 
   /** The user has seen the join on `gateway/pairing`: stop showing it. */
   acknowledgeJoin(): void {
-    this.seenJoin = this.pairing?.joined ?? null;
+    this.joinIsNews = false;
   }
 
   /** Whether the network can be reached: the gateway's broker link is up and speaks our schema. */

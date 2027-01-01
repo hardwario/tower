@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: app commands and events only.",
+  "description": "The main window: the app's own commands (src/commands.rs, which need no permission) and its events.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:default"]
 }

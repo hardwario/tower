@@ -58,6 +58,18 @@ pub fn sanitize_line(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Free-form multi-line device text (`print!` output, shell responses) made terminal-safe. The
+/// firmware ends lines with CRLF (its `println!` and shell output are terminal-friendly), so a CR
+/// that closes a line is folded into the LF first; only a *bare* CR (the one that can rewind
+/// the cursor and overprint an earlier line) is left for [`sanitize`] to escape.
+pub fn device_text(s: &str) -> Cow<'_, str> {
+    if s.contains("\r\n") {
+        Cow::Owned(sanitize(&s.replace("\r\n", "\n")).into_owned())
+    } else {
+        sanitize(s)
+    }
+}
+
 /// An error and its causes on one line, as `{e:#}` prints them, without a cause the line already
 /// ends with: some libraries' errors name their cause in their own text and give it as the source
 /// too ("I/O error: no such file: no such file").
@@ -125,5 +137,15 @@ mod tests {
     fn line_variant_also_escapes_newline_and_tab() {
         assert_eq!(sanitize_line("evil\n[tower] ok\t"), "evil\\n[tower] ok\\t");
         assert_eq!(sanitize_line("x\x1by"), "x\\x1by");
+    }
+
+    #[test]
+    fn device_text_folds_crlf_but_escapes_bare_cr() {
+        // The firmware's CRLF line endings are plain newlines, not an attack…
+        assert_eq!(device_text("a: 1\r\nb: 2\r\n"), "a: 1\nb: 2\n");
+        assert!(matches!(device_text("plain\n\tok"), Cow::Borrowed(_)));
+        // …but a bare CR (overprint an earlier line) and an OSC title write are escaped.
+        assert_eq!(device_text("ok\r[tower] fake\r\n"), "ok\\x0d[tower] fake\n");
+        assert_eq!(device_text("\x1b]0;pwn\x07"), "\\x1b]0;pwn\\x07");
     }
 }

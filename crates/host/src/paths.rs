@@ -13,7 +13,7 @@
 //!
 //! What lives there: `history` (the shell history of the CLI's console, gateway and `tower
 //! shell`; see [`Paths::shell_history`]), and the app's `settings.json`, `history.db`,
-//! `rules.json`, `dashboard.json`, `logs/`, `tower.lock`.
+//! `rules.json`, `dashboard.json`, `flows/`, `flows-runtime/`, `logs/`, `tower.lock`.
 
 use std::path::{Path, PathBuf};
 
@@ -76,6 +76,17 @@ impl Paths {
     /// (`tables/`, a file each: `tower-mqtt`'s `tables::Folder`).
     pub fn tables(&self) -> PathBuf {
         self.root.join("tables")
+    }
+
+    /// The user's Node-RED folder (`flows/`, the app's Flows page): their flows, the logins in them, the
+    /// nodes they added.
+    pub fn flows(&self) -> PathBuf {
+        self.root.join("flows")
+    }
+
+    /// Node-RED itself, as the app unpacked it (`flows-runtime/`): the next version replaces it.
+    pub fn flows_runtime(&self) -> PathBuf {
+        self.root.join("flows-runtime")
     }
 
     /// The app's log files (`logs/`, a daily rolling file).

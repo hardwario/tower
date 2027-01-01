@@ -1,0 +1,298 @@
+[
+  {
+    "id": "tower-chart",
+    "type": "tab",
+    "label": "Temperature chart",
+    "disabled": false,
+    "info": "",
+    "env": []
+  },
+  {
+    "id": "tower-broker",
+    "type": "mqtt-broker",
+    "name": "TOWER Playground",
+    "broker": "${TOWER_MQTT_URL}",
+    "port": "",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": true,
+    "tls": "tower-tls",
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "autoUnsubscribe": true
+  },
+  {
+    "id": "tower-tls",
+    "type": "tls-config",
+    "name": "TOWER Playground",
+    "verifyservercert": true
+  },
+  {
+    "id": "tower-dashboard",
+    "type": "ui-base",
+    "name": "Dashboard",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false,
+    "allowDebugView": true
+  },
+  {
+    "id": "tower-theme",
+    "type": "ui-theme",
+    "name": "TOWER",
+    "colors": {
+      "surface": "#fcfcfd",
+      "primary": "#0d74ce",
+      "bgPage": "#f9f9fb",
+      "groupBg": "#ffffff",
+      "groupOutline": "#d9d9e0"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "4px",
+      "widgetGap": "12px"
+    }
+  },
+  {
+    "id": "tower-page",
+    "type": "ui-page",
+    "name": "My nodes",
+    "ui": "tower-dashboard",
+    "path": "/nodes",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "tower-theme",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "3"
+      },
+      {
+        "name": "Tablet",
+        "px": "576",
+        "cols": "6"
+      },
+      {
+        "name": "Small Desktop",
+        "px": "768",
+        "cols": "9"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "tower-chart-group",
+    "type": "ui-group",
+    "name": "Temperatures",
+    "page": "tower-page",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "tower-chart-about",
+    "type": "comment",
+    "z": "tower-chart",
+    "name": "The temperatures of all nodes in one chart.\\n Press Deploy, then look at the Dashboard.",
+    "info": "",
+    "x": 240,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "tower-chart-nodes",
+    "type": "mqtt in",
+    "z": "tower-chart",
+    "name": "the nodes",
+    "topic": "tower/nodes/+",
+    "qos": "1",
+    "datatype": "auto-detect",
+    "broker": "tower-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 100,
+    "y": 140,
+    "wires": [
+      [
+        "tower-chart-name"
+      ]
+    ]
+  },
+  {
+    "id": "tower-chart-name",
+    "type": "function",
+    "z": "tower-chart",
+    "name": "remember the name",
+    "func": "// The gateway keeps one message for each node; an empty one says that the node was removed.\nconst names = flow.get(\"names\") || {};\nconst addr = msg.topic.split(\"/\").pop();\nif (msg.payload.addr) names[addr] = msg.payload.name || addr;\nelse delete names[addr];\nflow.set(\"names\", names);",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 290,
+    "y": 140,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "tower-chart-values",
+    "type": "mqtt in",
+    "z": "tower-chart",
+    "name": "temperatures",
+    "topic": "tower/nodes/+/state/temperature/+",
+    "qos": "1",
+    "datatype": "auto-detect",
+    "broker": "tower-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 100,
+    "y": 220,
+    "wires": [
+      [
+        "tower-chart-wait"
+      ]
+    ]
+  },
+  {
+    "id": "tower-chart-wait",
+    "type": "delay",
+    "z": "tower-chart",
+    "name": "after the names",
+    "pauseType": "delay",
+    "timeout": "1",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 290,
+    "y": 220,
+    "wires": [
+      [
+        "tower-chart-point"
+      ]
+    ]
+  },
+  {
+    "id": "tower-chart-point",
+    "type": "function",
+    "z": "tower-chart",
+    "name": "a line for each",
+    "func": "// tower/nodes/0x0000ab10/state/temperature/system\nconst parts = msg.topic.split(\"/\");\nconst addr = parts[parts.length - 4];\nif (typeof msg.payload.value !== \"number\") return null;\nconst names = flow.get(\"names\") || {};\nmsg.topic = `${names[addr] || addr} ${parts[parts.length - 1]}`;\nmsg.timestamp = msg.payload.ts * 1000;\nmsg.payload = msg.payload.value;\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 220,
+    "wires": [
+      [
+        "tower-chart-chart"
+      ]
+    ]
+  },
+  {
+    "id": "tower-chart-chart",
+    "type": "ui-chart",
+    "z": "tower-chart",
+    "group": "tower-chart-group",
+    "name": "",
+    "label": "°C, the last 24 hours",
+    "order": 1,
+    "chartType": "line",
+    "category": "topic",
+    "categoryType": "msg",
+    "xAxisLabel": "",
+    "xAxisProperty": "timestamp",
+    "xAxisPropertyType": "msg",
+    "xAxisType": "time",
+    "xAxisFormat": "",
+    "xAxisFormatType": "auto",
+    "xmin": "",
+    "xmax": "",
+    "yAxisLabel": "",
+    "yAxisProperty": "payload",
+    "yAxisPropertyType": "msg",
+    "ymin": "",
+    "ymax": "",
+    "bins": 10,
+    "action": "append",
+    "stackSeries": false,
+    "pointShape": "circle",
+    "pointRadius": 3,
+    "showLegend": true,
+    "removeOlder": "24",
+    "removeOlderUnit": "3600",
+    "removeOlderPoints": "",
+    "colors": [
+      "#0d74ce",
+      "#d97706",
+      "#16a34a",
+      "#dc2626",
+      "#7c3aed",
+      "#0891b2",
+      "#be185d",
+      "#65a30d",
+      "#57534e"
+    ],
+    "textColor": [
+      "#666666"
+    ],
+    "textColorDefault": true,
+    "gridColor": [
+      "#e5e5e5"
+    ],
+    "gridColorDefault": true,
+    "width": "12",
+    "height": "8",
+    "className": "",
+    "interpolation": "linear",
+    "x": 670,
+    "y": 220,
+    "wires": [
+      []
+    ]
+  }
+]

@@ -11,6 +11,8 @@
 
 use tower_mqtt::payload;
 
+use crate::console::{ConsoleLine, ConsoleState};
+use crate::flows::{FlowsLine, FlowsState};
 use crate::mqtt_log::MqttMessage;
 use crate::settings::Settings;
 use crate::state::{BrokerState, EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
@@ -34,6 +36,11 @@ pub trait Observer: Send + Sync + 'static {
     fn settings_changed(&self, _state: &ServiceState, _old: &Settings, _new: &Settings) {}
     /// A message for the MQTT explorer, as stored in the feed (secret values blanked).
     fn mqtt_message(&self, _state: &ServiceState, _message: &MqttMessage) {}
+    /// The open console's state, and the lines that are new, in batches; `None` once it is closed.
+    fn console(&self, _state: &ServiceState, _console: Option<&ConsoleState>, _new: &[ConsoleLine]) {}
+    fn flows(&self, _state: &ServiceState, _flows: &FlowsState) {}
+    /// New lines of Node-RED's log, in batches.
+    fn flows_log(&self, _state: &ServiceState, _new: &[FlowsLine]) {}
 }
 
 /// An observer that hears nothing (tests, a headless run).

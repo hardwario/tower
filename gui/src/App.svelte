@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The shell (docs/gui/design.md, *The sidebar and the page map*): tower-bridge's sidebar with
-  // every page of the plan; the pages not built yet say which version brings them.
+  // The shell (docs/gui/design.md, *The sidebar*): the sidebar with every page of the plan; the pages not
+  // built yet say so.
   import { onMount } from "svelte";
   import logo from "./assets/hardwario-tower.svg";
   import logoReversed from "./assets/hardwario-tower-reversed.svg";
@@ -9,30 +9,39 @@
   import Icon from "./lib/components/Icon.svelte";
   import PrefsSwitcher from "./lib/components/PrefsSwitcher.svelte";
   import StatusPill from "./lib/components/StatusPill.svelte";
+  import { consoleStore } from "./lib/console.svelte";
+  import { api } from "./lib/api";
+  import Confirm from "./lib/components/Confirm.svelte";
+  import { flows } from "./lib/flows.svelte";
+  import { explain } from "./lib/format";
   import { fill, plural, t } from "./lib/i18n/index.svelte";
   import { live } from "./lib/live.svelte";
+  import { nav, type Tab } from "./lib/nav.svelte";
   import { theme } from "./lib/theme.svelte";
   import ComingSoon from "./views/ComingSoon.svelte";
+  import Console from "./views/Console.svelte";
   import Devices from "./views/Devices.svelte";
-  import Mqtt from "./views/Mqtt.svelte";
+  import Flows from "./views/Flows.svelte";
+  import Messages from "./views/Messages.svelte";
   import Nodes from "./views/Nodes.svelte";
 
-  type Tab = "dashboard" | "nodes" | "rules" | "history" | "mqtt" | "devices" | "connect" | "settings" | "manual";
   const TABS: { key: Tab; icon: string }[] = [
     { key: "dashboard", icon: "gauge" },
     { key: "nodes", icon: "nodes" },
     { key: "rules", icon: "rules" },
+    { key: "flows", icon: "flow" },
     { key: "history", icon: "history" },
-    { key: "mqtt", icon: "mqtt" },
+    { key: "messages", icon: "message" },
     { key: "devices", icon: "usb" },
+    { key: "console", icon: "terminal" },
     { key: "connect", icon: "link" },
     { key: "settings", icon: "sliders" },
     { key: "manual", icon: "book" },
   ];
 
-  // The Nodes page is the first one built (T41); the Dashboard becomes the start page in T43.
-  let tab = $state<Tab>("nodes");
-  let failed = $state<string | null>(null);
+  const tab = $derived(nav.tab);
+  let failed = $state.raw<unknown>(null);
+  let main = $state<HTMLElement>();
 
   /** The sidebar folded to its icons; remembered on this machine. */
   const COLLAPSED_KEY = "tower-playground.sidebar.collapsed";
@@ -56,8 +65,20 @@
   }
 
   onMount(() => {
-    live.init().catch((e) => (failed = e instanceof Error ? e.message : String(e)));
+    Promise.all([live.init(), consoleStore.start(), flows.start()]).catch((e) => (failed = e));
   });
+
+  // Every page starts at its top.
+  $effect(() => {
+    if (tab === "flows") flows.visited = true;
+    main?.scrollTo({ top: 0 });
+  });
+
+  /** The window stays open, and the service asks the next time again. */
+  function stayOpen() {
+    live.closing = null;
+    void api.flowsUnsaved(flows.unsaved);
+  }
 
   /** Nodes silent for over four heartbeats: the count on the Nodes entry. */
   const lost = $derived(live.nodes.filter((n) => n.health === "lost").length);
@@ -81,7 +102,7 @@
           aria-current={tab === tab_.key ? "page" : undefined}
           title={collapsed ? t().nav[tab_.key] : undefined}
           aria-label={collapsed ? t().nav[tab_.key] : undefined}
-          onclick={() => (tab = tab_.key)}
+          onclick={() => (nav.tab = tab_.key)}
         >
           <Icon name={tab_.icon} size={16} />
           {#if !collapsed}<span>{t().nav[tab_.key]}</span>{/if}
@@ -96,7 +117,9 @@
         <PrefsSwitcher />
       </div>
       <div class="status">
-        {#if live.ready}<StatusPill />{/if}
+        {#if live.ready}
+          <button class="to-nodes" type="button" onclick={() => (nav.tab = "nodes")}><StatusPill /></button>
+        {/if}
         {#if live.broker.state === "listening"}
           <span class="muted small mono">{fill(t().nav.broker, { addr: live.broker.addr })}</span>
         {/if}
@@ -118,29 +141,40 @@
     </button>
   </aside>
 
-  <main>
-    {#if live.saveError}
+  <main bind:this={main}>
+    {#if live.closing === "flashing"}
+      <div class="closing" role="status"><Icon name="loader" size={14} />{t().common.closing}</div>
+    {:else if live.closing === "flows_unsaved"}
+      <div class="closing" role="alert">
+        <Icon name="flow" size={14} /><span>{t().flows.unsaved}</span>
+        <Confirm yes={t().flows.closeAnyway} onyes={() => api.closeWindow()} onno={stayOpen} />
+      </div>
+    {/if}
+    {#if live.saveError !== null}
       <div class="save-error" role="alert">
         <Icon name="warning" size={14} />
-        <span>{fill(t().common.saveFailed, { error: live.saveError })}</span>
+        <span>{fill(t().common.saveFailed, { error: explain(t(), live.saveError) })}</span>
         <button class="close" type="button" aria-label={t().common.close} onclick={() => (live.saveError = null)}>
           <Icon name="close" size={14} />
         </button>
       </div>
     {/if}
-    {#if failed}
-      <div class="center muted">{fill(t().common.backendError, { error: failed })}</div>
+    {#if failed !== null}
+      <div class="center muted">{fill(t().common.backendError, { error: explain(t(), failed) })}</div>
     {:else if !live.ready}
       <div class="center muted">{t().common.loading}</div>
     {:else if tab === "nodes"}
       <Nodes />
-    {:else if tab === "mqtt"}
-      <Mqtt />
+    {:else if tab === "messages"}
+      <Messages />
     {:else if tab === "devices"}
       <Devices />
-    {:else}
+    {:else if tab === "console"}
+      <Console />
+    {:else if tab !== "flows"}
       {#key tab}<ComingSoon title={t().nav[current.key]} icon={current.icon} />{/key}
     {/if}
+    {#if live.ready && flows.visited}<div class="kept" hidden={tab !== "flows"}><Flows /></div>{/if}
   </main>
 </div>
 
@@ -254,7 +288,7 @@
     height: 18px;
     padding: 0 5px;
     border-radius: 9px;
-    background: var(--critical);
+    background: var(--critical-fill);
     color: #fff;
     font-size: 11px;
     font-weight: 700;
@@ -272,7 +306,14 @@
     flex-direction: column;
     gap: 3px;
   }
-  .small {
+  .to-nodes {
+    padding: 0;
+    border: none;
+    background: none;
+    text-align: left;
+    cursor: pointer;
+  }
+  .status .small {
     font-size: 11.5px;
   }
   .about {
@@ -291,6 +332,17 @@
     overflow-y: auto;
     min-width: 0;
   }
+  .closing {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
   .save-error {
     position: sticky;
     top: 0;
@@ -303,6 +355,7 @@
     color: var(--critical);
     font-size: 13px;
   }
+  .closing span,
   .save-error span {
     flex: 1;
   }
@@ -334,6 +387,26 @@
   main :global(.page-head h1) {
     font-size: 22px;
     letter-spacing: -0.01em;
+  }
+  /* A page that is a tool, not a text: it fills the window, and a list in it scrolls (`fills`). In a
+     window too low for that the page scrolls. */
+  main :global(.view.full) {
+    height: 100%;
+    max-width: none;
+    padding-bottom: 18px;
+  }
+  main :global(.view.full > *) {
+    flex-shrink: 0;
+  }
+  main :global(.view.full > .fills) {
+    flex: 1 0 240px;
+    min-height: 0;
+  }
+  .kept {
+    height: 100%;
+  }
+  .kept[hidden] {
+    display: none;
   }
   .center {
     display: grid;

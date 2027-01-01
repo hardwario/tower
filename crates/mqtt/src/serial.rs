@@ -5,9 +5,12 @@
 //! (startup verification), so this thread never invents the "first open is fatal"
 //! policy: it inherits an open, verified link, which finds the dongle again when its cable was out
 //! (`tower_host::link`).
+//!
+//! A console may listen in ([`Tap`]): the port has one owner, so whoever wants the dongle's own shell and
+//! log while its gateway runs gets them through here.
 
 use std::io::Write;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 
 use tower_protocol::{Error, FrameDecoder, Msg, decode_msg};
 
@@ -22,6 +25,75 @@ pub enum Outbound {
     Frame(Vec<u8>),
     /// Pulse the dongle's reset line (the modem lines, as `tower reset` does): a hardware reboot.
     Reset,
+    /// Let a console listen in, in place of the one that did before.
+    Tap(Tap),
+}
+
+/// The serial thread's end of a console on the running gateway's dongle: it gets every frame the dongle
+/// sends, and its own frames go out between the engine's. Either end may hang up; the gateway does not
+/// notice.
+#[derive(Debug)]
+pub struct Tap {
+    pub heard: Sender<Heard>,
+    pub frames: Receiver<Vec<u8>>,
+}
+
+/// The console's end of a [`Tap`].
+#[derive(Debug)]
+pub struct Tapped {
+    /// Whether the link is up comes first. It hangs up when the gateway stops.
+    pub heard: Receiver<Heard>,
+    /// Encoded frames for the dongle. One sent while the link is down is dropped.
+    pub frames: Sender<Vec<u8>>,
+}
+
+/// What a console on the gateway's dongle hears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// A frame from the dongle, its COBS framing taken off.
+    Frame(Vec<u8>),
+    /// The link is up, on this port.
+    Up(String),
+    Down,
+}
+
+/// Both ends of a console's line.
+pub fn tap() -> (Tap, Tapped) {
+    let (heard_tx, heard) = channel();
+    let (frames, frames_rx) = channel();
+    let tap = Tap {
+        heard: heard_tx,
+        frames: frames_rx,
+    };
+    (tap, Tapped { heard, frames })
+}
+
+/// The console that listens in, if one does: gone at the first sign that its other end is.
+#[derive(Default)]
+struct Listener(Option<Tap>);
+
+impl Listener {
+    fn tell(&mut self, heard: Heard) {
+        self.0.take_if(|tap| tap.heard.send(heard).is_err());
+    }
+
+    /// The next frame it has for the dongle.
+    fn frame(&mut self) -> Option<Vec<u8>> {
+        match self.0.as_ref()?.frames.try_recv() {
+            Ok(frame) => Some(frame),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.0 = None;
+                None
+            }
+        }
+    }
+
+    fn up(&mut self, port: &str) {
+        // What it sent while the link was down is late.
+        while self.frame().is_some() {}
+        self.tell(Heard::Up(port.to_string()));
+    }
 }
 
 /// Decode one inner frame into an owned engine message (`None` = not engine-relevant).
@@ -71,7 +143,7 @@ pub fn to_serial_msg(inner: &[u8]) -> Option<SerialMsg> {
         },
         Msg::GatewayEvent(event) => SerialMsg::Gateway(event),
         Msg::Dropped(d) => SerialMsg::Dropped(d.count),
-        // Shell/completions traffic belongs to `tower shell`, not the gateway; the
+        // Shell/completions traffic belongs to a console ([`Tap`]), not the gateway; the
         // host→target types never arrive here.
         _ => return None,
     })
@@ -117,13 +189,20 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 512];
     let mut foreign = false;
-    let down = |error: String| input.send(Input::SerialDown { error }).is_ok();
+    let mut listener = Listener::default();
+    let down = |error: String, listener: &mut Listener| {
+        listener.tell(Heard::Down);
+        input.send(Input::SerialDown { error }).is_ok()
+    };
     loop {
         // Outbound first: mgmt requests are latency-sensitive (the TUI is waiting). While the link is
         // down there is nothing to read, and the time until the next try passes here.
         loop {
             let next = if link.is_up() {
-                frames.try_recv()
+                frames.try_recv().or_else(|e| match e {
+                    TryRecvError::Empty => listener.frame().map(Outbound::Frame).ok_or(e),
+                    TryRecvError::Disconnected => Err(e),
+                })
             } else {
                 frames.recv_timeout(link.retry_in()).map_err(|e| match e {
                     RecvTimeoutError::Timeout => TryRecvError::Empty,
@@ -131,6 +210,15 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
                 })
             };
             let done = match next {
+                Ok(Outbound::Tap(tap)) => {
+                    listener.0 = Some(tap);
+                    if link.is_up() {
+                        listener.up(link.port());
+                    } else {
+                        listener.tell(Heard::Down);
+                    }
+                    continue;
+                }
                 // A frame issued while down is dropped (the engine's op timeout and its
                 // resync-on-reconnect own the recovery story), and so is a reset: the reconnect finds
                 // the dongle as it is.
@@ -150,7 +238,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
                 // Half a frame may have gone out: whatever failed, start over on a new handle.
                 link.close();
                 dec.reset();
-                if !down(error) {
+                if !down(error, &mut listener) {
                     return;
                 }
             }
@@ -165,6 +253,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
                 {
                     return;
                 }
+                listener.up(link.port());
             }
             continue;
         }
@@ -172,8 +261,9 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
         match read_some(&mut link, &mut buf) {
             Ok(n) => {
                 for &b in &buf[..n] {
-                    if let Some(inner) = dec.push(b)
-                        && let Some(msg) = to_serial_msg(inner)
+                    let Some(inner) = dec.push(b) else { continue };
+                    listener.tell(Heard::Frame(inner.to_vec()));
+                    if let Some(msg) = to_serial_msg(inner)
                         && let Some(msg) = schema_gate(&mut foreign, msg)
                         && input.send(Input::SerialFrame(msg)).is_err()
                     {
@@ -183,7 +273,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
             }
             Err(e) => {
                 dec.reset();
-                if !down(e.to_string()) {
+                if !down(e.to_string(), &mut listener) {
                     return;
                 }
             }
@@ -469,5 +559,66 @@ mod tests {
     fn a_failed_read_is_a_lost_dongle() {
         let told = told(MockPort::new(a_frame()).failing(std::io::ErrorKind::BrokenPipe));
         assert!(matches!(told[0], Input::SerialDown { .. }), "{told:?}");
+    }
+
+    /// A console on the running gateway's dongle hears what the engine hears and what it does not, its
+    /// frames go to the dongle, and the gateway goes on without it.
+    #[test]
+    fn a_console_listens_in() {
+        let (input, inputs) = channel();
+        let (frames, outbound) = channel();
+        let answer = ShellResponse {
+            cmd_id: 1,
+            chunk: 0,
+            end: Some(ShellResult::Ok),
+            text: "hi",
+        };
+        let mut wire = [0u8; MAX_WIRE];
+        let n = encode_frame(MsgType::ShellResponse, 0, &answer, &mut wire).unwrap();
+        let port = MockPort::new([&wire[..n], &a_frame()].concat());
+        let written = port.written();
+
+        let (tap, console) = tap();
+        console.frames.send(b"early".to_vec()).unwrap();
+        frames.send(Outbound::Tap(tap)).unwrap();
+        let thread = std::thread::spawn(move || run(Link::mock("/dev/ttyTEST", port), input, outbound));
+        let soon = std::time::Duration::from_secs(5);
+        let heard = || console.heard.recv_timeout(soon).unwrap();
+        assert_eq!(heard(), Heard::Up("/dev/ttyTEST".into()));
+        let Heard::Frame(first) = heard() else {
+            panic!("a frame")
+        };
+        assert!(matches!(decode_msg(&first), Ok((_, Msg::ShellResponse(r))) if r.text == "hi"));
+        assert!(matches!(heard(), Heard::Frame(_)));
+        let engine = inputs.recv_timeout(soon).unwrap();
+        assert!(matches!(engine, Input::SerialFrame(SerialMsg::Dropped(4))));
+
+        console.frames.send(b"from the console".to_vec()).unwrap();
+        while written.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        drop(console);
+        frames
+            .send(Outbound::Frame(b", from the engine".to_vec()))
+            .unwrap();
+        drop(frames);
+        thread.join().unwrap();
+        // What the console sent before the link was known to be up is not among it.
+        assert_eq!(*written.lock().unwrap(), b"from the console, from the engine");
+    }
+
+    #[test]
+    fn a_console_hears_that_the_dongle_is_lost() {
+        let (input, _inputs) = channel();
+        let (frames, outbound) = channel();
+        let (tap, console) = tap();
+        frames.send(Outbound::Tap(tap)).unwrap();
+        let port = MockPort::new(a_frame()).failing(std::io::ErrorKind::BrokenPipe);
+        let thread = std::thread::spawn(move || run(Link::mock("/dev/ttyTEST", port), input, outbound));
+        assert!(matches!(console.heard.recv().unwrap(), Heard::Up(_)));
+        assert_eq!(console.heard.recv().unwrap(), Heard::Down);
+        drop(frames);
+        thread.join().unwrap();
+        assert!(console.heard.recv().is_err(), "it hangs up with the gateway");
     }
 }

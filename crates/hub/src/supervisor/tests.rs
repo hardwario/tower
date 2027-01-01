@@ -14,11 +14,12 @@ use tower_mqtt::probe::Wanted;
 use tower_mqtt::serial::Outbound;
 
 use super::*;
+use crate::console::Cable;
 use crate::devices::{Described, DeviceError, Role};
 use crate::scenario::{Scenario, SimCmd};
 use crate::simulate::{FakeDongle, SimRequest, device_info};
 use crate::state::LinkState;
-use crate::{Error, Paths, Request, Service, ServiceConfig, ServiceHandle, Silent, payload};
+use crate::{Error, Paths, Request, Service, ServiceConfig, ServiceHandle, payload};
 
 const A: &str = "bc-usb-dongle-a";
 const B: &str = "bc-usb-dongle-b";
@@ -49,19 +50,26 @@ fn a_refusal_says_what_to_do_in_the_app() {
     };
     assert_eq!(
         refused_because(&node, A),
-        "/dev/a is a Radio Dongle running \"radio_button\", not the gateway firmware: flash \
-         radio_gateway onto it"
+        (
+            RefusedWhy::OtherFirmware,
+            "/dev/a is a Radio Dongle running \"radio_button\", not the gateway firmware: flash \
+             radio_gateway onto it"
+                .to_string()
+        )
     );
     // A board that may be a node is not one to flash.
     assert_eq!(
         refused_because(&node, "DO00DEFS"),
-        "/dev/a runs \"radio_button\", not the gateway firmware"
+        (
+            RefusedWhy::OtherBoard,
+            "/dev/a runs \"radio_button\", not the gateway firmware".to_string()
+        )
     );
     // The other refusals keep the bridge's words.
     let mute = Refusal::DeviceTimeout {
         port: "/dev/a".into(),
     };
-    assert_eq!(refused_because(&mute, A), mute.to_string());
+    assert_eq!(refused_because(&mute, A), (RefusedWhy::Silent, mute.to_string()));
 }
 
 fn open_error(kind: OpenErrorKind) -> StartError {
@@ -91,8 +99,12 @@ fn every_failed_start_has_its_state_and_its_next_try() {
     assert!(matches!(state, GatewayState::Busy { .. }), "{state:?}");
     assert_eq!(next, Next::After(BUSY_EVERY));
 
+    let lost = |state: &GatewayState| match state {
+        GatewayState::Lost { why, .. } => *why,
+        other => panic!("{other:?}"),
+    };
     let (state, next) = after(StartError::Config(ConfigError::Prefix("a bad prefix".into())));
-    assert!(matches!(state, GatewayState::Lost { .. }), "{state:?}");
+    assert_eq!(lost(&state), LostWhy::Settings);
     assert_eq!(next, Next::Settings);
 
     // The broker's port in use is not the dongle's.
@@ -101,11 +113,11 @@ fn every_failed_start_has_its_state_and_its_next_try() {
         error: std::io::ErrorKind::AddrInUse.into(),
     };
     let (state, next) = after(StartError::Broker(taken));
-    assert!(matches!(state, GatewayState::Lost { .. }), "{state:?}");
+    assert_eq!(lost(&state), LostWhy::Broker);
     assert_eq!(next, Next::After(BROKER_EVERY));
 
     let (state, next) = after(open_error(OpenErrorKind::NotFound));
-    assert!(matches!(state, GatewayState::Lost { .. }), "{state:?}");
+    assert_eq!(lost(&state), LostWhy::Other);
     assert_eq!(next, Next::After(LOST_EVERY));
 }
 
@@ -253,6 +265,10 @@ impl Usb for Bench {
         })
     }
 
+    fn console(&self, _port: &str) -> Result<Box<dyn Cable>, OpenError> {
+        unreachable!("no test here opens one")
+    }
+
     fn start(&self, port: &str, config: BridgeConfig, _hub: &Sender<HubMsg>) -> Result<Bridge, StartError> {
         let mut dongles = self.dongles();
         let dongle = dongles.iter_mut().find(|d| d.plugged && d.port == port).unwrap();
@@ -303,14 +319,7 @@ impl Rig {
         drop(free);
         settings.gateway.dongle = chosen.map(String::from);
         settings.save(&paths.settings()).unwrap();
-        let config = ServiceConfig {
-            paths: paths.clone(),
-            simulated: None,
-            program: "tower-hub-test".into(),
-            version: "0".into(),
-            firmware_dir: None,
-            observer: Arc::new(Silent),
-        };
+        let config = ServiceConfig::test(paths.clone());
         let service = Service::start_with(config, bench.clone()).unwrap();
         Self {
             hub: service.handle(),

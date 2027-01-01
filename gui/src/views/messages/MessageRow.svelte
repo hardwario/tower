@@ -6,7 +6,7 @@
   import { clock } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { pretty } from "../../lib/json-tokens";
-  import { shortTopic } from "../../lib/topic-filter";
+  import { repeatable, shortTopic } from "../../lib/topic-filter";
   import type { MqttMessage } from "../../lib/types";
   import Payload from "./Payload.svelte";
 
@@ -36,10 +36,10 @@
   const line = $derived(message.payload === null ? null : message.payload.replace(/\s+/g, " ").slice(0, 400));
   const dirLabel = $derived(
     message.direction === "to_gateway"
-      ? t().mqtt.toGateway
+      ? t().messages.toGateway
       : message.direction === "from_gateway"
-        ? t().mqtt.fromGateway
-        : t().mqtt.other,
+        ? t().messages.fromGateway
+        : t().messages.other,
   );
 
   async function copy(what: "topic" | "payload") {
@@ -62,11 +62,11 @@
       <Icon name={message.direction === "to_gateway" ? "arrow-in" : message.direction === "from_gateway" ? "arrow-out" : "minus"} size={13} />
     </span>
     <span class="topic mono" title={message.topic}>{shortTopic(message.topic, prefix)}</span>
-    {#if message.retained}<span class="chip">{t().mqtt.retained}</span>{/if}
-    {#if message.ours}<span class="ours" title={t().mqtt.ours}><Icon name="send" size={12} /></span>{/if}
+    {#if message.retained}<span class="chip">{t().messages.retained}</span>{/if}
+    {#if message.ours}<span class="ours" title={t().messages.ours}><Icon name="send" size={12} /></span>{/if}
     <span class="payload mono">
       {#if line === null}
-        <span class="muted">{fill(t().mqtt.binary, { n: message.size })}</span>
+        <span class="muted">{fill(t().messages.binary, { n: message.size })}</span>
       {:else}
         <Payload text={line} />
       {/if}
@@ -80,22 +80,28 @@
       <div class="foot">
         <span class="muted small mono" title={message.topic}>{message.topic}</span>
         <span class="muted small">QoS {message.qos} · {message.size} B</span>
-        {#if message.truncated}<span class="chip warn">{t().mqtt.truncated}</span>{/if}
+        {#if message.truncated}<span class="chip warn">{t().messages.truncated}</span>{/if}
         <span class="spacer"></span>
         <button class="btn ghost small" type="button" onclick={() => copy("topic")}>
-          <Icon name={copied === "topic" ? "check" : "copy"} size={13} />{t().mqtt.copyTopic}
+          <Icon name={copied === "topic" ? "check" : "copy"} size={13} />{t().messages.copyTopic}
         </button>
         {#if message.payload !== null}
           <button class="btn ghost small" type="button" onclick={() => copy("payload")}>
-            <Icon name={copied === "payload" ? "check" : "copy"} size={13} />{t().mqtt.copyPayload}
+            <Icon name={copied === "payload" ? "check" : "copy"} size={13} />{t().messages.copyPayload}
           </button>
         {/if}
         <button class="btn ghost small" type="button" aria-pressed={pinned} onclick={onpin}>
-          <Icon name="pin" size={13} />{pinned ? t().mqtt.unpin : t().mqtt.pin}
+          <Icon name="pin" size={13} />{pinned ? t().messages.unpin : t().messages.pin}
         </button>
         {#if message.payload !== null}
-          <button class="btn ghost small" type="button" onclick={onrepublish}>
-            <Icon name="send" size={13} />{t().mqtt.publishAgain}
+          <button
+            class="btn ghost small"
+            type="button"
+            disabled={!repeatable(message)}
+            title={repeatable(message) ? undefined : t().messages.notWhole}
+            onclick={onrepublish}
+          >
+            <Icon name="send" size={13} />{t().messages.publishAgain}
           </button>
         {/if}
       </div>
@@ -104,7 +110,7 @@
 </div>
 
 <style>
-  .row + :global(.row) {
+  .row:not(:first-child) {
     border-top: 1px solid var(--border);
   }
   .row.open {
@@ -211,9 +217,6 @@
     white-space: nowrap;
     -webkit-user-select: text;
     user-select: text;
-  }
-  .small {
-    font-size: 12px;
   }
   .btn.small {
     height: 26px;

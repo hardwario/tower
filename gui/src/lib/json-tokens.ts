@@ -1,4 +1,4 @@
-// A payload split into tokens for highlighting (the MQTT page): JSON keys, strings, numbers,
+// A payload split into tokens for highlighting (the Messages page): JSON keys, strings, numbers,
 // literals and the rest. Works on any text: what is not JSON comes out as plain tokens, so a
 // malformed or cut payload still renders. Rendered as text nodes, never as HTML.
 

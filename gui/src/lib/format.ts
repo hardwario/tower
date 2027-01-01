@@ -1,7 +1,12 @@
 // Formatting shared by the pages: relative times, durations, node addresses.
 
-import { fill, plural, type Messages } from "./i18n/index.svelte";
-import { errorCode, errorMessage } from "./api";
+import { fill, i18n, plural, type Messages } from "./i18n/index.svelte";
+import { errorCode, errorMessage, refusalCode } from "./api";
+
+/** A Unix time in seconds as the date and the time, for where "3 min ago" is not enough. */
+export function exactTime(ts: number | null): string | undefined {
+  return ts === null ? undefined : new Date(ts * 1000).toLocaleString(i18n.locale);
+}
 
 /** "just now", "12 s ago", "3 min ago", ... for a Unix time in seconds; `null` is "never". */
 export function ago(m: Messages, ts: number | null, nowMs: number = Date.now()): string {
@@ -42,11 +47,18 @@ export function nameBytes(name: string): number {
 
 export const NAME_MAX_BYTES = 16;
 
-/** A command's error for people: the known codes translated, the gateway's own words otherwise. */
+/**
+ * A command's error for people: the known codes translated, the service's own words otherwise. A
+ * translation may have them in it (`{message}`), where they say more than the code does.
+ */
 export function explain(m: Messages, e: unknown): string {
-  const code = errorCode(e);
-  if (code && code in m.errors) return m.errors[code as keyof Messages["errors"]];
-  return errorMessage(e);
+  const message = errorMessage(e);
+  const text = lookup(m.refusals, refusalCode(e)) ?? lookup(m.errors, errorCode(e));
+  return text ? fill(text, { message }) : message;
+}
+
+function lookup(texts: Record<string, string>, code: string | undefined): string | undefined {
+  return code && Object.hasOwn(texts, code) ? texts[code] : undefined;
 }
 
 /** A message's time of day with milliseconds, `HH:MM:SS.mmm` (local time). */

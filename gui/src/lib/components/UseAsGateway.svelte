@@ -3,12 +3,13 @@
   // another dongle is chosen, plugged in or not, it asks once first, as that one's nodes go out of
   // sight; otherwise one click does.
   import { api } from "../api";
+  import { boards } from "../boards.svelte";
   import { explain } from "../format";
   import { t } from "../i18n/index.svelte";
   import { live } from "../live.svelte";
   import Icon from "./Icon.svelte";
 
-  let { usbSerial, onbusy }: { usbSerial: string; onbusy?: (busy: boolean) => void } = $props();
+  let { port, usbSerial }: { port: string; usbSerial: string } = $props();
 
   let step = $state<"idle" | "asking" | "checking">("idle");
   let error = $state<string | null>(null);
@@ -16,14 +17,13 @@
   async function choose() {
     step = "checking";
     error = null;
-    onbusy?.(true);
     try {
-      await api.chooseDongle(usbSerial);
+      // The board is not asked what it runs meanwhile: that would take its port from the check.
+      await boards.hold(port, () => api.chooseDongle(usbSerial));
     } catch (e) {
       error = explain(t(), e);
     } finally {
       step = "idle";
-      onbusy?.(false);
     }
   }
 
@@ -63,8 +63,5 @@
   .answers {
     display: flex;
     gap: 6px;
-  }
-  .error {
-    color: var(--critical);
   }
 </style>

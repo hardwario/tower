@@ -14,8 +14,10 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "allowJs": false
+    "allowJs": false,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
   },
   "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
-  "include": ["src/**/*.ts", "src/**/*.svelte", "scripts/**/*.ts", "*.config.ts"]
+  "include": ["src/**/*.ts", "node-red/src/**/*.ts", "src/**/*.svelte", "scripts/**/*.ts", "*.config.ts"]
 }

@@ -27,8 +27,17 @@ describe("format", () => {
 
   it("translates known error codes and keeps the gateway's words otherwise", () => {
     expect(explain(en, { code: "timeout", message: "x" })).toBe(en.errors.timeout);
-    expect(explain(en, { code: "failed", message: "unknown node" })).toBe("unknown node");
+    expect(explain(en, { code: "new_one", message: "unknown node" })).toBe("unknown node");
+    expect(explain(en, { code: "failed", message: "no luck" })).toContain("no luck");
     expect(explain(en, "plain")).toBe("plain");
+    expect(explain(en, new Error("plain"))).toBe("plain");
+    expect(explain(en, { code: "toString", message: "x" })).toBe("x");
+  });
+
+  it("says why the gateway refused, in its own words where the code does not say it all", () => {
+    const refused = (refusal: string) => ({ code: "refused", refusal, message: 'name "x" is taken' });
+    expect(explain(en, refused("full"))).toBe(en.refusals.full);
+    expect(explain(en, refused("bad_argument"))).toBe('The gateway refused it: name "x" is taken');
   });
 });
 

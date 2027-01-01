@@ -35,7 +35,7 @@ change goes.
 | `crates/` | The shared crates: the wire (`protocol`), the decisions the firmware builds on (`kv`, `net`, `radio`, `gateway`, `shell`, `hmi`, `strip`, `taf`, `modules`; `no_std`, no hardware), the host libraries (`flasher`, `host`, `mqtt`, `hub`, `rules`), the simulated network (`sim`, tests only) |
 | `firmware/` | `tower-sdk` (library `tower`): the SDK in `src/`, `examples/` to learn from, `bench/` (tests and instruments for the boards), `apps/` (the products). Its **own Cargo workspace** |
 | `cli/` | `tower-cli`, the `tower` binary |
-| `gui/` | `tower-gui`, TOWER Playground (Tauri 2 + Svelte 5): an npm project and `src-tauri`. Its design: `docs/gui/design.md` |
+| `gui/` | `tower-gui`, TOWER Playground (Tauri 2 + Svelte 5): an npm project, `src-tauri`, and `node-red/` (what the Flows page runs, an npm project of its own). Its design: `docs/gui/design.md` |
 | `hil/` | `tower-hil`, the hardware-in-the-loop bench |
 | `fuzz/` | The fuzz targets, a workspace of their own |
 | `tools/`, `firmware/tools/`, `crates/*/tools/` | Python scripts behind the recipes |
@@ -82,7 +82,7 @@ just check                     # every hardware-free gate CI runs, both workspac
 just test                      # host workspace tests (cargo test --workspace --exclude tower-gui --locked)
 just fw <recipe...>            # a firmware/justfile recipe, run inside firmware/
 just hil <recipe...>           # a hil/justfile recipe, run inside hil/
-just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, install)
+just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, flows, install)
 just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just versions                  # one version everywhere (tools/version.py)
@@ -100,8 +100,8 @@ on the firmware's compact SHA-256 backend (`test-sha2-compact`), `tower-hil --fe
 compile, the fuzz targets compile, the no_std build of the shared crates, rustdoc) + `check-firmware`
 (`just fw ci`: fmt, MCU build, RAM budget, clippy, the two-board examples' other roles, rustdoc, the
 lists of the recipes and the documents; plus `just fw build example blinky`) + `audit` (`cargo audit` on all three lockfiles, `npm audit`
-on the app's) + `gui check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
-browser preview in Chrome, the bundle, clippy and tests of `tower-gui`) + `notices --check`
+on the app's and on Node-RED's) + `gui check` (`npm ci`, svelte-check, the unit tests, the UI smoke test of the
+browser preview in Chrome, the bundle, clippy and tests of `tower-gui`, the real Node-RED as the app runs it) + `notices --check`
 (`THIRD-PARTY-NOTICES.md` and `firmware/THIRD-PARTY-NOTICES.md` up to date).
 It needs `flip-link`, `cargo-binutils`, `cargo-audit`, `python3` >= 3.11, Node >= 24 with npm,
 Chrome, and network access for the advisory DB.
@@ -157,7 +157,7 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
 - `vX.Y.Z` releases the one release line (D23): `.github/workflows/release.yml` checks that the
   tag is the version every file states (`tools/version.py --check`), the commit is on `main` and CI
   is green for it, then builds TOWER Playground (`tower-gui-vX.Y.Z-macos-universal.dmg`,
-  `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-windows-x64-portable.exe`), the `tower` archives
+  `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-windows-x64-setup.exe`, `-windows-x64-portable.zip`), the `tower` archives
   (`tower-cli-vX.Y.Z-<target>`, every Linux target in a cross image so the binary needs glibc 2.28 at
   most, macOS one universal binary) and `tower-firmware-vX.Y.Z.zip` (`just fw bundle`: the product
   firmware of the same commit, the matched set for both programs), with checksums and signed build-provenance
@@ -244,7 +244,8 @@ user asks).
   that read workflow runs, release's `verify` and the nightly's `gate`); checkouts use
   `persist-credentials: false`; every cargo call is `--locked`; `cargo-audit` checks all three
   lockfiles (host, firmware, fuzz; vulnerabilities fail, unmaintained warnings don't) and `npm
-  audit` the app's (`npm ci` installs exactly `gui/package-lock.json`). Security reports go
+  audit` the app's two (`npm ci` installs exactly `gui/package-lock.json` and `gui/node-red/package-lock.json`;
+  the exceptions of Node-RED's are in `gui/scripts/flows-audit.ts`). Security reports go
   through GitHub private vulnerability reporting
   (`SECURITY.md`). The threat model, mechanisms and residual risks are in `docs/security-model.md`:
   update it with any change to keys, counters, pairing, the MQTT access policy or readout

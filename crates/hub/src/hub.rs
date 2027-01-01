@@ -27,7 +27,9 @@ use tower_mqtt::tls::{self, Target};
 use tower_mqtt::topics::{self, Published};
 
 use crate::api;
+use crate::console::{self, Ask, Board, ConsoleLink, ConsoleState};
 use crate::error::Error;
+use crate::flows::{self, FlowsState, FlowsWhy};
 use crate::link::{self, Link};
 use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
@@ -36,7 +38,7 @@ use crate::observer::Observer;
 use crate::service::ServiceHandle;
 use crate::settings::{GatewayMode, Settings, login};
 use crate::simulate::SimRequest;
-use crate::state::{EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample};
+use crate::state::{EventSample, GatewayState, LinkState, LostWhy, NodeState, ServiceState, StateSample};
 use crate::supervisor;
 
 /// The observer's periodic refresh.
@@ -115,6 +117,13 @@ pub(crate) struct Hub {
     sim: Option<Sender<SimRequest>>,
     /// The gateway's supervisor; `None` when its thread could not start.
     supervisor: Option<supervisor::Handle>,
+    /// The open console, if one is, the board of the last one, and the number of its `ConsoleSaid`.
+    console: Option<console::Handle>,
+    console_board: Option<Board>,
+    console_generation: u64,
+    /// Node-RED's thread, from the first time the user wants it, and the broker its flows use.
+    flows: Option<flows::Handle>,
+    flows_mqtt: flows::Mqtt,
     /// The normalized prefix the link reads.
     prefix: String,
     /// Stopped when replaced and when the thread ends (its `Drop`).
@@ -181,6 +190,11 @@ impl Hub {
             tx,
             sim: None,
             supervisor: None,
+            console: None,
+            console_board: None,
+            console_generation: 0,
+            flows: None,
+            flows_mqtt: flows::Mqtt::default(),
             link: None,
             generation: 0,
             connected: false,
@@ -221,15 +235,23 @@ impl Hub {
         // The end, in this order. The stop is known (a call that waits for a node sees it and
         // answers `Stopped`). Then the requests still queued are dropped with the channel, and
         // no new one can be sent. The gateway ends next: a program that exits right after would
-        // otherwise cut it off, and the dongle would restart as its port closes. Then the hub itself,
+        // otherwise cut it off, and the dongle would restart as its port closes (so would the board of an
+        // open console). Then the hub itself,
         // its fields in their order: its link stops,
         // the answers still owed are dropped, the API server stops (it gives the answers in flight
         // a moment to leave), and the data folder is released last, when nothing can write into
         // it any more. Every reply dropped here reads as `Error::Stopped` to its caller.
         drop(stopped);
         drop(rx);
+        if let Some(console) = self.console.take() {
+            console.end();
+        }
         if let Some(supervisor) = self.supervisor.take() {
             supervisor.wait();
+        }
+        // It began to end with the stop flag, beside the gateway.
+        if let Some(flows) = self.flows.take() {
+            flows.wait();
         }
         drop(self);
     }
@@ -249,9 +271,10 @@ impl Hub {
         }
         match settings.gateway.mode {
             // The link follows the gateway (`BrokerReady`).
-            GatewayMode::Local => {}
+            GatewayMode::Local => self.flows_mqtt = expected_broker(&settings),
             GatewayMode::Remote => self.connect_remote(&settings),
         }
+        self.sync_flows();
     }
 
     /// Hand newer settings to the supervisor: it starts the gateway again with them, or leaves it
@@ -261,6 +284,7 @@ impl Hub {
         let taken = (self.supervisor.as_ref()).is_some_and(|supervisor| supervisor.retune(settings));
         if !taken && mode == GatewayMode::Local {
             self.set_gateway(GatewayState::Lost {
+                why: LostWhy::Other,
                 error: "the gateway's supervisor does not run: start the app again".into(),
             });
         }
@@ -339,7 +363,138 @@ impl Hub {
                 self.state.mqtt_ring().clear();
                 let _ = reply.send(Ok(()));
             }
+            HubMsg::OpenConsole { board, reply } => {
+                let _ = reply.send(self.open_console(board));
+            }
+            HubMsg::CloseConsole { reply } => {
+                self.console = None;
+                self.set_console(None);
+                let _ = reply.send(Ok(()));
+            }
+            HubMsg::AskConsole(ask) => self.ask_console(ask),
+            HubMsg::ClearConsole { reply } => {
+                self.state.console_log().clear();
+                let _ = reply.send(Ok(()));
+            }
+            HubMsg::ConsoleSaid {
+                generation,
+                state,
+                said,
+            } if generation == self.console_generation && self.console.is_some() => {
+                let new = self.state.console_log().push(said);
+                self.state.write().console = Some(state.clone());
+                self.observer.console(&self.state, Some(&state), &new);
+            }
+            HubMsg::ConsoleSaid { .. } => {}
+            HubMsg::Flows(flows) => self.set_flows(flows),
+            HubMsg::FlowsLog(new) => {
+                let new = self.state.flows_lines().push(new);
+                self.observer.flows_log(&self.state, &new);
+            }
+            HubMsg::OpenFlows { reply } => match &self.flows {
+                Some(flows) => flows.open(reply),
+                None => drop(reply.send(Err(Error::FlowsNotRunning))),
+            },
+            HubMsg::RestartFlows { reply } => {
+                let _ = reply.send(match &self.flows {
+                    Some(flows) => {
+                        flows.restart();
+                        Ok(())
+                    }
+                    None => Err(Error::FlowsNotRunning),
+                });
+            }
             HubMsg::Shutdown => {}
+        }
+    }
+
+    /// Open the console on `board`; on the board it is open on already, it stays as it is. The lines of
+    /// another board go.
+    fn open_console(&mut self, board: Board) -> Result<(), Error> {
+        if (self.console.as_ref()).is_some_and(|open| open.board.is(&board)) {
+            return Ok(());
+        }
+        self.console = None;
+        self.console_generation += 1;
+        if !(self.console_board.as_ref()).is_some_and(|last| last.is(&board)) {
+            self.state.console_log().clear();
+        }
+        self.console_board = Some(board.clone());
+        let state = ConsoleState {
+            port: board.port.clone(),
+            board: board.kind.clone(),
+            link: ConsoleLink::Opening,
+            firmware: None,
+            mismatch: None,
+            starting: None,
+            busy: false,
+            lost: 0,
+        };
+        let (usb, ports) = (self.state.usb.clone(), self.state.ports.clone());
+        match console::open(board, self.console_generation, usb, ports, self.tx.clone()) {
+            Ok(console) => {
+                self.console = Some(console);
+                self.set_console(Some(state));
+                Ok(())
+            }
+            Err(e) => {
+                self.set_console(None);
+                Err(Error::Io(format!("starting the console: {e}")))
+            }
+        }
+    }
+
+    fn ask_console(&self, ask: Ask) {
+        match &self.console {
+            Some(console) => console.ask(ask),
+            None => ask.refuse(Error::NoConsole),
+        }
+    }
+
+    fn set_console(&mut self, console: Option<ConsoleState>) {
+        self.state.write().console = console.clone();
+        self.observer.console(&self.state, console.as_ref(), &[]);
+    }
+
+    fn set_flows(&mut self, flows: FlowsState) {
+        self.state.write().flows = flows.clone();
+        self.observer.flows(&self.state, &flows);
+    }
+
+    /// Run Node-RED as the settings say, on the broker its flows use now. Its thread begins with the first
+    /// use, so who does not use it has none.
+    fn sync_flows(&mut self) {
+        let settings = self.state.settings();
+        let wanted = settings.flows.enabled.then(|| flows::Wanted {
+            mqtt: self.flows_mqtt.clone(),
+            language: settings.language,
+        });
+        if self.flows.is_none() && wanted.is_some() {
+            let Some(config) = self.state.flows.clone() else {
+                return self.set_flows(FlowsState::Failed {
+                    why: FlowsWhy::Missing,
+                    error: "this program has no Node-RED".into(),
+                });
+            };
+            let (token, stop) = (self.state.flows_token.clone(), self.state.stopped.clone());
+            match flows::spawn(config, token, &self.state.paths, stop, self.tx.clone()) {
+                Ok(flows) => self.flows = Some(flows),
+                Err(e) => {
+                    return self.set_flows(FlowsState::Failed {
+                        why: FlowsWhy::Start,
+                        error: e.to_string(),
+                    });
+                }
+            }
+        }
+        match &self.flows {
+            Some(flows) => flows.want(wanted),
+            // It could not begin, and is not wanted any more.
+            None => {
+                if self.state.read().flows != FlowsState::Off {
+                    self.set_flows(FlowsState::Off);
+                }
+            }
         }
     }
 
@@ -423,7 +578,11 @@ impl Hub {
         };
         match login(&started.broker.username, &started.broker.password, "broker") {
             // The embedded broker is ours: the explorer sees everything on it.
-            Ok(creds) => self.connect(&target, creds.as_ref(), "#".into()),
+            Ok(creds) => {
+                self.flows_mqtt = flows::Mqtt::of(&target, creds.clone(), &self.prefix);
+                self.sync_flows();
+                self.connect(&target, creds.as_ref(), "#".into());
+            }
             Err(error) => self.set_link(LinkState::Failed {
                 target: target.url(),
                 error,
@@ -454,6 +613,10 @@ impl Hub {
         let creds = login(&remote.username, &remote.password, "remote broker");
         match (target, creds) {
             (Ok(target), Ok(creds)) => {
+                self.flows_mqtt = flows::Mqtt {
+                    ca: path(&remote.ca),
+                    ..flows::Mqtt::of(&target, creds.clone(), &self.prefix)
+                };
                 let filter = format!("{}#", self.prefix);
                 self.connect(&target, creds.as_ref(), filter)
             }
@@ -843,6 +1006,7 @@ impl Hub {
         match (old.gateway.mode, new.gateway.mode) {
             (GatewayMode::Local, GatewayMode::Local) => {
                 if restarts {
+                    self.flows_mqtt = expected_broker(&new);
                     self.supervise(new);
                 }
             }
@@ -854,6 +1018,7 @@ impl Hub {
             }
             (GatewayMode::Remote, GatewayMode::Local) => {
                 self.disconnect();
+                self.flows_mqtt = expected_broker(&new);
                 self.supervise(new);
             }
             (GatewayMode::Remote, GatewayMode::Remote) => {
@@ -863,6 +1028,7 @@ impl Hub {
                 }
             }
         }
+        self.sync_flows();
         Ok(())
     }
 
@@ -890,6 +1056,21 @@ impl Hub {
             self.observer.refresh(&self.state);
         }
     }
+}
+
+/// Where the embedded broker will listen, before it does: it starts with the gateway, and Node-RED may run
+/// without one. What it then reports counts (`connect_local`); it is another address only when it serves TLS
+/// or a port is taken from the system.
+fn expected_broker(settings: &Settings) -> flows::Mqtt {
+    let bind = settings.broker.bind.trim().parse::<SocketAddr>();
+    let port = bind.map_or(1883, |addr| addr.port());
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port,
+        tls: None,
+    };
+    let account = login(&settings.broker.username, &settings.broker.password, "broker");
+    flows::Mqtt::of(&target, account.unwrap_or_default(), &settings.prefix)
 }
 
 /// A window that closed without a join, in the log: the one step of a pairing the dongle does not
@@ -920,7 +1101,7 @@ fn no_gateway(gateway: &GatewayState) -> Option<String> {
             Some(port) => format!("{port} is busy: {error}"),
             None => error.clone(),
         }),
-        GatewayState::Lost { error } => Some(error.clone()),
+        GatewayState::Lost { error, .. } => Some(error.clone()),
     }
 }
 
@@ -935,13 +1116,14 @@ mod tests {
     use crate::observer::Silent;
     use crate::scenario::Scenario;
     use crate::simulate::Simulated;
-    use crate::state::SeenDongle;
+    use crate::state::{RefusedWhy, SeenDongle};
 
     #[test]
     fn the_log_says_why_there_is_no_gateway() {
         let port = Some("/dev/ttyUSB0".to_string());
         let refused = GatewayState::Refused {
             port: port.clone(),
+            why: RefusedWhy::OtherBoard,
             reason: "a Core Module".into(),
         };
         assert_eq!(no_gateway(&refused).as_deref(), Some("a Core Module"));
@@ -954,6 +1136,7 @@ mod tests {
             Some("/dev/ttyUSB0 is busy: the app is using the Radio Dongle: describing it since 15:54:54")
         );
         let lost = GatewayState::Lost {
+            why: LostWhy::Other,
             error: "opening /dev/x: No such file or directory".into(),
         };
         assert!(no_gateway(&lost).unwrap().contains("No such file"));
@@ -1026,15 +1209,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let lock = InstanceLock::acquire(&paths.lock(), "test").unwrap().unwrap();
-        let state = Arc::new(ServiceState::new(
-            paths.clone(),
-            Arc::new(Simulated::new(Scenario::default())),
-            "test".into(),
-            "0".into(),
-            None,
-            Settings::default(),
-            false,
-        ));
+        let usb = Arc::new(Simulated::new(Scenario::default()));
+        let config = crate::ServiceConfig::test(paths.clone());
+        let state = Arc::new(ServiceState::new(config, usb, Settings::default(), false));
         let (tx, rx) = mpsc::channel();
         let failed = Hub::spawn_with(state.clone(), Arc::new(Silent), lock, tx.clone(), rx, |_run| {
             Err(std::io::Error::other("no thread to have"))

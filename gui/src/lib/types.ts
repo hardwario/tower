@@ -18,9 +18,14 @@ export type GatewayState =
   | { state: "asking"; dongles: SeenDongle[] }
   | { state: "starting"; port: string; usb_serial: string }
   | { state: "running"; port: string; usb_serial: string; addr: string }
-  | { state: "refused"; port: string | null; reason: string }
+  | {
+      state: "refused";
+      port: string | null;
+      why: "other_firmware" | "other_board" | "mismatch" | "silent" | "same_number" | "no_answer";
+      reason: string;
+    }
   | { state: "busy"; port: string | null; error: string }
-  | { state: "lost"; error: string };
+  | { state: "lost"; why: "settings" | "broker" | "other"; error: string };
 
 /** The service's MQTT link. */
 export type LinkState =
@@ -136,6 +141,12 @@ export interface EventSample {
 export type ThemePref = "system" | "light" | "dark";
 export type LanguagePref = "system" | "en" | "cs";
 
+/**
+ * A password or a token: whether there is one (the window never gets which, `window_settings.rs`), or a new
+ * one on its way to the service, an empty one to remove it.
+ */
+export type Secret = boolean | string;
+
 /** `settings.json` (`tower_hub::settings::Settings`); the front end edits it whole. */
 export interface Settings {
   version: number;
@@ -145,9 +156,9 @@ export interface Settings {
   broker: {
     bind: string;
     username: string;
-    password: string;
+    password: Secret;
     tls_identity: string;
-    tls_identity_password: string;
+    tls_identity_password: Secret;
     allow_plaintext: boolean;
   };
   remote: {
@@ -156,16 +167,36 @@ export interface Settings {
     tls: boolean;
     ca: string;
     client_identity: string;
+    client_identity_password: Secret;
     username: string;
-    password: string;
+    password: Secret;
   };
   prefix: string;
-  api: { enabled: boolean; port: number; allow_control: boolean; token: string };
+  api: { enabled: boolean; port: number; allow_control: boolean; token: Secret };
+  flows: { enabled: boolean };
   retention_days: number;
   mqtt_log_size: number;
   notifications: { node_lost: boolean; gateway_lost: boolean; pairing: boolean };
   check_for_updates: boolean;
   autostart: boolean;
+}
+
+/** Node-RED, for the Flows page (`tower_hub::flows::FlowsState`). */
+export type FlowsState =
+  | { state: "off" }
+  /** Its files are being unpacked: the first start of this version. */
+  | { state: "unpacking" }
+  | { state: "starting" }
+  /** `safe`: the flows do not run, as they ended Node-RED twice; deploying them starts them. */
+  | { state: "running"; port: number; safe: boolean }
+  | { state: "failed"; why: "missing" | "unpack" | "start" | "ended"; error: string };
+
+/** A line of Node-RED's log. */
+export interface FlowsLine {
+  seq: number;
+  ts_ms: number;
+  level: "error" | "warn" | "info";
+  text: string;
 }
 
 export interface AppInfo {
@@ -186,6 +217,7 @@ export interface Snapshot {
   stats: GatewayStats | null;
   pairing: PairingState | null;
   nodes: Node[];
+  flows: FlowsState;
 }
 
 /** What `pairing_open` ends with: the node that joined, or `null`. */
@@ -261,3 +293,83 @@ export type FlashStep =
   | { phase: "starting" };
 
 export type FlashProgress = FlashStep & { port: string };
+
+/** How the console reaches its board (`tower_hub::console::ConsoleLink`). */
+export type ConsoleLink =
+  | { state: "opening" }
+  /** Over the board's own USB port, or through the running gateway, which shares its dongle's. */
+  | { state: "cable" | "gateway" }
+  /** Another action of the app has the board; the console comes back after it. */
+  | { state: "aside"; action: AsideAction; image: string | null }
+  | { state: "unplugged" }
+  /** Another program has the port open. */
+  | { state: "busy"; error: string }
+  | { state: "failed"; error: string };
+
+export type AsideAction = "describe" | "check_gateway" | "start_gateway" | "reset" | "flash" | "pair_by_cable" | "console";
+
+/** The open console (`tower_hub::console::ConsoleState`). */
+export interface ConsoleState {
+  port: string;
+  board: BoardKind;
+  link: ConsoleLink;
+  /** From the board's `Hello`: one that ran already when the console opened does not say it again. */
+  firmware: { name: string; session: number } | null;
+  /** The board was built from another checkout: nothing it sends is read. */
+  mismatch: { tag: number; device: string | null } | null;
+  /** The board was restarted from here and has not said anything since; `late` past the longest start there is. */
+  starting: "now" | "late" | null;
+  /** A command waits for its answer. */
+  busy: boolean;
+  /** Frames that did not arrive whole. */
+  lost: number;
+}
+
+export type Level = "Error" | "Warn" | "Info" | "Debug" | "Trace";
+
+/** What the log shows (`tower_host::console::LogSaid`, and the events among it). */
+export type LogSaid =
+  | { kind: "record"; uptime_us: number; level: Level; module: string; message: string }
+  | { kind: "print"; text: string }
+  | { kind: "connected" | "started"; firmware: string; session: number }
+  | { kind: "moved"; port: string }
+  | { kind: "lost"; records: number }
+  | { kind: "mismatch"; device: string | null; tag: number }
+  | { kind: "framing" }
+  | { kind: "event"; name: string; fields: [string, string][] };
+
+/** What the shell shows (`tower_host::console::ShellSaid`). */
+export type ShellSaid =
+  | { kind: "sent"; line: string }
+  /** `joined`: a piece of the text before it. */
+  | { kind: "text"; text: string; joined: boolean }
+  | { kind: "done"; result: ShellResult }
+  /** `why: null`: a later command was answered first. */
+  | { kind: "unanswered"; line: string; begun: boolean; why: "timed_out" | "restarted" | "link_lost" | "too_many" | null }
+  | { kind: "hole"; expected: number; got: number }
+  | { kind: "endless"; line: string };
+
+export type ShellResult = "Ok" | "NotFound" | "BadArgument" | "Storage" | "Denied" | "Busy" | "Failed";
+
+/** One line of the console: `seq` counts up, a gap means lines were missed. */
+export type ConsoleLine = { seq: number; ts_ms: number } & (LogSaid | ShellSaid);
+
+/** The console and its lines: all of them, or what is new (the `console` event). */
+export interface Console {
+  console: ConsoleState | null;
+  lines: ConsoleLine[];
+}
+
+/** What may follow in a line (`tower_host::console::Completions`). */
+export interface Completions {
+  /** The line up to the cursor, as it was asked. */
+  asked: string;
+  /** The part of it that stays: what is offered goes behind it. */
+  kept: string;
+  /** What all of them begin with. */
+  common: string;
+  /** `then`: what follows it in the line once it is complete. */
+  items: { text: string; then: string; kind: "Menu" | "Command" | "Arg" | "Value" }[];
+  /** The board had more than fit in one answer. */
+  more: boolean;
+}

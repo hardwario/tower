@@ -54,7 +54,7 @@ use crate::msg::HubMsg;
 use crate::ports::{Action, Ports, WAIT_FOR_PORT};
 use crate::settings::{BrokerSettings, GatewayMode, Settings, login};
 use crate::simulate;
-use crate::state::{BrokerState, GatewayState, SeenDongle, ServiceState};
+use crate::state::{BrokerState, GatewayState, LostWhy, RefusedWhy, SeenDongle, ServiceState};
 use crate::usb::{Found, Usb, find_dongle};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
@@ -190,7 +190,8 @@ impl Supervisor {
         let ports = match self.usb.ports() {
             Ok(ports) => usb_like(ports),
             Err(error) => {
-                self.report(GatewayState::Lost { error });
+                let why = LostWhy::Other;
+                self.report(GatewayState::Lost { why, error });
                 return Next::After(LOST_EVERY);
             }
         };
@@ -255,6 +256,8 @@ impl Supervisor {
             claim.map_err(|held| NotStarted::Busy(format!("the app is using the Radio Dongle: {held}")))?;
         self.report_starting(dongle);
         let bridge = self.usb.start(&dongle.port, config, &self.hub)?;
+        // Before the claim ends: an open console would take the port for free.
+        (self.ports).share(&dongle.usb_serial, bridge.consoles.clone());
         let _ = self.hub.send(HubMsg::BrokerReady {
             addr,
             started: settings,
@@ -343,6 +346,7 @@ impl Supervisor {
                     // With what it retained, which only a running engine takes back.
                     self.stop_broker();
                     self.report(GatewayState::Lost {
+                        why: LostWhy::Other,
                         error: "the gateway's engine stopped".into(),
                     });
                     return Next::After(LOST_EVERY);
@@ -436,15 +440,19 @@ impl From<StartError> for NotStarted {
 /// the round saw.
 fn not_started(why: NotStarted, dongle: &SeenDongle, ports: Vec<Port>) -> (GatewayState, Next) {
     let port = Some(dongle.port.clone());
+    let lost = |why, error| GatewayState::Lost { why, error };
     match why {
         NotStarted::Refused(refusal) => {
-            let reason = refused_because(&refusal, &dongle.usb_serial);
-            (GatewayState::Refused { port, reason }, Next::PortsChange(ports))
+            let (why, reason) = refused_because(&refusal, &dongle.usb_serial);
+            (
+                GatewayState::Refused { port, why, reason },
+                Next::PortsChange(ports),
+            )
         }
         NotStarted::Busy(error) => (GatewayState::Busy { port, error }, Next::After(BUSY_EVERY)),
-        NotStarted::Settings(error) => (GatewayState::Lost { error }, Next::Settings),
-        NotStarted::Broker(error) => (GatewayState::Lost { error }, Next::After(BROKER_EVERY)),
-        NotStarted::Other(error) => (GatewayState::Lost { error }, Next::After(LOST_EVERY)),
+        NotStarted::Settings(error) => (lost(LostWhy::Settings, error), Next::Settings),
+        NotStarted::Broker(error) => (lost(LostWhy::Broker, error), Next::After(BROKER_EVERY)),
+        NotStarted::Other(error) => (lost(LostWhy::Other, error), Next::After(LOST_EVERY)),
     }
 }
 
@@ -459,6 +467,7 @@ fn starting(dongle: &SeenDongle) -> GatewayState {
 fn twins() -> GatewayState {
     GatewayState::Refused {
         port: None,
+        why: RefusedWhy::SameNumber,
         reason: crate::devices::DeviceError::SameNumber.to_string(),
     }
 }
@@ -470,19 +479,29 @@ fn usb_like(ports: Vec<Port>) -> Vec<Port> {
 
 /// A refusal in the app's words. Only a board known for a Radio Dongle is one to flash: on another, the
 /// gateway's firmware could overwrite a node.
-fn refused_because(refusal: &Refusal, usb_serial: &str) -> String {
+fn refused_because(refusal: &Refusal, usb_serial: &str) -> (RefusedWhy, String) {
     match refusal {
         Refusal::WrongFirmware { port, firmware, .. } => {
             let firmware = sanitize_line(firmware);
             match Board::from_usb_serial(usb_serial) {
-                Some(Board::RadioDongle) => format!(
-                    "{port} is a Radio Dongle running \"{firmware}\", not the gateway firmware: flash \
-                     radio_gateway onto it"
+                Some(Board::RadioDongle) => (
+                    RefusedWhy::OtherFirmware,
+                    format!(
+                        "{port} is a Radio Dongle running \"{firmware}\", not the gateway firmware: flash \
+                         radio_gateway onto it"
+                    ),
                 ),
-                _ => format!("{port} runs \"{firmware}\", not the gateway firmware"),
+                _ => (
+                    RefusedWhy::OtherBoard,
+                    format!("{port} runs \"{firmware}\", not the gateway firmware"),
+                ),
             }
         }
-        _ => refusal.to_string(),
+        Refusal::ProtocolMismatch { .. } => (RefusedWhy::Mismatch, refusal.to_string()),
+        Refusal::DeviceTimeout { .. } => (RefusedWhy::Silent, refusal.to_string()),
+        Refusal::ProbeRefused { .. } | Refusal::ProbeUnreadable { .. } | Refusal::LinkFailed { .. } => {
+            (RefusedWhy::NoAnswer, refusal.to_string())
+        }
     }
 }
 

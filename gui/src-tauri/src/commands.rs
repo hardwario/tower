@@ -7,19 +7,28 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
+use tower_hub::console::{Completions, ConsoleLine, ConsoleState};
 use tower_hub::devices::{self, Described, Device, FlashStep, Image};
+use tower_hub::flows::{FlowsLine, FlowsPage, FlowsState};
 use tower_hub::state::{BrokerState, GatewayState, LinkState, NodeState};
-use tower_hub::{MqttMessage, Request, Service, ServiceHandle, Settings, payload};
+use tower_hub::{ErrorCode, MqttMessage, Request, Service, ServiceHandle, payload};
+
+use crate::flashing::Flashing;
+use crate::window_settings;
 
 /// What the commands share: the service (or why it did not start). The app is the service's one
 /// owner: it stops it at the exit (`shutdown` in `lib.rs`); a command only takes a handle.
 pub struct AppState {
     pub service: Result<Service, String>,
     pub simulated: bool,
+    pub flashing: Arc<Flashing>,
+    /// The editor of the Flows page has changes that were not deployed: closing the window asks first.
+    pub flows_unsaved: AtomicBool,
 }
 
 impl AppState {
@@ -29,6 +38,7 @@ impl AppState {
             Ok(service) => Ok(service.handle()),
             Err(message) => Err(CmdError {
                 code: Some("not_started"),
+                refusal: None,
                 message: message.clone(),
             }),
         }
@@ -40,6 +50,9 @@ impl AppState {
 pub struct CmdError {
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'static str>,
+    /// With `refused`: the gateway's own code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<ErrorCode>,
     message: String,
 }
 
@@ -48,6 +61,7 @@ impl From<tower_hub::Error> for CmdError {
     fn from(e: tower_hub::Error) -> Self {
         Self {
             code: Some(e.code()),
+            refusal: e.refusal(),
             message: e.to_string(),
         }
     }
@@ -57,6 +71,7 @@ impl From<tauri::Error> for CmdError {
     fn from(e: tauri::Error) -> Self {
         Self {
             code: None,
+            refusal: None,
             message: e.to_string(),
         }
     }
@@ -87,7 +102,8 @@ pub struct AppInfo {
 #[derive(Serialize)]
 pub struct Snapshot {
     app: AppInfo,
-    settings: Arc<Settings>,
+    /// Without the secrets (`window_settings`).
+    settings: Value,
     first_run: bool,
     gateway: GatewayState,
     link: LinkState,
@@ -96,10 +112,11 @@ pub struct Snapshot {
     stats: Option<payload::Stats>,
     pairing: Option<payload::Pairing>,
     nodes: Vec<NodeState>,
+    flows: FlowsState,
 }
 
 /// The languages the front end has.
-fn system_language() -> &'static str {
+pub fn system_language() -> &'static str {
     match sys_locale::get_locale()
         .as_deref()
         .map(|l| l.split(['-', '_']).next().unwrap_or(""))
@@ -120,7 +137,7 @@ pub fn get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdRes
             simulated: state.simulated,
             system_language: system_language(),
         },
-        settings: s.settings,
+        settings: window_settings::shown(&s.settings),
         first_run: s.first_run,
         gateway: s.gateway,
         link: s.link,
@@ -129,6 +146,7 @@ pub fn get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdRes
         stats: s.stats,
         pairing: s.pairing,
         nodes: s.nodes.into_values().collect(),
+        flows: s.flows,
     })
 }
 
@@ -174,12 +192,16 @@ pub fn get_gateway_log(state: State<'_, AppState>, limit: usize) -> CmdResult<Ve
     Ok(state.handle()?.state().gateway_log(limit))
 }
 
-/// Check, save and take on the settings; answers what is stored.
+/// Check, save and take on the settings; answers what is stored. A secret the window did not change comes
+/// back as it got it, and keeps its value.
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Arc<Settings>> {
+pub async fn save_settings(state: State<'_, AppState>, settings: Value) -> CmdResult<Value> {
     blocking(state, move |handle| {
+        let stored = handle.state().settings();
+        let settings = window_settings::taken(settings, &stored)
+            .map_err(|e| tower_hub::Error::Invalid(format!("the settings: {e}")))?;
         handle.save_settings(settings)?;
-        Ok(handle.state().settings())
+        Ok(window_settings::shown(&handle.state().settings()))
     })
     .await
 }
@@ -275,23 +297,130 @@ pub async fn flash_firmware(
     port: String,
     image: String,
 ) -> CmdResult<()> {
+    let flashing = Arc::clone(&state.flashing);
     blocking(state, move |handle| {
         let loaded = devices::load_image(&firmware_dir(&handle), &image)?;
-        handle.flash_device(&port, &loaded, &mut |step| {
-            let _ = app.emit(
-                "flash-progress",
-                FlashProgress {
-                    port: port.clone(),
-                    step,
-                },
-            );
+        let flash = || {
+            handle.flash_device(&port, &loaded, &mut |step| {
+                let port = port.clone();
+                let _ = app.emit("flash-progress", FlashProgress { port, step });
+            })
+        };
+        flashing.run(flash, || app.exit(0))
+    })
+    .await
+}
+
+/// The console as it is, and its lines after number `after` (all without it), oldest first. The `console`
+/// event carries the same, with what is new.
+#[derive(Clone, Serialize)]
+pub struct Console {
+    pub console: Option<ConsoleState>,
+    pub lines: Vec<ConsoleLine>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_console(state: State<'_, AppState>, after: Option<u64>) -> CmdResult<Console> {
+    blocking(state, move |handle| {
+        let state = handle.state();
+        // The lines first: one that comes between the two is in the event that follows.
+        let lines = state.console_lines(after);
+        Ok(Console {
+            console: state.snapshot().console,
+            lines,
         })
     })
     .await
+}
+
+/// Open the console on the board on `port`, in place of the one that is open.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_console(state: State<'_, AppState>, port: String) -> CmdResult<()> {
+    blocking(state, move |handle| handle.open_console(&port)).await
+}
+
+#[tauri::command]
+pub async fn close_console(state: State<'_, AppState>) -> CmdResult<()> {
+    blocking(state, |handle| handle.close_console()).await
+}
+
+/// Send a line to the board's shell; its answer comes as the console's lines.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn console_run(state: State<'_, AppState>, line: String) -> CmdResult<()> {
+    blocking(state, move |handle| handle.console_run(&line)).await
+}
+
+/// What may follow in a line (Tab): `before` and `after` are its text on the two sides of the cursor.
+/// `null` when the board does not say.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn console_complete(
+    state: State<'_, AppState>,
+    before: String,
+    after: String,
+) -> CmdResult<Option<Completions>> {
+    blocking(state, move |handle| {
+        handle.console_complete(&format!("{before}{after}"), before.len())
+    })
+    .await
+}
+
+/// Restart the console's board.
+#[tauri::command]
+pub async fn console_restart(state: State<'_, AppState>) -> CmdResult<()> {
+    blocking(state, |handle| handle.console_restart()).await
+}
+
+/// Empty the console's lines; answers when they are gone.
+#[tauri::command]
+pub async fn clear_console(state: State<'_, AppState>) -> CmdResult<()> {
+    blocking(state, |handle| handle.clear_console()).await
 }
 
 /// Pair the node on `port` to the gateway by its cable; answers the node's address.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pair_by_cable(state: State<'_, AppState>, port: String, name: String) -> CmdResult<String> {
     blocking(state, move |handle| handle.pair_by_cable(&port, &name)).await
+}
+
+/// The lines of Node-RED's log after number `after` (all without it), oldest first. The `flows-log` event
+/// brings the new ones.
+#[tauri::command]
+pub fn get_flows_log(state: State<'_, AppState>, after: Option<u64>) -> CmdResult<Vec<FlowsLine>> {
+    Ok(state.handle()?.state().flows_log(after))
+}
+
+/// The address of Node-RED's editor for the page's frame, with the token that opens it.
+#[tauri::command]
+pub fn flows_address(state: State<'_, AppState>) -> CmdResult<String> {
+    Ok(state.handle()?.flows_address()?)
+}
+
+/// Open Node-RED's editor or its dashboard in the browser.
+#[tauri::command]
+pub async fn open_flows(state: State<'_, AppState>, page: FlowsPage) -> CmdResult<()> {
+    blocking(state, move |handle| {
+        let address = handle.open_flows(page)?;
+        open::that_detached(address)
+            .map_err(|e| tower_hub::Error::Io(format!("the browser did not open: {e}")))
+    })
+    .await
+}
+
+/// Start Node-RED again, after a failure too.
+#[tauri::command]
+pub async fn restart_flows(state: State<'_, AppState>) -> CmdResult<()> {
+    blocking(state, |handle| handle.restart_flows()).await
+}
+
+/// Whether the editor has changes that were not deployed.
+#[tauri::command]
+pub fn flows_unsaved(state: State<'_, AppState>, unsaved: bool) {
+    state.flows_unsaved.store(unsaved, Ordering::Relaxed);
+}
+
+/// Close the window although the editor has changes: the user was asked. A flash is still waited for.
+#[tauri::command]
+pub fn close_window(window: tauri::Window, state: State<'_, AppState>) -> CmdResult<()> {
+    state.flows_unsaved.store(false, Ordering::Relaxed);
+    Ok(window.close()?)
 }

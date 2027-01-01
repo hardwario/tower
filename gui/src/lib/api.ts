@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BrokerState,
+  Completions,
+  Console,
   EventSample,
   GatewayState,
   GatewayStats,
@@ -14,6 +16,8 @@ import type {
   Device,
   FirmwareSet,
   FlashProgress,
+  FlowsLine,
+  FlowsState,
   MqttMessage,
   Node,
   PairingEnd,
@@ -48,6 +52,27 @@ export const api = {
   listFirmware: () => invoke<FirmwareSet>("list_firmware"),
   flashFirmware: (port: string, image: string) => invoke<void>("flash_firmware", { port, image }),
   pairByCable: (port: string, name: string) => invoke<string>("pair_by_cable", { port, name }),
+  console: () => invoke<Console>("get_console", { after: null }),
+  /** Open the console on this board, in place of the one that is open. */
+  openConsole: (port: string) => invoke<void>("open_console", { port }),
+  closeConsole: () => invoke<void>("close_console"),
+  /** Resolves once the line was sent; the answer comes as the console's lines. */
+  consoleRun: (line: string) => invoke<void>("console_run", { line }),
+  /** What may follow between the two (the cursor); `null` when the board does not say. */
+  consoleComplete: (before: string, after: string) =>
+    invoke<Completions | null>("console_complete", { before, after }),
+  consoleRestart: () => invoke<void>("console_restart"),
+  clearConsole: () => invoke<void>("clear_console"),
+  flowsLog: () => invoke<FlowsLine[]>("get_flows_log", { after: null }),
+  /** The address of Node-RED's editor for the page's frame, with the token that opens it. */
+  flowsAddress: () => invoke<string>("flows_address"),
+  /** Open it in the browser. */
+  openFlows: (page: "editor" | "dashboard") => invoke<void>("open_flows", { page }),
+  restartFlows: () => invoke<void>("restart_flows"),
+  /** Whether the editor has changes that were not deployed: closing the window asks then. */
+  flowsUnsaved: (unsaved: boolean) => invoke<void>("flows_unsaved", { unsaved }),
+  /** Close the window, although it has. */
+  closeWindow: () => invoke<void>("close_window"),
 };
 
 export interface Events {
@@ -64,6 +89,14 @@ export interface Events {
   /** New messages of the MQTT explorer's feed, in batches. */
   "mqtt-messages": MqttMessage[];
   "flash-progress": FlashProgress;
+  /** The user closed the window, and it did not close: a board is being flashed (it closes after that), or
+   * the editor of the Flows page has changes that would be lost. */
+  closing: "flashing" | "flows_unsaved";
+  /** The console's state and its new lines, in batches. */
+  console: Console;
+  "flows-state": FlowsState;
+  /** New lines of Node-RED's log, in batches. */
+  "flows-log": FlowsLine[];
 }
 
 export function on<K extends keyof Events>(event: K, handler: (payload: Events[K]) => void): Promise<UnlistenFn> {
@@ -73,6 +106,12 @@ export function on<K extends keyof Events>(event: K, handler: (payload: Events[K
 /** The machine-readable code of a command's error (`link_down`, `failed`, ...). */
 export function errorCode(e: unknown): string | undefined {
   if (e && typeof e === "object" && "code" in e) return String((e as { code: unknown }).code);
+  return undefined;
+}
+
+/** The gateway's own code when it refused (`code` is `refused` then). */
+export function refusalCode(e: unknown): string | undefined {
+  if (e && typeof e === "object" && "refusal" in e) return String((e as { refusal: unknown }).refusal);
   return undefined;
 }
 

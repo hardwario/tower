@@ -16,15 +16,11 @@ use std::time::Duration;
 use anyhow::Result;
 use tower_host::port::{Console, READ_TIMEOUT, open_console};
 use tower_host::session::{Readiness, Transport, await_ready_with};
-use tower_protocol::{FrameDecoder, MAX_PAYLOAD};
+use tower_protocol::FrameDecoder;
 
 use crate::args::Device;
 use crate::devices::pick_port;
 use crate::exit::BoardError;
-
-/// How many bytes one command line may have: what one frame carries, without the other fields of a
-/// `ShellCommand` (a `cmd_id` varint of up to 3 bytes, the line's length varint of 2).
-pub(crate) const MAX_LINE: usize = MAX_PAYLOAD - 5;
 
 /// The console of a board, ready for a command.
 struct Attached {
@@ -116,28 +112,5 @@ impl BootTicker {
             // Clear the in-place line; the caller's own warning/mismatch output follows.
             _ => eprint!("\r\u{1b}[2K"),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tower_protocol::msg::ShellCommand;
-    use tower_protocol::{MAX_WIRE, MsgType, encode_frame};
-
-    /// The line that a shell refuses by itself is the one that would not be sent: the prompt says how
-    /// long one may be, instead of a session that ends with an encoding error.
-    #[test]
-    fn the_longest_line_fits_one_frame() {
-        let encoded = |len: usize| {
-            let line = &"x".repeat(len);
-            let command = ShellCommand {
-                cmd_id: u16::MAX,
-                line,
-            };
-            encode_frame(MsgType::ShellCommand, 0, &command, &mut [0; MAX_WIRE])
-        };
-        assert!(encoded(MAX_LINE).is_ok());
-        assert!(encoded(MAX_LINE + 1).is_err());
     }
 }

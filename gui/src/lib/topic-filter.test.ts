@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { tokens, pretty } from "./json-tokens";
 import {
-  isNodeTopic,
-  isRequestTopic,
-  normalizePrefix,
-  publishable,
-  shortTopic,
-  textMatches,
-  topicMatches,
+  again, isNodeTopic, isRequestTopic, normalizePrefix, publishable, repeatable, shortTopic, textMatches, topicMatches,
 } from "./topic-filter";
 import type { MqttMessage } from "./types";
 
@@ -48,6 +42,8 @@ describe("topic filter", () => {
     expect(textMatches("", m, "tower/")).toBe(true);
     expect(textMatches("CLICK count", m, "tower/")).toBe(true);
     expect(textMatches("click relay", m, "tower/")).toBe(false);
+    // A colour is a word, not a filter.
+    expect(textMatches("#00ff00", { ...m, payload: '{"value":"#00ff00"}' }, "tower/")).toBe(true);
     expect(textMatches("nodes/+/event/#", m, "tower/")).toBe(true);
     expect(textMatches("tower/nodes/+/state/#", m, "tower/")).toBe(false);
   });
@@ -81,5 +77,38 @@ describe("json tokens", () => {
     expect(tokens(text).map((x) => x.text).join("")).toBe(text);
     expect(pretty("not json")).toBe("not json");
     expect(pretty('{"a":1}')).toBe('{\n  "a": 1\n}');
+  });
+});
+
+describe("a message to publish again", () => {
+  const message = (topic: string, payload: string | null, truncated = false): MqttMessage => ({
+    seq: 1,
+    ts_ms: 0,
+    topic,
+    payload,
+    size: 0,
+    truncated,
+    retained: false,
+    qos: 1,
+    direction: "other",
+    ours: false,
+  });
+
+  it("gives a request a new id, and leaves everything else", () => {
+    const request = '{"id":"u1","op":"node_list"}';
+    const sent = JSON.parse(again(message("tower/gateway/cmd", request), "tower/"));
+    expect(sent.op).toBe("node_list");
+    expect(sent.id).toMatch(/^[A-Za-z0-9_.-]{1,64}$/);
+    expect(sent.id).not.toBe("u1");
+    expect(again(message("other/gateway/cmd", request), "tower/")).toBe(request);
+    expect(again(message("tower/nodes/0x0000ab10/set/led", "true"), "tower/")).toBe("true");
+    expect(again(message("tower/gateway/cmd", "{broken"), "tower/")).toBe("{broken");
+  });
+
+  it("takes only what is there as a whole", () => {
+    expect(repeatable(message("a", "1"))).toBe(true);
+    expect(repeatable(message("a", null))).toBe(false);
+    expect(repeatable(message("a", "1", true))).toBe(false);
+    expect(repeatable(message("a", '{"key":"<redacted>"}'))).toBe(false);
   });
 });

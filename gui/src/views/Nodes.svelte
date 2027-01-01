@@ -58,21 +58,4 @@
   .summary {
     margin: 2px 0 0;
   }
-  .empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    padding: 32px 18px;
-    text-align: center;
-    color: var(--text-muted);
-  }
-  .empty h2 {
-    font-size: 15px;
-    color: var(--text);
-  }
-  .empty p {
-    margin: 0;
-    max-width: 52ch;
-  }
 </style>

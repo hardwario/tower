@@ -20,6 +20,95 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T85. TOWER Playground reviewed and brought up to date
+
+Status: in progress (2027-01-01). The maintainer, after trying the app: a complete review of what is built, the
+bugs fixed, the components updated, and the page *MQTT* called **Messages** in the menu.
+
+- [x] *MQTT* is *Messages*: the menu, the page, its files and texts (`en`, `cs`), the preview, the smoke test, the
+      docs
+- [x] The review: the front end, the Tauri side and what the hub gives them, by me and by a reader who has not seen
+      the code; what was found and is fixed:
+  - [x] A flash or a cable pairing outlives the page it was started on (`lib/boards.svelte.ts`), is not offered twice,
+        and the app closes only after it (`flashing.rs`)
+  - [x] After a flash the card shows the new firmware by itself, and a node that kept its pairing is not sent to pair
+        again
+  - [x] `gateway/pairing`'s `refused` has a place: the node in the list is removed with one button and joins again
+  - [x] Every error code of the service and every reason why the gateway does not run has a text in both languages
+        (`GatewayState::{Refused,Lost}.why`, `Error::refusal`; a test reads the codes from the Rust side); one cause,
+        one banner
+  - [x] Passwords and the API token stay in the service (`window_settings.rs`); the window's permissions are its
+        events; the CSP without `asset:`
+  - [x] *Messages*: a filter, a draft and an open message survive a look at another page; a request published again
+        gets a new id; the list fills the window
+  - [x] *Nodes*: an action on one row leaves the editor of another alone; a small window keeps the buttons; the join
+        panel does not come back with an old retained join
+  - [x] A change of the settings that fails does not take the next one with it
+  - [x] Accessibility: contrast 4.5 to 1, names of the rows' buttons, the focus after a question, switches with their
+        words; texts for a beginner (no "gesture", "window", "uplink")
+  - [x] The smoke test checks that nothing is wider than its place, in the smallest window and in both languages
+- [x] The npm packages and the crates at their latest versions (T26's rule: stable, 7 days old)
+- [x] The release builds carry the firmware images (T43 left them to development builds)
+- [x] The embedded broker sends a client one copy of a message, however many of its subscriptions match
+      (`crates/mqtt/src/broker/router.rs`): in Node-RED, whose flows are one client, each click came twice
+- [ ] The app's bundle tried on the Mac with the bench (its simulated mode is done); `docs/gui/design.md` follows
+
+### T84. The console in TOWER Playground
+
+Status: in progress (2027-01-01; D34). What `tower console` shows in a terminal, as a page of the app.
+
+- [x] The console session (what a line is, which commands wait for an answer, completion, the board's restarts and
+      reconnects) out of `cli/src/console/` into `tower_host::console`, without I/O, so that `tower` and the app share
+      it; the terminal's tests stay as they are
+- [x] The hub: a console on a claimed port, and on the gateway's own dongle while the gateway runs; the output in
+      batches through the Observer
+- [x] The **Console** page: the board, the log (levels, text filter, pause, clear), the events, the shell with its
+      history and Tab completion, Restart; a Console button on every board of the Devices page; `en` + `cs`
+- [x] Unit tests, preview mocks, smoke cases
+- [x] Tried with the bench's boards, through the hub: the dongle behind the running gateway, an r2 over its cable, an r1
+      over its native USB, a board with firmware from another version (the page no longer takes commands for one)
+- [x] `docs/gui/design.md`, `docs/architecture.md`
+
+**Done when.** A beginner opens the page, picks a board, reads its log, and runs `help` and a command with Tab, while
+the gateway goes on working.
+
+### T83. Node-RED in TOWER Playground
+
+Status: in progress (2027-01-01; D46). The page is called **Flows**, the maintainer's word for it. How it works:
+docs/gui/design.md, *Flows*; for its users docs/gui/flows.md; who can open it: docs/security-model.md, 4.4.2.
+
+- [x] **What the app brings**: the official Node.js 24 (one program per system) and one archive for all of them with
+      Node-RED 5.0.12, Dashboard 2.0 and our program around it, from a lockfile of their own (`gui/node-red/`,
+      `just gui flows`); nothing is downloaded at the first start. 26 MB for the archive, about 50 MB for Node.js
+- [x] **The hub runs it** (`tower_hub::flows`): off until it is turned on, then with the app; unpacked once per
+      version; a port from 1880 on; started again after a crash, without running the flows after the second one; it
+      ends with the app, also when the app is killed
+- [x] **Closed to everybody else**: loopback, a token for the editor and its API, a one-time code for the browser, a
+      guard in front of it against web pages; the real Node-RED is tested for all of that (`just gui flows-test`)
+- [x] **The Flows page**: turn on, the editor and the dashboard in the window or in the browser, the log, restart, what
+      went wrong; changes that were not deployed survive a look at another page and are asked about before the
+      window closes; `en` + `cs`
+- [x] **Wired from the start**: the app's broker with its login, a first flow, three examples in the editor's Import
+      menu (each deployed by the test)
+- [x] Known vulnerabilities: 54 advisories in Node-RED's tree, those with a fitting fix taken through `overrides`; the
+      rest is named in `gui/scripts/flows-audit.ts`, which `just audit` and CI run
+- [x] The recipes, CI on all its systems, the release build (the firmware images and Node-RED in each app; on Windows a
+      folder in a zip in place of one exe, D49)
+- [x] An installer for Windows beside the zip (D49), signed after the app in it; every build of the installers starts
+      what it built, on its own system, until Node-RED answers (`gui/scripts/app-smoke.ts`)
+- [x] A guide for flows of the previous Playground (docs/gui/flows.md)
+- [x] Tried in the built app on the Mac: the editor in the frame, the examples; the dashboard with its chart in a frame
+      in WebKit
+- [ ] The rest of it in the built app: a download (the editor's Export), a new window, closing with changes that were
+      not deployed
+- [ ] The installers of Linux and Windows from a dry run of the release, and their sizes
+- [ ] The first signed run: that Apple's notary takes the app with Node.js in it (its makers' signature has the hardened
+      runtime, but also `get-task-allow`)
+
+**Done when.** On a clean computer without Node.js and without the internet, a user installs the app, pairs a node,
+opens Flows, and a flow switches a relay when a button is clicked; the flow still runs after a restart of the app;
+without its token, neither another program on the computer nor a web page in the browser can read or change it.
+
 ### T72. The SDK's own time base and sleep, in place of embassy's
 
 Status: waiting (batteries and a PPK2). Done 2026-12-31: on batteries a wake by a pin (the button, a motion, the
@@ -331,7 +420,7 @@ firmware files too), a tag keeps `v1.3.0`.
 ### T43. Phase 3: firmware (GT4)
 
 Status: in progress (2026-12-14), the Devices page first (flash and pair by cable from the app,
-asked for after a board without TOWER firmware could not be paired); like the MQTT page it rests
+asked for after a board without TOWER firmware could not be paired); like the Messages page it rests
 on the device protocol and the flasher, not on the menu, so the official plan is unlikely to
 change it. The images of a development build come from the checkout (`just gui firmware`).
 
@@ -365,7 +454,7 @@ change it. The images of a development build come from the checkout (`just gui f
 - [ ] The first-run card's "flash `radio_gateway`" step wired to the wizard
 
 **Done when.** A fresh Core Module becomes a `radio_climate` node from the app alone and is
-paired by cable; a dongle on another schema is reflashed from the banner. Deferred: the console.
+paired by cable; a dongle on another schema is reflashed from the banner. The console is T84.
 
 ### T42. Phase 2: control and see (GT3)
 
@@ -385,7 +474,7 @@ rest of the phase after T41.
   - [x] The ring (`mqtt_log_size`), `#` on the embedded broker, `Observer::mqtt_message`
   - [x] Publishing through the hub (the bridge's retain refusals), clear; tests on the
         simulated dongle
-- [ ] The MQTT page (the ring, filters, pins, the publish form, `mqtt_watch` on an external
+- [ ] The Messages page (the ring, filters, pins, the publish form, `mqtt_watch` on an external
       broker, export)
   - [x] The commands and the batched `mqtt-messages` event
   - [x] The page: head, toolbar (filter with wildcards, node, direction, retained,
@@ -397,7 +486,7 @@ rest of the phase after T41.
 - [ ] Preview and smoke cases for every state of the phase
 
 **Done when.** A relay is switched from the detail with the pending state clearing on the node's
-report; a remote shell line runs; the MQTT page shows the `set` the GUI sent. Deferred: charts,
+report; a remote shell line runs; the Messages page shows the `set` the GUI sent. Deferred: charts,
 history, rules.
 
 ### T41. Phase 1: the shell and the Nodes page (GT2)
@@ -469,6 +558,10 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
+- **D48. Who may open the dashboard of the flows** (T83, 2027-01-01). Built: every program and user of this computer,
+  without a login, as the broker on loopback (residual risk 5); no web page, and nobody on the network. Options:
+  (a) as built; (b) a switch that serves the dashboard on the network, for a phone, with a login and HTTPS.
+  Recommendation: (a) now, (b) together with HTTPS for the app's API (T46).
 - **D38. Binary log messages with a catalog on the host, to save flash.** The maintainer's idea
   (2026-12-31): not to be done now. The device would send a message's number and its values, and
   `tower`, TOWER Playground and the bench would hold the texts. Measured with a throwaway prototype
@@ -490,9 +583,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
   SDK's and our apps' messages, with text logs still allowed beside them. Recommendation: (a), and
   (b) when something no longer fits, most likely in `radio_thermostat`. (T72 gave every one of these
   apps about 12 KB back the same day, so that is far off.)
-- **D34. The Console in the GUI (GD6).** Options: (a) phase 7 (the CLI's `tower console`
-  covers it; the GUI's value for beginners is flashing and pairing); (b) phase 3 with the
-  Devices page. Recommendation: (a).
 - **D28. What keeps the dependencies current now that Dependabot is gone (T26).** The maintainer
   removed `.github/dependabot.yml` (ea3eab6, 2026-12-12): the organization turns Dependabot off,
   "dependency updates move to Renovate or a similar tool". What it did: weekly minor and patch
@@ -511,50 +601,13 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T83. Node-RED in TOWER Playground
-
-Status: open (D46). After T43; it waits neither for the dashboard and the history (T44) nor for the rules (T45).
-
-**Why.** Node-RED is a key component of Playground (D46): the lessons build on it, and a beginner gets a visual
-editor without installing anything. The survey is [docs/gui/node-red.md](docs/gui/node-red.md).
-
-- [ ] **The runtime.** Node.js (the LTS line Node-RED supports; 5.0.12 wants 22.9 or newer) as a sidecar of the
-      bundle (`externalBin`, one binary per target triple), Node-RED and Dashboard 2.0
-      (`@flowfuse/node-red-dashboard`) as resources, with exact versions and a lockfile of their own. It works
-      offline: nothing is downloaded at the first start (classrooms)
-- [ ] **The process, run by the hub.** It starts when the Functions page is first opened, and with the app from then
-      on, because flows have to run without the page; a switch in Settings turns it off. It ends with the app, also
-      after a crash. A free port is found when 1880 is taken; a log and the last error are shown on the page
-- [ ] **The Functions page**: the editor inside the app and in the browser, the link to the dashboard, the state,
-      Restart. The CSP gets a `frame-src` for this one address
-- [ ] **Closed to everybody else.** `uiHost` is `127.0.0.1` (Node-RED's own default is every interface), and
-      the editor and its admin API take only a token the app makes (`adminAuth` with `tokens`; the page opens with
-      `?access_token=`), on loopback too: a flow can run any program (the `exec` node). The dashboard and the
-      `http in` nodes get a decision of their own (`httpNodeAuth`). A test asks for the flows without the token and
-      with a foreign `Origin` and is refused. `docs/security-model.md` gets the boundary and the residual risk
-- [ ] **Wired from the start.** The broker node is set to the app's broker (address, and the login when it has
-      one); the starter flow shows events in the debug pane; example flows under `gui/examples/node-red/` (a
-      thermometer chart, a relay switch, a webhook), written once the names of the MQTT topics have settled
-- [ ] **The user's work is safe.** Flows and added palettes live in the data folder, survive an update of the app,
-      and are exported and imported as a file
-- [ ] **Old flows.** A guide from the topics of HARDWARIO Playground (`node/climate-monitor:0/...`) to the new ones;
-      flows from the old `node-red-dashboard` need their widgets set up again in Dashboard 2.0
-- [ ] **Build and upkeep.** The sidecar and its native module signed and notarised on macOS and signed on Windows;
-      `npm audit` and the notices cover the new tree; the size of every installer measured. A security release of
-      Node.js or Node-RED means a release of the app
-- [ ] `docs/gui/design.md`, `docs/gui/node-red.md`, the manual
-
-**Done when.** On a clean computer without Node.js and without the internet, a user installs the app, pairs a node,
-opens Functions, and a flow switches a relay when a button is clicked; the flow still runs after a restart of the app;
-without its token, neither another program on the computer nor a web page in the browser can read or change it.
-
 ### T47. Phase 7: finish (GT8)
 
-Status: open (after T46; D34)
+Status: open (after T46)
 
 - [ ] The Manual (`docs/gui/manual/<lang>.md`, `manual-screenshots.mjs`)
 - [ ] `sk`, `de`, `pl` (D29)
-- [ ] The Console sub-view on Devices (D34); the radio RSSI sparkline on the gateway card
+- [ ] The radio RSSI sparkline on the gateway card
 - [ ] Dashboard customisation (hidden props, property cards, titles; D33)
 - [ ] Open at login (the window opens at login; closing it quits, D30)
 - [ ] The About page's notices (`THIRD-PARTY-NOTICES.md`, written by `tools/notices.py` since

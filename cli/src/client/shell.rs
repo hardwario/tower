@@ -4,14 +4,13 @@ use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use tower_host::term::sanitize_line;
+use tower_host::term::{device_text, sanitize_line};
 use tower_mqtt::client::Session;
 use tower_mqtt::payload::{Command, Node, QueueState, ShellReq, ShellRsp};
 use tower_mqtt::topics;
 
 use super::{called, queue};
 use crate::exit;
-use crate::render::device_text;
 
 pub(super) fn run(
     s: &mut Session,

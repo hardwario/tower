@@ -43,6 +43,9 @@ axum = { workspace = true, features = ["http1", "json", "tokio"] }
 tokio = { workspace = true, features = ["rt", "net", "macros", "sync", "time"] }
 # The `Mcp-Name` header's Base64 form (`mcp`).
 base64.workspace = true
+# Node-RED's files, packed in one archive (`flows`). Without `xattr`: the archive is ours and has none.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 # A node named in a tool's argument found in either Unicode form (NFC, as the bridge stores it).
 unicode-normalization.workspace = true
 

@@ -9,11 +9,14 @@
 //   &choose=fail                                         a dongle that cannot be the gateway
 //   &link=connected|connecting|failed|mismatch          the broker link (connected by default)
 //   &nodes=0..5                                          how many nodes (5 by default)
-//   &pairing=open|joined                                 a pairing window open, or a join to confirm
+//   &pairing=open|joined|refused                         a pairing window open, a join to confirm, a node to remove first
+//   &service=fail                                        the service did not start
 //   &simulated=1                                         the simulated mode's banner
-//   &mqtt=empty|quiet                                    no MQTT messages, or no new ones
+//   &messages=empty|quiet                                no MQTT messages, or no new ones
 //   &devices=0                                           no boards on USB
 //   &flash=fail                                          a flash that fails
+//   &console=busy|mismatch                               another program has the boards' ports | firmware from another version
+//   &flows=running|safe|failed|unpacking                 Node-RED, turned on (off by default)
 //   &board=orphan|lost_key|elsewhere                     the plugged node's pairing (here by default)
 //   &lang=en|cs  &theme=system|light|dark
 
@@ -23,12 +26,19 @@ import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
 import type {
+  Completions,
+  ConsoleLine,
+  ConsoleState,
   GatewayState,
   LanguagePref,
   Described,
   Device,
   FirmwareImage,
+  FlowsLine,
+  FlowsState,
+  Level,
   LinkState,
+  LogSaid,
   MqttMessage,
   Node,
   NodeClass,
@@ -36,6 +46,7 @@ import type {
   PairingState,
   SeenDongle,
   Settings,
+  ShellSaid,
   Snapshot,
   ThemePref,
 } from "./lib/types";
@@ -59,9 +70,14 @@ function gateway(): GatewayState {
     case "busy":
       return { state: "busy", port: PORT, error: "Resource busy" };
     case "refused":
-      return { state: "refused", port: PORT, reason: "It runs the radio_button firmware, not the gateway." };
+      return {
+        state: "refused",
+        port: PORT,
+        why: "other_firmware",
+        reason: `${PORT} is a Radio Dongle running "radio_button", not the gateway firmware`,
+      };
     case "lost":
-      return { state: "lost", error: "The embedded broker could not bind 127.0.0.1:1883" };
+      return { state: "lost", why: "broker", error: "127.0.0.1:1883: address already in use" };
     case "off":
       return { state: "off" };
     default:
@@ -116,11 +132,13 @@ const ALL_NODES: Node[] = [
 let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? ALL_NODES.length));
 
 let pairing: PairingState =
-  params.get("pairing") === "open"
+  params.get("pairing") === "open" || params.get("pairing") === "joined"
     ? { state: "open", remaining: 87 }
-    : params.get("pairing") === "joined"
-      ? { state: "idle", joined: "0x0000cd34" }
+    : params.get("pairing") === "refused"
+      ? { state: "open", remaining: 87, refused: "0x0000ab10" }
       : { state: "idle" };
+// A join is news only of a window the app saw open.
+if (params.get("pairing") === "joined") setTimeout(() => setPairing({ state: "idle", joined: "0x0000cd34" }), 400);
 
 const settings: Settings = {
   version: 1,
@@ -134,20 +152,63 @@ const settings: Settings = {
   broker: {
     bind: "127.0.0.1:1883",
     username: "",
-    password: "",
+    password: false,
     tls_identity: "",
-    tls_identity_password: "",
+    tls_identity_password: false,
     allow_plaintext: false,
   },
-  remote: { host: "", port: 1883, tls: false, ca: "", client_identity: "", username: "", password: "" },
+  remote: { host: "", port: 1883, tls: false, ca: "", client_identity: "", client_identity_password: false, username: "", password: false },
   prefix: "tower",
-  api: { enabled: false, port: 8686, allow_control: false, token: "" },
+  api: { enabled: false, port: 8686, allow_control: false, token: true },
+  flows: { enabled: params.has("flows") },
   retention_days: 30,
   mqtt_log_size: 1000,
   notifications: { node_lost: true, gateway_lost: true, pairing: true },
   check_for_updates: true,
   autostart: false,
 };
+
+/** Node-RED: what the page's frame shows is preview-flows.html. */
+function flows(): FlowsState {
+  switch (params.get("flows")) {
+    case null:
+      return { state: "off" };
+    case "unpacking":
+      return { state: "unpacking" };
+    case "failed":
+      return { state: "failed", why: "ended", error: "Error: Cannot find module 'left-pad'" };
+    default:
+      return { state: "running", port: 1880, safe: params.get("flows") === "safe" };
+  }
+}
+let f = flows();
+let flowsSeq = 0;
+const flowsLine = (level: FlowsLine["level"], text: string): FlowsLine => ({
+  seq: ++flowsSeq,
+  ts_ms: Date.now(),
+  level,
+  text,
+});
+const flowsLog: FlowsLine[] = params.has("flows")
+  ? [
+      flowsLine("info", "Starting flows"),
+      flowsLine("warn", "[function:to every relay] no relay is known yet"),
+      flowsLine("error", "[mqtt-broker:TOWER Playground] Connection failed to broker: mqtt://127.0.0.1:1883"),
+    ]
+  : [];
+
+async function setFlows(next: FlowsState, said: string): Promise<void> {
+  f = next;
+  await emit("flows-state", f);
+  flowsLog.push(flowsLine("info", said));
+  await emit("flows-log", flowsLog.slice(-1));
+}
+
+async function startFlows(): Promise<void> {
+  await setFlows({ state: "starting" }, "Welcome to Node-RED");
+  await sleep(300);
+  await setFlows({ state: "running", port: 1880, safe: false }, "Started flows");
+}
 
 let g = gateway();
 const l = link();
@@ -166,7 +227,10 @@ function snapshot(): Snapshot {
     first_run: false,
     gateway: g,
     link: l,
-    broker: { state: "listening", addr: "127.0.0.1:1883", tls: false, login: false },
+    broker:
+      g.state === "lost"
+        ? { state: "error", message: g.error }
+        : { state: "listening", addr: "127.0.0.1:1883", tls: false, login: false },
     status: online
       ? {
           state: "online",
@@ -182,6 +246,7 @@ function snapshot(): Snapshot {
     stats: online ? { uptime: 93784, nodes: nodes.length, uplinks: 1234, queued: 1, rssi: -101, channel: 3 } : null,
     pairing: online ? pairing : null,
     nodes,
+    flows: f,
   };
 }
 
@@ -224,7 +289,7 @@ const LOG = [
 ];
 
 /** The MQTT ring the mock keeps: the retained tree at start, then a state or an event every 2 s. */
-const mqttMode = params.get("mqtt");
+const mqttMode = params.get("messages");
 let mqttSeq = 0;
 let mqtt: MqttMessage[] = [];
 
@@ -374,8 +439,24 @@ async function chooseDongle(usbSerial: string): Promise<null> {
   return null;
 }
 
-/** A flash in about two seconds, with the steps the flasher reports. */
+/** A flash in about two seconds, with the steps the flasher reports; the board's console steps aside. */
 async function flash(port: string, image: string): Promise<null> {
+  const before = consoleState;
+  if (before?.port === port) {
+    consoleState = { ...before, link: { state: "aside", action: "flash", image } };
+    await sayConsole([]);
+  }
+  try {
+    return await flashNow(port, image);
+  } finally {
+    if (consoleState?.port === port) {
+      consoleState = { ...consoleState, link: { state: "cable" } };
+      await sayConsole([]);
+    }
+  }
+}
+
+async function flashNow(port: string, image: string): Promise<null> {
   const size = IMAGES.find((i) => i.name === image)?.size ?? 100_000;
   const step = (s: object) => emit("flash-progress", { port, ...s });
   await step({ phase: "connecting", attempt: 1, of: 5 });
@@ -406,6 +487,112 @@ async function flash(port: string, image: string): Promise<null> {
   return null;
 }
 
+/** The console: a board that logs every 2 s, with a small shell. */
+const SHELL_COMMANDS: Record<string, string[]> = {
+  help: ["help       this list", "info       the board and its firmware", "led on|off the LED"],
+  info: ["firmware   radio_button", "address    0x0000ab10", "uptime     01:02:05"],
+  "led on": [],
+  "led off": [],
+};
+let consoleState: ConsoleState | null = null;
+let consoleLines: ConsoleLine[] = [];
+let consoleSeq = 0;
+let chatter: ReturnType<typeof setInterval> | undefined;
+
+async function sayConsole(said: (LogSaid | ShellSaid)[]): Promise<null> {
+  const lines = said.map((s): ConsoleLine => ({ seq: ++consoleSeq, ts_ms: Date.now(), ...s }));
+  consoleLines = [...consoleLines, ...lines];
+  await emit("console", { console: consoleState, lines });
+  return null;
+}
+
+const record = (level: Level, module: string, message: string): LogSaid => ({
+  kind: "record",
+  uptime_us: consoleSeq * 1_500_000,
+  level,
+  module,
+  message,
+});
+
+async function openConsole(port: string): Promise<null> {
+  const device = devices().find((d) => d.port === port);
+  if (!device) throw { code: "unplugged", message: `nothing on ${port}` };
+  clearInterval(chatter);
+  consoleLines = [];
+  consoleState = {
+    port,
+    board: device.board,
+    link: { state: "opening" },
+    firmware: null,
+    mismatch: null,
+    starting: null,
+    busy: false,
+    lost: 0,
+  };
+  await sayConsole([]);
+  if (params.get("console") === "busy") {
+    consoleState = { ...consoleState, link: { state: "busy", error: "Resource busy" } };
+    return sayConsole([]);
+  }
+  const d = described[port];
+  const name = d?.state === "tower" ? d.firmware : null;
+  consoleState = { ...consoleState, link: { state: device.gateway ? "gateway" : "cable" } };
+  if (!name) return sayConsole([]);
+  if (params.get("console") === "mismatch") {
+    consoleState = { ...consoleState, mismatch: { tag: 52453, device: "radio_gateway v0.1.0" } };
+    return sayConsole([{ kind: "mismatch", device: "radio_gateway v0.1.0", tag: 52453 }]);
+  }
+  consoleState = { ...consoleState, firmware: { name, session: 7 } };
+  await sayConsole([
+    { kind: "connected", firmware: name, session: 7 },
+    record("Info", "radio", "on channel 3, 868.3 MHz"),
+    record("Warn", "supply", "2.91 V, below 3.0 V"),
+    { kind: "print", text: "ready" },
+  ]);
+  let i = 0;
+  chatter = setInterval(() => {
+    i++;
+    void sayConsole([
+      i % 3 ? record("Debug", "radio", `uplink ${1200 + i}, acknowledged, -61 dBm`) : { kind: "event", name: "button", fields: [["value", "click"], ["count", "1"]] },
+    ]);
+  }, 2000);
+  return null;
+}
+
+async function runLine(line: string): Promise<null> {
+  if (!consoleState) throw { code: "no_console", message: "no console is open" };
+  await sayConsole([{ kind: "sent", line }]);
+  await sleep(60);
+  const answer = SHELL_COMMANDS[line];
+  return sayConsole([
+    ...(answer ?? []).map((text): ShellSaid => ({ kind: "text", text, joined: false })),
+    { kind: "done", result: answer ? "Ok" : "NotFound" },
+  ]);
+}
+
+function completeLine(asked: string): Completions {
+  const words = asked.startsWith("led ") ? ["on", "off"] : ["help", "info", "led"];
+  const kept = asked.slice(0, asked.lastIndexOf(" ") + 1);
+  const begun = asked.slice(kept.length);
+  const items = words
+    .filter((w) => w.startsWith(begun))
+    .map((text): Completions["items"][number] => ({ text, then: text === "led" ? " " : "", kind: "Command" }));
+  return { asked, kept, common: begun, items, more: false };
+}
+
+async function restartBoard(): Promise<null> {
+  if (!consoleState?.firmware) throw { code: "console_down", message: "the board cannot be reached now" };
+  const { name } = consoleState.firmware;
+  consoleState = { ...consoleState, starting: "now" };
+  await sayConsole([]);
+  setTimeout(() => {
+    if (!consoleState) return;
+    consoleState = { ...consoleState, starting: null, firmware: { name, session: 8 } };
+    void sayConsole([{ kind: "started", firmware: name, session: 8 }, record("Info", "boot", "reset by the pin")]);
+  }, 400);
+  return null;
+}
+
 mockIPC(
   async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -413,6 +600,9 @@ mockIPC(
       case "plugin:app|version":
         return pkg.version;
       case "get_snapshot":
+        if (params.get("service") === "fail") {
+          throw { code: "not_started", message: "the data folder is in use by TOWER Playground (process 4711)" };
+        }
         return snapshot();
       case "start_pairing":
         return startPairing(Number(a.window_s));
@@ -422,7 +612,7 @@ mockIPC(
       case "rename_node": {
         const name = String(a.name);
         if (nodes.some((n) => n.name === name && n.addr !== a.addr))
-          throw { code: "failed", message: `name "${name}" is already used` };
+          throw { code: "refused", refusal: "bad_argument", message: `the name "${name}" is another node's` };
         nodes = nodes.map((n) => (n.addr === a.addr ? { ...n, name } : n));
         void emit("nodes", nodes);
         return null;
@@ -474,6 +664,23 @@ mockIPC(
         return { dir: "/preview/firmware", images: IMAGES };
       case "flash_firmware":
         return flash(String(a.port), String(a.image));
+      case "get_console":
+        return { console: consoleState, lines: consoleLines };
+      case "open_console":
+        return openConsole(String(a.port));
+      case "close_console":
+        clearInterval(chatter);
+        consoleState = null;
+        return sayConsole([]);
+      case "console_run":
+        return runLine(String(a.line));
+      case "console_complete":
+        return completeLine(String(a.before));
+      case "console_restart":
+        return restartBoard();
+      case "clear_console":
+        consoleLines = [];
+        return null;
       case "pair_by_cable": {
         const port = String(a.port);
         const d = described[port];
@@ -484,9 +691,25 @@ mockIPC(
         void emit("nodes", nodes);
         return d.addr;
       }
-      case "save_settings":
+      case "get_flows_log":
+        return flowsLog;
+      case "flows_address":
+        if (f.state !== "running") throw { code: "flows_not_running", message: "Node-RED does not run" };
+        return `${location.origin}/preview-flows.html?access_token=preview`;
+      case "open_flows":
+      case "flows_unsaved":
+      case "close_window":
+        return null;
+      case "restart_flows":
+        void startFlows();
+        return null;
+      case "save_settings": {
+        const before = settings.flows.enabled;
         Object.assign(settings, a.settings);
+        if (settings.flows.enabled && !before) void startFlows();
+        if (!settings.flows.enabled && before) void setFlows({ state: "off" }, "Stopped flows");
         return settings;
+      }
       default:
         throw new Error(`preview: no mock for the command ${cmd}`);
     }

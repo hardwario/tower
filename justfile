@@ -87,12 +87,13 @@ check-firmware:
     {{just}} -f firmware/justfile build example blinky
 
 # Vulnerabilities fail; informational warnings (unmaintained, yanked) do not.
-# RustSec audit of all three lockfiles (host workspace, firmware, fuzz) and npm's of the app's.
+# RustSec audit of all three lockfiles (host workspace, firmware, fuzz), npm's of the app's and Node-RED's.
 audit:
     cargo audit
     cargo audit --file firmware/Cargo.lock
     cargo audit --file fuzz/Cargo.lock
     cd gui && npm audit --audit-level=moderate
+    {{just}} -f gui/justfile flows-audit
 
 # `tower gateway` on its simulated dongle against a real Mosquitto: TLS, logins, client
 # certificates, a broker that restarts (tools/mosquitto.py). Needs mosquitto and openssl, so it is

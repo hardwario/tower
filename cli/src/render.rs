@@ -12,7 +12,6 @@
 //! [`tower_host::term`] (escaping terminal controls) and the JSON renderer through [`json_str`]
 //! (lossless `\u` escapes for the same set), so a frame can't drive the user's terminal.
 
-use std::borrow::Cow;
 use std::io::Write;
 
 use clap::ValueEnum;
@@ -21,7 +20,7 @@ use tower_protocol::msg::{Dropped, Event, Level, Log, Print};
 use tower_protocol::{FrameDecoder, Msg, decode_msg};
 
 use tower_host::session::{FramingWatch, Mismatch, Transport, read_some};
-use tower_host::term::{sanitize, sanitize_line};
+use tower_host::term::{device_text, sanitize_line};
 
 /// Which entity stream to render.
 #[derive(Clone, Copy, PartialEq)]
@@ -127,18 +126,6 @@ pub(crate) fn event_fields(e: &Event) -> String {
         .map(|(k, v)| format!("{}={}", sanitize_line(k), sanitize_line(v)))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Free-form multi-line device text (`print!` output, shell responses) made terminal-safe. The
-/// firmware ends lines with CRLF (its `println!` and shell output are terminal-friendly), so a CR
-/// that closes a line is folded into the LF first; only a *bare* CR (the one that can rewind
-/// the cursor and overprint an earlier line) is left for [`sanitize`] to escape.
-pub(crate) fn device_text(s: &str) -> Cow<'_, str> {
-    if s.contains("\r\n") {
-        Cow::Owned(sanitize(&s.replace("\r\n", "\n")).into_owned())
-    } else {
-        sanitize(s)
-    }
 }
 
 /// Wrap `s` in an ANSI SGR color if `colors`, else return it plain.
@@ -650,16 +637,6 @@ mod tests {
     }
 
     // ---- terminal safety: device strings can't drive the terminal (CLI-6) ----
-
-    #[test]
-    fn device_text_folds_crlf_but_escapes_bare_cr() {
-        // The firmware's CRLF line endings are plain newlines, not an attack…
-        assert_eq!(device_text("a: 1\r\nb: 2\r\n"), "a: 1\nb: 2\n");
-        assert!(matches!(device_text("plain\n\tok"), Cow::Borrowed(_)));
-        // …but a bare CR (overprint an earlier line) and an OSC title write are escaped.
-        assert_eq!(device_text("ok\r[tower] fake\r\n"), "ok\\x0d[tower] fake\n");
-        assert_eq!(device_text("\x1b]0;pwn\x07"), "\\x1b]0;pwn\\x07");
-    }
 
     #[test]
     fn text_formatters_escape_device_controls() {

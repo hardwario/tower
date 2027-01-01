@@ -221,10 +221,7 @@ fn clear(app: &mut App, pane: Pane) {
     match pane {
         Pane::Logs => app.logs.clear(),
         Pane::Events => app.events.clear(),
-        Pane::Shell => {
-            app.shell.clear();
-            app.resp_partial = false; // its open line is gone
-        }
+        Pane::Shell => app.shell.clear(),
     }
 }
 

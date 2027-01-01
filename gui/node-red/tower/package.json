@@ -1,0 +1,10 @@
+{
+  "name": "tower-playground",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Example flows for HARDWARIO TOWER (the editor's menu: Import, Examples)",
+  "license": "MIT",
+  "author": "HARDWARIO a.s.",
+  "keywords": ["node-red"],
+  "node-red": { "nodes": {} }
+}

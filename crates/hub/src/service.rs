@@ -10,14 +10,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use tower_host::console::Completions;
 use tower_host::port::Port;
 use tower_mqtt::api::{self, ErrorCode, Request};
 use tower_mqtt::pair::{self, PairError, Registrar};
 use tower_mqtt::{payload, topics};
 
 use crate::Paths;
+use crate::console::{Ask, Board, ConsoleLink};
 use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
+use crate::flows::{self, FlowsConfig, FlowsPage, FlowsState};
 use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
@@ -64,7 +67,25 @@ pub struct ServiceConfig {
     /// The folder of the matched firmware set the program offers for flashing
     /// (`devices::images`), kept in the state for every front end; `None` when it has none.
     pub firmware_dir: Option<PathBuf>,
+    /// Where the program has Node-RED, for the Flows page; `None` when it has none.
+    pub flows: Option<FlowsConfig>,
     pub observer: Arc<dyn Observer>,
+}
+
+#[cfg(test)]
+impl ServiceConfig {
+    /// A service of the tests on `paths`, which hears nothing and offers nothing.
+    pub(crate) fn test(paths: Paths) -> Self {
+        Self {
+            paths,
+            simulated: None,
+            program: "test".into(),
+            version: "0".into(),
+            firmware_dir: None,
+            flows: None,
+            observer: Arc::new(crate::observer::Silent),
+        }
+    }
 }
 
 /// Why [`Service::start`] failed.
@@ -147,17 +168,10 @@ impl Service {
             tracing::warn!("saving {}: {e}", path.display());
         }
         let first_run = loaded.found == Found::FirstRun;
-        let state = Arc::new(ServiceState::new(
-            config.paths,
-            usb,
-            config.program,
-            config.version,
-            config.firmware_dir,
-            loaded.settings,
-            first_run,
-        ));
+        let observer = config.observer.clone();
+        let state = Arc::new(ServiceState::new(config, usb, loaded.settings, first_run));
         let (tx, rx) = mpsc::channel();
-        let hub = Hub::spawn(state.clone(), config.observer, lock, tx.clone(), rx).map_err(StartError::Io)?;
+        let hub = Hub::spawn(state.clone(), observer, lock, tx.clone(), rx).map_err(StartError::Io)?;
         let handle = ServiceHandle::new(state, tx, hub.thread().id());
         Ok(Self {
             handle,
@@ -636,6 +650,92 @@ impl ServiceHandle {
             // say: the node did not take its key.
             Err(PairError::Gateway { .. }) if gateway.stopped => Err(Error::Stopped),
             Err(e) => Err(DeviceError::from(e).into()),
+        }
+    }
+}
+
+/// The console of one board (`console`): one is open at a time, and it stays open until it is closed or
+/// opened on another board.
+impl ServiceHandle {
+    /// Open the console on the board on `port`, the running gateway's dongle too. What becomes of it, and
+    /// what the board says, the observer hears (`console`).
+    pub fn open_console(&self, port: &str) -> Result<(), Error> {
+        let boards = self.list_devices()?.into_iter();
+        let Some(found) = boards.into_iter().find(|d| same_port(&d.port, port)) else {
+            let why = format!("there is no TOWER board on {port}");
+            return Err(DeviceError::Unplugged(why).into());
+        };
+        let board = Board {
+            port: found.port,
+            usb_serial: found.usb_serial,
+            kind: found.board,
+        };
+        self.ask(|reply| HubMsg::OpenConsole { board, reply })
+    }
+
+    /// Close the console, if one is open. Its lines stay.
+    pub fn close_console(&self) -> Result<(), Error> {
+        self.ask(|reply| HubMsg::CloseConsole { reply })
+    }
+
+    /// Send `line` to the board's shell. Returns when it was sent; the answer comes as the console's lines.
+    pub fn console_run(&self, line: &str) -> Result<(), Error> {
+        let line = line.to_string();
+        self.ask(|reply| HubMsg::AskConsole(Ask::Run { line, reply }))
+    }
+
+    /// What may follow in `line` at byte `cursor` (Tab), `None` when the board does not say. Waits for the
+    /// board's answer, for seconds if a command is running.
+    pub fn console_complete(&self, line: &str, cursor: usize) -> Result<Option<Completions>, Error> {
+        if !line.is_char_boundary(cursor) {
+            return Err(Error::Invalid("the cursor is not in the line".into()));
+        }
+        let line = line.to_string();
+        self.ask(|reply| HubMsg::AskConsole(Ask::Complete { line, cursor, reply }))
+    }
+
+    /// Restart the console's board. The gateway restarts its own dongle, asked like for everything else.
+    pub fn console_restart(&self) -> Result<(), Error> {
+        let console = self.state.read().console.clone();
+        let done = console.is_some_and(|c| c.link == ConsoleLink::Gateway);
+        if done {
+            self.ask_gateway(Request::Reboot)?;
+        }
+        self.ask(|reply| HubMsg::AskConsole(Ask::Restart { done, reply }))
+    }
+
+    /// Empty the console's lines (their numbers go on).
+    pub fn clear_console(&self) -> Result<(), Error> {
+        self.ask(|reply| HubMsg::ClearConsole { reply })
+    }
+}
+
+/// Node-RED, for the Flows page (`flows`). It is turned on and off with the settings (`flows.enabled`).
+impl ServiceHandle {
+    /// The address of the editor for the program's own window, which shows it in a frame: it holds the token
+    /// that opens it, so it goes nowhere else.
+    pub fn flows_address(&self) -> Result<String, Error> {
+        Ok(flows::editor_address(self.flows_port()?, &self.state.flows_token))
+    }
+
+    /// The address to open `page` at in the browser. The editor's opens it once, within a minute.
+    pub fn open_flows(&self, page: FlowsPage) -> Result<String, Error> {
+        match page {
+            FlowsPage::Editor => self.ask(|reply| HubMsg::OpenFlows { reply }),
+            FlowsPage::Dashboard => Ok(flows::dashboard_address(self.flows_port()?)),
+        }
+    }
+
+    /// Start Node-RED again, after a failure too.
+    pub fn restart_flows(&self) -> Result<(), Error> {
+        self.ask(|reply| HubMsg::RestartFlows { reply })
+    }
+
+    fn flows_port(&self) -> Result<u16, Error> {
+        self.running()?;
+        match self.state.read().flows {
+            FlowsState::Running { port, .. } => Ok(port),
+            _ => Err(Error::FlowsNotRunning),
         }
     }
 }

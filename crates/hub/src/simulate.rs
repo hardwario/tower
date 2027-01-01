@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tower_gateway::queue::{PER_NODE_CAP, QUEUE_CAP};
 use tower_gateway::registry::CAPACITY;
 use tower_host::mgmt::DeviceInfoOwned;
-use tower_host::port::Port;
+use tower_host::port::{OpenError, OpenErrorKind, Port};
 use tower_mqtt::bridge::{Bridge, BridgeConfig, Device, StartError};
 use tower_mqtt::engine::{Input, SerialMsg, Uplink};
 use tower_mqtt::serial::Outbound;
@@ -40,6 +40,7 @@ use tower_protocol::radio::{self, NodeCmd, NodeInfo, NodeMsg};
 use tower_protocol::table::{NO_TABLE, Table};
 use tower_protocol::{FrameDecoder, Msg, decode_msg};
 
+use crate::console::Cable;
 use crate::devices::{Described, DeviceError};
 use crate::error::Error;
 use crate::msg::{HubMsg, Reply};
@@ -157,6 +158,14 @@ impl Usb for Simulated {
 
     fn describe(&self, _port: &str) -> Result<Described, DeviceError> {
         Err(DeviceError::Simulated)
+    }
+
+    fn console(&self, port: &str) -> Result<Box<dyn Cable>, OpenError> {
+        Err(OpenError {
+            port: port.into(),
+            kind: OpenErrorKind::Other,
+            reason: DeviceError::Simulated.to_string(),
+        })
     }
 
     fn start(&self, port: &str, config: BridgeConfig, hub: &Sender<HubMsg>) -> Result<Bridge, StartError> {
@@ -920,6 +929,8 @@ impl Device for FakeDongle {
                     }
                 }
                 Ok(Outbound::Reset) => self.reboot(&mut out),
+                // It has no console: dropped, the tap hangs up.
+                Ok(Outbound::Tap(_)) => {}
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }

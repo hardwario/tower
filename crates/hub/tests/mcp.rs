@@ -72,6 +72,7 @@ fn start_on_free_ports(pace: Pace, edit: impl Fn(&mut Settings)) -> Option<Runni
         program: "tower-hub-test".into(),
         version: "0".into(),
         firmware_dir: Some(firmware),
+        flows: None,
         observer: Arc::new(Silent),
     })
     .unwrap();

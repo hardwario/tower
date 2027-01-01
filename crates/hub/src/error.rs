@@ -1,5 +1,6 @@
 //! Why a call of the running service failed: the one error of every call of its handle.
 
+use tower_host::session::MAX_LINE;
 use tower_mqtt::{api, topics};
 
 use crate::devices::DeviceError;
@@ -48,21 +49,29 @@ pub enum Error {
     Pairing,
     /// The data folder could not be written (the settings file; what failed, for people).
     Io(String),
+    /// No console is open.
+    NoConsole,
+    /// The console's board cannot be reached now. Nothing was sent.
+    ConsoleDown,
+    /// The line is longer than a board takes in one piece. Nothing was sent.
+    LineTooLong,
+    /// Node-RED does not run now (`FlowsState` says why).
+    FlowsNotRunning,
     /// An action on a board failed.
     Device(DeviceError),
 }
 
 impl Error {
     /// The machine-readable code the window explains (`errors.<code>`); a board's failure has
-    /// its own ([`DeviceError::code`]). The gateway's refusals are one code here, which the window
-    /// has no words for, so it shows the gateway's own.
+    /// its own ([`DeviceError::code`]). The gateway's refusals are one code here; which one it was says
+    /// [`refusal`](Self::refusal).
     pub fn code(&self) -> &'static str {
         match self {
             Self::Stopped => "stopped",
             Self::LinkDown => "link_down",
             Self::LinkLost => "link_lost",
             Self::Timeout => "timeout",
-            Self::Refused(_) => "failed",
+            Self::Refused(_) => "refused",
             Self::RetainForbidden => "retain_forbidden",
             Self::Invalid(_) => "invalid",
             Self::UnknownNode(_) => "unknown_node",
@@ -74,7 +83,19 @@ impl Error {
             Self::SettingsChanged => "settings_changed",
             Self::Pairing => "pairing",
             Self::Io(_) => "io",
+            Self::NoConsole => "no_console",
+            Self::ConsoleDown => "console_down",
+            Self::LineTooLong => "line_too_long",
+            Self::FlowsNotRunning => "flows_not_running",
             Self::Device(e) => e.code(),
+        }
+    }
+
+    /// The gateway's own code when it refused (`refusals.<code>` of the window).
+    pub fn refusal(&self) -> Option<api::ErrorCode> {
+        match self {
+            Self::Refused(e) => Some(e.code),
+            _ => None,
         }
     }
 }
@@ -103,6 +124,10 @@ impl std::fmt::Display for Error {
             Self::Pairing => f.write_str(
                 "a node is being paired, and the change stops the gateway: finish or cancel the pairing first",
             ),
+            Self::NoConsole => f.write_str("no console is open"),
+            Self::ConsoleDown => f.write_str("the board cannot be reached now"),
+            Self::LineTooLong => write!(f, "a line has {MAX_LINE} bytes at most"),
+            Self::FlowsNotRunning => f.write_str("Node-RED is not running"),
             Self::Refused(e) => e.fmt(f),
             Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => f.write_str(text),
             Self::Device(e) => e.fmt(f),
@@ -130,7 +155,7 @@ mod tests {
             (Error::LinkDown, "link_down"),
             (Error::LinkLost, "link_lost"),
             (Error::Timeout, "timeout"),
-            (Error::Refused(api::ErrorCode::Full.into()), "failed"),
+            (Error::Refused(api::ErrorCode::Full.into()), "refused"),
             (Error::RetainForbidden, "retain_forbidden"),
             (Error::Invalid(text()), "invalid"),
             (Error::UnknownNode(7), "unknown_node"),
@@ -154,6 +179,10 @@ mod tests {
             (Error::SettingsChanged, "settings_changed"),
             (Error::Pairing, "pairing"),
             (Error::Io(text()), "io"),
+            (Error::NoConsole, "no_console"),
+            (Error::ConsoleDown, "console_down"),
+            (Error::LineTooLong, "line_too_long"),
+            (Error::FlowsNotRunning, "flows_not_running"),
             // A board's failure keeps its own code and its own words.
             (DeviceError::HeldByGateway.into(), "held_by_gateway"),
             (DeviceError::Gateway(text()).into(), "gateway"),

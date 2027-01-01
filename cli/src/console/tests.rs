@@ -4,8 +4,13 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use tower_host::console::{BOOT_LIMIT, Firmware};
 use tower_host::mock::MockPort;
-use tower_protocol::msg::{Candidate, Log, Print};
+use tower_host::session::REPLY_WAIT;
+use tower_protocol::msg::{
+    Candidate as Offered, CandidateKind, Hello, ShellCompletions, ShellResponse, ShellResult,
+};
+use tower_protocol::{CONSOLE_TAG, MsgType};
 
 use super::draw::ui;
 use super::keys::{on_key, on_mouse, on_paste};
@@ -20,21 +25,10 @@ fn test_app() -> App {
     app
 }
 
-/// A freshly sent in-flight command `cmd_id` (its line is `/c<cmd_id>`).
-fn pending(cmd_id: u16) -> PendingCmd {
-    PendingCmd::new(cmd_id, format!("/c{cmd_id}"), Instant::now())
-}
-
-/// A completion asked for at `at`, for an empty line.
-fn asked(req_id: u16, at: Instant) -> PendingReq {
-    PendingReq {
-        req_id,
-        line: String::new(),
-        cursor: 0,
-        sent: at,
-        idle_since: at,
-        again: false,
-    }
+/// One frame of the board, its COBS framing taken off.
+fn handle_frame(app: &mut App, inner: &[u8]) {
+    app.session.frame(inner, Instant::now());
+    app.hear();
 }
 
 /// The deframed inner bytes of a well-formed boot `Hello`.
@@ -79,31 +73,6 @@ fn foreign_hello_inner() -> Vec<u8> {
     })
     .unwrap();
     tagged_inner(FOREIGN, MsgType::Hello, 0, &payload)
-}
-
-/// The deframed inner bytes of a well-formed `Log` frame at sequence `seq`.
-fn log_inner(seq: u16) -> Vec<u8> {
-    let mut buf = [0u8; tower_protocol::MAX_WIRE];
-    let n = encode_frame(
-        MsgType::Log,
-        seq,
-        &Log {
-            level: Level::Info,
-            uptime_us: 0,
-            module: "t",
-            message: "m",
-        },
-        &mut buf,
-    )
-    .unwrap();
-    let mut dec = FrameDecoder::new();
-    let mut inner = Vec::new();
-    for &b in &buf[..n] {
-        if let Some(f) = dec.push(b) {
-            inner = f.to_vec();
-        }
-    }
-    inner
 }
 
 fn render_sized(app: &mut App, w: u16, h: u16) -> String {
@@ -153,300 +122,22 @@ fn record(level: Level, module: &str, message: &str) -> LogLine {
     }
 }
 
-// ---- the link: what frames do ----
-
-fn resp_frame(cmd_id: u16, chunk: u16, last: bool, text: &str) -> Vec<u8> {
-    let mut buf = [0u8; tower_protocol::MAX_WIRE];
-    let n = encode_frame(
-        MsgType::ShellResponse,
-        0,
-        &ShellResponse {
-            cmd_id,
-            chunk,
-            end: last.then_some(ShellResult::Ok),
-            text,
-        },
-        &mut buf,
-    )
-    .unwrap();
-    // decode_frame in handle_frame wants the *inner* bytes; feed via a decoder to deframe.
-    let mut dec = FrameDecoder::new();
-    let mut inner = Vec::new();
-    for &b in &buf[..n] {
-        if let Some(f) = dec.push(b) {
-            inner = f.to_vec();
-        }
-    }
-    inner
-}
-
-#[test]
-fn handle_frame_ignores_wrong_cmd_id() {
-    let mut app = test_app();
-    app.pending.push_back(pending(5));
-    // A response for a different command must not populate this one (C18).
-    handle_frame(&mut app, &resp_frame(9, 0, true, "stale"));
-    assert!(app.shell.is_empty());
-    assert!(!app.pending.is_empty(), "the real command is still awaited");
-}
-
-#[test]
-fn handle_frame_reassembles_matching_cmd_id() {
-    let mut app = test_app();
-    app.pending.push_back(pending(5));
-    handle_frame(&mut app, &resp_frame(5, 0, false, "line one\n"));
-    // Chunks stream in as they arrive: line one is visible BEFORE `last`.
-    assert_eq!(scrollback(&app), ["line one"]);
-    handle_frame(&mut app, &resp_frame(5, 1, true, "line two"));
-    assert_eq!(scrollback(&app), ["line one", "line two"]);
-    assert!(app.pending.is_empty()); // cleared on `last`
-}
-
-#[test]
-fn slow_response_lands_under_the_newer_echo() {
-    // SSH flow: cmd A is sent, then cmd B is typed before A's response arrives. A's
-    // (and then B's) lines land in arrival order right above the prompt; nothing
-    // blocks, nothing is dropped.
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    app.push_shell(ShellLine::Sent("first".into()));
-    app.push_shell(ShellLine::Sent("second".into())); // typed before A answered
-    app.pending.push_back(pending(2));
-    handle_frame(&mut app, &resp_frame(1, 0, true, "answer A"));
-    handle_frame(&mut app, &resp_frame(2, 0, true, "answer B"));
-    assert_eq!(scrollback(&app), ["> first", "> second", "answer A", "answer B"]);
-    assert!(app.pending.is_empty());
-}
-
-#[test]
-fn partial_chunk_line_is_continued_in_place() {
-    let mut app = test_app();
-    app.pending.push_back(pending(3));
-    handle_frame(&mut app, &resp_frame(3, 0, false, "hello "));
-    assert_eq!(scrollback(&app), ["hello "]);
-    handle_frame(&mut app, &resp_frame(3, 1, true, "world"));
-    assert_eq!(scrollback(&app), ["hello world"]);
-}
-
-#[test]
-fn handle_frame_flags_chunk_gap() {
-    let mut app = test_app();
-    app.pending.push_back(pending(2));
-    handle_frame(&mut app, &resp_frame(2, 0, false, "a"));
-    handle_frame(&mut app, &resp_frame(2, 2, true, "c")); // chunk 1 missing → gap (C19)
-    assert!(scrollback(&app)[1].contains("chunk dropped"));
-}
-
-// ---- pending queue: one lost answer must not mute the shell (CLI-1) ----
-
-#[test]
-fn answer_for_a_later_command_closes_the_stale_one() {
-    // cmd 1's answer never arrives (lost command / CRC-dropped frame). cmd 2's answer used
-    // to be dropped because only the FRONT entry could match; the shell went mute for
-    // good. Now cmd 2 is answered and cmd 1 is closed with a visible marker.
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    app.pending.push_back(pending(2));
-    handle_frame(&mut app, &resp_frame(2, 0, true, "answer B"));
-    assert_eq!(scrollback(&app), vec!["! no response to `/c1`", "answer B"]);
-    assert!(app.pending.is_empty());
-    // And the shell keeps working afterwards.
-    app.pending.push_back(pending(3));
-    handle_frame(&mut app, &resp_frame(3, 0, true, "answer C"));
-    assert_eq!(scrollback(&app).last().unwrap(), "answer C");
-}
-
-#[test]
-fn stale_command_with_lost_last_chunk_is_marked_incomplete() {
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    app.pending.push_back(pending(2));
-    handle_frame(&mut app, &resp_frame(1, 0, false, "half a li")); // `last` never comes
-    handle_frame(&mut app, &resp_frame(2, 0, true, "next"));
-    assert_eq!(
-        scrollback(&app),
-        vec!["half a li", "! incomplete response to `/c1`", "next"]
-    );
-    assert!(!app.resp_partial);
-}
-
-#[test]
-fn idle_commands_time_out_with_a_marker() {
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    let sent = app.pending[0].idle_since;
-    expire_pending(&mut app, sent + PENDING_IDLE / 2);
-    assert_eq!(app.pending.len(), 1, "still within its idle budget");
-    expire_pending(&mut app, sent + PENDING_IDLE);
-    assert!(app.pending.is_empty());
-    assert_eq!(scrollback(&app), vec!["! no response to `/c1` (timed out)"]);
-}
-
-#[test]
-fn activity_restarts_every_waiters_idle_clock() {
-    // cmd 2 waits behind a long-running cmd 1; while cmd 1 keeps streaming, cmd 2 must not
-    // be written off: the device can't answer it before cmd 1 finishes.
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    app.pending.push_back(pending(2));
-    let sent = app.pending[1].idle_since;
-    std::thread::sleep(Duration::from_millis(5));
-    handle_frame(&mut app, &resp_frame(1, 0, false, "still working\n"));
-    expire_pending(&mut app, sent + PENDING_IDLE);
-    assert_eq!(app.pending.len(), 2, "streaming activity keeps the queue alive");
-}
-
-#[test]
-fn hello_closes_commands_from_the_previous_session() {
-    let mut app = test_app();
-    let mut old = pending(1);
-    old.sent -= Duration::from_secs(1); // well before the device rebooted
-    app.pending.push_back(old);
-    app.pending.push_back(pending(2)); // typed in the very instant of the Hello
-    handle_frame(&mut app, &hello_inner());
-    assert_eq!(
-        scrollback(&app),
-        vec!["! no response to `/c1` (device restarted)"]
-    );
-    assert_eq!(
-        app.pending.len(),
-        1,
-        "a command inside the Hello race may be answered"
-    );
-    handle_frame(&mut app, &resp_frame(2, 0, true, "ok"));
-    assert!(app.pending.is_empty());
-}
-
-#[test]
-fn lost_link_closes_everything_in_flight() {
-    let mut app = test_app();
-    app.pending.push_back(pending(1));
-    app.pending_req = Some(asked(4, Instant::now()));
-    drop_link(&mut app);
-    assert!(app.pending.is_empty() && app.pending_req.is_none());
-    assert_eq!(scrollback(&app), vec!["! no response to `/c1` (link lost)"]);
-}
-
-#[test]
-fn endless_response_is_capped() {
-    // A device streaming one response forever (no `last`, no newline) must not grow the
-    // open partial line (or anything else) without bound.
-    let mut app = test_app();
-    let mut p = pending(1);
-    p.received = MAX_RESPONSE_BYTES - 1;
-    app.pending.push_back(p);
-    handle_frame(&mut app, &resp_frame(1, 0, false, "xx"));
-    assert!(app.pending.is_empty());
-    assert!(!app.resp_partial);
-    assert_eq!(
-        scrollback(&app),
-        vec!["! response to `/c1` exceeded 256 KiB; truncated"]
-    );
-    handle_frame(&mut app, &resp_frame(1, 1, false, "more")); // the rest is ignored
-    assert_eq!(scrollback(&app).len(), 1);
-}
-
-// ---- handle_frame: decode-failure surfacing + seq gaps + payload errors ----
-
-#[test]
-fn handle_frame_surfaces_a_device_from_another_checkout() {
-    // Frames carrying another schema tag are counted (not silently dropped) and never
-    // interpreted; the first one shouts a red line naming the tags and the remedy, the
-    // device's Hello names its firmware (a second red line, once), the header shows the
-    // tags, and a Hello with our tag (the device reflashed from this checkout) ends it.
-    let mut app = test_app();
-    handle_frame(&mut app, &tagged_inner(FOREIGN, MsgType::Dropped, 0, &[1]));
-    assert_eq!(app.decode_failures, 1);
-    assert!(app.warned_mismatch);
-    let red = |app: &App| {
-        app.logs
-            .iter()
-            .filter_map(|(_, l)| match l {
-                LogLine::Note(Tone::Bad, text) if text.contains("SCHEMA MISMATCH") => Some(text.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+/// The answer to command `cmd_id`, or a piece of it.
+fn answer(app: &mut App, cmd_id: u16, chunk: u16, end: Option<ShellResult>, text: &str) {
+    let response = ShellResponse {
+        cmd_id,
+        chunk,
+        end,
+        text,
     };
-    let first = red(&app);
-    assert_eq!(first.len(), 1, "the first foreign frame pushes a red line");
-    assert!(first[0].contains(&format!("{FOREIGN:#06x}")), "{}", first[0]);
-    assert!(
-        first[0].contains("rebuild both from the same checkout"),
-        "{}",
-        first[0]
-    );
-    handle_frame(&mut app, &foreign_hello_inner());
-    let named = red(&app);
-    assert_eq!(named.len(), 2, "the Hello names the firmware, once");
-    assert!(named[1].contains("app v0.0.9"), "{}", named[1]);
-    handle_frame(&mut app, &foreign_hello_inner());
-    handle_frame(&mut app, &tagged_inner(FOREIGN, MsgType::Log, 1, &[]));
-    assert_eq!(red(&app).len(), 2, "no spam after that");
-    assert_eq!(app.decode_failures, 4);
-    let text = render_sized(&mut app, 160, 24);
-    assert!(text.contains(&format!("schema {FOREIGN:#06x}")), "{text}");
-
-    handle_frame(&mut app, &hello_inner());
-    assert!(app.mismatch.is_none() && !app.warned_mismatch);
-    handle_frame(&mut app, &log_inner(1));
-    let newest = app.logs.iter().next_back().map(|(_, l)| l.clone());
-    assert!(
-        matches!(newest, Some(LogLine::Record { .. })),
-        "a matching device is shown again"
-    );
+    let payload = postcard::to_allocvec(&response).unwrap();
+    handle_frame(app, &valid_inner(MsgType::ShellResponse, chunk, &payload));
 }
 
-#[test]
-fn handle_frame_reports_a_framing_difference_once() {
-    // Every frame failing its CRC: one red line at the threshold, not one per frame.
-    let mut app = test_app();
-    let mut corrupt = log_inner(0);
-    let last = corrupt.len() - 1;
-    corrupt[last] ^= 0x01;
-    for _ in 0..(FramingWatch::THRESHOLD * 2) {
-        handle_frame(&mut app, &corrupt);
-    }
-    let said = |l: &&(String, LogLine)| matches!(&l.1, LogLine::Note(Tone::Bad, t) if t.contains("every frame fails its CRC"));
-    let lines = app.logs.iter().filter(said).count();
-    assert_eq!(lines, 1);
-    assert!(
-        !app.warned_mismatch,
-        "a framing difference is not a schema mismatch"
-    );
-    let text = render_sized(&mut app, 160, 24);
-    assert!(text.contains("(framing?)"), "{text}");
-}
-
-#[test]
-fn handle_frame_counts_seq_gaps() {
-    let mut app = test_app();
-    handle_frame(&mut app, &log_inner(10));
-    handle_frame(&mut app, &log_inner(11)); // contiguous: no gap
-    handle_frame(&mut app, &log_inner(20)); // jump: one gap
-    assert_eq!(app.seq_gaps, 1);
-    assert_eq!(app.last_seq, Some(20));
-}
-
-#[test]
-fn handle_frame_rebaselines_seq_on_hello() {
-    // A Hello re-baselines seq tracking, so a fresh session at seq 0 after an earlier
-    // stream isn't reported as a spurious gap.
-    let mut app = test_app();
-    handle_frame(&mut app, &log_inner(100));
-    handle_frame(&mut app, &valid_inner(MsgType::Hello, 0, &[])); // empty Hello payload
-    // The empty-payload Hello counts as a payload error, but the seq re-baseline still ran.
-    assert_eq!(app.seq_gaps, 0);
-    assert_eq!(app.last_seq, Some(0));
-}
-
-#[test]
-fn handle_frame_counts_payload_errors() {
-    // A frame that decodes at the frame layer (CRC + tag ok) but whose payload isn't a
-    // valid Log is counted, not silently dropped.
-    let mut app = test_app();
-    handle_frame(&mut app, &valid_inner(MsgType::Log, 0, &[]));
-    assert_eq!(app.payload_errors, 1);
-    assert_eq!(app.decode_failures, 0);
+/// A command typed and sent.
+fn run(app: &mut App, line: &str) {
+    type_in(app, line);
+    press(app, KeyCode::Enter);
 }
 
 /// A board is there, and says nothing.
@@ -456,21 +147,17 @@ fn connect(app: &mut App) {
 
 // ---- the link, as the screen tells it ----
 
-/// The board names its firmware when it starts: the header shows it, the logs get a line between
-/// the two sessions. The same session announced again (a cable plugged in) changes nothing.
+/// A board being restarted is counted for in the header, and the firmware it names then stands there.
 #[test]
 fn a_start_names_the_firmware() {
     let mut app = test_app();
-    app.boot_wait = Some(Instant::now());
+    app.session.restarted(Instant::now());
     assert!(render(&mut app).contains("starting"));
     handle_frame(&mut app, &hello_inner());
-    handle_frame(&mut app, &hello_inner());
-    assert!(app.boot_wait.is_none());
     let text = render(&mut app);
     assert!(text.lines().next().unwrap().contains("app test"), "{text}");
-    assert_eq!(app.logs.iter().count(), 1);
     assert!(text.contains("app test started, session 2"), "{text}");
-    app.boot_wait = Instant::now().checked_sub(BOOT_LIMIT);
+    app.session.health.starting = Instant::now().checked_sub(BOOT_LIMIT);
     assert!(render(&mut app).contains("silent for 8 s"));
 
     // A board that was running already did not start because somebody looked.
@@ -483,6 +170,27 @@ fn a_start_names_the_firmware() {
     );
 }
 
+/// The tags and the remedy of a board from another checkout, in the log and in the header.
+#[test]
+fn a_board_from_another_checkout_is_told() {
+    let mut app = test_app();
+    handle_frame(&mut app, &foreign_hello_inner());
+    let told = app.logs.iter().find_map(|(_, l)| match l {
+        LogLine::Note(Tone::Bad, text) => Some(text.clone()),
+        _ => None,
+    });
+    let told = told.unwrap();
+    for part in [
+        "SCHEMA MISMATCH: the device (app v0.0.9) speaks",
+        &format!("{FOREIGN:#06x}, this `tower` {CONSOLE_TAG:#06x}"),
+        "rebuild both from the same checkout",
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    let text = render_sized(&mut app, 160, 24);
+    assert!(text.contains(&format!("schema {FOREIGN:#06x}")), "{text}");
+}
+
 #[test]
 fn the_header_tells_what_is_wrong() {
     let mut app = test_app();
@@ -493,34 +201,47 @@ fn the_header_tells_what_is_wrong() {
         "{text}"
     );
     connect(&mut app);
-    app.decode_failures = 37;
-    app.mismatch = Some(Mismatch {
-        tag: 0x1234,
-        device: None,
-    });
-    app.seq_gaps = 1;
-    app.payload_errors = 2;
-    let text = render(&mut app);
+    let health = &mut app.session.health;
+    (health.bad_frames, health.gaps, health.unreadable) = (37, 1, 2);
+    health.framing = true;
+    let text = render_sized(&mut app, 160, 24);
     assert!(
-        text.contains("schema 0x1234") && text.contains("37 bad frames, 1 gap, 2 unreadable"),
+        text.contains("37 bad frames (framing?), 1 gap, 2 unreadable"),
         "{text}"
     );
     assert!(!text.contains("reconnecting"), "{text}");
 }
 
-/// Text the app prints becomes a line each, and nothing in it reaches the terminal as a command.
+/// What the session notes, in this screen's words: every line that is no answer says so.
 #[test]
-fn printed_text_is_split_into_lines() {
-    let mut app = test_app();
-    let payload = postcard::to_allocvec(&Print {
-        text: "one\r\ntwo \x1b[31m\r\n",
-    })
-    .unwrap();
-    handle_frame(&mut app, &valid_inner(MsgType::Print, 0, &payload));
-    let lines: Vec<LogLine> = app.logs.iter().map(|(_, l)| l.clone()).collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(lines[0], LogLine::Print("one".into()));
-    assert!(matches!(&lines[1], LogLine::Print(t) if t.starts_with("two") && !t.contains('\x1b')));
+fn what_goes_wrong_has_its_words() {
+    let why = |begun, why| ShellSaid::Unanswered {
+        line: "c".into(),
+        begun,
+        why,
+    };
+    for (said, text) in [
+        (why(false, None), "no response to `c`"),
+        (why(true, None), "incomplete response to `c`"),
+        (
+            why(false, Some(Unanswered::TimedOut)),
+            "no response to `c` (timed out)",
+        ),
+        (
+            why(false, Some(Unanswered::Restarted)),
+            "no response to `c` (device restarted)",
+        ),
+        (
+            ShellSaid::Hole { expected: 1, got: 2 },
+            "response chunk dropped (expected #1, got #2); output truncated",
+        ),
+        (
+            ShellSaid::Endless { line: "c".into() },
+            "response to `c` exceeded 256 KiB; truncated",
+        ),
+    ] {
+        assert_eq!(shell_line(said), ShellLine::Trouble(text.into()));
+    }
 }
 
 // ---- the shell ----
@@ -530,11 +251,9 @@ fn printed_text_is_split_into_lines() {
 #[test]
 fn a_command_that_cannot_be_sent_stays_in_the_line() {
     let mut app = test_app();
-    type_in(&mut app, "system radio");
-    press(&mut app, KeyCode::Enter);
+    run(&mut app, "system radio");
     assert_eq!(app.prompt.line, "system radio");
-    assert!(app.pending.is_empty() && app.shell.is_empty());
-    assert_eq!(app.cmd_id, 1);
+    assert!(!app.session.is_waiting() && app.shell.is_empty());
     assert!(render(&mut app).contains("Not sent: the board is not connected"));
 }
 
@@ -544,24 +263,13 @@ fn a_command_that_cannot_be_sent_stays_in_the_line() {
 fn a_command_and_its_ends() {
     let mut app = test_app();
     connect(&mut app);
-    for (line, text, result) in [
-        ("led on", "", ShellResult::Ok),
-        ("version", "1.2.0", ShellResult::Ok),
-        ("nonsense", "", ShellResult::NotFound),
+    for (id, line, text, result) in [
+        (1, "led on", "", ShellResult::Ok),
+        (2, "version", "1.2.0", ShellResult::Ok),
+        (3, "nonsense", "", ShellResult::NotFound),
     ] {
-        type_in(&mut app, line);
-        press(&mut app, KeyCode::Enter);
-        let id = app.pending.back().expect("sent").cmd_id;
-        let answer = postcard::to_allocvec(&ShellResponse {
-            cmd_id: id,
-            chunk: 0,
-            end: Some(result),
-            text,
-        });
-        handle_frame(
-            &mut app,
-            &valid_inner(MsgType::ShellResponse, id, &answer.unwrap()),
-        );
+        run(&mut app, line);
+        answer(&mut app, id, 0, Some(result), text);
     }
     let said = [
         "> led on",
@@ -578,38 +286,21 @@ fn a_command_and_its_ends() {
     assert_eq!(app.prompt.line, "nonsense");
 }
 
-fn completions(token_start: u16, prefix: &str, cands: &[(&str, CandidateKind)]) -> ShellCompletions<'static> {
-    // Leak the strings so the returned struct is 'static for the test (small, one-shot).
-    let mut v: heapless::Vec<Candidate<'static>, 16> = heapless::Vec::new();
-    for (t, k) in cands {
-        v.push(Candidate {
-            text: Box::leak(t.to_string().into_boxed_str()),
-            kind: *k,
-        })
-        .unwrap();
+/// The board offers these for the Tab before, its `req_id`th.
+fn offers(app: &mut App, req_id: u16, token_start: u16, common: &str, texts: &[(&str, CandidateKind)]) {
+    let mut candidates = heapless::Vec::new();
+    for &(text, kind) in texts {
+        candidates.push(Offered { text, kind }).unwrap();
     }
-    ShellCompletions {
-        req_id: 1,
+    let completions = ShellCompletions {
+        req_id,
         token_start,
-        common_prefix: Box::leak(prefix.to_string().into_boxed_str()),
-        candidates: v,
+        common_prefix: common,
+        candidates,
         more: false,
-    }
-}
-
-/// `token_start` comes from the device: one inside a character, or past the cursor, is ignored.
-#[test]
-fn a_nonsensical_completion_is_ignored() {
-    for (line, cursor, start) in [("π", 2, 1), ("ab", 1, 2)] {
-        let mut app = test_app();
-        (app.prompt.line, app.prompt.cursor) = (line.into(), cursor);
-        apply_completion(
-            &mut app,
-            &completions(start, "", &[("system", CandidateKind::Command)]),
-            false,
-        );
-        assert_eq!(app.prompt.line, line);
-    }
+    };
+    let payload = postcard::to_allocvec(&completions).unwrap();
+    handle_frame(app, &valid_inner(MsgType::ShellCompletions, req_id, &payload));
 }
 
 #[test]
@@ -620,8 +311,10 @@ fn a_single_completion_is_put_in_with_what_follows_it() {
         (CandidateKind::Value, "system"),
     ] {
         let mut app = test_app();
+        connect(&mut app);
         type_in(&mut app, "sys");
-        apply_completion(&mut app, &completions(0, "system", &[("system", kind)]), false);
+        press(&mut app, KeyCode::Tab);
+        offers(&mut app, 1, 0, "system", &[("system", kind)]);
         assert_eq!((app.prompt.line.as_str(), app.prompt.cursor), (want, want.len()));
     }
 }
@@ -634,7 +327,8 @@ fn several_completions_are_a_list_tab_walks_through() {
     let mut app = test_app();
     connect(&mut app);
     type_in(&mut app, "system r");
-    apply_completion(&mut app, &completions(7, "r", &kinds), false);
+    press(&mut app, KeyCode::Tab);
+    offers(&mut app, 1, 7, "r", &kinds);
     let text = render(&mut app);
     assert!(text.contains(" radio ") && text.contains(" reboot "), "{text}");
     assert_eq!(app.prompt.line, "system r");
@@ -649,11 +343,13 @@ fn several_completions_are_a_list_tab_walks_through() {
     assert!(app.completions.is_none());
     assert_eq!(app.prompt.line, "system reboot ");
 
-    apply_completion(&mut app, &completions(14, "", &kinds), false);
+    press(&mut app, KeyCode::Tab);
+    offers(&mut app, 2, 14, "", &kinds);
     press(&mut app, KeyCode::Esc);
     assert!(app.completions.is_none() && app.focus == Pane::Shell);
 
-    apply_completion(&mut app, &completions(14, "", &kinds), false);
+    press(&mut app, KeyCode::Tab);
+    offers(&mut app, 3, 14, "", &kinds);
     render(&mut app);
     let (place, _) = app.places.completions[1];
     click(&mut app, place.x + 1, place.y);
@@ -669,15 +365,11 @@ fn a_late_completion_does_not_touch_the_line() {
     type_in(&mut app, "sy");
     press(&mut app, KeyCode::Tab);
     type_in(&mut app, "s");
-    let answer =
-        postcard::to_allocvec(&completions(0, "system", &[("system", CandidateKind::Menu)])).unwrap();
-    handle_frame(&mut app, &valid_inner(MsgType::ShellCompletions, 0, &answer));
+    let system = [("system", CandidateKind::Menu)];
+    offers(&mut app, 1, 0, "system", &system);
     assert_eq!(app.prompt.line, "sys");
     press(&mut app, KeyCode::Tab);
-    let mut fresh = completions(0, "system", &[("system", CandidateKind::Menu)]);
-    fresh.req_id = 2;
-    let answer = postcard::to_allocvec(&fresh).unwrap();
-    handle_frame(&mut app, &valid_inner(MsgType::ShellCompletions, 1, &answer));
+    offers(&mut app, 2, 0, "system", &system);
     assert_eq!(app.prompt.line, "system ");
 }
 
@@ -770,14 +462,11 @@ fn a_second_tab_is_not_lost() {
     type_in(&mut app, "sys");
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
-    let first = app.pending_req.take().unwrap();
-    assert!(first.again);
-    let system = [("system", CandidateKind::Menu)];
-    apply_completion(&mut app, &completions(0, "system", &system), first.again);
+    offers(&mut app, 1, 0, "system", &[("system", CandidateKind::Menu)]);
     assert_eq!(app.prompt.line, "system ");
-    let second = app.pending_req.as_ref().unwrap();
-    assert_eq!((second.line.as_str(), second.again), ("system ", false));
-    assert_ne!(second.req_id, first.req_id);
+    offers(&mut app, 2, 7, "", &[("reboot", CandidateKind::Command)]);
+    assert_eq!(app.prompt.line, "system reboot ");
+    assert!(!app.session.is_waiting(), "the second one was pressed once");
 }
 
 /// Restarting is asked about; Esc does not, Enter does and the header counts.
@@ -788,10 +477,10 @@ fn restarting_asks_first() {
     press(&mut app, KeyCode::F(4));
     assert!(render(&mut app).contains("Its settings and its pairing stay"));
     press(&mut app, KeyCode::Esc);
-    assert!(app.boot_wait.is_none() && app.modal.is_none());
+    assert!(app.session.health.starting.is_none() && app.modal.is_none());
     press(&mut app, KeyCode::F(4));
     press(&mut app, KeyCode::Enter);
-    assert!(app.boot_wait.is_some() && app.connected());
+    assert!(app.session.health.starting.is_some() && app.connected());
 }
 
 /// A word typed ahead, or without looking, opens the dialog; its Enter does not answer it.
@@ -810,7 +499,7 @@ fn a_word_does_not_restart_the_board() {
         on_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
         on_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.modal, Some(Modal::Restart));
-        assert!(app.boot_wait.is_none(), "{look}");
+        assert!(app.session.health.starting.is_none(), "{look}");
         press(&mut app, KeyCode::Esc);
     }
 }
@@ -860,7 +549,7 @@ fn a_paste_goes_into_a_line() {
     app.set_focus(Pane::Logs);
     on_paste(&mut app, "  led\tblink\r\rreboot\r");
     assert_eq!((app.focus, app.prompt.line.as_str()), (Pane::Shell, "led blink"));
-    assert!(app.modal.is_none() && app.pending.is_empty());
+    assert!(app.modal.is_none() && !app.session.is_waiting());
     assert!(app.notice.as_ref().unwrap().text.contains("first line"));
     app.set_focus(Pane::Logs);
     press(&mut app, KeyCode::Char('/'));
@@ -871,25 +560,29 @@ fn a_paste_goes_into_a_line() {
     assert_eq!(app.modal, Some(Modal::Restart));
 }
 
-/// A Tab the board does not answer is told, and the loop goes back to its slow pace; a board that
-/// is still at work has its time again with every line it sends.
+/// A Tab the board does not answer is told.
 #[test]
 fn a_completion_without_an_answer_ends() {
     let mut app = test_app();
-    let long_ago = Instant::now() - PENDING_IDLE;
-    app.pending_req = Some(asked(1, long_ago));
-    app.pending.push_back(pending(1));
-    handle_frame(&mut app, &resp_frame(1, 0, false, "still "));
-    expire_pending(&mut app, Instant::now());
-    assert!(app.pending_req.is_some());
-    app.pending_req = Some(asked(1, long_ago));
-    expire_pending(&mut app, Instant::now());
-    assert!(app.pending_req.is_none());
+    connect(&mut app);
+    press(&mut app, KeyCode::Tab);
+    app.session.expire(Instant::now() + REPLY_WAIT);
+    app.hear();
+    assert!(!app.session.is_waiting());
     assert_eq!(app.notice.as_ref().unwrap().text, "The board does not answer");
-    // A restarted board has forgotten the question.
-    app.pending_req = Some(asked(2, long_ago));
-    handle_frame(&mut app, &hello_inner());
-    assert!(app.pending_req.is_none());
+}
+
+/// A cleared shell goes on with the rest of a line that was half there.
+#[test]
+fn a_line_goes_on_after_a_clear() {
+    let mut app = test_app();
+    connect(&mut app);
+    run(&mut app, "export");
+    answer(&mut app, 1, 0, None, "hel");
+    press(&mut app, KeyCode::F(8));
+    answer(&mut app, 1, 1, None, "lo");
+    answer(&mut app, 1, 2, Some(ShellResult::Ok), " there");
+    assert_eq!(scrollback(&app), ["lo there"]);
 }
 
 /// The help is higher than a classic terminal: it scrolls, by the keys and the wheel.
@@ -943,7 +636,7 @@ fn every_size_is_drawn() {
                 app.completions = Some(offered());
                 app.say(Tone::Bad, texts[0]);
                 for text in texts {
-                    app.push_shell(ShellLine::Text(text.into()));
+                    app.shell.push(ShellLine::Text(text.into()), true);
                     app.push_log(LogLine::Print(text.into()));
                     let event = EventLine {
                         name: text.into(),
@@ -1063,7 +756,7 @@ fn clearing_is_for_the_pane_and_shift_for_all() {
             fields: Vec::new(),
         };
         app.events.push((String::new(), event), true);
-        app.push_shell(ShellLine::Text("r".into()));
+        app.shell.push(ShellLine::Text("r".into()), true);
     };
     let empty = |app: &App| [app.logs.is_empty(), app.events.is_empty(), app.shell.is_empty()];
     fill(&mut app);
@@ -1132,7 +825,10 @@ fn check(name: &str, app: &mut App, sizes: &[(u16, u16)]) {
 fn session() -> App {
     let mut app = test_app();
     app.link = Link::mock("/dev/cu.usbserial-2130", MockPort::default());
-    app.device = Some(("radio_climate v1.2.0".into(), 7));
+    app.session.health.firmware = Some(Firmware {
+        name: "radio_climate v1.2.0".into(),
+        session: 7,
+    });
     app.push_log(LogLine::Note(
         Tone::Info,
         "radio_climate v1.2.0 started, session 7".into(),
@@ -1207,7 +903,7 @@ fn session() -> App {
             "message: src/main.rs:41:9: the sensor on I2C1 did not answer its address in 5 tries, one second apart",
         ),
     ] {
-        app.push_shell(line);
+        app.shell.push(line, true);
     }
     app.prompt.line = "system settings set sample-period=30".to_string();
     app.prompt.cursor = app.prompt.line.len();
@@ -1215,7 +911,7 @@ fn session() -> App {
 }
 
 /// What the device offers after `system `.
-fn offered() -> Completions {
+fn offered() -> Offer {
     let items = [
         ("status", CandidateKind::Command),
         ("settings", CandidateKind::Menu),
@@ -1224,9 +920,14 @@ fn offered() -> Completions {
         ("crash", CandidateKind::Menu),
         ("reboot", CandidateKind::Command),
     ];
-    Completions {
+    let item = |&(text, kind): &(&str, CandidateKind)| Candidate {
+        text: text.into(),
+        then: " ",
+        kind,
+    };
+    Offer {
         start: 7,
-        items: items.iter().map(|(s, k)| ((*s).to_string(), *k)).collect(),
+        items: items.iter().map(item).collect(),
         more: false,
         picked: Some(2),
     }
@@ -1266,8 +967,7 @@ fn snapshot_logs() {
 fn snapshot_reconnecting() {
     let mut app = test_app();
     app.last_open_error = Some("Permission denied".into());
-    app.decode_failures = 37;
-    app.seq_gaps = 1;
+    (app.session.health.bad_frames, app.session.health.gaps) = (37, 1);
     check("reconnecting", &mut app, &SIZES);
 }
 

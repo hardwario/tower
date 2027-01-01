@@ -156,6 +156,15 @@ impl Default for ApiSettings {
     }
 }
 
+/// The Flows page: Node-RED.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlowsSettings {
+    /// It runs, with the app, whether the page is open or not. Off until the user opens it for the first time:
+    /// who does not use it pays nothing for it.
+    pub enabled: bool,
+}
+
 /// The built-in notifications (T45).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -191,6 +200,7 @@ pub struct Settings {
     /// The MQTT topic prefix (normalized: a trailing `/`, or empty for none).
     pub prefix: String,
     pub api: ApiSettings,
+    pub flows: FlowsSettings,
     pub retention_days: u32,
     /// Messages the MQTT page keeps (T42).
     pub mqtt_log_size: u32,
@@ -210,6 +220,7 @@ impl Default for Settings {
             remote: RemoteSettings::default(),
             prefix: "tower/".into(),
             api: ApiSettings::default(),
+            flows: FlowsSettings::default(),
             retention_days: 90,
             mqtt_log_size: 10_000,
             notifications: NotificationSettings::default(),

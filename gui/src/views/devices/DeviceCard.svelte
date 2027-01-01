@@ -1,42 +1,43 @@
-<script lang="ts" module>
-  import type { LastAnswer } from "../../lib/devices";
-
-  /** What the page knows of a board: its answer to `Describe`, or why there is none. */
-  export type BoardInfo = LastAnswer;
-</script>
-
 <script lang="ts">
-  // One board on USB: what it is, what it runs, and its actions (flash, pair by cable, reset, run the
-  // gateway on it).
-  import { api } from "../../lib/api";
+  // One board on USB: what it is, what it runs, and its actions (flash, pair by cable, restart, its
+  // console, run the gateway on it).
+  import { onDestroy } from "svelte";
+  import { boards } from "../../lib/boards.svelte";
+  import { consoleStore } from "../../lib/console.svelte";
+  import Failure from "../../lib/components/Failure.svelte";
   import Icon from "../../lib/components/Icon.svelte";
   import UseAsGateway from "../../lib/components/UseAsGateway.svelte";
   import { actions, pairing, pairingBroken } from "../../lib/devices";
   import { explain, shortAddr } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
+  import { nav } from "../../lib/nav.svelte";
   import type { Described, Device } from "../../lib/types";
   import CablePair from "./CablePair.svelte";
+  import FlashJob from "./FlashJob.svelte";
   import FlashWizard from "./FlashWizard.svelte";
 
-  let {
-    device,
-    info,
-    onbusy,
-    onchanged,
-  }: {
-    device: Device;
-    info: BoardInfo | null;
-    onbusy: (busy: boolean) => void;
-    onchanged: (afterMs: number) => void;
-  } = $props();
+  let { device }: { device: Device } = $props();
 
   let panel = $state<"flash" | "pair" | null>(null);
-  let resetting = $state(false);
-  let note = $state<string | null>(null);
+  let working = $state(false);
+  let restarted = $state(false);
+  let error = $state.raw<unknown>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(timer));
 
+  const info = $derived(boards.info[device.port] ?? null);
   const described = $derived(info?.described ?? null);
+  const plugged = $derived(boards.isPlugged(device));
+  /** What is under way, or ended and was not closed yet: it outlives this page. */
+  const job = $derived(boards.jobs[device.port] ?? null);
+  const open = $derived(job?.kind ?? panel);
   const can = $derived(actions(device, described, live.settings?.gateway.mode ?? "local"));
+  const paired = $derived(
+    described?.state === "tower" && described.role === "node"
+      ? pairing(described, live.online ? (live.status?.addr ?? null) : null, live.nodes)
+      : null,
+  );
 
   /** The status line: what the board runs, and a second part (amber when `warn`). */
   function status(d: Described): { text: string; sub: string | null; warn: boolean } {
@@ -44,23 +45,20 @@
     switch (d.state) {
       case "tower": {
         const vars = { firmware: d.firmware, version: d.version, addr: shortAddr(d.addr) };
-        if (d.role === "gateway") return { text: fill(m.runsGateway, vars), sub: null, warn: false };
-        // Both records: the board's (from Describe) and the registry of the gateway online now.
-        const gateway = live.online ? (live.status?.addr ?? null) : null;
-        const p = pairing(d, gateway, live.nodes);
+        if (!paired) return { text: fill(m.runsGateway, vars), sub: null, warn: false };
         const sub =
-          p.kind === "here"
-            ? fill(m.pairedHere, { name: p.name })
-            : p.kind === "orphan"
+          paired.kind === "here"
+            ? fill(m.pairedHere, { name: paired.name })
+            : paired.kind === "orphan"
               ? m.pairedOrphan
-              : p.kind === "lost_key"
-                ? fill(m.pairedLostKey, { name: p.name })
-                : p.kind === "elsewhere"
-                  ? fill(m.pairedElsewhere, { addr: shortAddr(p.gateway) })
-                  : p.kind === "credentials"
-                    ? fill(m.pairedCredentials, { addr: shortAddr(p.gateway) })
+              : paired.kind === "lost_key"
+                ? fill(m.pairedLostKey, { name: paired.name })
+                : paired.kind === "elsewhere"
+                  ? fill(m.pairedElsewhere, { addr: shortAddr(paired.gateway) })
+                  : paired.kind === "credentials"
+                    ? fill(m.pairedCredentials, { addr: shortAddr(paired.gateway) })
                     : m.notPaired;
-        return { text: fill(m.runsNode, vars), sub, warn: pairingBroken(p) };
+        return { text: fill(m.runsNode, vars), sub, warn: pairingBroken(paired) };
       }
       case "mismatch":
         return { text: m.mismatch, sub: d.what, warn: false };
@@ -71,24 +69,35 @@
     }
   }
 
-  async function reset() {
-    resetting = true;
-    note = null;
-    onbusy(true);
+  async function act(action: () => Promise<void>) {
+    working = true;
+    error = null;
+    restarted = false;
     try {
-      await api.resetDevice(device.port);
-      note = t().devices.resetDone;
-      onchanged(1500);
+      await action();
     } catch (e) {
-      note = explain(t(), e);
+      error = e;
     } finally {
-      resetting = false;
-      onbusy(false);
+      working = false;
     }
   }
+
+  const reset = () =>
+    act(async () => {
+      await boards.reset(device.port);
+      restarted = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => (restarted = false), 4000);
+    });
+
+  const openConsole = () =>
+    act(async () => {
+      if (consoleStore.state?.port !== device.port) await consoleStore.open(device.port);
+      nav.tab = "console";
+    });
 </script>
 
-<section class="card board" data-port={device.port}>
+<section class="card board" data-port={device.port} aria-label="{t().devices.boards[device.board]} {device.port}">
   <div class="head">
     <span class="icon"><Icon name="usb" size={18} /></span>
     <div class="what">
@@ -97,71 +106,91 @@
         <span class="mono">{device.port}</span>{#if device.usb_serial}<span>{` · ${device.usb_serial}`}</span>{/if}
       </div>
     </div>
-    <div class="actions">
-      {#if can.flash}
-        <button class="btn" type="button" data-action="flash" disabled={panel === "flash"} onclick={() => (panel = "flash")}>
-          <Icon name="download" size={14} />{t().devices.flash}
+    {#if plugged}
+      <div class="actions">
+        <button class="btn ghost" type="button" data-action="console" disabled={working || job?.state === "running"} onclick={openConsole}>
+          <Icon name="terminal" size={14} />{t().devices.console}
         </button>
-      {/if}
-      {#if can.pair}
-        <button class="btn" type="button" data-action="pair" disabled={panel === "pair"} onclick={() => (panel = "pair")}>
-          <Icon name="link" size={14} />{t().devices.pair}
-        </button>
-      {/if}
-      {#if can.reset}
-        <button class="btn ghost" type="button" data-action="reset" disabled={resetting || panel !== null} onclick={reset}>
-          <Icon name="reset" size={14} />{t().devices.reset}
-        </button>
-      {/if}
-    </div>
+        {#if can.reset}
+          <button class="btn ghost" type="button" data-action="reset" disabled={working || open !== null} onclick={reset}>
+            <Icon name="reset" size={14} />{t().devices.reset}
+          </button>
+        {/if}
+        {#if can.pair}
+          <button class="btn" type="button" data-action="pair" disabled={open !== null} onclick={() => (panel = "pair")}>
+            <Icon name="link" size={14} />{t().devices.pair}
+          </button>
+        {/if}
+        {#if can.flash}
+          <button class="btn" type="button" data-action="flash" disabled={open !== null} onclick={() => (panel = "flash")}>
+            <Icon name="download" size={14} />{t().devices.flash}
+          </button>
+        {/if}
+      </div>
+    {/if}
   </div>
 
-  <div class="status">
-    {#if device.gateway}
+  <div class="status" role="status">
+    {#if !plugged}
+      <span class="dot warn"></span><span>{t().devices.unplugged}</span>
+    {:else if device.gateway}
       <span class="dot on"></span>
       <span>{t().devices.inUse}</span>
       {#if live.status?.firmware}
         <span class="muted">· {live.status.firmware} {live.status.firmware_version}</span>
       {/if}
-    {:else if info?.checking && !described && !info.error}
-      <Icon name="loader" size={14} /><span class="muted">{t().devices.checking}</span>
     {:else if described}
       {const s = $derived(status(described))}
       <span class={["dot", described.state === "tower" && !s.warn ? "on" : "warn"]}></span>
       <span>{s.text}</span>
       {#if s.sub}<span class={s.warn ? "warn-text" : "muted"} data-pairing={s.warn ? "broken" : undefined}>· {s.sub}</span>{/if}
       {#if info?.checking}<Icon name="loader" size={13} />{/if}
+    {:else if info?.checking && !info.error}
+      <Icon name="loader" size={14} /><span class="muted">{t().devices.checking}</span>
     {:else if info?.error}
       <span class="dot warn"></span><span class="muted">{explain(t(), info.error)}</span>
     {/if}
-    {#if note}<span class="note muted">· {note}</span>{/if}
+    {#if restarted}<span class="muted">· {t().devices.resetDone}</span>{/if}
   </div>
+  {#if error !== null}<Failure {error} />{/if}
   {#if device.board === "core_module_r1"}
     <p class="muted small hint">{t().devices.r1Hint}</p>
   {/if}
 
-  {#if can.gateway && device.usb_serial && panel === null}
-    <UseAsGateway usbSerial={device.usb_serial} {onbusy} />
+  {#if plugged && can.gateway && device.usb_serial && open === null}
+    <UseAsGateway port={device.port} usbSerial={device.usb_serial} />
   {/if}
 
-  {#if panel === "flash"}
-    <FlashWizard
-      {device}
-      {described}
-      {onbusy}
-      onclose={() => (panel = null)}
-      ondone={(node) => {
-        onchanged(1500);
-        panel = node && live.online ? "pair" : null;
+  {#if job?.kind === "flash"}
+    <FlashJob
+      {job}
+      paired={paired?.kind === "here"}
+      onpair={can.pair && live.online
+        ? () => {
+            boards.dismiss(device.port);
+            panel = "pair";
+          }
+        : undefined}
+      onclose={() => {
+        boards.dismiss(device.port);
+        panel = null;
+      }}
+      onretry={() => {
+        boards.dismiss(device.port);
+        panel = "flash";
       }}
     />
-  {:else if panel === "pair"}
+  {:else if open === "pair"}
     <CablePair
       {device}
-      onclose={() => (panel = null)}
-      {onbusy}
-      ondone={() => onchanged(2500)}
+      job={job?.kind === "pair" ? job : null}
+      onclose={() => {
+        boards.dismiss(device.port);
+        panel = null;
+      }}
     />
+  {:else if panel === "flash"}
+    <FlashWizard {device} {described} onclose={() => (panel = null)} />
   {/if}
 </section>
 
@@ -175,7 +204,8 @@
   .head {
     display: flex;
     align-items: center;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
   }
   .icon {
     display: grid;
@@ -188,7 +218,7 @@
     color: var(--text-2);
   }
   .what {
-    flex: 1;
+    flex: 1 1 180px;
     min-width: 0;
   }
   .what h2 {
@@ -206,32 +236,15 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 6px;
+    margin-left: auto;
   }
   .status {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
+    min-height: 20px;
     font-size: 13.5px;
-  }
-  .dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-muted);
-  }
-  .dot.on {
-    background: var(--good);
-  }
-  .dot.warn {
-    background: var(--warning);
-  }
-  .warn-text {
-    color: var(--warning-text);
-  }
-  .small {
-    font-size: 12px;
   }
   .hint {
     margin: 0;

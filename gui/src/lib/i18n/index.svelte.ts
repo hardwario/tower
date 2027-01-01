@@ -16,8 +16,14 @@ export const LANGUAGES: { code: Lang; name: string }[] = [
 
 const DICTS: Record<Lang, Messages> = { en, cs };
 
+/** The system's language as the webview has it, until the app's settings are here (or if they never are). */
+function webviewLang(): Lang {
+  const lang = typeof navigator === "undefined" ? "" : navigator.language.slice(0, 2).toLowerCase();
+  return LANGUAGES.find((l) => l.code === lang)?.code ?? "en";
+}
+
 class I18n {
-  lang = $state<Lang>("en");
+  lang = $state<Lang>(webviewLang());
   dateFormat = $state<DateFormat>("auto");
   timeFormat = $state<TimeFormat>("auto");
   decimal = $state<DecimalSeparator>("auto");
@@ -53,7 +59,6 @@ export function fill(template: string, vars: Record<string, string | number>): s
 
 const rulesCache = new Map<string, Intl.PluralRules>();
 
-/** Pick the plural form for `n` and fill `{n}` (locale formatted) and `vars`. */
 /** A number with the chosen decimal separator (as `separated` in format.ts). */
 function number(f: Intl.NumberFormat, v: number): string {
   if (i18n.decimal === "auto") return f.format(v);
@@ -64,6 +69,7 @@ function number(f: Intl.NumberFormat, v: number): string {
     .join("");
 }
 
+/** Pick the plural form for `n` and fill `{n}` (locale formatted) and `vars`. */
 export function plural(forms: Plural, n: number, vars: Record<string, string | number> = {}): string {
   const locale = i18n.locale;
   let rules = rulesCache.get(locale);

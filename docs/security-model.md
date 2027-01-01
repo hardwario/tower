@@ -4,7 +4,7 @@ This document describes what the TOWER stack protects, against whom, how, and wh
 protect. It is written for an external security reviewer and for anyone changing
 security-relevant code. Reporting a vulnerability is covered by [SECURITY.md](../SECURITY.md).
 
-Status: 2026-12-31. Everything in section 4 runs on real boards. On the bench, on EU 868 and US 915:
+Status: 2027-01-01. Everything in section 4 runs on real boards. On the bench, on EU 868 and US 915:
 pairing over the air and over the cable, commands and reports, key renewals with either end restarted
 in the middle. On EU 868 also an attacker in range: a third board without a key, which replays, forges
 (swapped addresses included), sends noise and makes up acknowledgements
@@ -29,6 +29,7 @@ at once.
 |---|---|---|
 | Radio (node to gateway) | AES-128-CCM per node key, replay lanes, counters | the air is hostile |
 | USB console (any board) | nothing cryptographic | whoever holds the cable is trusted |
+| The app's Node-RED to other programs | a token on the editor, a guard against web pages | the user's flows are trusted with the user's account |
 | Gateway host to MQTT clients | broker policy (loopback anonymous, else login + TLS) | loopback = every local process is trusted |
 | Physical board (SWD, ROM bootloader) | optional readout protection (RDP level 1) | without RDP, holding the board = holding its keys |
 | Build and release pipeline | pinned toolchain and actions, lockfiles, attestations | GitHub and crates.io are trusted infrastructure |
@@ -292,6 +293,42 @@ run node shell lines, publish on the broker.
   once or on a request's time (a batch runs its calls in turn, each up to its own wait, a shell
   line's 300 s): only a client with the token on this computer can use that.
 
+### 4.4.2 Node-RED in the app: Flows (`crates/hub/src/flows.rs`, `gui/node-red`)
+
+TOWER Playground runs Node-RED as a program of its own once the user turns Flows on. Its editor can run any
+program on the computer (the `exec` block, `function` blocks, blocks from the internet), so whoever reaches the
+editor has the user's account. What keeps others out:
+
+- **Off by default** (`settings.flows.enabled`), and no MCP tool can turn it on.
+- **Loopback only**: it binds 127.0.0.1, with no switch to change that.
+- **A token on the editor and its whole admin API**, on loopback too: 48 hex characters from the OS random source, new
+  at every start of the app, never stored. The app hands it to Node-RED through its standard input (not as an
+  argument or in the environment, which other programs can read), and to its own window in the address of the frame.
+  There is no name and password to guess. The browser gets in with a code that works once and for 60 seconds
+  (`/open/<code>`), so the address the app gives to the system, which other programs can see, opens nothing later.
+  The editor then keeps the token in the browser's storage for that address, until the app is closed.
+- **A guard in front of everything** (`guard.ts`): an HTTP server of ours listens, and Node-RED is attached behind
+  it, so that no handler of Node-RED or of an added block can be reached around it. It refuses a `Host` that is not
+  a loopback name with our port (DNS rebinding), an `Origin` other than our own (a web page of another site, which
+  reaches loopback ports through the user's browser, WebSockets included) and a request the browser marks as
+  coming from another site, except for opening the pages themselves. Only the app's window may show those in a frame
+  (`frame-ancestors`).
+- **The dashboard and the addresses of `http in` blocks ask for no token.** They are what the flows offer to others: any
+  program and any user of this computer can open them, as the loopback broker (residual risk 5). Web pages cannot,
+  by the guard. What a flow does when it is asked is its author's choice.
+- **The login of the broker** reaches the flows as variables of their process; the flows hold only the names. A flow can
+  read them, as it can read every file of the user. The password of a client certificate for a remote broker is not
+  handed over: with such a broker the user sets the block up by hand.
+- **In the app's window** the editor is a frame of another origin, with a `sandbox` that keeps it from leading the window
+  elsewhere; the window's own commands (Tauri's IPC) are for the app's pages only. A new window opens in the
+  system's browser, http(s) addresses only. On Linux, WebKitGTK does not tell Tauri which frame a message came from: there
+  the capabilities (the app's own origin) are what keeps the frame from the commands, and a block that puts a
+  script into the editor must be counted as having them.
+- **What it is made of**: a lockfile of its own, installed without running any package's scripts; the official Node.js,
+  checked against a checksum in the repository. CI checks the packages for known vulnerabilities
+  (`gui/scripts/flows-audit.ts`); fixed versions Node-RED does not name yet are taken through `overrides`. The
+  exceptions are named there with the reason.
+
 ### 4.5 Storage (`crates/kv`, `firmware/src/storage.rs`)
 
 - Append-only key-value log in two EEPROM halves with a compaction flip; every record is
@@ -340,7 +377,7 @@ run node shell lines, publish on the broker.
 ### 4.7 Supply chain and CI (`.github/`)
 
 - One pinned Rust toolchain (1.101.0), committed lockfiles, `--locked` everywhere, `cargo audit`
-  on every lockfile in CI, dependency bumps with a 7-day cooldown (Dependabot's version
+  on every lockfile and `npm audit` on both npm trees in CI, dependency bumps with a 7-day cooldown (Dependabot's version
   updates until 2026-12-12; their successor is TASKS.md D28).
 - Every GitHub Action pinned to a full commit SHA; workflows default to a read-only token;
   write permission only in the release publish job.
@@ -348,7 +385,7 @@ run node shell lines, publish on the broker.
   firmware zip with `--locked`, publish SHA-256 checksums and signed build-provenance attestations
   (`gh attestation verify <file> --repo hardwario/tower`), and gate on: tag equals the workspace
   and the app's versions, the commit is on `main`, CI passed for that commit. The macOS app, dmg
-  and `tower` are signed with a Developer ID and notarized, the Windows exes Authenticode-signed
+  and `tower` are signed with a Developer ID and notarized, the Windows exes and the installer Authenticode-signed
   (Azure Artifact Signing), in jobs of their own in the `signing` environment (release tags only,
   a required reviewer), so no build script runs next to a signing credential; branch dry runs
   stay unsigned.
@@ -458,6 +495,12 @@ run node shell lines, publish on the broker.
     plain text in `settings.json` and in each client's configuration, readable by the user's own
     processes (4.4.1). Reaching it from the network (a phone, another computer without an SSH
     tunnel) waits for HTTPS, as tower-bridge has, in the REST API's phase (T46).
+
+14. **Flows run with the user's rights.** A flow somebody gives the user, or a block installed from the internet, can do what
+    the user can; nothing in the app contains it. The dashboard and the `http in` addresses are open to every program
+    and user of the computer (4.4.2). Two parsers in Node-RED's tree have known faults without a version that fits
+    (`flows-audit.ts`): a hostile page a flow reads can keep Node-RED busy, until the app starts it again after
+    20 seconds.
 
 ## 6. Questions for the reviewer
 

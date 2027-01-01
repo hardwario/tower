@@ -14,7 +14,7 @@ use rustyline::validate::Validator;
 use rustyline::{Editor, Helper};
 use tower_host::port::Console;
 use tower_host::session::{
-    CompletionOutcome, LockstepGate, ReadOutcome, completion_start, read_response_gated,
+    CompletionOutcome, LockstepGate, MAX_LINE, ReadOutcome, completion_start, read_response_gated,
     request_completions_gated, result_tag,
 };
 use tower_host::term::sanitize_line;
@@ -22,7 +22,7 @@ use tower_protocol::msg::{CandidateKind, ShellCommand, ShellResult};
 use tower_protocol::{FrameDecoder, MAX_WIRE, MsgType, encode_frame};
 
 use super::exec::print_reply;
-use super::{Attached, MAX_LINE, attach};
+use super::{Attached, attach};
 use crate::args::Device;
 use crate::exit::BoardError;
 use crate::history::History;

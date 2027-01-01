@@ -3,7 +3,7 @@
 > **Revised 2027-01-01 (D46): Node-RED is part of TOWER Playground.** This page is the survey behind D21, which
 > had left it out. Its findings and measurements hold; its conclusion does not. What is built is T83 in
 > [TASKS.md](../../TASKS.md): Node-RED and its dashboard in every installer, started when somebody first opens the
-> Functions page, next to the core that works without it.
+> Flows page, next to the core that works without it.
 
 The previous TOWER generation (BigClown, then HARDWARIO with the C SDK `twr-sdk`) shipped Node-RED
 inside its desktop app, HARDWARIO Playground. This page records what Node-RED was in Playground,
@@ -409,6 +409,18 @@ composable from outside, hackable.
 What not bundling gives up is a visual editor one click away. The app can make up for most of
 it: rules as forms, and a *Connect* page with the broker address, the login and the example
 flows to copy, linking to a Node-RED that already answers at `127.0.0.1:1880`.
+
+### What it came to (2027-01-01, T83)
+
+| | Estimated | Built |
+|---|---|---|
+| Node-RED with its dashboard | 243 MB installed, 48 MB compressed | 104 MB, 26 MB compressed: without what only builds the dashboard (`gui/scripts/flows.ts`) |
+| A native module for each platform | bcrypt | none: Node-RED 5 uses the JavaScript one, so one archive is for every system |
+| Signing and notarising the sidecar | ours | Node.js keeps the signature of its makers |
+| Port conflicts | | the next free port from 1880 on |
+| The editor without a login | | a token and a guard in front of it ([security model](../security-model.md), 4.4.2) |
+
+How it runs is in the [design](design.md), *Flows*; how it is used in [Flows](flows.md).
 
 ## Decision D21 (decided 2026-12-09, revised 2027-01-01)
 

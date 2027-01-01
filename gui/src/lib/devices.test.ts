@@ -4,7 +4,6 @@ import {
   describeDue,
   flashFraction,
   imagesFor,
-  isNodeImage,
   kib,
   type LastAnswer,
   pairing,
@@ -21,14 +20,13 @@ const SET = ["blinky", "radio_climate", "radio_gateway", "radio_button", "zeta"]
 
 describe("imagesFor", () => {
   it("offers the gateway for a dongle and the rest for a Core Module, in order", () => {
-    expect(imagesFor(SET, "radio_dongle", false).map((i) => i.name)).toEqual(["radio_gateway"]);
-    expect(imagesFor(SET, "core_module", false).map((i) => i.name)).toEqual([
+    expect(imagesFor(SET, "radio_dongle").map((i) => i.name)).toEqual(["radio_gateway"]);
+    expect(imagesFor(SET, "core_module").map((i) => i.name)).toEqual([
       "radio_button",
       "radio_climate",
       "blinky",
       "zeta",
     ]);
-    expect(imagesFor(SET, "core_module", true)[0].name).toBe("radio_gateway");
   });
 });
 
@@ -74,10 +72,7 @@ describe("the board helpers", () => {
     expect(actions({ ...core, usb_serial: "hio-core-module-1" }, gateway, "local").gateway).toBe(false);
   });
 
-  it("knows node images and sizes", () => {
-    expect(isNodeImage("radio_climate")).toBe(true);
-    expect(isNodeImage("radio_gateway")).toBe(false);
-    expect(isNodeImage("blinky")).toBe(false);
+  it("writes sizes in kilobytes", () => {
     expect(kib(166_776)).toBe(163);
   });
 });

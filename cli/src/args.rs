@@ -11,16 +11,8 @@ use crate::{client, duration, gateway, help};
 
 /// Default per-command response timeout (`--timeout`).
 ///
-/// Sized above the firmware's worst-case EEPROM compaction stall (~5.2 s with the whole
-/// chip frozen; see docs/firmware/storage.md): any command that writes EEPROM
-/// (`settings set`, …) can land on the append that fills the KV half and pay for the whole
-/// compaction before it can respond. With the old 1.5 s default such a command *executed*
-/// but the CLI reported "no response (timeout)": a phantom failure (2026-07-05). It is an
-/// *idle* timeout, so healthy commands still return in milliseconds; only a genuinely mute
-/// link waits the full 7 s.
+/// `tower_host`'s `REPLY_WAIT`, as a command line has it.
 const TIMEOUT: &str = "7s";
-/// [`TIMEOUT`] for the console, which has no such option.
-pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(7);
 
 /// `--version`: the package version and the wire schema tags this binary speaks. Firmware built
 /// from other sources carries other tags, and its frames are refused (exit 125).
@@ -295,6 +287,6 @@ mod tests {
 
     #[test]
     fn the_console_waits_as_long_as_the_commands_do() {
-        assert_eq!(duration::parse(TIMEOUT), Ok(REPLY_WAIT));
+        assert_eq!(duration::parse(TIMEOUT), Ok(tower_host::session::REPLY_WAIT));
     }
 }

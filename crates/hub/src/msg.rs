@@ -5,9 +5,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+use tower_host::console::Said;
 use tower_mqtt::api::Request;
 
+use crate::console::{Ask, Board, ConsoleState};
 use crate::error::Error;
+use crate::flows::{self, FlowsState};
 use crate::scenario::SimCmd;
 use crate::settings::Settings;
 use crate::simulate::SimRequest;
@@ -58,6 +61,36 @@ pub(crate) enum HubMsg {
     },
     /// Empty the MQTT explorer's feed; answered when it is empty.
     ClearMqttLog {
+        reply: Reply<()>,
+    },
+    /// Open the console on a board, in place of the one that was open.
+    OpenConsole {
+        board: Board,
+        reply: Reply<()>,
+    },
+    CloseConsole {
+        reply: Reply<()>,
+    },
+    AskConsole(Ask),
+    /// Empty the console's lines; answered when they are gone.
+    ClearConsole {
+        reply: Reply<()>,
+    },
+    /// The open console's news, each line with its time.
+    ConsoleSaid {
+        generation: u64,
+        state: ConsoleState,
+        said: Vec<(u64, Said)>,
+    },
+    /// Node-RED's state, and its new log lines.
+    Flows(FlowsState),
+    FlowsLog(Vec<flows::Entry>),
+    /// The address that opens the editor in the browser, once.
+    OpenFlows {
+        reply: Reply<String>,
+    },
+    /// Start Node-RED again.
+    RestartFlows {
         reply: Reply<()>,
     },
     Shutdown,

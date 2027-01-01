@@ -1,8 +1,9 @@
 <script lang="ts">
-  // The MQTT page (docs/gui/design.md, *MQTT*): every message on the broker the service is linked
+  // The Messages page (docs/gui/design.md, *Messages*): every message on the broker the service is linked
   // to, from the service's ring (`mqtt_log_size`), filtered by words or an MQTT filter, a node,
   // the direction and the retain flag; pinned topics show their latest message; a form publishes.
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
+  import FollowList from "../lib/components/FollowList.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SegmentedControl from "../lib/components/SegmentedControl.svelte";
   import Toggle from "../lib/components/Toggle.svelte";
@@ -10,118 +11,87 @@
   import { fill, plural, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
   import { mqttFeed } from "../lib/mqtt-feed.svelte";
-  import { isNodeTopic, normalizePrefix, shortTopic, textMatches } from "../lib/topic-filter";
-  import type { Direction, MqttMessage } from "../lib/types";
-  import MessageRow from "./mqtt/MessageRow.svelte";
-  import Payload from "./mqtt/Payload.svelte";
-  import PublishForm, { type Draft } from "./mqtt/PublishForm.svelte";
+  import { shortTopic } from "../lib/topic-filter";
+  import type { MqttMessage } from "../lib/types";
+  import MessageRow from "./messages/MessageRow.svelte";
+  import Payload from "./messages/Payload.svelte";
+  import PublishForm from "./messages/PublishForm.svelte";
 
-  /** Rows the list renders at most: the newest matching ones (the ring holds many more). */
-  const LIST_MAX = 500;
-
-  let query = $state("");
-  let node = $state("");
-  let direction = $state<"all" | Exclude<Direction, "other">>("all");
-  let retainedOnly = $state(false);
-  /** Keep the newest message in view; scrolling up turns it off, back to the bottom on. */
-  let follow = $state(true);
-  let open = $state<number | null>(null);
-  let draft = $state<Draft>({ topic: "", payload: "", qos: 0, retain: false });
-  let error = $state<string | null>(null);
-  let list = $state<HTMLDivElement>();
-  /** The newest message on screen when following stopped: what came after it is unseen. */
-  let seenSeq = $state(0);
+  let error = $state.raw<unknown>(null);
 
   onMount(() => {
-    mqttFeed.start().catch((e) => (error = explain(t(), e)));
+    mqttFeed.start().catch((e) => (error = e));
   });
 
-  const prefix = $derived(normalizePrefix(live.settings?.prefix ?? ""));
-  const matching = $derived(
-    mqttFeed.view.filter(
-      (m) =>
-        (direction === "all" || m.direction === direction) &&
-        (!retainedOnly || m.retained) &&
-        (!node || isNodeTopic(m.topic, prefix, node)) &&
-        textMatches(query, m, prefix),
-    ),
-  );
-  const shown = $derived(matching.slice(-LIST_MAX));
-  const pinned = $derived(
-    mqttFeed.pins.map((topic) => ({ topic, message: mqttFeed.latest(topic) })),
-  );
-
-  /** Messages below the view while not following: the button that jumps to them counts them. */
-  const unseen = $derived(follow ? 0 : shown.filter((m) => m.seq > seenSeq).length);
-
-  $effect(() => {
-    if (follow) seenSeq = shown.at(-1)?.seq ?? 0;
-    if (follow && list) {
-      const el = list;
-      tick().then(() => (el.scrollTop = el.scrollHeight));
-    }
-  });
-
-  function onscroll() {
-    if (!list) return;
-    follow = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
-  }
-
-  /** Open or close a row; an open row stays put (new messages would scroll it away). */
-  function toggle(seq: number) {
-    open = open === seq ? null : seq;
-    if (open !== null) follow = false;
-  }
-
-  function republish(m: MqttMessage) {
-    draft = { topic: m.topic, payload: m.payload ?? "", qos: m.qos === 1 ? 1 : 0, retain: false };
-    tick().then(() => document.getElementById("mqtt-publish")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-  }
+  const { prefix, matching } = $derived(mqttFeed);
+  const pinned = $derived(mqttFeed.pins.map((topic) => ({ topic, message: mqttFeed.latest(topic) })));
+  const problem = $derived(error ?? mqttFeed.feed.error);
 
   async function clear() {
     try {
       await mqttFeed.clear();
-      open = null;
       error = null;
     } catch (e) {
-      error = explain(t(), e);
+      error = e;
     }
   }
 </script>
 
-<div class="view mqtt">
+{#snippet row(m: MqttMessage)}
+  <MessageRow
+    message={m}
+    {prefix}
+    open={mqttFeed.open === m.seq}
+    pinned={mqttFeed.pins.includes(m.topic)}
+    ontoggle={() => mqttFeed.toggle(m.seq)}
+    onpin={() => mqttFeed.togglePin(m.topic)}
+    onrepublish={() => mqttFeed.republish(m)}
+  />
+{/snippet}
+
+<div class="view full messages">
   <div class="page-head">
     <div>
-      <h1>{t().mqtt.title}</h1>
+      <h1>{t().messages.title}</h1>
       <p class="muted summary">
         {#if live.link.state === "connected"}
-          <span class="dot on"></span>{fill(t().mqtt.connected, { target: live.link.target })}
+          <span><span class="dot on"></span> {fill(t().messages.connected, { target: live.link.target })}</span>
         {:else}
-          <span class="dot"></span>{t().mqtt.disconnected}
+          <span>
+            <span class="dot"></span>
+            {live.link.state === "schema_mismatch" ? t().messages.otherSchema : t().messages.disconnected}
+          </span>
         {/if}
-        · {plural(t().mqtt.count, mqttFeed.messages.length)}
+        <span>· {plural(t().messages.count, mqttFeed.feed.items.length)}</span>
       </p>
     </div>
     <div class="head-actions">
       {#if mqttFeed.paused}
         <button class="btn" type="button" data-action="resume" onclick={() => mqttFeed.resume()}>
-          <Icon name="play" size={14} />{t().mqtt.resume}
-          {#if mqttFeed.missed}<span class="badge">{plural(t().mqtt.missed, mqttFeed.missed)}</span>{/if}
+          <Icon name="play" size={14} />{t().messages.resume}
+          {#if mqttFeed.missed}<span class="badge">{plural(t().messages.missed, mqttFeed.missed)}</span>{/if}
         </button>
       {:else}
         <button class="btn" type="button" data-action="pause" onclick={() => mqttFeed.pause()}>
-          <Icon name="pause" size={14} />{t().mqtt.pause}
+          <Icon name="pause" size={14} />{t().messages.pause}
         </button>
       {/if}
-      <button class="btn" type="button" data-action="clear" disabled={!mqttFeed.messages.length} onclick={clear}>
-        <Icon name="trash" size={14} />{t().mqtt.clear}
+      <button class="btn" type="button" data-action="clear" disabled={!mqttFeed.feed.items.length} onclick={clear}>
+        <Icon name="trash" size={14} />{t().messages.clear}
+      </button>
+      <button
+        class="btn"
+        type="button"
+        data-action="publish"
+        aria-expanded={mqttFeed.publishing}
+        onclick={() => (mqttFeed.publishing = !mqttFeed.publishing)}
+      >
+        <Icon name="send" size={14} />{t().messages.write}
       </button>
     </div>
   </div>
 
-  {#if error || mqttFeed.error}
-    <p class="error" role="alert">{error ?? mqttFeed.error}</p>
-  {/if}
+  {#if problem !== null}<p class="error" role="alert">{explain(t(), problem)}</p>{/if}
 
   <div class="toolbar">
     <input
@@ -129,54 +99,52 @@
       type="search"
       name="filter"
       spellcheck="false"
-      aria-label={t().mqtt.filter}
-      placeholder={t().mqtt.filter}
-      title={t().mqtt.filterHint}
-      bind:value={query}
+      aria-label={t().messages.filter}
+      placeholder={t().messages.filter}
+      title={t().messages.filterHint}
+      bind:value={mqttFeed.query}
     />
     {#if live.nodes.length}
-      <select class="select" aria-label={t().nav.nodes} bind:value={node}>
-        <option value="">{t().mqtt.allNodes}</option>
+      <select class="select" aria-label={t().nav.nodes} bind:value={mqttFeed.node}>
+        <option value="">{t().messages.allNodes}</option>
         {#each live.nodes as n (n.addr)}
           <option value={n.addr}>{n.name || shortAddr(n.addr)}</option>
         {/each}
       </select>
     {/if}
     <SegmentedControl
-      label={t().mqtt.direction}
+      label={t().messages.direction}
       options={[
-        { value: "all", label: t().mqtt.all },
-        { value: "to_gateway", label: t().mqtt.toGateway },
-        { value: "from_gateway", label: t().mqtt.fromGateway },
+        { value: "all", label: t().messages.all },
+        { value: "to_gateway", label: t().messages.toGateway },
+        { value: "from_gateway", label: t().messages.fromGateway },
       ]}
-      value={direction}
-      onchange={(v) => (direction = v)}
+      value={mqttFeed.direction}
+      onchange={(v) => (mqttFeed.direction = v)}
     />
-    <span class="switch">
-      <Toggle label={t().mqtt.retainedOnly} checked={retainedOnly} onchange={(v) => (retainedOnly = v)} />
-      <span aria-hidden="true">{t().mqtt.retainedOnly}</span>
-    </span>
-    <span class="switch">
-      <Toggle label={t().mqtt.autoScroll} checked={follow} onchange={(v) => (follow = v)} />
-      <span aria-hidden="true">{t().mqtt.autoScroll}</span>
-    </span>
+    <Toggle
+      label={t().messages.retainedOnly}
+      checked={mqttFeed.retainedOnly}
+      onchange={(v) => (mqttFeed.retainedOnly = v)}
+    />
+    <Toggle label={t().messages.autoScroll} checked={mqttFeed.follow} onchange={(v) => (mqttFeed.follow = v)} />
   </div>
 
   {#if pinned.length}
-    <section class="card pins" aria-label={t().mqtt.pinned}>
+    <section class="card pins" aria-label={t().messages.pinned}>
       {#each pinned as pin (pin.topic)}
         <div class="pin" data-topic={pin.topic}>
           <Icon name="pin" size={13} />
           <span class="topic mono" title={pin.topic}>{shortTopic(pin.topic, prefix)}</span>
           <span class="payload mono">
-            {#if pin.message?.payload != null}<Payload text={pin.message.payload.replace(/\s+/g, " ")} />{/if}
+            {#if pin.message?.payload != null}<Payload text={pin.message.payload.replace(/\s+/g, " ").slice(0, 400)} />{/if}
           </span>
           {#if pin.message}<span class="muted mono tabular small">{clock(pin.message.ts_ms)}</span>{/if}
           <button
             class="btn ghost icon"
             type="button"
-            aria-label={t().mqtt.unpin}
-            title={t().mqtt.unpin}
+            aria-label="{t().messages.unpin}: {pin.topic}"
+            title={t().messages.unpin}
             onclick={() => mqttFeed.togglePin(pin.topic)}
           >
             <Icon name="close" size={13} />
@@ -186,78 +154,62 @@
     </section>
   {/if}
 
-  <div class="card feed">
+  <div class="card feed fills">
     {#if !mqttFeed.view.length}
       <div class="empty">
-        <Icon name="mqtt" size={28} stroke={1.5} />
-        <h2>{t().mqtt.empty}</h2>
-        <p class="muted">{t().mqtt.emptyBody}</p>
+        <Icon name="message" size={28} stroke={1.5} />
+        <h2>{t().messages.empty}</h2>
+        <p class="muted">{t().messages.emptyBody}</p>
       </div>
-    {:else if !shown.length}
-      <p class="muted none">{t().mqtt.noMatch}</p>
-    {:else}
-      {#if matching.length > shown.length}
-        <p class="muted more">{fill(t().mqtt.showing, { shown: shown.length, total: matching.length })}</p>
-      {/if}
-      <div class="list" bind:this={list} {onscroll}>
-        {#each shown as m (m.seq)}
-          <MessageRow
-            message={m}
-            {prefix}
-            open={open === m.seq}
-            pinned={mqttFeed.pins.includes(m.topic)}
-            ontoggle={() => toggle(m.seq)}
-            onpin={() => mqttFeed.togglePin(m.topic)}
-            onrepublish={() => republish(m)}
-          />
-        {/each}
-      </div>
-      {#if unseen}
-        <button class="btn newer" type="button" data-action="newest" onclick={() => (follow = true)}>
-          <Icon name="chevron" size={14} />{plural(t().mqtt.newBelow, unseen)}
+    {:else if !matching.length}
+      <div class="empty">
+        <p class="muted">{t().messages.noMatch}</p>
+        <button class="btn" type="button" data-action="clear-filters" onclick={() => mqttFeed.clearFilters()}>
+          {t().messages.clearFilters}
         </button>
-      {/if}
+      </div>
+    {:else}
+      <FollowList
+        items={matching}
+        {row}
+        label={t().messages.title}
+        newBelow={(n) => plural(t().messages.newBelow, n)}
+        bind:follow={mqttFeed.follow}
+      />
     {/if}
   </div>
 
-  <PublishForm bind:draft {prefix} onpublished={() => (follow = true)} />
+  {#if mqttFeed.publishing}<PublishForm onclose={() => (mqttFeed.publishing = false)} />{/if}
 </div>
 
 <style>
-  .view.mqtt {
-    max-width: 1280px;
+  .view.messages {
+    gap: 12px;
   }
   .summary {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     margin: 2px 0 0;
   }
   .dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-muted);
-  }
-  .dot.on {
-    background: var(--good);
+    margin-right: 2px;
+    vertical-align: 1px;
   }
   .head-actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 8px;
   }
   .badge {
     padding: 0 6px;
     border-radius: 9px;
-    background: var(--accent);
+    background: var(--accent-fill);
     color: #fff;
     font-size: 11px;
     line-height: 17px;
-  }
-  .error {
-    margin: 0;
-    color: var(--critical);
   }
   .toolbar {
     display: flex;
@@ -268,24 +220,20 @@
   .filter {
     flex: 1 1 240px;
   }
-  .switch {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    white-space: nowrap;
-  }
   .pins {
     display: flex;
     flex-direction: column;
+    max-height: 130px;
+    overflow-y: auto;
     padding: 4px 0;
   }
   .pin {
     display: flex;
     align-items: center;
+    flex: none;
     gap: 8px;
     min-width: 0;
-    padding: 2px 6px 2px 12px;
+    padding: 0 6px 0 12px;
     color: var(--text-muted);
   }
   .pin .topic {
@@ -305,58 +253,12 @@
     white-space: nowrap;
     color: var(--text-2);
   }
-  .small {
-    font-size: 12px;
-  }
-  .btn.icon {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    justify-content: center;
-    color: var(--text-muted);
-  }
   .feed {
-    position: relative;
-    overflow: hidden;
-  }
-  .newer {
-    position: absolute;
-    bottom: 12px;
-    left: 50%;
-    transform: translateX(-50%);
-    box-shadow: 0 2px 8px rgba(20, 20, 30, 0.18);
-  }
-  .list {
-    height: max(280px, calc(100vh - 520px));
-    overflow-y: auto;
-  }
-  .more,
-  .none {
-    margin: 0;
-    padding: 8px 12px;
-    font-size: 12.5px;
-    border-bottom: 1px solid var(--border);
-  }
-  .none {
-    border-bottom: none;
-    padding: 18px 12px;
-    text-align: center;
-  }
-  .empty {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    padding: 32px 18px;
-    text-align: center;
-    color: var(--text-muted);
+    overflow: hidden;
   }
-  .empty h2 {
-    font-size: 15px;
-    color: var(--text);
-  }
-  .empty p {
-    margin: 0;
-    max-width: 52ch;
+  .feed .empty {
+    margin: auto;
   }
 </style>

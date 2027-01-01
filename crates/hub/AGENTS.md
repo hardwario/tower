@@ -46,6 +46,12 @@ The headless service of the host side: what TOWER Playground runs behind its win
   and its run are exhaustive matches) with its `Effect`: one that changes anything is control,
   listed only with `settings.api.allow_control`. It goes into `docs/mcp.md` and, when it can,
   into the scenario of `tests/mcp.rs`. The server never waits for a tool call when it stops.
+- **Node-RED is a child of the service** (`flows`): one thread, the `Keeper`, starts it, reads what it says and
+  ends it; the hub thread only tells it what should run (`sync_flows`, after every change of the settings, the
+  gateway or the broker) and takes over its state. Our program around it, `gui/node-red`, gets everything
+  through its standard input and ends when that closes: no secret on a command line or in the environment it
+  starts with, and no way for it to outlive the app. What may reach it is `guard.ts`: a new address there needs a
+  case in `tests/flows.rs` and a line in `docs/security-model.md`, 4.4.2.
 - **The data folder is shared with the CLI** (`tower_host::paths`): `settings.json` is saved
   atomically with mode 0600 and keeps keys it does not know; one instance per folder holds
   `tower.lock`, from `Service::start` until its hub thread ended (`shutdown` waits for that, a
@@ -60,4 +66,5 @@ From the repo root (`just check` runs every gate):
 ```sh
 cargo clippy -p tower-hub --all-targets -- -D warnings
 cargo test -p tower-hub          # tempfile data folders; no hardware
+just gui flows-test              # the real Node-RED as the service runs it
 ```
