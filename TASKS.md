@@ -102,7 +102,9 @@ docs/gui/design.md, *Flows*; for its users docs/gui/flows.md; who can open it: d
 - [x] The editor's Export in the built app (the page's policy kept it out of WebKit without a word), and closing with
       changes that were not deployed
 - [ ] A new window of the editor in the built app (the menu's "Node-RED website"): it belongs in the system's browser
-- [ ] The installers of Linux and Windows from a dry run of the release, and their sizes
+- [x] The installers of every system from a dry run of the release, each started on its own (run 53193815862, commit
+      4bb8544): macOS dmg 126 MB, Linux AppImage 153 MB and .deb 80 MB, Windows installer 53 MB; Node-RED answers
+      10 to 33 s after the first start there (the runners are slow; the limit is 120 s)
 - [ ] The first signed run: that Apple's notary takes the app with Node.js in it (its makers' signature has the hardened
       runtime, but also `get-task-allow`)
 
