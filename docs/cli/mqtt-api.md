@@ -209,9 +209,13 @@ window is open, and on every (re)connect.
 | `state` | string | `open` (a window is open) or `idle` |
 | `remaining` | number | Seconds until the window closes; only while `open` (it can sit at `0` for up to 15 s while the dongle finishes the window) |
 | `joined` | string | Address of the node that joined; present only on the `idle` message that ends a window with a join (or reports a late join) |
+| `refused` | string | Address of a node that asked to join in this window and is registered already (the last of several); only while `open`. It gets no answer: `node_remove` it first |
 
 ```json
 {"state":"open","remaining":45}
+```
+```json
+{"state":"open","remaining":40,"refused":"0x0000ab12"}
 ```
 ```json
 {"state":"idle"}
@@ -219,6 +223,8 @@ window is open, and on every (re)connect.
 ```json
 {"state":"idle","joined":"0x0000ab12"}
 ```
+
+`refused` is for the person who holds the node's button: the node sees only that nobody answers.
 
 The retained join result stays until the next pairing state change or the bridge's next broker
 (re)connect, which republishes `{"state":"idle"}`.
@@ -1001,7 +1007,8 @@ the node's USB cable instead (`tower nodes add --port`, or `node_add` with a key
 3. Put the node in join mode: hold its Core button for 5 s, until the LED blinks fast
    (docs/firmware/taf.md). The same for a node whose gateway forgot it or is gone; one whose old
    gateway still answers is removed there first, or paired with its power-up gesture. OTA pairing
-   never re-keys an address the gateway still has registered, so `node_remove` it here first.
+   never re-keys an address the gateway still has registered, so `node_remove` it here first;
+   `gateway/pairing` names such a node in `refused`.
 4. On a join, `gateway/pairing` becomes `{"state":"idle","joined":"0x0000cd34"}`
    and the RPC answers `{"joined":"0x0000cd34"}`. The node then appears on
    `nodes/{addr}` (`unnamed`), and the bridge names it `button:0` (or the next free index)

@@ -147,7 +147,7 @@ impl Session {
 
     /// [`rpc`](Self::rpc) for a session with subscriptions of its own: what they bring while the
     /// answer is awaited goes to `other`.
-    fn rpc_beside(
+    pub fn rpc_beside(
         &mut self,
         op: &str,
         params: serde_json::Value,

@@ -570,6 +570,8 @@ pub struct Engine {
     /// another window.
     pairing_req: Option<u16>,
     pairing_until: Option<u64>,
+    /// The registered node that asked to join in this window ([`RadioStat::JoinRefused`]).
+    pairing_refused: Option<u32>,
     /// The `req_id` of a `PairingOpen` this side gave up on (timed out): its answer may still
     /// come, and a late `Paired` is a node the gateway did register.
     late_pairing: Option<u16>,
@@ -689,6 +691,7 @@ impl Engine {
             recent_ids: VecDeque::new(),
             pairing_req: None,
             pairing_until: None,
+            pairing_refused: None,
             late_pairing: None,
             tick: 0,
             uplinks: 0,
@@ -1736,6 +1739,22 @@ impl Engine {
                 self.nodes[i].entry.renewing = false;
                 self.node_changed(out, i);
             }
+            RadioStat::JoinRefused { node } => {
+                if self.pairing_until.is_none() {
+                    return; // a window that was cancelled here meanwhile
+                }
+                let name = self
+                    .nodes
+                    .iter()
+                    .find(|n| n.entry.addr == node && !n.entry.name.is_empty())
+                    .map_or(String::new(), |n| format!(" ({})", n.entry.name));
+                out.push(Output::Event(Event::Log(format!(
+                    "node {}{name} asks to pair, but it is registered: remove it first",
+                    topics::node_hex(node)
+                ))));
+                self.pairing_refused = Some(node);
+                self.publish_pairing(out, None);
+            }
         }
     }
 
@@ -2510,6 +2529,7 @@ impl Engine {
                 ) {
                     self.pairing_req = Some(req_id);
                     self.pairing_until = Some(self.tick + window as u64);
+                    self.pairing_refused = None;
                     self.publish_pairing(out, None);
                 }
             }
@@ -3381,6 +3401,7 @@ impl Engine {
             state: if open { "open" } else { "idle" }.into(),
             remaining: self.pairing_until.map(|u| u.saturating_sub(self.tick)),
             joined,
+            refused: self.pairing_refused.filter(|_| open).map(topics::node_hex),
         };
         out.push(Output::Publish {
             topic: topics::gateway_pairing(&self.prefix),
@@ -5160,6 +5181,45 @@ mod tests {
         let rsp: RpcResponse = serde_json::from_slice(raw[0]).unwrap();
         assert!(rsp.ok, "MGMT_TIMEOUT on a pairing window is not an error");
         assert!(rsp.data["joined"].is_null());
+    }
+
+    /// A registered node that asks to pair gets no answer over the radio; its person learns why from
+    /// the host, for as long as the window is open.
+    #[test]
+    fn a_refused_join_is_on_the_pairing_topic_while_the_window_is_open() {
+        let mut e = engine();
+        with_node(&mut e, 0xAB12, "kitchen", 0);
+        let refused = || Input::SerialFrame(SerialMsg::Stat(RadioStat::JoinRefused { node: 0xAB12 }));
+        let pairing = |out: &[Output]| -> Option<payload::Pairing> {
+            let p = publishes(out, "tower/gateway/pairing").last().copied()?;
+            Some(serde_json::from_slice(p).unwrap())
+        };
+        assert!(e.handle(refused()).is_empty(), "no window here");
+        let req_id = open_ota(&mut e, 30);
+        let out = e.handle(refused());
+        let p = pairing(&out).expect("published");
+        assert_eq!(
+            (p.state.as_str(), p.refused_node(), p.joined),
+            ("open", Some(0xAB12), None)
+        );
+        assert!(out.iter().any(|o| matches!(o, Output::Event(Event::Log(l))
+            if l == "node 0x0000ab12 (kitchen) asks to pair, but it is registered: remove it first")));
+        // It stays there with the countdown, and ends with the window.
+        assert_eq!(
+            pairing(&e.handle(Input::Tick)).unwrap().refused_node(),
+            Some(0xAB12)
+        );
+        let out = reply(&mut e, req_id, mgmt::MGMT_TIMEOUT, &[]);
+        assert_eq!(pairing(&out).unwrap().refused, None);
+        let out = e.handle(mqtt_in(
+            "tower/gateway/cmd",
+            br#"{"id":"u-2","op":"node_add_ota","params":{}}"#,
+        ));
+        assert_eq!(
+            pairing(&out).unwrap().refused,
+            None,
+            "the next window starts without it"
+        );
     }
 
     /// Open an OTA window of `window` s over MQTT (RPC id `u-ota`); the PairingOpen's req_id.

@@ -39,8 +39,9 @@ time through a STOP costs 4 KB of date arithmetic and floating point in every ap
       rounds, two of them jammed by the attacker, the rest right (docs/firmware/results/2026-12-31.md)
 - [x] What a node is awake for, measured: the settings in RAM, a faster CRC-32, the thermometer and the look
       for the cable. A round of `radio_climate` takes 17 ms awake, not 90
-- [ ] The r1 board: `radio_motion` runs and its USB console answers; its sleep and a motion event are to be
-      checked
+- [x] The r1 board: `radio_motion` runs, its USB console answers, and the maintainer walking past it is a motion
+      event at the host (2027-01-01)
+- [ ] Its sleep on batteries (no Battery Module on the bench)
 - [x] US 915 on the new time base, a node asleep in STOP (`bench-unplug`): 21 uplinks in a row, none lost,
       its clock 1 ms off after 81 s (docs/firmware/results/2027-01-01.md)
 - [x] And with a listening node (the HIL group `listening`): 24 sets in a row, the slowest 0.91 s
@@ -511,64 +512,6 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Decisions
 
-D39 to D45 are the proposal for the first users (T14), written 2026-12-31. Each can be answered with "yes"
-(the recommendation) or with another option. Nothing of it is built, and none of it is needed before TOWER
-goes to somebody outside.
-
-- **D45. When the promise starts, and how releases go from then on (T14).** Options: (a) with `v1.3.0`, the
-  next tag; (b) `v1.3.0` goes out as a preview, whose notes say that boards may need pairing again after an
-  update, and the promise starts with `v2.0.0`, once T14's list is done. Recommendation: (b): a preview
-  finds what still has to change while a change is free. From then on: one `CHANGELOG.md` for the whole
-  release, written for users (what is new, what to do when updating); fixes only in the newest release;
-  what goes away goes in a major version, at least six months after a release that announced it. How a user
-  updates: `tower` or TOWER Playground first, then the dongle over its cable, a node only when one wants
-  something new in it (there is no update over the air, by design).
-- **D44. MQTT, the command line and the files on the computer (T14).** Today: anything may change, and the
-  `schema` number in `gateway/status` tells. Options: (a) keep that; (b) additions at any time, but nothing
-  removed, renamed or given another meaning before the next major version; (c) as (b), and a removed topic
-  is also published under its old name for one more major version. Recommendation: (b). It covers the topics
-  and payloads of `docs/cli/mqtt-api.md` (`schema` then moves with a major version only), the commands,
-  flags, exit codes, `--json` and `--csv` of `tower`, and the settings files (a newer program reads an older
-  file). It does not cover text for people (logs, tables, the TUI), the MCP tools (an assistant reads their
-  description every time) and the Rust crates, which are internal. The test: a copy of the topics and flags
-  of every release, which a later build must still have.
-- **D43. What a board has stored, when its firmware is updated (T14).** Pairing, keys, settings and the
-  counter that keeps the encryption safe are in the EEPROM. Today a change of the store's layout formats it
-  empty (the node must be paired again), and a gateway whose list of nodes has another layout leaves it
-  alone and refuses changes. Options: (a) keep that, pair again after such an update; (b) new firmware reads
-  what every earlier release of the promise stored and converts it, so that a power cut at any moment loses
-  nothing; (c) the layouts never change. Recommendation: (b), with (c) as the habit: a new record gets a
-  new key, an old one keeps its layout. Going back to an older firmware is not promised. The test: the
-  EEPROM of every release, kept in the repository, started with the new firmware in the simulator (T74):
-  the pair must understand each other without pairing again.
-- **D42. The radio frames, the pairing and the key renewal (T14).** Options: (a) they are frozen at the
-  start of the promise and only added to (a new frame type or flag, which older firmware drops); (b) every
-  frame says its version and the two ends agree on one; (c) free to change, with everything reflashed.
-  Recommendation: (a). A version both ends agree on is code in 192 KB of flash and one more thing to attack
-  (a forced step down to the weaker one). The one exception: a security hole that cannot be closed by
-  adding, which is a major version and says so. The frame's 3-bit format marker stays free for that day.
-- **D41. What nodes report and what they are told (T14).** This is the one that hurts most today: the radio
-  tag covers the table of every node kind, so **one new property in one app makes every node in the field
-  unreadable for the new `tower`** until it is taken off the wall and flashed. Options: (a) keep that; (b) the
-  tag covers only the shape of the messages; the tables may only grow (a number is never reused and never
-  changes its meaning, held by a test against a copy of every release's tables); when the shape changes, the
-  host keeps the decoder of the old one and answers a node in the shape it speaks; (c) nodes describe their
-  properties themselves over the radio. Recommendation: (b). (c) costs flash and air time in every node for
-  something the host knows already. A node newer than the host then works with what the host knows, and the
-  host says that it should be updated.
-- **D40. The cable: `tower` and a board of another release (T14).** Options: (a) the tag stays as it is, a
-  board of another release is refused on the cable, and the program offers to update it; (b) `tower` keeps
-  decoders for older boards. Recommendation: (a), for the board is on the cable anyway, flashing never
-  depends on the tag (the chip's own bootloader does it), and an update keeps the pairing (D43). To add:
-  `tower gateway` and TOWER Playground name the dongle's version and offer the update, instead of only
-  refusing.
-- **D39. What must work with what (T14).** Options: (a) only boards and programs of one release, as today;
-  (b) a new `tower` or Playground, with its dongle updated to the same release, works with the nodes of every
-  earlier release of the same major version; (c) any release with any other. Recommendation: (b). A node
-  hangs on a wall and is updated by hand, so most never will be; the dongle is on a cable next to the
-  program. (c) also promises that an old dongle works with a new program, which nobody needs and every
-  change would pay for. The test: the simulator (T74) runs boards built from an earlier release against
-  the new ones, in CI, for every release of the promise.
 - **D38. Binary log messages with a catalog on the host, to save flash.** The maintainer's idea
   (2026-12-31): not to be done now. The device would send a message's number and its values, and
   `tower`, TOWER Playground and the bench would hold the texts. Measured with a throwaway prototype
@@ -613,21 +556,36 @@ goes to somebody outside.
 
 ## Tasks
 
-### T76. The gateway hears only new nodes while its pairing window is open
+### T77. Nodes describe themselves
 
-Status: to do (found 2027-01-01, going through the getting-started guide on the boards). Known and written down
-in docs/firmware/gateway.md, but it costs more than that says:
+Status: to do (D41, decided 2027-01-01: before the next release)
 
-- A click, a motion or any other event of the nodes already there is lost in that minute (an event is sent
-  three times within two seconds and then dropped; values come again, T75).
-- A node that is paired with this gateway takes it for gone: its button held for 5 s starts a pairing, which
-  the gateway refuses (`already registered, remove it to re-pair`, in its log only). The pairing panel and
-  `tower nodes add --ota` count down to `no node joined` and say nothing of it.
+**The design.** A node carries its property table in flash anyway. It is read as one stream of bytes
+(`props::encode`, a const fn): the kind's name, class and time flag, then every property, common ones too.
 
-- [ ] The gateway takes frames of its registered nodes in the window as well: `open_pairing`'s listen slice
-      hands a frame that is no pairing frame to the ordinary receive path (EU 868; on US 915 the window stands on
-      the rendezvous channel and the nodes hop elsewhere). The simulator first: clicks during a window
-- [ ] The host hears of a refused request and says so in the panel and in `nodes add --ota`
+- The **fingerprint** is a 32-bit hash of that stream, made at compile time. `NodeInfo` carries it in place of
+  nothing else; `RADIO_TAG` covers only the form of the messages from then on.
+- A host that does not have the table asks (`NodeCmd::Table { from }`); the node sends the stream from there in
+  confirmed uplinks (`NodeMsg::Table { from, last, data }`), 6 to 11 of them, and stops at the first that is
+  lost: the host asks again from what it has. Whole, the stream must hash to the fingerprint, so nothing else
+  has to say what belongs together.
+- The host has the tables of the standard apps built in and keeps every other one it was told, a file each in
+  its data folder, named by the fingerprint and checked by it when read: one question per firmware, not per node
+  nor per start. Of several nodes with the same unknown table one is asked.
+- The gateway's registry keeps the fingerprint in place of the kind's number, so that a restarted host knows a
+  node before it speaks.
+- On MQTT: `nodes/{addr}` names the table, `tables/{fingerprint}` (retained) has it as JSON: name, type, unit,
+  range, what can be set. `tower nodes`, the TUI, TOWER Playground and anybody's own program read it there.
+- What a node says is checked before use: names as the topics take them, no name twice, ids, lengths, the number
+  of properties, of tables kept.
+
+- [ ] `crates/protocol`: the stream, its decoder (host side), the fingerprint, the messages; fuzzed
+- [ ] The firmware, with the sizes before and after; the simulator: a table asked for, frames lost
+- [ ] The gateway's registry and `NodeEntry`
+- [ ] The bridge: topics, values and `set` by the node's own table; an app the host has never heard of; the files
+- [ ] `tower nodes`, the TUI, the hub's simulated dongle; what Playground needs (its maintainer: T41 to T47)
+- [ ] An example of one's own app, and the guide for it (docs/firmware/taf.md)
+- [ ] The boards, the HIL bench; mqtt-api.md, security-model.md
 
 ### T73. Three findings in the hub, for TOWER Playground's maintainer
 
@@ -1178,9 +1136,9 @@ README notices pointing to hardwario/tower; then archive (not delete) the old re
 existing links and releases keep working. Keep `twr-hardware` and `twr-enclosures` if the new
 generation still targets the same modules.
 
-### T14. Compatibility gate (before the first users)
+### T14. Compatibility gate (before "production")
 
-Status: waiting (D39 to D45, the proposal of 2026-12-31); the work itself not before the first users
+Status: open; the rules are decided (D39 to D45, 2027-01-01), the work waits for T77 and for the maintainer's word
 
 **Why.** Until TOWER has users, AGENTS.md says "no backward compatibility anywhere": formats and
 protocols change freely and stale peers are only *detected* (schema tags), never supported. That
@@ -1189,45 +1147,31 @@ gateway and its nodes will run different firmware during a rollout, and integrat
 MQTT payloads. Decided 2026-10-17: keep compatibility out until then, and gate the first users on
 this checklist.
 
-**When.** Before the first external user, the first product shipment, or any public release
-announcement, whichever comes first.
+**When.** Ready on the day the maintainer says "production" (D45). Releases before that day break what they
+like and say so.
 
-**Free only until the first users** (found while writing the proposal; the order if D39 to D45 are answered
-as recommended):
+**What it takes** (the first two are free only until that day, as they change what is on the air):
 - [ ] A frame with a flag the firmware does not know is dropped. Today a `DATA` frame's unknown flag is
       ignored and its payload goes to the app as an ordinary message, so no flag can ever be added (D42)
-- [ ] `RADIO_TAG` without the property tables, a test that they only grow; the bridge keeps the tag each node
-      speaks and answers in it (D41)
+- [ ] `RADIO_TAG` without the property tables (T77), a test that holds the form of the messages, and the bridge
+      answers a node in the form it speaks (D39, D41)
 - [ ] A layout number in the records that have none (the node's pairing, the apps' records), and the
       conversion's first case, power cuts included (D43)
 - [ ] The simulator runs `sim-device` of another checkout for some of the boards (D39), and starts one on a
       stored EEPROM (D43)
 - [ ] The dongle's update offered by `tower gateway` and by TOWER Playground (D40)
-- [ ] The copy of the topics and flags, and its test (D44); `CHANGELOG.md`, the update guide (D45)
+- [ ] `CHANGELOG.md` and the update guide (D45)
+- [ ] The numbers that count an unpublished past start again at 1: the pairing's (v4), the EEPROM store's
+      (`TKV2`), the gateway registry's (3), MQTT's `schema` (7), the release's if the maintainer wants a v1.0.0.
+      Last, as each moves the pinned test vectors
+- [ ] The rustdoc gate stops allowing a public doc's link to a private item (drop
+      `-A rustdoc::private-intra-doc-links` from the `doc` recipe and the host CI job, allowed during T37's
+      extraction, 2026-12-10); every such link in `tower-host` and `tower-mqtt` is rewritten to a public item or
+      to plain text, so the released docs have no dead links
+- [ ] AGENTS.md: the section "Compatibility: none" and the matching "Don't" line replaced by the promise
 
-**Decide and reintroduce** (what the gate covers; the decisions are D39 to D45, the library docs need none):
-- **Console wire** (`crates/protocol`): is rejection by schema tag enough, or does the host need
-  to decode older firmware (a negotiated version plus a support window)?
-- **Radio protocol and pairing** (`crates/net`, `firmware/src/radio`): mixed fleets during a
-  rollout. Nodes and gateways from adjacent releases must interoperate, or the rollout order and
-  the failure mode must be defined and documented.
-- **EEPROM layouts** (`crates/kv`, lane records, the gateway registry buckets, settings): a
-  firmware update must migrate what the previous release stored (keys, TX watermarks, pairing),
-  power-loss safely. Losing a TX watermark on update would reuse CCM nonces.
-- **MQTT topics and payloads** (`crates/mqtt`): version the schema for integrations (the
-  `schema` field exists) and define a deprecation policy.
-- **CLI surface**: flags, exit codes and output formats scripts rely on; semver for `tower` from
-  then on.
-- **Library docs**: the rustdoc gate stops allowing a public doc's link to a private item (drop
-  `-A rustdoc::private-intra-doc-links` from the `doc` recipe and the host CI job, allowed
-  during T37's extraction, 2026-12-10); every such link in `tower-host` and `tower-mqtt` is
-  rewritten to a public item or to plain text, so the released docs have no dead links.
-- **Release process**: changelogs for user-facing artifacts, semver, a deprecation window, and a
-  firmware update path that users can follow.
-- **Remove** the "Compatibility: none" section from AGENTS.md and the matching "Don't" line.
-
-**Done when.** Each bullet has a written decision (in the relevant docs) and the implementation
-or test that backs it; AGENTS.md states the compatibility guarantees instead of their absence.
+**Done when.** Each of D39 to D45 is written in the docs it concerns, with the implementation or the test that
+backs it, and AGENTS.md states the promise instead of its absence.
 
 ### T13. Provisioned ATSHA204A as a secure element (manufacturing)
 
@@ -1474,6 +1418,40 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 
 ## Decided
 
+D39 to D45 are the rules for the time after the maintainer says "production" (T14). Answered in an interview on
+2027-01-01, with one sentence over all of them: nobody uses TOWER today, so versions and compatibility are no
+subject yet, the next release may even be a v1.0.0, and whatever is still carried along for the sake of the past
+goes (T78); but the mechanisms are to be ready on that day.
+
+- **D45. When the promise starts.** On the day the maintainer says "production", not with a version number.
+  Until then every release may break anything, and says so. From then on: one `CHANGELOG.md` for the whole
+  release, written for users; fixes only in the newest release. 2027-01-01.
+- **D44. MQTT, the command line and the files on the computer.** Anything may change, as today; the `schema`
+  number in `gateway/status` tells. Passed over: additions only, with removals announced six months before a
+  major version. 2027-01-01.
+- **D43. What a board has stored, when its firmware is updated.** Pairing, keys and settings stay: from
+  "production" on new firmware reads what every earlier release stored and converts it, so that a power cut at
+  any moment loses nothing. The habit: a new record gets a new key, an old one keeps its layout. Going back to an
+  older firmware is not promised. The test: the EEPROM of every release, started with the new firmware in the
+  simulator. Passed over: pairing again after such an update. 2027-01-01.
+- **D42. The radio frames, the pairing and the key renewal.** From "production" on they are only added to (a new
+  frame type or flag, which older firmware drops). The one exception is a security hole that cannot be closed by
+  adding: a new major version, which says so; the frame's 3-bit format marker stays free for that day. Passed
+  over: a version both ends agree on (code in every board, and an attacker forces the weaker one). 2027-01-01.
+- **D41. What nodes report and what they are told.** Nodes describe their properties themselves (T77), before the
+  next release. Until now the radio tag covered the table of every node kind, so one new property in one app made
+  every node in the field unreadable. The maintainer asked what it costs; measured with a throwaway prototype:
+  1.1 to 1.4 KB of flash, and 321 to 652 bytes, 6 to 11 uplinks, under half a second of sending, **once per
+  firmware** and not per node, as a node names its table by a fingerprint and the host keeps the tables it has
+  seen. It also lets anybody's own app show its values in `tower`, over MQTT and in Playground. Passed over:
+  tables that only grow, known to the host alone. 2027-01-01.
+- **D40. The cable: `tower` and a board of another release.** The tag stays as it is: the board is refused, the
+  program names its version and offers the update, which keeps the pairing (D43). Passed over: decoders for older
+  boards. 2027-01-01.
+- **D39. What must work with what.** Until "production" only one release, as today. From then on a node of an
+  earlier release goes on working with a newer program and its dongle (D41 and D42 make that possible); the
+  dongle is updated with the program. The test: the simulator runs boards of an earlier release against the new
+  ones. 2027-01-01.
 - **D37. Should a stolen node key open the traffic recorded before (forward secrecy)?** No: the
   key is renewed (T67). A node kept one link key from its pairing until it was paired again
   (residual risk 2 of [docs/security-model.md](docs/security-model.md)). Node and gateway run the
@@ -1640,6 +1618,20 @@ lists the measured power per app, and a soak of a day or more on batteries passe
 ## Done
 
 (Highest number first; one line each.)
+
+- **T78. What is still carried along for the sake of the past** (the maintainer's question, D39 to D45):
+  practically nothing, as the rule "no compatibility" was kept from the start. Every message and field is used by
+  both ends, no old format is read or converted, nothing in the product images is there for it, so there is no
+  flash to win. Texts that still spoke of earlier versions are put right; the counts that begin at v4, 3 or 7
+  start again at 1 before "production" (T14). 2027-01-01.
+
+- **T76. The gateway hears its nodes while a pairing window is open.** It heard only a joining node for that
+  minute: in the simulator 0 of 12 clicks and 0 of 12 commands got through, now all do, on the boards too (EU 868
+  46 of 46 and 46 of 46; US 915 26 of 26 and 25 of 26, where the gateway takes turns between the pairing carrier
+  and the hop schedule). A registered node that asks to pair is named at the host, with what to do about it
+  (`RadioStat::JoinRefused`; the TUI's panel, `tower nodes add --ota`, `refused` on `gateway/pairing`). Found
+  with the getting-started guide (T75). docs/firmware/gateway.md, docs/firmware/results/2027-01-01.md.
+  2027-01-01.
 
 - **T75. Before the first release: a fault soak, a fresh review, the guide as a newcomer reads it.** Found
   and fixed, each reproduced first: on US 915 **a single forged hop beacon shut a node out** until its next

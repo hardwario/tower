@@ -415,11 +415,13 @@ on it with a logged reason). Every payload fits the 74-byte MTU.
   otherwise with `pairing: join request from 0x… refused: the window closes before a handshake
   could finish`. A handshake therefore never commits after the window closed, when the operator's
   tooling may already have reported a timeout. One `open_pairing` call lasts at most its slice
-  plus one handshake plus one ephemeral (~3.3 s for the gateway's 2 s slices).
+  plus one handshake plus one ephemeral (~2.3 s for the gateway's longest slice, 1 s). Any frame that is no
+  pairing request goes the way of `recv` and ends the call with its message: a window does not shut out
+  the nodes the host has already.
 - **Framing.** `JOIN_FRAME_KEY` is public and never used for anything else: it only gives the
   two frames before the link key a CCM format, so a corrupted frame fails its tag and is
-  dropped (its bytes still spell `v2`, so an older node's JOIN_REQ opens and is refused on its
-  handshake byte). Duty mode only: under LBT+AFA or FHSS both sides refuse (a fixed-channel
+  dropped. It stays the same when the handshake changes, so that a JOIN_REQ with another one opens
+  and is refused on its handshake byte. Duty mode only: under LBT+AFA or FHSS both sides refuse (a fixed-channel
   exchange).
 - **Cost.** Roughly 17 KB of flash per image (X25519 + SHA-256 + HKDF + HMAC + the exchange),
   9 KB less than it would be without sha2's compact software backend (the `sha2_backend_soft =
@@ -752,11 +754,9 @@ slot's plan (`tower_net::slot`, host-tested; pinned to the slot at compile time 
 - **Finding the schedule.** The node's loop scans for it (a rendezvous window of 350 ms per
   turn, the button and the cable served between), so its uplinks wait until it has locked and
   then go up at once: `node: hop schedule locked`, and `node: hop schedule lost, scanning` when
-  24 beacons in a row were missed. That happens when its gateway restarts, and also while the
-  gateway is off the schedule for a pairing window and its commit grace: a listening node then
-  needs up to 24 s after the gateway is back, where a sleeping node that had nothing to send
-  meanwhile still finds the schedule by prediction. (A send meanwhile misses 8 beacons and scans, so
-  the next one may have to scan as well.)
+  24 beacons in a row were missed. That happens when its gateway restarts. A pairing window does not
+  do it: the gateway leaves the schedule for a second at a time in one, and for some seconds (30 at
+  most) after a node joined (docs/firmware/gateway.md).
 - **Latency.** A command queued on the gateway goes out at the next slot's send time (0.1 to
   0.4 s), and the node's report follows after the beacon of the slot after that: about 0.4 to
   0.7 s from queued to confirmed, one slot more per repeat (not measured on the bench yet).

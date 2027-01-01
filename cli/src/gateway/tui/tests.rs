@@ -286,6 +286,7 @@ fn pictures() {
         state: "open".into(),
         remaining: Some(45),
         joined: None,
+        refused: None,
     }));
     app.modal = Some(Modal::PairOta {
         opened_at: Instant::now(),
@@ -947,6 +948,7 @@ fn a_node_paired_over_the_air_is_named_next() {
             state: state.into(),
             remaining: (state == "open").then_some(42),
             joined: joined.map(Into::into),
+            refused: None,
         })
     };
     app.on_event(pairing("open", None));
@@ -959,6 +961,32 @@ fn a_node_paired_over_the_air_is_named_next() {
         matches!(&app.modal, Some(Modal::Rename { node: KITCHEN, fresh: true, field, .. }) if field.text() == "climate:0")
     );
     assert_eq!(app.selected, Some(KITCHEN));
+
+    // One that is in the list already gets no answer: the panel says why, and the end does too.
+    let refused = |state: &str| {
+        Event::Pairing(Pairing {
+            state: state.into(),
+            remaining: (state == "open").then_some(30),
+            joined: None,
+            refused: (state == "open").then(|| "0x0000ab12".into()),
+        })
+    };
+    app.modal = Some(Modal::PairOta {
+        opened_at: Instant::now(),
+        seen_open: true,
+    });
+    app.on_event(refused("open"));
+    let text = render(&mut app);
+    assert!(
+        text.contains("climate:0 asks to pair, but it is in the list already."),
+        "{text}"
+    );
+    app.on_event(refused("idle"));
+    let text = render(&mut app);
+    assert!(
+        text.contains("No node joined: climate:0 is in the list already"),
+        "{text}"
+    );
 
     // Cancelled: the window is closed on the device too.
     app.modal = None;

@@ -22,9 +22,9 @@ use embassy_time::Timer;
 use log::{error, info, warn};
 use tower::radio::Spirit1;
 use tower::radio::config::Band;
-#[cfg(not(feature = "role-node"))]
-use tower::radio::net::PairingHost;
 use tower::radio::net::{Net, NetConfig, PAIRING_WINDOW};
+#[cfg(not(feature = "role-node"))]
+use tower::radio::net::{PairingHost, WindowHeard};
 use tower::{app, board::Board};
 
 #[cfg(not(feature = "role-node"))]
@@ -86,7 +86,15 @@ async fn run(b: Board) {
                 Timer::after_secs(10).await;
                 continue;
             };
-            match net.open_pairing(&mut host, PAIRING_WINDOW).await {
+            let paired = loop {
+                match net.open_pairing(&mut host, PAIRING_WINDOW).await {
+                    Some(WindowHeard::Paired(peer)) => break Some(peer),
+                    // Anything else heard ends the call, not the window.
+                    Some(_) => {}
+                    None => break None,
+                }
+            };
+            match paired {
                 // The joiner brought its own address; the host installs (peer.addr, peer.key).
                 Some(peer) => info!(
                     target: "pair",

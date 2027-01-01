@@ -787,6 +787,7 @@ impl App {
         let was_open = self.pairing_open();
         let joined = p.joined.as_deref().and_then(topics::parse_node_hex);
         let idle = p.state == "idle";
+        let refused = self.pairing.as_ref().and_then(Pairing::refused_node);
         self.pairing = Some(p);
         if !idle || !(was_open || joined.is_some()) {
             return;
@@ -798,7 +799,13 @@ impl App {
                 self.push_log("pairing window closed");
                 if waiting {
                     self.modal = None;
-                    self.say(Tone::Warn, "No node joined; the pairing window is closed");
+                    let why = refused.map_or(String::new(), |addr| {
+                        format!(": {} is in the list already", self.name_of(addr))
+                    });
+                    self.say(
+                        Tone::Warn,
+                        format!("No node joined{why}; the pairing window is closed"),
+                    );
                 }
             }
         }

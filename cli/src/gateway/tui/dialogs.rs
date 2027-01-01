@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
+use tower_mqtt::payload::Pairing;
 use tower_mqtt::topics;
 use tower_protocol::props::Type;
 
@@ -468,7 +469,8 @@ fn ota_lines(app: &App) -> Vec<Line<'static>> {
             Span::styled(text.to_string(), t.text()),
         ])
     };
-    vec![
+    let refused = app.pairing.as_ref().and_then(Pairing::refused_node);
+    let mut lines = vec![
         step(1, "Hold the node's button for 5 s, until its LED flashes fast."),
         step(2, "Let go. It joins within a few seconds."),
         Line::default(),
@@ -477,5 +479,17 @@ fn ota_lines(app: &App) -> Vec<Line<'static>> {
             "{} listening for a node, {left} s left",
             ui::spinner(app.tick)
         )),
-    ]
+    ];
+    if let Some(addr) = refused {
+        let warn = |text: String| Line::from(Span::styled(text, Style::new().fg(t.warn)));
+        lines.push(Line::default());
+        lines.push(warn(format!(
+            "{} asks to pair, but it is in the list already.",
+            app.name_of(addr)
+        )));
+        lines.push(warn(
+            "Close this, remove it from the list, then pair it again.".into(),
+        ));
+    }
+    lines
 }

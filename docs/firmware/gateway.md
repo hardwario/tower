@@ -182,9 +182,9 @@ on that slot's channel, and the downlink window is the rest of that slot.
 
 - **Pairing.** Set `band=us915` while unpaired (the default is `eu868`). OTA pairing runs off the
   hop schedule, on the rendezvous carrier (915.0 MHz) at low power (about -6 dBm, under §15.249),
-  so hold the node near the gateway; the gateway parks there for its window and, after a
-  commit, until 5 s after the node's last commit uplink (30 s at the most), then hops again on the
-  same clock. Cable pairing is unchanged (the
+  so hold the node near the gateway; the gateway is there for a second at a time while its window is
+  open (the 2 s between belong to the nodes it has) and, after a commit, until 5 s after the node's last
+  commit uplink (30 s at the most), then hops again on the same clock. Cable pairing is unchanged (the
   `channel` it copies is not used on `us915`).
 - **The first uplink after pairing, a reboot or a restart of the gateway** waits for the schedule:
   up to 24 s of receive, until the gateway passes the rendezvous channel. One send scans for 28 s
@@ -419,15 +419,21 @@ send to.
   unauthenticated, so answering would let anyone re-key a registered node by joining *as* it. **To
   re-pair a known node (e.g. after a factory reset, or with a 5 s hold of its button), `NodeRemove`
   it first**, then open the window. The registry commit is insert-only as a backstop
-  (`registry::add_new`; an existing address answers `BAD_ARG`).
+  (`registry::add_new`; an existing address answers `BAD_ARG`). The host hears of such a node, once per
+  window (`RadioStat::JoinRefused`), and says so where the person looks: the TUI's pairing panel,
+  `tower nodes add --ota`, `refused` on `gateway/pairing`.
 - **The window closes on the first commit**, and the very next loop turn serves receive slices
   again: the joined node's commit round (its first confirmed `NodeInfo` under the new key,
-  docs/firmware/radio.md) is ACKed and forwarded like any uplink. While a window is open the gateway listens
-  only for pairing frames (registered nodes' uplinks wait for the window to end; a node retries
-  them like any unacknowledged uplink), which is why a window closes as soon as it served its
-  purpose. For the same reason a window opened right after a pairing (nodes added in a row) begins only
-  when the node before it has its ACK, 5 s after that node's uplink or 10 s after its pairing at the
-  latest; the window still ends when the host expects it to. A JOIN_REQ is answered only while a whole handshake (~1.0 s) still fits before the
+  docs/firmware/radio.md) is ACKed and forwarded like any uplink.
+- **The nodes that are there go on** while a window is open: their events and reports are taken, and
+  commands reach them. On EU 868 every frame is on the one channel, and the gateway looks at each
+  (`Net::open_pairing` returns what `Net::recv` would). On US 915 pairing has a carrier of its own, so the
+  gateway takes turns: 1 s on the pairing carrier, in which a joining node asks at least once, then 2 s on the
+  hop schedule. Only the pairing itself holds it, for the handshake (~1 s) and on US 915 until the new node's
+  first uplink has its ACK (5 s after it). In the simulator, 288 of 288 clicks and as many commands to a
+  listening node got through such windows on US 915 (`the_others_go_on_while_a_pairing_window_is_open`);
+  before (until 2027-01-01) none did, on either band.
+- A JOIN_REQ is answered only while a whole handshake (~1.0 s) still fits before the
   window's end (`net: pairing: join request from 0x… refused: the window closes before a
   handshake could finish`), so no node is committed after the host was told the window expired. A commit can
   still take a few seconds past the window (its registry write may absorb a synchronous EEPROM

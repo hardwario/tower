@@ -102,8 +102,7 @@ pub const KV_HEADER: usize = 8;
 const WORD: u32 = 4;
 
 /// Superblock magic: with the CRC, what tells an initialized double-buffered region from a blank
-/// part or bytes in any other layout (formatted empty by [`init`]). `TKV2` is the word-padded
-/// record layout; a `TKV1` store (unpadded records) is another layout, formatted empty.
+/// part or bytes in any other layout (formatted empty by [`init`]).
 const SUPER_MAGIC: [u8; 4] = *b"TKV2";
 /// Superblock size: magic(4) + generation(4 LE) + crc(4 LE, over magic‖generation).
 const SUPER_LEN: u32 = 12;

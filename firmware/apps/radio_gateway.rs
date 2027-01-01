@@ -11,8 +11,8 @@
 //!   RAM-resident; see the RAM budget note below) and mirrored into the net layer's
 //!   peer table at boot;
 //! * **pairing**: an OTA window opened on host request (`MgmtOp::PairingOpen`; the link
-//!   key comes from an X25519 key agreement with the joining node, so the request's `key`
-//!   field is unused) and cable-paired installs (`MgmtOp::NodeAdd`, host-minted key);
+//!   key comes from an X25519 key agreement with the joining node) and cable-paired installs
+//!   (`MgmtOp::NodeAdd`, host-minted key);
 //! * the **downlink queue**: opaque host-built payloads (`tower-gateway::queue`,
 //!   RAM-only; a reboot drops it and the host re-queues on the `Hello` session bump)
 //!   delivered on a sleeping node's next uplink, advertised via the ACK pending flag, and
@@ -50,7 +50,7 @@ use tower::outlined::Outlined;
 use tower::radio::config::{self, Band};
 use tower::radio::net::{
     Access, FhssConfig, FhssRole, Net, NetConfig, PairedPeer, PairingHost, Received, RetrySpread, SendResult,
-    gateway_network_key, key_agreement, peer_addr_valid, trng_ephemeral,
+    WindowHeard, gateway_network_key, key_agreement, peer_addr_valid, trng_ephemeral,
 };
 use tower::radio::{RadioError, Spirit1};
 use tower::storage::{
@@ -212,8 +212,12 @@ const HOP_STAT_EVERY: Duration = Duration::from_secs(10);
 /// One receive slice of the main loop: short enough that management requests and the
 /// stats tick stay responsive, long enough that the loop isn't spinning.
 const RECV_SLICE: Duration = Duration::from_millis(250);
-/// One pairing-window slice (management latency ceiling while pairing).
-const PAIR_SLICE: Duration = Duration::from_secs(2);
+/// US 915, while a pairing window is open: the gateway is on the pairing carrier for this long, in
+/// which a joining node asks at least once (every 0.6 s)...
+const CARRIER_TURN: Duration = Duration::from_secs(1);
+/// ...and then hops for this long, so that the nodes it has go on: each of their frames is sent at
+/// least three times, over some slots, and two of three find the gateway.
+const HOP_TURN: Duration = Duration::from_secs(2);
 /// Node TX→RX turnaround before a downlink delivery (mirror of the ACK turnaround: the
 /// node checks the pending flag on our ACK, then switches to RX).
 const DOWNLINK_TURNAROUND: Duration = Duration::from_millis(20);
@@ -227,26 +231,18 @@ const DOWNLINK_REPS: u8 = 2;
 const DONE_WAIT: Duration = Duration::from_secs(3);
 /// The step of the gateway's own time, the hours it runs ([`RunHours`]): one EEPROM write each.
 const HOUR: Duration = Duration::from_secs(3600);
-/// How long the gateway listens for the new node after a commit, so its commit uplinks (confirmed
-/// NodeInfo, retried for up to ~25 s) are ACKed: on US 915 it stays on the pairing carrier for them
-/// before it hops again.
+/// US 915: how long the gateway stays on the pairing carrier after a commit, so that the new node's
+/// commit uplinks (confirmed NodeInfo, retried for up to ~25 s) are ACKed, before it hops again.
 const COMMIT_GRACE: Duration = Duration::from_secs(30);
 /// And how long after such an uplink: long enough for the next attempt, should the ACK be lost
 /// (`COMMIT_RETRY_MS` after the rest of this one), and no longer: a node that got it looks for the
 /// schedule at once, for 28 s, and every other node hears no beacon meanwhile.
 const COMMIT_LINGER: Duration = Duration::from_secs(5);
 
-/// How long the next pairing window waits for that, at the most. In a window the gateway answers no
-/// uplink, so one opened right after a pairing (nodes added in a row) would leave the new node without
-/// its ACK, and it would discard a key the gateway has. Long enough for three of its attempts.
-const COMMIT_HOLD: Duration = Duration::from_secs(10);
-
-/// Just after a pairing committed: listening for the new node (US 915: still on the pairing carrier).
+/// Just after a pairing committed on US 915: still on the pairing carrier, for the new node.
 struct CommitGrace {
     node: u32,
-    /// A pairing window that was opened meanwhile begins then ([`COMMIT_HOLD`]), or at `until`.
-    hold: Instant,
-    /// Back to normal then (US 915: to hopping)...
+    /// Back to hopping then...
     until: Instant,
     /// ...which [`COMMIT_LINGER`] never moves past this.
     latest: Instant,
@@ -327,6 +323,8 @@ struct PairingSession {
     req_id: u16,
     /// The window's end and its precomputed X25519 ephemeral (zeroized when the session drops).
     host: PairingHost,
+    /// The registered node that asked last, which the host knows of ([`RadioStat::JoinRefused`]).
+    refused: Option<u32>,
 }
 
 /// The key renewals (docs/firmware/radio.md, "Key renewal"): one exchange at a time.
@@ -669,8 +667,8 @@ async fn run(b: Board) {
     // older than that is gone, not busy. The loop checks in at its top, after the management
     // requests and after each pairing slice, so no stretch stacks two long steps: the requests
     // (two at most: a synchronous EEPROM compaction, ~5.2 s worst case, plus a PairingOpen's
-    // ~0.2 s ephemeral: ~5.5 s), one pairing slice (2 s + a handshake that started inside it,
-    // ~1.0 s, + the next ephemeral, ~0.2 s: ~3.3 s, see `Net::open_pairing`), the pairing commit
+    // ~0.2 s ephemeral: ~5.5 s), one pairing slice (1 s + a handshake that started inside it,
+    // ~1.0 s, + the next ephemeral, ~0.2 s: ~2.3 s, see `Net::open_pairing`), the pairing commit
     // (a registry write that may absorb that compaction: ~5.5 s), a receive slice with a
     // downlink retry tail (~1 s, or the compaction again). One iteration used to chain the
     // ephemeral, a slice overrun and the commit's compaction past 10 s.
@@ -819,6 +817,8 @@ async fn run(b: Board) {
     // branch below.
     let mut parked = false;
     let mut grace: Option<CommitGrace> = None;
+    // In a pairing window while hopping: on the schedule until then, then on the pairing carrier.
+    let mut hop_until = Instant::now();
     let mut last_hop_stat = Instant::now();
 
     let mut queue = Queue::new();
@@ -874,22 +874,21 @@ async fn run(b: Board) {
         renewal.prepare(net, &queue, &buckets);
         let now_ms = Instant::now().as_millis();
 
-        // 2. Radio: either a pairing-window slice or a receive slice; the two share
-        //    the one radio, and pairing mode is explicit + short-lived.
+        // 2. Radio: one slice, of a pairing window (explicit and short-lived) or of receiving. Either
+        //    may hear a registered node's uplink, which is served below.
         let now = Instant::now();
-        let committing = grace.as_ref().is_some_and(|g| now < g.until.min(g.hold));
-        if let Some(sess) = pairing
+        let in_grace = grace.as_ref().is_some_and(|g| now < g.until);
+        let received = if let Some(sess) = pairing
             .as_mut()
-            .filter(|sess| !committing || now >= sess.host.window_end())
+            .filter(|sess| now >= hop_until || now >= sess.host.window_end())
         {
             if hopping && !parked {
                 // US 915: OTA pairing is a fixed-channel exchange, so it runs off the hop schedule,
                 // on the rendezvous carrier (915.0 MHz) at FCC §15.249 power, which needs no
-                // hopping. Nodes' uplinks wait for the window to end, as on EU 868.
+                // hopping. In turns with the schedule, where the other nodes are (`HOP_TURN`).
                 let _ = net.fhss_suspend(Band::Us915).await;
                 let _ = net.set_tx_power(config::PA_INDEX_LOW).await;
                 parked = true;
-                grace = None;
             }
             if registry::count(&buckets) >= registry::CAPACITY {
                 // The registry filled while the window was open (a concurrent cable
@@ -898,69 +897,76 @@ async fn run(b: Board) {
                 respond_empty(sess.req_id, mgmt::MGMT_FULL).await;
                 led.set_background(Some(HEARTBEAT));
                 pairing = None;
-            } else if Instant::now() >= sess.host.window_end() {
+                None
+            } else if now >= sess.host.window_end() {
                 respond_empty(sess.req_id, mgmt::MGMT_TIMEOUT).await;
                 led.set_background(Some(HEARTBEAT));
                 pairing = None;
+                None
             } else {
                 // `open_pairing` never answers a JOIN_REQ for an already-registered (or reserved,
                 // or our own) address; OTA pairing only adds NEW nodes (docs/firmware/gateway.md). Nor one
                 // whose handshake would end after the window (`HOST_HANDSHAKE_TIME`), so a node is
                 // never committed after the host was told the window expired. One call stops
-                // listening at the slice's end but finishes a handshake it started: ~7 s worst
-                // case (see the watchdog arming above).
-                let joined = net.open_pairing(&mut sess.host, PAIR_SLICE).await;
+                // listening at the slice's end but finishes a handshake it started (see the
+                // watchdog arming above).
+                let slice = if hopping { CARRIER_TURN } else { RECV_SLICE };
+                let heard = net.open_pairing(&mut sess.host, slice).await;
                 // Checked in again before the commit: its registry write may absorb a synchronous
                 // EEPROM compaction (~5.2 s), which must not stack on the slice.
                 watchdog::checkin();
-                if let Some(peer) = joined {
-                    let req_id = sess.req_id;
-                    // The window closes on the first commit, so this node's commit uplinks (it
-                    // keeps the key provisional until one is ACKed, docs/firmware/radio.md) reach the
-                    // receive slices from the next iteration on.
-                    led.set_background(Some(HEARTBEAT));
-                    pairing = None;
-                    let node = peer.addr;
-                    Outlined(commit_pairing(
-                        peer,
-                        req_id,
-                        net,
-                        &mut buckets,
-                        renewal.hours.day(),
-                    ))
-                    .await;
-                    let now = Instant::now();
-                    grace = Some(CommitGrace {
-                        node,
-                        hold: now + COMMIT_HOLD,
-                        until: now + COMMIT_GRACE,
-                        latest: now + COMMIT_GRACE,
-                    });
+                // The node that paired just before this window was opened (nodes added in a row) may
+                // still be on the carrier, waiting for the ACK that decides its pairing.
+                if hopping && !in_grace {
+                    hop_until = Instant::now() + HOP_TURN;
+                }
+                match heard {
+                    Some(WindowHeard::Uplink(rx)) => Some(rx),
+                    Some(WindowHeard::AlreadyPaired(node)) => {
+                        // It asks every 0.6 s; the host hears of it once.
+                        if sess.refused.replace(node) != Some(node) {
+                            console::radio_stat(RadioStat::JoinRefused { node }).await;
+                        }
+                        None
+                    }
+                    Some(WindowHeard::Paired(peer)) => {
+                        let req_id = sess.req_id;
+                        // The window closes on the first commit, so this node's commit uplinks (it
+                        // keeps the key provisional until one is ACKed, docs/firmware/radio.md) reach
+                        // the receive slices from the next iteration on.
+                        led.set_background(Some(HEARTBEAT));
+                        pairing = None;
+                        let node = peer.addr;
+                        Outlined(commit_pairing(
+                            peer,
+                            req_id,
+                            net,
+                            &mut buckets,
+                            renewal.hours.day(),
+                        ))
+                        .await;
+                        hop_until = Instant::now();
+                        if hopping {
+                            let until = hop_until + COMMIT_GRACE;
+                            grace = Some(CommitGrace {
+                                node,
+                                until,
+                                latest: until,
+                            });
+                        }
+                        None
+                    }
+                    None => None,
                 }
             }
-        } else if let Some(g) = grace.as_mut().filter(|g| Instant::now() < g.until) {
-            // Just after a pairing committed: the new node's commit uplinks still need their ACK (US 915:
-            // here, on the same fixed carrier at the same low power).
-            if let Some(rx) = net.recv(RECV_SLICE).await {
-                if rx.src == g.node {
-                    g.until = g.latest.min(Instant::now() + COMMIT_LINGER);
-                }
-                on_uplink(
-                    &rx,
-                    net,
-                    &mut buckets,
-                    &mut stats,
-                    &mut queue,
-                    &mut renewal,
-                    now_ms,
-                )
-                .await;
-                listen_backoff.clear(rx.src);
-            }
+        } else if in_grace {
+            // US 915, just after a pairing committed: the new node's commit uplinks still need their
+            // ACK, here, on the same fixed carrier at the same low power.
+            net.recv(RECV_SLICE).await
         } else if hopping {
             if parked {
-                // Back to hopping, on the clock that ran on meanwhile: nodes that slept through
-                // the window still find the schedule by prediction.
+                // Back to hopping, on the clock that ran on meanwhile: nodes that slept
+                // meanwhile still find the schedule by prediction.
                 let _ = net.set_tx_power(config::PA_INDEX_FULL).await;
                 net.fhss_resume();
                 parked = false;
@@ -977,20 +983,11 @@ async fn run(b: Board) {
             let listener = listener_due(&queue, &mut listen_backoff, &renewal);
             let to_ask = renewal.listener();
             let to_send = renewal.done.is_some() || listener.is_some() || to_ask.is_some();
-            if let Some(slot) = net.fhss_master_slot(to_send).await {
-                if let Some(rx) = slot.received {
-                    on_uplink(
-                        &rx,
-                        net,
-                        &mut buckets,
-                        &mut stats,
-                        &mut queue,
-                        &mut renewal,
-                        now_ms,
-                    )
-                    .await;
-                    listen_backoff.clear(rx.src);
-                } else if renewal.done.is_some() {
+            let slot = net.fhss_master_slot(to_send).await;
+            if let Some(slot) = &slot
+                && slot.received.is_none()
+            {
+                if renewal.done.is_some() {
                     renewal.send_done(net, &mut listen_backoff).await;
                 } else if let Some(node) = listener {
                     deliver_listening(net, &mut queue, &mut listen_backoff, node, now_ms).await;
@@ -998,8 +995,15 @@ async fn run(b: Board) {
                     renewal.ask(net, node).await;
                 }
             }
-        } else if let Some(rx) = net.recv(RECV_SLICE).await {
-            // 3. One authenticated uplink.
+            slot.and_then(|slot| slot.received)
+        } else {
+            net.recv(RECV_SLICE).await
+        };
+        // 3. One authenticated uplink.
+        if let Some(rx) = received {
+            if let Some(g) = grace.as_mut().filter(|g| rx.src == g.node) {
+                g.until = g.latest.min(Instant::now() + COMMIT_LINGER);
+            }
             on_uplink(
                 &rx,
                 net,
@@ -1018,7 +1022,7 @@ async fn run(b: Board) {
         //     per miss, and the next listening node that is due goes first
         //     (`tower_gateway::listen`): an absent node can neither hold up the others' commands
         //     nor keep the radio out of receive.
-        if pairing.is_none() && !hopping {
+        if !hopping {
             if renewal.done.is_some() {
                 renewal.send_done(net, &mut listen_backoff).await;
             } else if let Some(node) = listener_due(&queue, &mut listen_backoff, &renewal) {
@@ -1503,7 +1507,11 @@ async fn handle_mgmt(
             };
             info!(target: "gateway", "pairing window open, {} s", window);
             led.set_background(Some(PAIRING));
-            *pairing = Some(PairingSession { req_id, host });
+            *pairing = Some(PairingSession {
+                req_id,
+                host,
+                refused: None,
+            });
             // The response is DELAYED: it resolves when the window does.
         }
         MgmtOp::PairingCancel => {

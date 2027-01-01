@@ -272,7 +272,7 @@ user asks).
   update it with any change to keys, counters, pairing, the MQTT access policy or readout
   protection.
 
-## Compatibility: none, until the first users
+## Compatibility: none, until the maintainer says "production"
 
 TOWER (this new generation) has **no users yet**, so there is **no backward-compatibility
 obligation anywhere**: wire formats, the radio protocol and pairing, EEPROM layouts, MQTT topics
@@ -282,8 +282,9 @@ release" shims. When something changes, change it everywhere in the same commit.
 mismatch **detection** (the schema tags), so a stale board or an old installed `tower` is caught
 instead of silently mis-decoding.
 
-This rule ends when TOWER gets its first users: [TASKS.md](TASKS.md) (T14, "Compatibility
-gate") lists what to decide and reintroduce before that, and removing this section is part of it.
+This rule ends on the day the maintainer says "production". What holds from then on is decided (D39
+to D45 in [TASKS.md](TASKS.md)), what has to be built before that day is T14 there, and replacing
+this section with those rules is part of it.
 
 ## Writing style
 

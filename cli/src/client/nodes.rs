@@ -15,7 +15,7 @@ use crate::render::device_text;
 use crate::{EXIT_DEVICE_TIMEOUT, EXIT_ERROR, EXIT_OK};
 use tower_host::term::sanitize_line;
 use tower_mqtt::engine::PAIRING_SLACK_S;
-use tower_mqtt::payload::{Node, PendingEntry, ShellReq, ShellRsp};
+use tower_mqtt::payload::{Node, Pairing, PendingEntry, ShellReq, ShellRsp};
 use tower_mqtt::topics;
 
 use super::{MqttOpts, RESPONSE_TIMEOUT_MS, Session, connect};
@@ -411,7 +411,30 @@ fn add_ota(s: &mut Session, window: u16, name: Option<&str>) -> Result<u8> {
     // after it (`PAIRING_SLACK_S`); wait that plus a margin for the broker round trip.
     let wait = Duration::from_secs(window as u64 + PAIRING_SLACK_S + 5);
     let saved = std::mem::replace(&mut s.timeout, wait);
-    let rsp = s.rpc("node_add_ota", serde_json::json!({ "window": window }));
+    // The window says meanwhile which node it refuses, or the person holds the button in vain.
+    let topic = topics::gateway_pairing(&s.prefix);
+    s.client
+        .subscribe(&topic, QoS::AtLeastOnce)
+        .context("subscribing to the pairing topic")?;
+    let mut refused: Option<String> = None;
+    let rsp = s.rpc_beside("node_add_ota", serde_json::json!({ "window": window }), |p| {
+        if p.topic != topic {
+            return;
+        }
+        let node = serde_json::from_slice::<Pairing>(&p.payload)
+            .ok()
+            .and_then(|p| p.refused);
+        if let Some(node) = node
+            && refused.as_ref() != Some(&node)
+        {
+            let addr = sanitize_line(&node).into_owned();
+            eprintln!(
+                "[tower] {addr} asks to pair, but the gateway has it already: `tower nodes remove {addr}`, then \
+                 add it again"
+            );
+            refused = Some(node);
+        }
+    });
     s.timeout = saved;
     let data = match rsp {
         Ok(r) if r.ok => r.data,

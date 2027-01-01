@@ -50,7 +50,7 @@ pub fn gateway_network_key(addr: u32) -> [u8; 16] {
 }
 pub use pairing::{
     HOST_HANDSHAKE_TIME, JOIN_FRAME_KEY, JoinError, PAIRING_WINDOW, PEER_KEX_TIME, PairedPeer, PairingHost,
-    key_agreement, trng_ephemeral,
+    WindowHeard, key_agreement, trng_ephemeral,
 };
 /// The joiner's commit round after [`Net::join`] (docs/firmware/radio.md "OTA pairing"): the key stays
 /// provisional until a confirmed uplink under it is acknowledged.
@@ -75,7 +75,7 @@ use tower_net::replay::{LaneRecord, ReplayLane, ReplayVerdict, assign_lane};
 use tower_net::txctr::TxCounter;
 
 use super::ccm::{Ccm, TAG_LEN};
-use super::config::{self, Band, RfConfig};
+use super::config::{self, Band, RfConfig, SignalQuality};
 use super::device::{RadioError, Spirit1};
 use super::duty::{self, DutyGovernor};
 use super::frame::{self, FrameType, Header, MAX_FRAME, MAX_PAYLOAD, flags};
@@ -1032,17 +1032,22 @@ impl<const P: usize> Net<P> {
     pub async fn recv(&mut self, timeout: Duration) -> Option<Received> {
         let mut buf = [0u8; MAX_FRAME];
         let (len, q) = self.radio.rx(&mut buf, timeout).await.ok()?;
+        self.received(&mut buf[..len], q).await
+    }
 
+    /// The rest of [`recv`](Self::recv), with the frame on hand (a pairing window hears them too:
+    /// [`open_pairing`](Self::open_pairing)).
+    async fn received(&mut self, buf: &mut [u8], q: SignalQuality) -> Option<Received> {
         // Peek the clear header (AAD) to learn the src, then CCM-open with that
         // peer's key: a registered peer uses its own key, others the default.
-        let (peek, _) = frame::Header::parse(&buf[..len]).ok()?;
+        let (peek, _) = frame::Header::parse(buf).ok()?;
         if peek.frame_type == FrameType::JoinReq && peek.flags & flags::KEYED != 0 && peek.dest == 0 {
             // A keyed join (E4) from a registered peer: answered inline, like an ACK, and never
             // surfaced as an uplink (pairing.rs). The responder checks, advances the lane,
             // allocates the counter and seals the answer synchronously (logging any refusal);
             // only the sealed bytes cross the turnaround and TX awaits.
             if let Some(prepare) = self.keyed_responder
-                && let Some(answer) = prepare(self, &mut buf[..len])
+                && let Some(answer) = prepare(self, buf)
             {
                 Timer::after(ACK_TURNAROUND).await;
                 if self.radio.tx(answer.frame(), false, TX_TIMEOUT).await.is_ok() {
@@ -1071,7 +1076,7 @@ impl<const P: usize> Net<P> {
         // CCM-verify first (authenticates the header incl. counter), then decide. The
         // counter/replay rule is the lane kernel's (`tower_net::replay`); see its docs
         // for why classification must only ever run on an authenticated frame.
-        let (hdr, range, by) = self.open_from(peek.src, &mut buf[..len])?;
+        let (hdr, range, by) = self.open_from(peek.src, buf)?;
 
         // Only application DATA frames surface here. An authenticated ACK / Join / Bulk /
         // Beacon addressed to us (e.g. a node's ACK arriving *after* our send's window

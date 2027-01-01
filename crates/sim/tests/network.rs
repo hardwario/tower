@@ -3,7 +3,8 @@
 mod common;
 
 use common::Network;
-use tower_protocol::mgmt::{MGMT_OK, MgmtOp, QueueId};
+use tower_protocol::mgmt::{MGMT_OK, MGMT_TIMEOUT, MgmtOp, QueueId};
+use tower_protocol::msg::RadioStat;
 use tower_protocol::radio::{NodeCmd, NodeMsg, decode_node_msg};
 use tower_sim::link::App;
 use tower_sim::world::{Heard, MS, SECOND, World};
@@ -172,7 +173,7 @@ fn a_forged_beacon_does_not_keep_a_node_from_its_gateway() {
 }
 
 /// Nodes added in a row: the next window opens as soon as the host hears of the first pairing, while that
-/// node still waits for the answer that makes it keep its key. In a window the gateway answers no uplink.
+/// node still waits for the answer that makes it keep its key. Until it came, that window must answer it.
 #[test]
 fn nodes_paired_in_a_row_all_keep_their_keys() {
     for us915 in [false, true] {
@@ -334,6 +335,78 @@ fn a_lost_click_does_not_hold_back_the_reports() {
             assert!(report.is_some(), "us915 {us915}: round {round}");
             net.w.run(30 * SECOND);
         }
+        net.w.check();
+    }
+}
+
+/// The nodes that are there already go on while a pairing window is open: their events arrive, a command
+/// reaches a node that listens, and the new node pairs in the middle of it. (The gateway once heard nobody
+/// but the new node for that minute.)
+#[test]
+fn the_others_go_on_while_a_pairing_window_is_open() {
+    for us915 in [false, true] {
+        let mut net = Network::new(11, us915, &[App::Button, App::Control]);
+        let new = net.w.add(App::Button);
+        net.w.run(4 * SECOND);
+        if us915 {
+            net.shell(new, "system settings set band=us915");
+            net.w.reset(new);
+        }
+        net.w.run(40 * SECOND);
+        let (_, min, _) = net.nodes[1].property();
+        let (mut clicks, mut sets) = (0, 0);
+        for round in 0..5 {
+            let joins = round == 4;
+            let window = net.w.ask(net.gateway, MgmtOp::PairingOpen { window: 30 });
+            net.w.run(SECOND);
+            let opened = net.w.heard.len();
+            if joins {
+                net.w.shell(new, "node pair");
+            }
+            for i in 0..3 {
+                let click = net.click(0, 4 * SECOND);
+                // On US 915 the gateway stays with the node that pairs, for a few seconds: no turns then.
+                clicks += u32::from(click || us915 && joins);
+                sets += u32::from(net.set(1, min + 1 + (round * 3 + i) % 2, 4 * SECOND));
+                net.w.run(SECOND);
+            }
+            net.w.run(30 * SECOND);
+            let code = net.w.heard[opened..].iter().find_map(|(_, _, h)| match h {
+                Heard::Mgmt { request, code, .. } if *request == window => Some(*code),
+                _ => None,
+            });
+            assert_eq!(
+                code,
+                Some(if joins { MGMT_OK } else { MGMT_TIMEOUT }),
+                "us915 {us915}, window {round}"
+            );
+        }
+        assert_eq!((clicks, sets), (15, 15), "us915 {us915}: clicks and sets");
+        net.w.check();
+    }
+}
+
+/// A node that the gateway has already asks to pair (by its command; its button, while the gateway answers
+/// it, is only a hold): the host hears of it, once, and the node goes on as before.
+#[test]
+fn the_host_hears_of_a_node_that_is_refused() {
+    for us915 in [false, true] {
+        let mut net = Network::new(12, us915, &[App::Button]);
+        let addr = net.nodes[0].addr;
+        let from = net.w.heard.len();
+        net.w.ask(net.gateway, MgmtOp::PairingOpen { window: 30 });
+        net.w.run(SECOND);
+        net.w.shell(net.nodes[0].id, "node pair");
+        net.w.run(90 * SECOND);
+        let refused = net.w.heard[from..]
+            .iter()
+            .filter(|(_, _, h)| matches!(h, Heard::Stat(RadioStat::JoinRefused { node }) if *node == addr))
+            .count();
+        assert_eq!(refused, 1, "us915 {us915}");
+        assert!(
+            net.click_again(0, 60 * SECOND),
+            "us915 {us915}: no click after it"
+        );
         net.w.check();
     }
 }

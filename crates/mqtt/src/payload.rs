@@ -75,6 +75,17 @@ pub struct Pairing {
     /// join the gateway reported after the host had given up on the window).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<String>,
+    /// The node that asked to join in this window, last of several, and is registered already: it
+    /// gets no answer until it is removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+impl Pairing {
+    /// The address in [`refused`](Self::refused).
+    pub fn refused_node(&self) -> Option<u32> {
+        crate::topics::parse_node_hex(self.refused.as_deref()?)
+    }
 }
 
 /// `nodes/{addr}` (retained; an empty MQTT payload, not JSON, clears a removed node).
@@ -542,12 +553,13 @@ mod tests {
 
     #[test]
     fn golden_pairing() {
-        // `remaining`/`joined` are `skip_serializing_if = Option::is_none`: the open window
-        // carries the countdown, the idle state omits both keys entirely, a join names the node.
+        // `remaining`/`joined`/`refused` are `skip_serializing_if = Option::is_none`: the open
+        // window carries the countdown, the idle state omits the keys entirely, a join names the node.
         let open = Pairing {
             state: "open".into(),
             remaining: Some(45),
             joined: None,
+            refused: None,
         };
         assert_eq!(
             serde_json::to_string(&open).unwrap(),
@@ -557,16 +569,26 @@ mod tests {
             state: "idle".into(),
             remaining: None,
             joined: None,
+            refused: None,
         };
         assert_eq!(serde_json::to_string(&idle).unwrap(), r#"{"state":"idle"}"#);
         let joined = Pairing {
             state: "idle".into(),
             remaining: None,
             joined: Some("0x0000ab12".into()),
+            refused: None,
         };
         assert_eq!(
             serde_json::to_string(&joined).unwrap(),
             r#"{"state":"idle","joined":"0x0000ab12"}"#
+        );
+        let refused = Pairing {
+            refused: Some("0x0000ab12".into()),
+            ..open
+        };
+        assert_eq!(
+            serde_json::to_string(&refused).unwrap(),
+            r#"{"state":"open","remaining":45,"refused":"0x0000ab12"}"#
         );
     }
 

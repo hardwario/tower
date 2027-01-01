@@ -73,7 +73,7 @@ use tower_net::pairing::{
 };
 use zeroize::Zeroize;
 
-use super::{ACK_TURNAROUND, Access, Net, TX_TIMEOUT, is_reserved_addr};
+use super::{ACK_TURNAROUND, Access, Net, Received, TX_TIMEOUT, is_reserved_addr};
 use crate::radio::ccm::TAG_LEN;
 use crate::radio::duty;
 use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, flags};
@@ -81,10 +81,10 @@ use crate::radio::frame::{self, FrameType, Header, MAX_FRAME, flags};
 /// Public CCM framing key of the two pairing frames before the link key (JOIN_REQ, JOIN_RESP;
 /// docs/firmware/radio.md). **Not a secret** and never used for anything else: it gives those
 /// frames a uniform CCM format, so a corrupted frame fails its tag and is dropped. The key
-/// agreement's secrecy does not depend on it. The bytes keep their original spelling on purpose:
-/// a JOIN_REQ from a node built from an older checkout still opens, so the host can refuse it on
-/// its handshake byte with a logged reason.
-pub const JOIN_FRAME_KEY: [u8; 16] = *b"TOWER-JOIN-v2\0\0\0";
+/// agreement's secrecy does not depend on it. It stays the
+/// same when the handshake changes: a JOIN_REQ with another handshake still opens, so the host can
+/// refuse it on its first byte with a logged reason.
+pub const JOIN_FRAME_KEY: [u8; 16] = *b"TOWER-JOIN\0\0\0\0\0\0";
 /// Default pairing window: the host listens (and the joiner retries) for this
 /// long. One minute gives a person time to put both ends into pairing mode.
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(60);
@@ -124,6 +124,17 @@ pub struct PairedPeer {
     pub addr: u32,
     /// The derived per-node link key (install it with [`Net::add_peer`]).
     pub key: [u8; 16],
+}
+
+/// What a host heard in its pairing window ([`Net::open_pairing`]).
+pub enum WindowHeard {
+    /// A node paired.
+    Paired(PairedPeer),
+    /// A registered node asked to pair. It gets no answer (it has to be removed first), and its
+    /// person, who holds the button, sees nothing but a timeout: for the host to say why.
+    AlreadyPaired(u32),
+    /// A frame for [`Net::recv`]'s caller: the nodes that are here already go on meanwhile.
+    Uplink(Received),
 }
 
 /// The host side of an open pairing window: the window's end and the precomputed X25519
@@ -310,26 +321,30 @@ impl core::fmt::Display for JoinError {
 
 impl<const P: usize> Net<P> {
     /// Host: listen for a pairing JOIN_REQ for up to `slice` (one slice of the window `host`
-    /// was prepared for; pass the whole window to listen through it in one call), answering with
-    /// the precomputed ephemeral of `host` (create it with [`PairingHost::prepare`] when the
-    /// window opens and keep passing the same one). On the first JOIN_REQ that completes the
-    /// handshake (a valid JOIN_CONFIRM under the derived key), returns the joiner's **own,
-    /// self-chosen** address and the derived **link key**: the caller installs the peer with
-    /// `add_peer(peer.addr, &peer.key)` (and persists it). `None` when the slice or the window
-    /// ends / on a lost or invalid confirm. Pairs the first joiner only.
+    /// was prepared for), answering with the precomputed ephemeral of `host` (create it with
+    /// [`PairingHost::prepare`] when the window opens and keep passing the same one). On the first
+    /// JOIN_REQ that completes the handshake (a valid JOIN_CONFIRM under the derived key), returns
+    /// the joiner's **own, self-chosen** address and the derived **link key**
+    /// ([`WindowHeard::Paired`]): the caller installs the peer with `add_peer(peer.addr, &peer.key)`
+    /// (and persists it). `None` when the slice or the window ends. Pairs the first joiner only.
+    ///
+    /// The window does not shut out the nodes that are here already: any other frame goes the way
+    /// of [`recv`](Self::recv), its ACK included, and ends the call early with what `recv` would
+    /// return ([`WindowHeard::Uplink`]); call again for the rest of the window.
     ///
     /// A JOIN_REQ from an address that is **already a registered peer**, reserved, or our own
-    /// is ignored (no JOIN_RESP; see the module docs): OTA pairing never re-keys an existing node.
-    /// Remove the node first to re-pair it. Neither is one answered when less than
-    /// [`HOST_HANDSHAKE_TIME`] of the window remains: its handshake would end after the window.
+    /// is not answered (no JOIN_RESP; see the module docs): OTA pairing never re-keys an existing node.
+    /// Remove the node first to re-pair it ([`WindowHeard::AlreadyPaired`], at every request).
+    /// Neither is one answered when less than [`HOST_HANDSHAKE_TIME`] of the window remains: its
+    /// handshake would end after the window.
     /// Duty mode only (a fixed-channel exchange, like [`join_keyed`](Self::join_keyed)).
     ///
     /// Bounds: the listening stops at the slice's end or the window's, whichever is first, but a
     /// JOIN_REQ answered before then runs its handshake to the end (at most
     /// [`HOST_HANDSHAKE_TIME`], ~1.0 s, and never past the window); after a spent handshake the
     /// next ephemeral costs ~0.2 s. One call therefore lasts at most `slice` + one handshake + one
-    /// ephemeral, ~3.3 s for the gateway's 2 s slices (its watchdog check-in budget counts on that).
-    pub async fn open_pairing(&mut self, host: &mut PairingHost, slice: Duration) -> Option<PairedPeer> {
+    /// ephemeral, ~2.3 s for the gateway's longest slices (its watchdog check-in budget counts on that).
+    pub async fn open_pairing(&mut self, host: &mut PairingHost, slice: Duration) -> Option<WindowHeard> {
         let deadline = Instant::now().checked_add(slice)?.min(host.window_end);
         if self.txc.locked() {
             // Fail closed (nonce safety): pairing replies consume TX counters. Wait the slice out
@@ -353,12 +368,26 @@ impl<const P: usize> Net<P> {
             if listen.as_ticks() == 0 {
                 break;
             }
-            let Some((hdr, plen)) = self.rx_pair(&JOIN_FRAME_KEY, listen, &mut buf).await else {
+            let mut rx = [0u8; MAX_FRAME];
+            let Ok((len, q)) = self.radio.rx(&mut rx, listen).await else {
                 continue;
             };
-            if hdr.frame_type != FrameType::JoinReq {
+            let joins = Header::parse(&rx[..len])
+                .is_ok_and(|(h, _)| h.frame_type == FrameType::JoinReq && h.flags & flags::KEYED == 0);
+            if !joins {
+                if let Some(uplink) = self.received(&mut rx[..len], q).await {
+                    return Some(WindowHeard::Uplink(uplink));
+                }
                 continue;
             }
+            let Ok((hdr, range)) = frame::open_frame(&mut self.ccm, &JOIN_FRAME_KEY, &mut rx[..len]) else {
+                continue;
+            };
+            let plen = range.len();
+            if plen > REQ_LEN {
+                continue;
+            }
+            buf[..plen].copy_from_slice(&rx[range]);
             let peer_addr = hdr.src;
             let registered = self.peer_slot(peer_addr).is_some();
             let window_left = host.window_end.saturating_duration_since(Instant::now());
@@ -389,6 +418,9 @@ impl<const P: usize> Net<P> {
                         why,
                         n
                     );
+                }
+                if registered {
+                    return Some(WindowHeard::AlreadyPaired(peer_addr));
                 }
                 continue;
             }
@@ -446,10 +478,10 @@ impl<const P: usize> Net<P> {
                     && cbuf[0] == VERSION
                     && session.verify(Role::Node, &cbuf[1..])
                 {
-                    return Some(PairedPeer {
+                    return Some(WindowHeard::Paired(PairedPeer {
                         addr: peer_addr,
                         key: *session.link_key(),
-                    });
+                    }));
                 }
             }
         }

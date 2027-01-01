@@ -329,7 +329,7 @@ tweak or fault injection (note them as separate experiments, don't leave the tre
 - Channel boundaries: ch0/1/2 (EU), all 80 FHSS channels incl. edges.
 - Duty exhaustion on EU: repeated bulk pulls → `DutyLimited`, refill over time.
 - Sleep/shutdown re-link: wake latency SLEEP ≪ SHUTDOWN; both re-establish the link.
-- Pairing window expiry with no joiner; a JOIN_REQ for an already-registered / reserved / host-own address → no JOIN_RESP (host logs `pairing: join request from … refused: …`); two joiners in one window → each adopts only the JOIN_RESP addressed to it; a lost JOIN_RESP → the host's ephemeral is spent, the window stays open and the joiner's next attempt pairs; a JOIN_RESP whose tag does not fit (recorded, forged) → joiner logs `failed key confirmation, ignored`, installs nothing and tries again.
+- Pairing window expiry with no joiner; a JOIN_REQ for an already-registered / reserved / host-own address → no JOIN_RESP (host logs `pairing: join request from … refused: …`, and for a registered one `RadioStat::JoinRefused` once per window); registered nodes' clicks, and commands to them, get through the window; two joiners in one window → each adopts only the JOIN_RESP addressed to it; a lost JOIN_RESP → the host's ephemeral is spent, the window stays open and the joiner's next attempt pairs; a JOIN_RESP whose tag does not fit (recorded, forged) → joiner logs `failed key confirmation, ignored`, installs nothing and tries again.
 - RX deadline straddle: a frame whose sync lands just before an `rx()` deadline completes (deadline extended once, ≤ ~55 ms) instead of being SABORTed; gateway `RadioStat::Channel` keeps flowing from idle recv-slice timeouts without the old 20 ms `rssi_sample` deaf window.
 
 **Power / low-power**

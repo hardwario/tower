@@ -152,6 +152,9 @@ pub enum RadioStat {
     /// ([`MgmtOp::NodeRenewKey`](crate::mgmt::MgmtOp::NodeRenewKey)): the old one is gone from
     /// both ends.
     KeyRenewed { node: u32 },
+    /// In the open pairing window a node asked to join that the gateway has already: it gets no
+    /// answer (it has to be removed first). Once per node and window.
+    JoinRefused { node: u32 },
 }
 
 /// Host → target: a shell command line. `cmd_id` correlates the response.

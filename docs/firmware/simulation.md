@@ -77,6 +77,7 @@ becomes a test in `tests/network.rs`.
 | 2026-12-31 | US 915: the pairing hold did nothing on a node that was looking for the hop schedule |
 | 2026-12-31 | A pairing window opened right after a pairing (nodes added in a row) kept the new node from its acknowledgement: it threw its key away, and the gateway had it in its list (docs/firmware/gateway.md) |
 | 2027-01-01 | US 915: one forged hop beacon kept a node from its gateway until the node's next reboot (read in the code, shown here; docs/security-model.md, risk 8) |
+| 2027-01-01 | Found on the boards, measured here: in a pairing window no click of the other nodes and no command to them arrived (0 of 12); now all do |
 | 2027-01-01 | US 915: with the gateway gone and several clicks still to be sent, the pairing hold did nothing (found by a review, shown here) |
 | 2027-01-01 | EU 868: two nodes that answer a remote command at the same moment: one answer in 80 was cut short (5 tries a frame; 8 now, none of 400). Seen once on the bench in October and too rare to run down there |
 | 2027-01-01 | US 915: with clicks waiting right after a start, a pairing hold of 5.5 s could be missed (found on a board; the test that passed had its clicks at other moments) |

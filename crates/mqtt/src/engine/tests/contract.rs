@@ -489,10 +489,13 @@ fn session() -> Bridge {
         node: A,
     })));
 
-    // An OTA pairing window: open, counting down, closed by node B's join.
+    // An OTA pairing window: open, counting down, node A refused in it, closed by node B's join.
     let out = b.rpc("r-ota", "node_add_ota", &serde_json::json!({ "window": 30 }));
     let (ota, _) = out.iter().find_map(sent_op).expect("PairingOpen goes out");
     b.handle(Input::Tick);
+    b.handle(Input::SerialFrame(SerialMsg::Stat(RadioStat::JoinRefused {
+        node: A,
+    })));
     let joined = postcard::to_stdvec(&Paired { addr: B }).unwrap();
     let out = reply(&mut b.e, ota, MGMT_OK, &joined);
     let out = b.note(out);
@@ -761,7 +764,11 @@ fn the_payload_examples_are_real() {
         .iter()
         .for_each(round_trips::<payload::Stats>);
     let pairing = examples("gateway/pairing");
-    assert_eq!(pairing.len(), 3, "open, idle, idle with a join");
+    assert_eq!(
+        pairing.len(),
+        4,
+        "open, open with a refusal, idle, idle with a join"
+    );
     pairing.iter().for_each(round_trips::<payload::Pairing>);
     examples("nodes/{addr}")
         .iter()

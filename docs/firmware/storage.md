@@ -31,9 +31,8 @@ rules an app should follow so the EEPROM lasts the product's life.
   its way, a few milliseconds of the CPU at work: read a value at the start and keep it, not in a loop
   (`taf::param` does that for the settings).
 - **Mount or format** (`tower_kv::init`, run by `Kv::new` on every boot). A region with a valid
-  superblock mounts as it is, untouched. Anything else, a blank part or bytes in any other layout
-  (such as the single-region log of older firmware, or the unpadded `TKV1` store of firmware
-  before the word-aligned layout), is **formatted empty**: nothing is adopted, migrated or kept.
+  superblock mounts as it is, untouched. Anything else, a blank part or bytes in any other layout,
+  is **formatted empty**: nothing is adopted or kept.
   The format is two writes: the word holding the tag slot at the head of half 0 is cleared, then
   half 0's superblock (magic `TKV2`) is committed at generation 1. The rest of the region is not
   scrubbed (no multi-second stall on the first boot; the next two points are why its old bytes
