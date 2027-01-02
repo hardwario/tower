@@ -21,6 +21,7 @@ use tower_hub::devices::{self, Described, Device, FlashStep, Image, LoadedImage}
 use tower_hub::flows::{FlowsLine, FlowsPage, FlowsState};
 use tower_hub::history::{Activity, EventRecord, EventsQuery, HistoryInfo, Series, Values, ValuesQuery};
 use tower_hub::rules::{Rule, RuleLine};
+use tower_hub::settings::Language;
 use tower_hub::state::{ApiState, BrokerState, GatewayState, LinkState, NodeState};
 use tower_hub::{
     Band, ErrorCode, MqttMessage, Network, Request, Service, ServiceHandle, SetOutcome, ShellLine,
@@ -126,7 +127,7 @@ pub struct AppInfo {
     data_dir: String,
     simulated: bool,
     /// The system's language when the app has it (`en` otherwise), for the "System" language.
-    system_language: &'static str,
+    system_language: Language,
 }
 
 #[derive(Serialize)]
@@ -151,15 +152,9 @@ pub struct Snapshot {
     flows: FlowsState,
 }
 
-/// The languages the front end has.
-pub fn system_language() -> &'static str {
-    match sys_locale::get_locale()
-        .as_deref()
-        .map(|l| l.split(['-', '_']).next().unwrap_or(""))
-    {
-        Some("cs") => "cs",
-        _ => "en",
-    }
+/// The system's language, for the setting "System".
+pub fn system_language() -> Language {
+    Language::of_locale(&sys_locale::get_locale().unwrap_or_default())
 }
 
 /// This computer's address on the network it is on, for the programs elsewhere that connect to its broker;

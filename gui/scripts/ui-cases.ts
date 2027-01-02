@@ -1099,9 +1099,9 @@ const FLOWS: Case[] = [
 
 ];
 
-/** Every page, in the smallest window, in both languages: nothing is cut off. */
+/** Every page, in the smallest window, in every language: nothing is cut off. */
 const PAGES = ["dashboard", "nodes", "rules", "flows", "history", "messages", "devices", "console", "connect", "settings", "manual"];
-const SMALL: Case[] = ["en", "cs"].flatMap((lang) =>
+const SMALL: Case[] = ["en", "cs", "sk", "de", "pl"].flatMap((lang) =>
   PAGES.map((tab): Case => ({
     query: `lang=${lang}&page=${tab}`,
     tab,

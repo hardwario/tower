@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cs } from "./cs";
 import { en } from "./en";
-import { fill, i18n, plural } from "./index.svelte";
+import { DICTS, fill, i18n, plural } from "./index.svelte";
 
 function keys(o: object, prefix = ""): string[] {
   return Object.entries(o).flatMap(([k, v]) =>
@@ -12,7 +12,7 @@ function keys(o: object, prefix = ""): string[] {
 describe("i18n", () => {
   it("every language has the same keys as English", () => {
     const reference = keys(en).sort();
-    for (const dict of [cs]) expect(keys(dict).sort()).toEqual(reference);
+    for (const dict of Object.values(DICTS)) expect(keys(dict).sort()).toEqual(reference);
   });
 
   it("keeps placeholders in translations", () => {
@@ -24,7 +24,7 @@ describe("i18n", () => {
         ),
       );
     const ref = flat(en);
-    for (const dict of [cs]) {
+    for (const dict of Object.values(DICTS)) {
       const f = flat(dict);
       for (const [k, v] of Object.entries(ref)) {
         if (k.includes(".one") || k.includes(".few") || k.includes(".many") || k.includes(".other")) continue;
@@ -49,7 +49,7 @@ describe("i18n", () => {
       );
     const placeholders = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort().join();
     const reference = Object.fromEntries(plurals(en));
-    for (const [lang, dict] of Object.entries({ cs })) {
+    for (const [lang, dict] of Object.entries(DICTS)) {
       const needed = new Intl.PluralRules(lang).resolvedOptions().pluralCategories;
       const forms = plurals(dict);
       expect(forms.length, lang).toBe(Object.keys(reference).length);

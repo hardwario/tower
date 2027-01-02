@@ -1,11 +1,8 @@
 import type { Token, Tokens } from "marked";
 import { describe, expect, it } from "vitest";
-import { cs } from "./i18n/cs";
-import { en } from "./i18n/en";
+import { DICTS, type Lang } from "./i18n/index.svelte";
 import { CHAPTERS, chapters, picture, search } from "./manual";
 import { PAGES } from "./nav.svelte";
-
-const DICTS = { en, cs };
 
 /** The pieces a piece is made of. */
 function inside(t: Token): Token[] {
@@ -24,7 +21,7 @@ const links = (tokens: Token[]): string[] =>
 const shape = (tokens: Token[]): string[] =>
   tokens.filter((t) => t.type !== "space").map((t) => (["list", "table"].includes(t.type) ? `${t.type} ${inside(t).length}` : t.type));
 
-describe.each(["en", "cs"] as const)("the manual in %s", (lang) => {
+describe.each(Object.keys(DICTS) as Lang[])("the manual in %s", (lang) => {
   const all = chapters(lang);
 
   it("has the chapters, and those of the pages have their names", () => {

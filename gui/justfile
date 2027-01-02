@@ -37,7 +37,7 @@ check: install && flows-test
 dev *args:
     npm run tauri -- dev {{args}}
 
-# Into docs/gui/manual/img/, of the app in the browser preview, in both languages and themes (Chrome;
+# Into docs/gui/manual/img/, of the app in the browser preview, in every language and both themes (Chrome;
 # scripts/pictures.ts). After a page has changed its looks; names take a few, e.g. `just pictures nodes rules`.
 # Take the manual's pictures.
 pictures *names:

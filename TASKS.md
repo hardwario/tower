@@ -28,14 +28,18 @@ maintainer's yes to the exact commit, as a tag can't be taken back.
 - [x] The version 1.3.0 everywhere, with the three lockfiles; the gates green on it
 - [x] Apple's notary and the Node.js in the app (T83): the very binary we ship is notarized already, under its makers'
       signature (`codesign -R=notarized --check-notarization`), so its `get-task-allow` is not in the way
-- [ ] The commit on `main` with a green CI
-- [ ] The dry run of `release.yml` on it, the files looked at
-- [ ] The maintainer: the `signing` environment (limited to `v*` tags, a reviewer), its variables, the three Apple secrets,
-      and the trust of Azure for `hardwario/tower`; what they are: the header of `release.yml`
-- [ ] The languages: D29 wanted Slovak, German and Polish with the first public release (T47); released with English and
-      Czech, or after the other three?
-- [ ] What of the firmware never ran on hardware (T89 to T91: `radio_sensor`, the VOC-LP Tag, the LCD Module and the
-      vibration) is either tried before, or the release says so
+- [x] The `signing` environment as in tower-bridge (`v*` tags only, the maintainer as the reviewer), its variables, the three
+      Apple secrets, and the trust of Azure for `repo:hardwario/tower:environment:signing` (2027-01-02, on the maintainer's
+      yes). The Developer ID certificate is valid until 2027-11-18
+- [x] The first dry run on 77d3108: every build green, its CI too
+- [x] All five languages (the maintainer's word of 2027-01-02, D29)
+- [ ] The macOS sign job rehearsed on the maintainer's Mac with the dry run's app (the app is accepted by Apple)
+- [x] What signing is made of, the steps of a release and the certificate's renewal: `docs/release.md`
+- [ ] The commit to release on `main` with a green CI, and the dry run of `release.yml` on it, the files looked at
+- [x] The dry run's firmware on the bench (2027-01-02): `radio_climate` on two r2 boards, one with its sensors, and
+      `radio_motion` on the r1 came back with their pairing and settings; `radio_sensor` starts, announces its kind and
+      takes its settings without a Sensor Module; the vibration of a board at rest is 0.07 m/s². What only the modules
+      themselves can show (T89, T90) the release's notes name as not tried
 - [ ] The notes: what it is, for whom, and that anything may still change until "production" (D45)
 - [ ] The tag `v1.3.0` after the maintainer's yes; the environment asks the reviewer twice
 - [ ] After it: a download tried on each system; the note on three pages of the documentation goes (T88); the lessons go
@@ -51,7 +55,8 @@ Module.
 - [x] `lis2dh12`: samples in a burst through its FIFO, and the motion interrupt that starts it
 - [x] `radio_motion`: the property and its settings; without a PIR Module the app is a vibration sensor
 - [x] The hosts and the documents: names in `en` + `cs`, Home Assistant, the MQTT tables, the guide, the manual
-- [ ] On hardware: the noise of a board at rest, a washing machine or a fan, the current
+- [x] On hardware: a board at rest measures 0.07 m/s² (r1, 2027-01-02)
+- [ ] On hardware: a washing machine or a fan, the current
 
 ### T90. `radio_sensor`: the Sensor Module's terminals and 1-Wire (D52)
 
@@ -619,12 +624,14 @@ repositories of the organization: `twr-*`, `bch-*`, `bcf-*`, `hardwario-playgrou
       1.6.0 at `tower-legacy` (live before the old repository went)
 - [ ] The STEM pages that lead into the old documentation or to an old repository, rewritten (T88)
 - [x] STEM: the 36 pages that linked to the deleted repositories lead to `tower-legacy` (live 2027-01-02)
-- [ ] The list at firmware.hardwario.com/tower/api/v1/list (the old Playground, `bcf`) still answers, but its 286 files were
-      in the deleted repositories; 280 of them are in `tower-legacy/binaries`, the other 6 (`twr-gps-ice`,
-      `twr-radio-burglar-alarm`) had been gone before. **It is built from GitHub at every start of its container, so the
-      next restart empties it**; a copy is in the backup. The service is `cloud/firmware/tower-api` on the company's
-      GitLab, on the server `spine` (`/srv/tower-api`, image v1.1.0). The repair is a commit on a local branch, tried
-      with `bcf`: the list as a file with the new addresses. It waits for the maintainer's word
+- [x] The list at firmware.hardwario.com/tower/api/v1/list (the old Playground, `bcf`, the VS Code extension) names files that
+      exist again (2027-01-02, the maintainer's word): a fixed list of 64 firmwares in 280 versions, all in
+      `tower-legacy/binaries`, in place of one built from GitHub at every start. Left out: `twr-gps-ice` and
+      `twr-radio-burglar-alarm`, whose repositories had been gone before. Code: `cloud/firmware/tower-api` on the company's
+      GitLab; it runs on the server `spine` in `/srv/tower-api`, where the former image (`tower-api:before-2027-01-02`) and
+      compose file are kept. Installed from it: `bcf pull` works
+- [ ] The maintainer: the GitHub token that stood in that repository and still stands in its history is to be revoked
+- [ ] The handbook's rows about the list (what still works, the faults): the page still says it is broken
 - [x] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
       (on the same local branch)
 - [x] The 66 repositories are deleted (2027-01-02, the maintainer's yes to the list), each compared with its backup right
@@ -691,7 +698,7 @@ company's own modem firmware for it is `hardwario/lora-modem`.
 
 Status: open. What is left of the app's phases, none of it in the way of trying it.
 
-- [ ] `sk`, `de`, `pl`: the dictionaries and the manual (D29, before the first public release)
+- [x] `sk`, `de`, `pl`: the dictionaries, the manual with its pictures, the first flow, the installer (D29, 2027-01-02)
 - [ ] *Messages*: topics outside the prefix on a remote broker
 - [ ] *Dashboard*: several nodes in one chart (D33; the order and what is hidden came with T86, History has the
       charts of several nodes)

@@ -190,7 +190,7 @@ Ze začátku se připojí jen programy na tomto počítači. Chcete-li pustit i 
 | Uzel mlčí | Stiskněte na něm tlačítko: funkční uzel se hned ohlásí. Pokud ne, má vybité baterie, nebo je brána mimo dosah: na jeho stránce **O uzlu** ukazuje, jak se signál vyvíjel. Na USB jeho [Konzole](#konzole) řekne, jestli mu brána odpovídá. |
 | MQTT broker se nepodařilo spustit | Jeho port používá jiný program, často Mosquitto. Ukončete ho, nebo změňte **Port** v [Nastavení](#nastavení) pod **Další**. |
 | Hodnota se nezmění hned | Uzel spí do příštího hlášení. Stiskněte na něm tlačítko. |
-| Deska „z jiné verze“ | Nainstalujte na ni v [Zařízeních](#zařízení) firmware, který patří k této aplikaci. |
+| Deska „z jiné verze“ | Nahrajte do ní v [Zařízeních](#zařízení) firmware, který patří k této aplikaci. |
 
 ## Slovníček
 

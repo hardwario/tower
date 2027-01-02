@@ -3,10 +3,13 @@
 
 import { lexer, type Token, type Tokens } from "marked";
 import cs from "../../../docs/gui/manual/cs.md?raw";
+import de from "../../../docs/gui/manual/de.md?raw";
 import en from "../../../docs/gui/manual/en.md?raw";
+import pl from "../../../docs/gui/manual/pl.md?raw";
+import sk from "../../../docs/gui/manual/sk.md?raw";
 import type { Lang } from "./i18n/index.svelte";
 
-const SOURCES: Record<Lang, string> = { en, cs };
+const SOURCES: Record<Lang, string> = { en, cs, sk, de, pl };
 const IMG = "../../../docs/gui/manual/";
 const PICTURES = import.meta.glob<string>("../../../docs/gui/manual/img/*.webp", { eager: true, query: "?url", import: "default" });
 
@@ -64,8 +67,10 @@ export function chapters(lang: Lang): Chapter[] {
 const words = (raw: string) =>
   raw.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\]\([^)]*\)/g, "").replace(/^[#>| -]+|[| ]+$/gm, "").replace(/ *\| */g, " · ").replace(/[*`[\]]/g, "");
 
-/** As it is searched: without accents and capitals, each letter in its place. */
-const plain = (text: string) => text.replace(/[^\0-\x7f]/g, (c) => c.normalize("NFD").charAt(0)).toLowerCase();
+/** As it is searched: without accents and capitals, each letter in its place. Two letters are more than one
+ * with a mark on it, for Unicode. */
+const plain = (text: string) =>
+  text.replace(/[^\0-\x7f]/g, (c) => c.normalize("NFD").charAt(0)).toLowerCase().replace(/ł/g, "l").replace(/ß/g, "s");
 
 /** A piece of a line, and whether it is one of the words asked for. */
 export interface Piece {

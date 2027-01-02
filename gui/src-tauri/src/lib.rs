@@ -23,7 +23,6 @@ use std::time::Duration;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{App, AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tower_hub::scenario::Scenario;
-use tower_hub::settings::Language;
 use tower_hub::{FlowsConfig, Paths, Service, ServiceConfig, ServiceHandle};
 
 use crate::commands::AppState;
@@ -222,10 +221,7 @@ fn setup(app: &mut App, simulated: Option<Scenario>) {
             flows: Some(FlowsConfig {
                 files: resources(&handle, "flows", "TOWER_FLOWS_DIR"),
                 frames: vec![ORIGIN.into()],
-                system_language: match commands::system_language() {
-                    "cs" => Language::Cs,
-                    _ => Language::En,
-                },
+                system_language: commands::system_language(),
             }),
             observer,
         })

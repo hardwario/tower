@@ -106,7 +106,7 @@ Dependencies point one way: programs to host libraries to `protocol`; the firmwa
 | A decision about keys, counters, replay, pairing | `crates/net` with its tests, then `firmware/src/radio/net/`, then [security-model.md](security-model.md) |
 | A topic, a payload, a request | `crates/mqtt`, then [mqtt-api.md](cli/mqtt-api.md) (a test compares the two) |
 | A command of `tower` | `cli/`, then [cli.md](cli/cli.md) (a test compares the two) |
-| A window or a page | `gui/`; what it needs from the network comes through `crates/hub` ([design](gui/design.md)), and its chapter of [the manual](gui/manual/en.md) in both languages |
+| A window or a page | `gui/`; what it needs from the network comes through `crates/hub` ([design](gui/design.md)), and its chapter of [the manual](gui/manual/en.md) in every language |
 | What a rule can say | `crates/rules`, its check in `crates/hub/src/rules.rs`, the form in `gui/src/views/rules/`, then [rules.md](rules.md) |
 | A check every push runs | A recipe of a justfile; the CI workflow calls it ([test strategy](test-strategy.md)) |
 | What a release ships, and its version | `firmware/tools/bundle.py`, `tools/version.py`, `.github/workflows/release.yml` |

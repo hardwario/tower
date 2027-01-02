@@ -163,7 +163,7 @@ it. Details: `crates/protocol/AGENTS.md`, "Changing the wire".
   most, macOS one universal binary) and `tower-firmware-vX.Y.Z.zip` (`just fw bundle`: the product
   firmware of the same commit, the matched set for both programs), with checksums and signed build-provenance
   attestations. The macOS and Windows files are signed in the `signing` environment (release
-  tags only; its secrets are listed in `release.yml`'s header). The app's build is
+  tags only). The steps of a release, the environment and its renewal: `docs/release.md`. The app's build is
   `.github/workflows/build-gui.yml`, which `nightly.yml` runs every night at 03:30 Prague time
   when `main` moved (and on demand: `gh workflow run nightly.yml --ref main`), and which runs
   itself on a pull request that changes the build's files (its `paths`). Those runs leave the app

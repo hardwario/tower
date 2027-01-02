@@ -164,8 +164,9 @@ D29 to D34 were GD1 to GD6 in the GUI's own list until 2026-12-15 (T48).
   Ctrl+Q quit too; a second launch focuses the window; "Open at login" stays. While the app is closed
   nothing runs; unattended automation is the headless hub of D26. Passed over: a window with a tray; tray
   first, as in TOWER Bridge. 2026-12-10.
-- **D29. Languages** (GD1). English and Czech now; Slovak, German and Polish at the first public release,
-  once the strings have stopped moving, as every new string costs five translations. 2026-12-10.
+- **D29. Languages** (GD1). English and Czech first; Slovak, German and Polish at the first public release,
+  once the strings have stopped moving, as every new string costs five translations. 2026-12-10; all five are
+  there since 2027-01-02, for v1.3.0.
 - **D27. When the first `v*` release.** Not until the app has something to click and explore, for example
   working with devices (T41 and on). Until then no `v*` tag, the workspace version stays 1.2.0 and
   `release.yml` runs only as a dry run. 2026-12-11.

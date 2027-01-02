@@ -696,7 +696,7 @@ impl NodeRed {
                 "password": login.as_ref().map_or("", |l| l.password.as_str()),
                 "prefix": prefix,
             },
-            "language": if language == Language::Cs { "cs" } else { "en" },
+            "language": language,
             "safe": safe,
         })
         .to_string()

@@ -1,9 +1,11 @@
 import { cs } from "./cs";
+import { de } from "./de";
 import { en, type Messages } from "./en";
+import { pl } from "./pl";
 import type { Plural } from "./plural";
+import { sk } from "./sk";
 
-// `sk`, `de` and `pl` come in phase 7 (D29).
-export type Lang = "en" | "cs";
+export type Lang = "en" | "cs" | "sk" | "de" | "pl";
 export type LanguagePref = "system" | Lang;
 export type { Messages, Plural };
 
@@ -11,9 +13,12 @@ export type { Messages, Plural };
 export const LANGUAGES: { code: Lang; name: string }[] = [
   { code: "en", name: "English" },
   { code: "cs", name: "Čeština" },
+  { code: "sk", name: "Slovenčina" },
+  { code: "de", name: "Deutsch" },
+  { code: "pl", name: "Polski" },
 ];
 
-const DICTS: Record<Lang, Messages> = { en, cs };
+export const DICTS: Readonly<Record<Lang, Messages>> = { en, cs, sk, de, pl };
 
 /** The system's language as the webview has it, until the app's settings are here (or if they never are). */
 function webviewLang(): Lang {
@@ -47,6 +52,9 @@ export const i18n = new I18n();
 
 /** Current dictionary. Reading it inside markup or `$derived` is reactive. */
 export const t = (): Messages => i18n.m;
+
+/** What the Ctrl key is called on the keyboards of the language. */
+export const ctrl = (): string => (i18n.lang === "de" ? "Strg" : "Ctrl");
 
 /** Replace `{name}` placeholders. */
 export function fill(template: string, vars: Record<string, string | number>): string {

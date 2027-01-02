@@ -22,7 +22,7 @@ window shows them. Four things hold everywhere:
   be." comes before addresses and states, which are one click away. Nothing asks twice except what loses
   something, and that asks in place: there are no dialogs over the page.
 - **The words are the user's.** "Silent", "Commands", "Install the gateway"; the names of files and commands
-  are in the documents. All texts are in the dictionaries, English and Czech.
+  are in the documents. All texts are in the dictionaries, one for each language.
 
 ## Closing the window
 
@@ -324,11 +324,11 @@ about; otherwise the system's notification too. The last three can be turned off
 named as the menu names it. `marked` reads the Markdown and the app draws it with its own elements, so there is
 no HTML in it and a link to a heading opens that chapter. The search (`search` in `lib/manual.ts`) takes the
 words one by one, in any order and with any ending, and lists the chapters that have the most of them. The tests
-compare the two languages, the names of the buttons with the dictionaries, and the links; `tower-cli`'s test of
+compare the languages, the names of the buttons with the dictionaries, and the links; `tower-cli`'s test of
 the manuals reads them too, as they are ordinary documents.
 
 Its pictures (`docs/gui/manual/img/<name>.<lang>[.dark].webp`) are of the browser preview, taken by
-`just gui pictures` in both languages and both themes; the app shows the one in its own theme. Run it after a page has
+`just gui pictures` in every language and both themes; the app shows the one in its own theme. Run it after a page has
 changed its looks: of a page that did not change it makes the same file.
 
 ## The front end (`gui/src/`)
@@ -398,10 +398,16 @@ handle, which would wait for the thread it runs on.
 
 ## Languages
 
-English and Czech; Slovak, German and Polish come before the first public release (D29). Dictionaries are
+English, Czech, Slovak, German and Polish (D29). Dictionaries are
 nested objects typed from `en.ts` (`t()`, `fill()`, `plural()`); the names of properties and values are in
-`en-props.ts`. To add one: copy the two files, translate, add it to `Lang`, `LANGUAGES` and `DICTS`, and write
-`docs/gui/manual/<lang>.md`. The tests fail until keys, placeholders, plurals and the chapters agree.
+`en-props.ts`. To add one: copy the two files, translate, add it to `Lang`, `LANGUAGES` and `DICTS`, to
+`Language` in `crates/hub/src/settings.rs`, to the first flow (`gui/node-red/src/starter.ts`, `main.ts`) and to the
+Windows installer (`tauri.windows.conf.json`; a file in `gui/src-tauri/windows/` when Tauri has no texts for it), write
+`docs/gui/manual/<lang>.md` and take its pictures. The tests fail until keys, placeholders, plurals and the chapters
+agree. A new text takes five translations.
+
+The words come from TOWER Bridge, which speaks the same five (*Nástenka*, *Knoten*, *bramka*). Node-RED's editor follows
+the system's language instead: it has German of its own, so the German texts say "Beispiele" and "Übernahme (deploy)".
 
 ## Testing
 
@@ -410,7 +416,7 @@ nested objects typed from `en.ts` (`t()`, `fill()`, `plural()`); the names of pr
 - **The browser preview** (`npm run dev`, then `/preview.html`): the whole front end on made-up nodes without
   Rust or hardware; the query sets the situation (the head of `src/preview.ts` lists them).
 - **The smoke test** (`npm run test:ui`, `test:ui:webkit`): `scripts/ui-cases.ts` has what a user does on each page,
-  each banner and state, and every page in both languages in the smallest window; `scripts/ui-smoke.ts` runs them
+  each banner and state, and every page in every language in the smallest window; `scripts/ui-smoke.ts` runs them
   side by side in Chrome or WebKit. Each case fails on an error in the page or the console, on a text that is
   `undefined` or has a placeholder left, and on anything that does not fit the width. `--only=<text>` runs some.
 - **Random users** (`just gui walk`): `scripts/ui-walk.ts` clicks, chooses and types anything in a random situation,

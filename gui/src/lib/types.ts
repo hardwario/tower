@@ -153,7 +153,7 @@ export interface EventSample {
 }
 
 export type ThemePref = "system" | "light" | "dark";
-export type LanguagePref = "system" | "en" | "cs";
+export type LanguagePref = "system" | "en" | "cs" | "sk" | "de" | "pl";
 
 /**
  * A password or a token: whether there is one (the window never gets which, `window_settings.rs`), or a new
@@ -390,7 +390,7 @@ export interface AppInfo {
   version: string;
   data_dir: string;
   simulated: boolean;
-  system_language: "en" | "cs";
+  system_language: Exclude<LanguagePref, "system">;
 }
 
 export interface Snapshot {

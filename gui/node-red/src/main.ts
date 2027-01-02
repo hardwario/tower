@@ -136,6 +136,12 @@ const NO_DASHBOARD: Record<Config["language"], string> = {
     <b>Import</b>, <b>Examples</b>, <b>tower-playground</b>, <b>Temperature chart</b>, and press <b>Deploy</b>.`,
   cs: `Zatím tu není žádný dashboard: vytvoří ho vaše flow. V editoru otevřete menu vpravo nahoře, vyberte
     <b>Import</b>, <b>Examples</b>, <b>tower-playground</b>, <b>Temperature chart</b> a stiskněte <b>Deploy</b>.`,
+  sk: `Zatiaľ tu nie je žiadny dashboard: vytvoria ho vaše flow. V editore otvorte ponuku vpravo hore, vyberte
+    <b>Import</b>, <b>Examples</b>, <b>tower-playground</b>, <b>Temperature chart</b> a stlačte <b>Deploy</b>.`,
+  de: `Hier gibt es noch kein Dashboard: Ihre Flows erstellen es. Öffnen Sie im Editor das Menü rechts oben, wählen Sie
+    <b>Import</b>, <b>Beispiele</b>, <b>tower-playground</b>, <b>Temperature chart</b> und klicken Sie auf <b>Übernahme (deploy)</b>.`,
+  pl: `Nie ma tu jeszcze dashboardu: tworzą go Twoje przepływy. W edytorze otwórz menu w prawym górnym rogu, wybierz
+    <b>Import</b>, <b>Examples</b>, <b>tower-playground</b>, <b>Temperature chart</b> i naciśnij <b>Deploy</b>.`,
 };
 
 /** A page that says why there is nothing else: no token (the browser was opened by hand, or the app was closed

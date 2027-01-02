@@ -7,6 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
+import type { Lang } from "../src/lib/i18n/index.svelte.ts";
 import { answerForGithub, openPreview, ROOT } from "./preview-browser.ts";
 
 const OUT = join(ROOT, "../docs/gui/manual/img");
@@ -60,18 +61,56 @@ const PICTURES: Picture[] = [
   },
 ];
 
-/** What somebody in Prague would call the preview's nodes and rules. */
-const CZECH = {
-  kitchen: "kuchyň",
-  "living room": "obývák",
-  bedroom: "ložnice",
-  hallway: "chodba",
-  garage: "garáž",
-  "Light in the evening": "Světlo na večer",
-  "Time to air the room": "Čas vyvětrat",
-  "Open a window: the air in here is stale.": "Otevřete okno, vzduch je tu vydýchaný.",
-  "Cooler at night": "V noci chladněji",
-  "The old fan": "Starý ventilátor",
+/** What somebody would call the preview's nodes and rules in their own language. */
+const NAMES: Record<Exclude<Lang, "en">, Record<string, string>> = {
+  cs: {
+    kitchen: "kuchyň",
+    "living room": "obývák",
+    bedroom: "ložnice",
+    hallway: "chodba",
+    garage: "garáž",
+    "Light in the evening": "Světlo na večer",
+    "Time to air the room": "Čas vyvětrat",
+    "Open a window: the air in here is stale.": "Otevřete okno, vzduch je tu vydýchaný.",
+    "Cooler at night": "V noci chladněji",
+    "The old fan": "Starý ventilátor",
+  },
+  sk: {
+    kitchen: "kuchyňa",
+    "living room": "obývačka",
+    bedroom: "spálňa",
+    hallway: "chodba",
+    garage: "garáž",
+    "Light in the evening": "Svetlo na večer",
+    "Time to air the room": "Čas vyvetrať",
+    "Open a window: the air in here is stale.": "Otvorte okno, vzduch je tu vydýchaný.",
+    "Cooler at night": "V noci chladnejšie",
+    "The old fan": "Starý ventilátor",
+  },
+  de: {
+    kitchen: "Küche",
+    "living room": "Wohnzimmer",
+    bedroom: "Schlafzimmer",
+    hallway: "Flur",
+    garage: "Garage",
+    "Light in the evening": "Licht am Abend",
+    "Time to air the room": "Zeit zum Lüften",
+    "Open a window: the air in here is stale.": "Öffnen Sie ein Fenster, die Luft hier ist verbraucht.",
+    "Cooler at night": "Nachts kühler",
+    "The old fan": "Der alte Ventilator",
+  },
+  pl: {
+    kitchen: "kuchnia",
+    "living room": "salon",
+    bedroom: "sypialnia",
+    hallway: "korytarz",
+    garage: "garaż",
+    "Light in the evening": "Światło na wieczór",
+    "Time to air the room": "Czas przewietrzyć",
+    "Open a window: the air in here is stale.": "Otwórz okno, powietrze jest tu nieświeże.",
+    "Cooler at night": "Nocą chłodniej",
+    "The old fan": "Stary wentylator",
+  },
 };
 
 const asked = process.argv.slice(2);
@@ -82,7 +121,7 @@ if (unknown.length) throw new Error(`no picture is called ${unknown.join(", ")}`
 const preview = await openPreview(1432, ["--disable-gpu", "--disable-partial-raster", "--disable-skia-runtime-opts"]);
 mkdirSync(OUT, { recursive: true });
 
-async function take({ name, query = "", tab, height, width = 940, of = "main", steps }: Picture, lang: "en" | "cs", theme: "light" | "dark") {
+async function take({ name, query = "", tab, height, width = 940, of = "main", steps }: Picture, lang: Lang, theme: "light" | "dark") {
   const page = await preview.browser.newPage({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -92,11 +131,11 @@ async function take({ name, query = "", tab, height, width = 940, of = "main", s
   });
   await page.clock.setFixedTime("2027-01-07T20:40:00+01:00");
   await answerForGithub(page);
-  if (lang === "cs") {
+  if (lang !== "en") {
     await page.route(/\/src\/preview(-data)?\.ts/, async (route) => {
       const response = await route.fetch();
       let body = await response.text();
-      for (const [en, cs] of Object.entries(CZECH)) body = body.replaceAll(`"${en}"`, `"${cs}"`);
+      for (const [en, own] of Object.entries(NAMES[lang])) body = body.replaceAll(`"${en}"`, `"${own}"`);
       await route.fulfill({ response, body });
     });
   }
@@ -121,7 +160,7 @@ async function take({ name, query = "", tab, height, width = 940, of = "main", s
 }
 
 for (const picture of PICTURES.filter((p) => !asked.length || asked.includes(p.name))) {
-  await Promise.all((["en", "cs"] as const).flatMap((lang) => [take(picture, lang, "light"), take(picture, lang, "dark")]));
+  await Promise.all((["en", "cs", "sk", "de", "pl"] as const).flatMap((lang) => [take(picture, lang, "light"), take(picture, lang, "dark")]));
   console.log(`took  ${picture.name}`);
 }
 await preview.close();

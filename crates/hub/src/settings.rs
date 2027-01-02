@@ -35,7 +35,7 @@ pub enum Theme {
     Dark,
 }
 
-/// The app's language (D29: English and Czech first).
+/// The app's language (D29).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -43,6 +43,22 @@ pub enum Language {
     System,
     En,
     Cs,
+    Sk,
+    De,
+    Pl,
+}
+
+impl Language {
+    /// The language of a system's locale (`de-AT`, `pl_PL.UTF-8`); English for one the app does not speak.
+    pub fn of_locale(locale: &str) -> Self {
+        match locale.split(['-', '_', '.']).next().unwrap_or("") {
+            "cs" => Self::Cs,
+            "sk" => Self::Sk,
+            "de" => Self::De,
+            "pl" => Self::Pl,
+            _ => Self::En,
+        }
+    }
 }
 
 /// Where the gateway runs.
@@ -536,6 +552,22 @@ mod tests {
                     .contains(".bak-")
             })
             .count()
+    }
+
+    #[test]
+    fn the_language_comes_from_the_systems_locale() {
+        for (locale, language) in [
+            ("cs-CZ", Language::Cs),
+            ("sk_SK.UTF-8", Language::Sk),
+            ("de-AT", Language::De),
+            ("pl", Language::Pl),
+            ("en-GB", Language::En),
+            ("csb-PL", Language::En),
+            ("fr-FR", Language::En),
+            ("", Language::En),
+        ] {
+            assert_eq!(Language::of_locale(locale), language, "{locale}");
+        }
     }
 
     #[test]

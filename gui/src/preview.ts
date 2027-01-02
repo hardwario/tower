@@ -29,7 +29,7 @@
 //   &rules=none                                          no rules yet (a few by default)
 //   &set=fail                                            a value that the gateway refuses
 //   &board=orphan|lost_key|elsewhere                     the plugged node's pairing (here by default)
-//   &lang=en|cs  &theme=system|light|dark
+//   &lang=en|cs|sk|de|pl  &theme=system|light|dark
 
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";

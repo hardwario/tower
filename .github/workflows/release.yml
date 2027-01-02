@@ -19,13 +19,7 @@
 # signed app, so it is packed after the first signature and gets its own after that: the environment's
 # reviewer is asked twice.
 #
-# What the maintainer creates for it: a GitHub environment `signing` limited to `v*` tags with a
-# required reviewer, holding the secrets APPLE_CERTIFICATE (a base64 `.p12`),
-# APPLE_CERTIFICATE_PASSWORD and APPLE_API_KEY_P8, and the variables APPLE_API_KEY,
-# APPLE_API_ISSUER, AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID; on the Azure side
-# an Entra app with the "Artifact Signing Certificate Profile Signer" role on the `hardwario`
-# profile and a federated credential for `repo:hardwario/tower:environment:signing`
-# (tower-bridge's `docs/release.md` describes the setup).
+# The steps of a release, what the environment holds and how to renew it: docs/release.md.
 
 name: Release
 
@@ -688,8 +682,8 @@ jobs:
             [moving from HARDWARIO Playground](https://docs.hardwario.com/tower/tower-playground/migration/).
 
             ### TOWER Playground
-            The desktop app: pair nodes to the Radio Dongle, watch what they report, run rules
-            on it and bridge it to MQTT.
+            The desktop app, in English, Czech, Slovak, German and Polish: pair nodes to the Radio Dongle,
+            watch what they report, run rules on it, build flows in Node-RED and connect it all over MQTT.
 
             | Platform | File |
             |----------|------|
@@ -725,8 +719,8 @@ jobs:
             (`radio_gateway.bin`) and `blinky.bin`. Unpack it and flash an image with `tower flash
             radio_button.bin`.
 
-            New and not tried on real hardware yet: `radio_sensor.bin` as a whole; in `radio_climate.bin` the
-            VOC-LP Tag and the LCD Module; in `radio_motion.bin` the vibration. Please
+            New, and not tried with the real modules yet: the Sensor Module in `radio_sensor.bin`, the
+            VOC-LP Tag and the LCD Module in `radio_climate.bin`. Please
             [tell us](https://github.com/hardwario/tower/issues) how they work for you.
 
             ### Verify

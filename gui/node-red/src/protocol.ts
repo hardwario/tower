@@ -13,7 +13,7 @@ export interface Config {
   /** The pages that may show the editor in a frame: the app's window. */
   frames: string[];
   mqtt: { url: string; username: string; password: string; prefix: string };
-  language: "en" | "cs";
+  language: "en" | "cs" | "sk" | "de" | "pl";
   /** Show the flows without running them: they ended Node-RED twice in a row. */
   safe: boolean;
 }

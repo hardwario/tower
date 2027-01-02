@@ -32,7 +32,7 @@ const SITUATIONS: Record<string, string[]> = {
   rules: ["none"],
   set: ["fail"],
   board: ["orphan", "lost_key", "elsewhere"],
-  lang: ["cs"],
+  lang: ["cs", "sk", "de", "pl"],
   theme: ["dark"],
 };
 const WORDS = ["", " ", "0", "-5", "21.5", "99999999", "1e9", "12:30", "#ff00aa", "a/b#+", "ž☃ <b>", "x".repeat(300)];

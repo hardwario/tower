@@ -7,7 +7,8 @@ All of TOWER's documentation, by component, mirroring the code. The repository's
 on your screen and in MQTT.
 
 **New to the code?** [The architecture](architecture.md): the parts, the data flow, who owns what, where a
-change goes. [Decisions](decisions.md): what the maintainer decided, and why.
+change goes. [Decisions](decisions.md): what the maintainer decided, and why. [Releasing](release.md): the steps,
+the files, the signing.
 
 ## Firmware (`firmware/`)
 

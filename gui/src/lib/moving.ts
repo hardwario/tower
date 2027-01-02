@@ -3,7 +3,7 @@
 // the page's.
 
 import type { Window } from "./history.svelte";
-import { fill, t } from "./i18n/index.svelte";
+import { ctrl, fill, t } from "./i18n/index.svelte";
 import { MAC } from "./nav.svelte";
 import type { Span } from "./span.svelte";
 
@@ -20,7 +20,7 @@ const STILL = 3;
 const within = (value: number, least: number, most: number) => Math.min(most, Math.max(least, value));
 
 /** How it is done, in a sentence. */
-export const movingHint = (): string => fill(t().charts.hint, { key: MAC ? "⌘" : "Ctrl" });
+export const movingHint = (): string => fill(t().charts.hint, { key: MAC ? "⌘" : ctrl() });
 
 /** The time under the pointer. */
 export function timeAt(el: Element, { left, width, window }: Plot, clientX: number): number {

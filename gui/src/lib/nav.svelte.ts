@@ -1,5 +1,6 @@
 // Which page is open. A page that leads to another one (the console of a board) sets it here.
 
+import { ctrl } from "./i18n/index.svelte";
 import type { IconName } from "./icons";
 
 export type Tab =
@@ -37,7 +38,7 @@ const keyOf = (page: Tab) => (page === "settings" ? "," : String(PAGES.findIndex
 
 /** How a page is opened from the keyboard: "⌘1", "Ctrl+1". */
 export function shortcut(page: Tab): string {
-  return page === "manual" ? "F1" : MAC ? `⌘${keyOf(page)}` : `Ctrl+${keyOf(page)}`;
+  return page === "manual" ? "F1" : MAC ? `⌘${keyOf(page)}` : `${ctrl()}+${keyOf(page)}`;
 }
 
 /** The page that a key opens. A digit by its place on the keyboard: on a Czech one it is a letter. */

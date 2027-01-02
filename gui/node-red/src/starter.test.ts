@@ -20,8 +20,8 @@ describe("the starter flow", () => {
     expect([...shared].sort()).toEqual(["tower-broker", "tower-dashboard", "tower-page", "tower-theme", "tower-tls"]);
   });
 
-  it("has every block its blocks name, in both languages", () => {
-    for (const language of ["en", "cs"] as const) {
+  it("has every block its blocks name, in every language", () => {
+    for (const language of ["en", "cs", "sk", "de", "pl"] as const) {
       const nodes = starter(language, "tower/");
       const ids = new Set(nodes.map(({ id }) => id));
       // The broker's own field `broker` is an address.
