@@ -35,6 +35,8 @@ REPO = Path(__file__).resolve().parent.parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target")
 TOWER = TARGET / "debug" / ("tower.exe" if os.name == "nt" else "tower")
 USER, PASSWORD = "ops", "not-a-secret"
+#: The simulated network has one node of every application.
+NODES = 6
 #: Long enough for a loaded CI runner; a check ends as soon as it is met.
 PATIENCE = 20.0
 
@@ -201,8 +203,8 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
         """The simulated node with a relay and an LED: its topic, once its kind is known."""
         return next((t for t, p in nodes().items() if json.loads(p)["kind"] == "actuator"), "")
 
-    online = wait_for(lambda: state() == "online" and len(nodes()) == 5 and actuator_node() != "")
-    checks.check("connects over TLS with a login, and publishes its five nodes", online, bridge.log())
+    online = wait_for(lambda: state() == "online" and len(nodes()) == NODES and actuator_node() != "")
+    checks.check("connects over TLS with a login, and publishes its nodes", online, bridge.log())
     actuator = actuator_node()
 
     def led(on: bool) -> bool:
@@ -230,7 +232,7 @@ def session(broker: Broker, checks: Checks, bridges: list[Bridge]) -> None:
     broker.stop()
     time.sleep(2)  # some reports meet a closed port
     broker.start()
-    back = wait_for(lambda: state() == "online" and len(nodes()) == 5)
+    back = wait_for(lambda: state() == "online" and len(nodes()) == NODES)
     checks.check("a restarted broker, which kept nothing, has everything again", back, bridge.log())
     checks.check("and the bridge listens on it", led(True) and led(False), bridge.log())
 

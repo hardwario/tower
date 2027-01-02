@@ -74,7 +74,11 @@
       const key = quantity(line.prop.name);
       all.set(key, [...(all.get(key) ?? []), line]);
     }
-    return [...all].sort(([a], [b]) => rank({ name: a }) - rank({ name: b })).map(([name, of]) => ({ name, lines: compared(of) }));
+    // What most of the nodes have is what they are compared by.
+    const nodesOf = (of: Line[]) => new Set(of.map((l) => l.node.addr_num)).size;
+    return [...all]
+      .sort(([a, as], [b, bs]) => nodesOf(bs) - nodesOf(as) || rank({ name: a }) - rank({ name: b }))
+      .map(([name, of]) => ({ name, lines: compared(of) }));
   });
 
   /** Of several nodes their main reading each; of one node every sensor it has. */

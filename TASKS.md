@@ -578,16 +578,25 @@ repositories of the organization: `twr-*`, `bch-*`, `bcf-*`, `hardwario-playgrou
       as a test. Of HARDWARIO Code and HARDWARIO Playground only the last installers (1.2.2, 1.6.0): all are 73 GB
 - [x] The ZIP (350 MB): every repository with its history, the released firmware and the former documentation. Three old firmwares were built
       from it alone, without a network
-- [ ] The repository `tower-legacy` (D53): every old repository as a folder that can be read online, a release with the ZIP
-      and HARDWARIO Playground 1.6.0, archived then. The security notice (HWIO-SA-2027-01) sends people to 1.6.0, so its
-      link moves there before the old repository goes
+- [x] The repository `tower-legacy` (D53, 2027-01-02): every old repository as a folder that can be read online, a release
+      with the ZIP and HARDWARIO Playground 1.6.0; archived. Out of a fresh clone all 54 applications build without a
+      network, and the files of the release match their checksums
 - [x] The one page in the documentation (English and Czech), in place of 73: what it was, what replaces it, the
       download, the security notice of HARDWARIO Playground, the old topics; the addresses of the old pages lead to it.
       On the local branch `tower-legacy` of the documentation's repository, on top of the draft of T88
-- [ ] The page goes live with the first release, after the download is in its place
+- [x] The page grown into a handbook (2027-01-02, the maintainer's wish): what still works, all 54 old applications with
+      their last version, alias and successor, a server without the app, Home Assistant, LoRa, repairing the link to the
+      SDK, a table of faults. Its recipes were run (server, flow, Home Assistant, builds). Corrected against the old
+      documentation: the battery voltage is `battery/-/voltage`, and a Radio Dongle holds 31 nodes, not 32
+- [ ] On hardware, as it is written from the code only: back from the new firmware to the old one with
+      `bcf flash --erase-eeprom` and pairing again; the LED of a full Radio Dongle; the calibration of CO₂
+- [ ] The page goes live with the first release
+- [ ] The security notice (HWIO-SA-2027-01, `src/lib/security.ts` of the company's web) sends people to HARDWARIO Playground
+      1.6.0: its link moves to `tower-legacy` before the old repository goes
 - [ ] The STEM pages that lead into the old documentation or to an old repository, rewritten (T88)
 - [ ] What installs from there: the list at firmware.hardwario.com (the old Playground, `bcf`), the SDK as a submodule
-- [ ] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
+- [x] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
+      (on the same local branch)
 - [ ] The maintainer sees the exact list and says yes; then the repositories are deleted
 
 ## Decisions
