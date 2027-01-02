@@ -36,13 +36,17 @@ maintainer's yes to the exact commit, as a tag can't be taken back.
 - [x] The macOS sign job rehearsed on the maintainer's Mac with the dry run's files (2027-01-02, a keychain of its own):
       Apple accepted the app, the dmg and `tower`, and Gatekeeper the results
 - [x] What signing is made of, the steps of a release and the certificate's renewal: `docs/release.md`
-- [ ] The commit to release on `main` with a green CI, and the dry run of `release.yml` on it, the files looked at
+- [x] The commit to release: `d7b0752` on `main`, its CI green, its dry run green (run 53290002462), the files looked at: the
+      version, the licences, both Mac architectures, the same 14 firmware images the bench runs
+- [x] The steps that run only for a tag, tried without one (2027-01-02): the gate's version check takes `v1.3.0` and refuses
+      another, the script that collects the files takes exactly the eleven with their checksums, and refuses a missing or a
+      stray one. Not tried: signing for Windows from this repository (the account and the steps are tower-bridge's)
 - [x] The dry run's firmware on the bench (2027-01-02): `radio_climate` on two r2 boards, one with its sensors, and
       `radio_motion` on the r1 came back with their pairing and settings; `radio_sensor` starts, announces its kind and
       takes its settings without a Sensor Module; the vibration of a board at rest is 0.07 m/s². What only the modules
       themselves can show (T89, T90) the release's notes name as not tried
 - [x] The notes: what it is, for whom, and that anything may still change until "production" (D45)
-- [ ] The tag `v1.3.0` after the maintainer's yes; the environment asks the reviewer twice
+- [ ] The tag `v1.3.0` on `d7b0752` after the maintainer's yes; the environment asks the reviewer twice
 - [ ] After it: a download tried on each system; the note on three pages of the documentation goes (T88); the lessons go
       live (T88); the Windows files sent to AVG and Avast (tower-bridge's `docs/release.md`, step 5)
 
