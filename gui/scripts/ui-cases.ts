@@ -1,7 +1,7 @@
 // The cases of the UI smoke test (ui-smoke.ts): each loads the preview in a state, opens a page and uses it as
 // a person would.
 
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 
 /** One page load of the preview. */
 export interface Case {
@@ -186,6 +186,13 @@ const DASHBOARD: Case[] = [
       await card("ab12").locator("svg path.line").first().waitFor();
       await card("ab13").locator("svg rect").first().waitFor();
       await page.getByRole("radio", { name: "7 d" }).click();
+      // A drag in one chart moves all of them, and brings back what is beside them.
+      const axis = () => card("ab12").locator("svg text").last().innerHTML();
+      const was = await axis();
+      await drag(page, card("ab13").locator(".activity"), 0.2, 0.9);
+      await noHoles(page);
+      if ((await axis()) === was) throw new Error("the other charts stayed");
+      await page.locator('[data-action="now"]').click();
       await card("ab14").getByRole("switch", { name: "Power relay" }).click();
       await card("ab14").getByRole("switch", { name: "Power relay", checked: false }).waitFor();
       // A large window has room for a third column.
@@ -572,7 +579,85 @@ const DEVICES: Case[] = [
   { query: "lang=cs&devices=", tab: "devices", ready: "Desky TOWER" },
 ];
 
+/** Drag in a chart, from one part of its width to another. */
+async function drag(page: Page, chart: Locator, from: number, to: number, during?: () => Promise<unknown>): Promise<void> {
+  const box = await chart.boundingBox();
+  if (!box) throw new Error("no chart to drag");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + from * box.width, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to * box.width, y, { steps: 8 });
+  await during?.();
+  await page.mouse.up();
+  const after = await chart.boundingBox();
+  if (after?.y !== box.y) throw new Error("the chart went away from under the pointer");
+}
+
+/** Every line goes from one side of its chart to the other. */
+async function noHoles(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll<SVGSVGElement>(".chart svg svg")].every((plot) => {
+      const [all, line] = [plot.getBoundingClientRect(), plot.querySelector("path.line")?.getBoundingClientRect()];
+      return line !== undefined && line.left < all.left + 3 && line.right > all.right - 3;
+    }),
+  );
+}
+
 const HISTORY: Case[] = [
+  {
+    // All charts are moved, zoomed and marked together, and one of them fills the window.
+    query: "nodes=5",
+    tab: "history",
+    ready: "Temperature",
+    steps: async (page) => {
+      const chart = (of: string) => page.locator(`[data-quantity^="${of}"] .chart`).first();
+      const time = page.locator(".when [role=status]");
+      const changed = async (act: () => Promise<unknown>) => {
+        const before = await time.innerText();
+        await act();
+        await page.waitForFunction((was) => document.querySelector(".when [role=status]")?.textContent?.trim() !== was, before);
+      };
+      await chart("humidity").locator("path.line").waitFor();
+      await changed(() => drag(page, chart("temperature"), 0.3, 0.8));
+      await page.getByText(/ to /).first().waitFor();
+      await noHoles(page);
+      await page.keyboard.down("Control");
+      await changed(() => page.mouse.wheel(0, -120));
+      await page.keyboard.up("Control");
+      await noHoles(page);
+      // Plain scrolling is the page's.
+      const still = await time.innerText();
+      await page.mouse.wheel(0, 40);
+      await page.waitForFunction(() => [...document.querySelectorAll("main, main *")].some((el) => el.scrollTop > 0));
+      if ((await time.innerText()) !== still) throw new Error("scrolling the page moved the charts");
+      await page.mouse.wheel(0, -400);
+      await page.waitForFunction(() => [...document.querySelectorAll("main, main *")].every((el) => el.scrollTop === 0));
+      await page.keyboard.down("Shift");
+      await changed(() => drag(page, chart("temperature"), 0.4, 0.6, () => chart("humidity").locator(".choosing").waitFor()));
+      await page.keyboard.up("Shift");
+      if (await page.locator(".choosing").count()) throw new Error("the choice stays");
+      // The same with keys, and back to now.
+      await chart("temperature").focus();
+      for (const key of ["-", "Shift+ArrowLeft", "+", "0"]) await changed(() => page.keyboard.press(key));
+      await page.getByText("until now").waitFor();
+      await page.locator('[data-quantity^="temperature"] [data-action="enlarge"]').click();
+      const large = page.getByRole("dialog", { name: "Temperature" });
+      const box = await large.locator(".chart").boundingBox();
+      if (!box || box.height < 300) throw new Error(`the large chart is ${box?.height} high`);
+      await large.locator('[data-level="max"]').click();
+      if ((await large.locator("line.level.max").count()) !== 5) throw new Error("not a line for each node");
+      await drag(page, large.locator(".chart"), 0.3, 0.6);
+      await large.locator('[data-action="now"]').click();
+      await page.keyboard.press("Escape");
+      await large.waitFor({ state: "detached" });
+      // The choice holds for every chart.
+      await chart("humidity").locator("line.level.max").waitFor({ state: "attached" });
+      await part(page, "events");
+      await page.locator(".activity rect").first().waitFor();
+      await drag(page, page.locator(".activity"), 0.3, 0.8);
+      await page.locator('[data-action="now"]').click();
+    },
+  },
   {
     query: "",
     tab: "history",

@@ -2,13 +2,16 @@
   // A node on the dashboard (docs/gui/design.md, *Dashboard*), made of its own property table: what it
   // measures with a chart, or what happens at it and how often, and what it can be told to do.
   import ActivityChart from "../../lib/components/ActivityChart.svelte";
+  import Enlarge from "../../lib/components/Enlarge.svelte";
   import Icon from "../../lib/components/Icon.svelte";
+  import LevelButton from "../../lib/components/LevelButton.svelte";
   import NodeIcon from "../../lib/components/NodeIcon.svelte";
   import PropRow from "../../lib/components/PropRow.svelte";
   import Signal from "../../lib/components/Signal.svelte";
   import TimeChart from "../../lib/components/TimeChart.svelte";
   import { followActivity } from "../../lib/activity.svelte";
   import { changed } from "../../lib/cards";
+  import { stats, within } from "../../lib/chart";
   import { ago } from "../../lib/format";
   import { followHistory } from "../../lib/history.svelte";
   import { plural, t } from "../../lib/i18n/index.svelte";
@@ -30,11 +33,14 @@
   } from "../../lib/props";
   import { recent } from "../../lib/recent.svelte";
   import type { Node } from "../../lib/types";
-  import { view } from "../../lib/view.svelte";
+  import type { Span } from "../../lib/span.svelte";
+  import { LEVELS } from "../../lib/view.svelte";
 
-  let { node }: { node: Node } = $props();
+  let { node, span }: { node: Node; /** The time that the charts share. */ span: Span } = $props();
 
-  const POINTS = 160;
+  /** The chart is as large as the window. */
+  let large = $state(false);
+  const points = $derived(large ? 400 : 160);
   const BARS = 48;
   /** The controls that fit a card; the page of the node has them all. */
   const CONTROLS = 4;
@@ -62,14 +68,17 @@
 
   const history = followHistory(() => ({
     series: chosen && !happens && !does ? [{ addr: node.addr_num, prop: chosen.name }] : [],
-    span: view.span,
-    points: POINTS,
+    span: span.seconds,
+    end: span.end,
+    points,
   }));
   const line = $derived(chosen && history.of({ addr: node.addr_num, prop: chosen.name }));
+  const shownStats = $derived(line && stats(within(line.points, history.window.from, history.window.to).shown));
   const activity = followActivity(() => ({
     series: happens ? [{ addr: node.addr_num, prop: happens.name }] : [],
-    span: view.span,
-    points: BARS,
+    span: span.seconds,
+    end: span.end,
+    points: large ? 2 * BARS : BARS,
   }));
   function pick(shows: string) {
     live.arrange(changed(live.cards, { addr: node.addr_num, shows }));
@@ -77,6 +86,39 @@
 
   const sentence = $derived(healthText(t(), node, live.nowMs));
 </script>
+
+{#snippet bars(height = 96)}
+  {#if activity.activity}
+    <ActivityChart activity={activity.activity} {span} window={activity.window} {height} color={node.kind === "button" ? "var(--c7)" : "var(--c2)"} label={nodeName(t(), node)} />
+  {/if}
+{/snippet}
+
+{#snippet times()}<p class="muted small">{plural(t().dashboard.times, activity.total)}</p>{/snippet}
+
+{#snippet chart(height: number)}
+  {#if chosen && line}
+    <TimeChart
+      series={[{ values: line, name: quantityName(t(), chosen.name), color: propColor(chosen.name) }]}
+      {span}
+      window={history.window}
+      gap={breaksAfter(node, span.seconds, points)}
+      format={(v) => shownText(t(), chosen, steps ? v >= 0.5 : v)}
+      decimals={(v) => decimalsOf(chosen, v)}
+      step={steps}
+      bool={steps}
+      {height}
+      label="{nodeName(t(), node)}: {quantityName(t(), chosen.name)}"
+    />
+  {/if}
+{/snippet}
+
+{#snippet levels()}
+  {#if chosen && !steps}
+    <div class="levels muted small tabular">
+      {#each LEVELS as level (level)}<LevelButton {level}>{shownStats ? shownText(t(), { ...chosen, unit: undefined }, shownStats[level]) : "-"}</LevelButton>{/each}
+    </div>
+  {/if}
+{/snippet}
 
 <section class="card node" data-addr={node.addr}>
   <button class="head" type="button" onclick={() => nav.openNode(node.addr_num)}>
@@ -103,10 +145,10 @@
         <span class="side tabular"><span style:color={propColor(chosen.name)}><Icon name={propIcon(chosen.name)} size={14} /></span>{shownText(t(), chosen, node.states[chosen.name]?.value)}</span>
       {/if}
     </div>
-    {#if activity.activity && activity.total}
+    {#if activity.activity && (activity.total || span.moved || large)}
       <div class="chart">
-        <ActivityChart activity={activity.activity} window={activity.window} color={node.kind === "button" ? "var(--c7)" : "var(--c2)"} label={nodeName(t(), node)} />
-        <p class="muted small">{plural(t().dashboard.times, activity.total)}</p>
+        {@render bars()}
+        <div class="under">{@render times()}<Enlarge title={nodeName(t(), node)} {span} chart={bars} below={times} bind:open={large} /></div>
       </div>
     {/if}
   {:else if chosen && now && !does}
@@ -130,18 +172,12 @@
       {/if}
     </div>
     <div class={["chart", { old: history.loading }]}>
-      {#if line && (line.points.length || (steps && line.before !== null))}
-        <TimeChart
-          series={[{ values: line, name: quantityName(t(), chosen.name), color: propColor(chosen.name) }]}
-          window={history.window}
-          gap={breaksAfter(node, view.span, POINTS)}
-          format={(v) => shownText(t(), chosen, steps ? v >= 0.5 : v)}
-          decimals={(v) => decimalsOf(chosen, v)}
-          step={steps}
-          bool={steps}
-          height={controls.length ? 110 : 140}
-          label="{nodeName(t(), node)}: {quantityName(t(), chosen.name)}"
-        />
+      {#if line && (shownStats || span.moved || large || (steps && line.before !== null))}
+        {@render chart(controls.length ? 110 : 140)}
+        <div class="under">
+          {@render levels()}
+          <Enlarge title="{nodeName(t(), node)}: {quantityName(t(), chosen.name)}" {span} {chart} below={levels} bind:open={large} />
+        </div>
       {:else if !history.loading}
         <p class="muted none">{t().node.collecting}</p>
       {/if}
@@ -270,10 +306,19 @@
     padding: 6px 12px 10px 16px;
   }
   .chart p {
-    margin: 2px 0 0;
+    margin: 0;
   }
-  .old {
-    opacity: 0.6;
+  .under {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 28px;
+  }
+  .under > :global(:only-child) {
+    margin-left: auto;
+  }
+  .under .levels {
+    margin-left: -6px;
   }
   .none {
     margin: 0;

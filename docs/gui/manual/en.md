@@ -28,6 +28,8 @@ Every node has a card here: how it is, what it measures now with a line of the l
 ![The Dashboard with five nodes](img/dashboard.en.webp)
 
 - The hours at the top say how far back the small charts go. On the first day they grow with what has been measured.
+- All charts move together: drag one to look further back, and press **Now** to return. More about it is under [History](#history).
+- The arrows under a chart make it as large as the window.
 - A click on the name opens the page of the [node](#nodes).
 - **Arrange** puts the cards in the order you want and hides those you do not need.
 - A dot on the icon says how the node is: green reports as it should, yellow missed two of its regular reports, red missed four. Grey was not heard since the gateway started: until it is, its values are the last ones from the [history](#history).
@@ -103,6 +105,11 @@ Everything that the nodes measure and report is kept on this computer. Choose th
 ![A chart of five nodes on the page History](img/history.en.webp)
 
 - Move over a chart to read the values of one moment.
+- Drag a chart to move in time, all the way to where the history begins. **Now** returns.
+- Zoom with a pinch, or with the mouse wheel while you hold Ctrl (⌘ on a Mac). Drag with Shift to choose a part.
+- The arrows in the corner make a chart as large as the window; Esc closes it.
+- Click **min**, **mean** or **max** to draw it as a line.
+- From the keyboard: the arrows read the values, `+` and `-` zoom, Shift with an arrow moves, `0` returns.
 - **Signal**, the last chart, is how strong the gateway heard each node: look there when a line has holes.
 - **Events** lists what happened, day by day.
 - **Export** saves what is shown, or everything, as a CSV file for a spreadsheet.

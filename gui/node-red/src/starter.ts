@@ -1,5 +1,5 @@
 // The flow a new user finds: it works at once, with no broker to set up, and shows the events of the nodes in
-// the editor's Debug panel. It is written once, when the folder has no flows yet; from then on it is the
+// the editor's Debug panel and a temperature on the dashboard. It is written once, when the folder has no flows yet; from then on it is the
 // user's, and nothing here touches their flows again.
 
 import { existsSync, writeFileSync } from "node:fs";
@@ -37,27 +37,85 @@ export const BROKER_LOGIN = {
   "tower-broker": { user: "${TOWER_MQTT_USERNAME}", password: "${TOWER_MQTT_PASSWORD}" },
 };
 
+/** The dashboard of the flows: its one base, its look and a first page. They are there from the start so that a
+ * flow from a web page (the lessons) can name them without holding them: the editor stops and asks when a pasted
+ * flow holds a block it has already, and a second base would be a second dashboard. The examples hold the same
+ * three, and what comes from *Examples* is not asked about. */
+const dashboard = (page: string): Node[] => [
+  {
+    id: "tower-dashboard",
+    type: "ui-base",
+    name: "Dashboard",
+    path: "/dashboard",
+    appIcon: "",
+    includeClientData: true,
+    acceptsClientConfig: ["ui-notification", "ui-control"],
+    showPathInSidebar: false,
+    headerContent: "page",
+    navigationStyle: "default",
+    titleBarStyle: "default",
+    showReconnectNotification: true,
+    notificationDisplayTime: 1,
+    showDisconnectNotification: true,
+    allowInstall: false,
+    allowDebugView: true,
+  },
+  {
+    id: "tower-theme",
+    type: "ui-theme",
+    name: "TOWER",
+    colors: { surface: "#fcfcfd", primary: "#0d74ce", bgPage: "#f9f9fb", groupBg: "#ffffff", groupOutline: "#d9d9e0" },
+    sizes: { density: "default", pagePadding: "12px", groupGap: "12px", groupBorderRadius: "4px", widgetGap: "12px" },
+  },
+  {
+    id: "tower-page",
+    type: "ui-page",
+    name: page,
+    ui: "tower-dashboard",
+    path: "/nodes",
+    icon: "home",
+    layout: "grid",
+    theme: "tower-theme",
+    breakpoints: [
+      { name: "Default", px: "0", cols: "3" },
+      { name: "Tablet", px: "576", cols: "6" },
+      { name: "Small Desktop", px: "768", cols: "9" },
+      { name: "Desktop", px: "1024", cols: "12" },
+    ],
+    order: 1,
+    className: "",
+    visible: "true",
+    disabled: "false",
+  },
+];
+
 /** In a block's name, `\\n` starts a new line: the editor is often no wider than the app's window leaves it. */
 const WORDS = {
   en: {
     tab: "First steps",
+    page: "My nodes",
     events: "Press a button on a node: its event shows\\n in the Debug panel on the right (the beetle).",
-    values: "What the nodes measure. Click the green square\\n of the last block to see it there as well.",
+    values: "What the nodes measure: the last temperature is on\\n the Dashboard. Click the green square of \"show it\"\\n to see them all in the Debug panel as well.",
     more: "More flows to start from: the menu on the\\n top right, Import, Examples, tower-playground.",
     event: "every event",
     value: "every temperature",
     show: "show it",
     showValue: "show it",
+    last: "on the Dashboard",
+    lastLabel: "Last temperature (°C)",
   },
   cs: {
     tab: "První kroky",
+    page: "Moje uzly",
     events: "Stiskněte tlačítko na uzlu: jeho událost\\n se ukáže v panelu Debug vpravo (ikona brouka).",
-    values: "Co uzly měří. Klikněte na zelený čtvereček\\n posledního bloku a uvidíte to tam také.",
+    values: "Co uzly měří: poslední teplota je na Dashboardu.\\n Klikněte na zelený čtvereček bloku „ukázat“\\n a uvidíte je všechny i v panelu Debug.",
     more: "Další flow pro začátek: menu vpravo nahoře,\\n Import, Examples, tower-playground.",
     event: "všechny události",
     value: "všechny teploty",
     show: "ukázat",
     showValue: "ukázat",
+    last: "na Dashboard",
+    lastLabel: "Poslední teplota (°C)",
   },
 };
 
@@ -68,9 +126,9 @@ export function starter(language: Config["language"], prefix: string): Node[] {
   const comment = (id: string, y: number, name: string): Node => ({
     id, type: "comment", z, name, info: "", x: 200, y, wires: [],
   });
-  const listen = (id: string, y: number, name: string, topic: string, to: string): Node => ({
+  const listen = (id: string, y: number, name: string, topic: string, to: string[]): Node => ({
     id, type: "mqtt in", z, name, topic: `${prefix}${topic}`, qos: "1", datatype: "auto-detect",
-    broker: "tower-broker", nl: false, rap: true, rh: 0, inputs: 0, x: 130, y, wires: [[to]],
+    broker: "tower-broker", nl: false, rap: true, rh: 0, inputs: 0, x: 130, y, wires: [to],
   });
   const debug = (id: string, y: number, name: string, active: boolean): Node => ({
     id, type: "debug", z, name, active, tosidebar: true, console: false, tostatus: true, complete: "payload",
@@ -79,13 +137,25 @@ export function starter(language: Config["language"], prefix: string): Node[] {
   return [
     { id: z, type: "tab", label: words.tab, disabled: false, info: "", env: [] },
     ...BROKER,
+    ...dashboard(words.page),
     comment("tower-about-events", 60, words.events),
-    listen("tower-events", 140, words.event, "nodes/+/event/+", "tower-show-event"),
+    listen("tower-events", 140, words.event, "nodes/+/event/+", ["tower-show-event"]),
     debug("tower-show-event", 140, words.show, true),
     comment("tower-about-values", 240, words.values),
-    listen("tower-values", 320, words.value, "nodes/+/state/temperature/+", "tower-show-value"),
-    debug("tower-show-value", 320, words.showValue, false),
-    comment("tower-about-more", 420, words.more),
+    listen("tower-values", 340, words.value, "nodes/+/state/temperature/+", ["tower-show-value", "tower-last-value"]),
+    debug("tower-show-value", 340, words.showValue, false),
+    {
+      id: "tower-first-group", type: "ui-group", name: words.tab, page: "tower-page", width: "6", height: "1",
+      order: 1, showTitle: true, className: "", visible: "true", disabled: "false", groupType: "default",
+    },
+    {
+      id: "tower-last-value", type: "ui-text", z, group: "tower-first-group", order: 1, width: "6", height: "1",
+      name: words.last, label: words.lastLabel, value: "payload.value", valueType: "msg",
+      format: "{{msg.payload}}", layout: "row-spread",
+      style: false, font: "", fontSize: 16, color: "#717171", wrapText: false, className: "", x: 340, y: 400,
+      wires: [],
+    },
+    comment("tower-about-more", 500, words.more),
   ];
 }
 

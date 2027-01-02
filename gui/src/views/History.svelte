@@ -15,6 +15,7 @@
   import { dayOf, fileSize } from "../lib/format";
   import { fill, i18n, plural, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
+  import { movingHint } from "../lib/moving";
   import { nav } from "../lib/nav.svelte";
   import { LINES, lineColors } from "../lib/palette";
   import { kindIcon, nodeName, propName, quantity, quantityName, rank } from "../lib/props";
@@ -29,7 +30,6 @@
   let part = $state<"values" | "events">("values");
   /** The nodes chosen, by address; none chosen means all of them. */
   let chosen = $state.raw<number[]>([]);
-  let at = $state<number | null>(null);
   const span = new Span();
 
   api.historyInfo().then((i) => (info = i), (e) => (failed = e));
@@ -110,8 +110,14 @@
     end: span.end,
     points: 72,
   }));
-  /** Apart from the nodes, which change at every report: the time would be another one each time. */
-  const time = $derived(span.fixed());
+  /** Apart from the nodes, which change at every report: the time would be another one each time. The list
+   * waits until the chart above it is no longer moved. */
+  let time = $state.raw(span.fixed());
+  $effect(() => {
+    const next = span.fixed();
+    const wait = setTimeout(() => (time = next), 200);
+    return () => clearTimeout(wait);
+  });
   const events = $derived({ ...(chosen.length ? { addrs: shown.map((n) => n.addr_num) } : {}), ...time });
 
   const moment = $derived(
@@ -166,7 +172,7 @@
     </section>
   {:else if info}
     <div class="tools">
-      <HoursControl />
+      <HoursControl {span} />
       <div class="when">
         <button class="btn ghost icon" type="button" data-action="earlier" title={t().history.earlier} aria-label={t().history.earlier} disabled={!reaches} onclick={() => span.earlier()}>
           <Icon name="chevron-left" size={16} />
@@ -179,8 +185,8 @@
         <button class="btn ghost icon" type="button" data-action="later" title={t().history.later} aria-label={t().history.later} disabled={span.end === null} onclick={() => span.later()}>
           <Icon name="chevron-right" size={16} />
         </button>
-        {#if span.end !== null}
-          <button class="btn" type="button" data-action="now" onclick={() => (span.end = null)}>{t().history.now}</button>
+        {#if span.moved}
+          <button class="btn" type="button" data-action="now" onclick={() => span.last()}>{t().history.now}</button>
         {/if}
       </div>
     </div>
@@ -212,19 +218,21 @@
       onchange={(key) => (part = key)}
     />
 
+    <p class="muted small hint">{movingHint()}</p>
+
     {#if part === "values"}
       {#if tooMany}<p class="muted small">{fill(t().history.tooMany, { n: LINES })}</p>{/if}
       {#each numbers as q (q.name)}
-        <QuantityCard title={quantityName(t(), q.name)} lines={q.lines} {span} bind:at />
+        <QuantityCard title={quantityName(t(), q.name)} lines={q.lines} {span} />
       {/each}
       {#if switches.length}<Switched lines={switches} {span} />{/if}
       {#if !numbers.length && !switches.length}<p class="card pad muted">{t().history.noValues}</p>{/if}
-      {#if signals.length}<QuantityCard title={propName(t(), SIGNAL.name)} lines={signals} {span} bind:at />{/if}
+      {#if signals.length}<QuantityCard title={propName(t(), SIGNAL.name)} lines={signals} {span} />{/if}
     {:else}
-      {#if activity.activity && activity.total}
+      {#if activity.activity && (activity.total || span.moved)}
         <section class="card pad">
           <p class="count">{plural(t().history.count, activity.total)}</p>
-          <ActivityChart activity={activity.activity} window={activity.window} color="var(--c1)" label={t().history.events} />
+          <ActivityChart activity={activity.activity} {span} window={activity.window} color="var(--c1)" label={t().history.events} />
         </section>
       {/if}
       <section class="card"><EventList of={events} limit={50} follow={span.end === null} named dated /></section>
@@ -236,6 +244,9 @@
   .pad {
     margin: 0;
     padding: 14px 16px;
+  }
+  .hint {
+    margin: -4px 0 -6px;
   }
   .tools {
     display: flex;

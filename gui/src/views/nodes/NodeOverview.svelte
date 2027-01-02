@@ -2,6 +2,7 @@
   // What a node measures now and how it went, what it can be told to do, what happened at it.
   import EventList from "../../lib/components/EventList.svelte";
   import HoursControl from "../../lib/components/HoursControl.svelte";
+  import NowButton from "../../lib/components/NowButton.svelte";
   import PropRow from "../../lib/components/PropRow.svelte";
   import ValueTile from "../../lib/components/ValueTile.svelte";
   import { followHistory } from "../../lib/history.svelte";
@@ -9,7 +10,8 @@
   import { live } from "../../lib/live.svelte";
   import { breaksAfter, grouped, mainEvent, propName, quantityName, shownText } from "../../lib/props";
   import type { Node } from "../../lib/types";
-  import { soFar, view } from "../../lib/view.svelte";
+  import { Span } from "../../lib/span.svelte";
+  import { soFar } from "../../lib/view.svelte";
   import Switched from "../history/Switched.svelte";
   import HistoryCard from "./HistoryCard.svelte";
   import NodeRules from "./NodeRules.svelte";
@@ -33,13 +35,15 @@
   const chosen = $derived(
     [...values, ...others, ...controls].find((p) => p.name === wanted) ?? values.find((p) => p.type === "number") ?? values[0],
   );
-  const span = $derived(soFar(DAY));
+  /** Of the charts: one for the whole page. The tiles show the last day. */
+  const span = new Span();
+  const day = $derived(soFar(DAY));
   const sparks = followHistory(() => ({
     series: values.map((p) => ({ addr: node.addr_num, prop: p.name })),
-    span,
+    span: day,
     points: SPARK_POINTS,
   }));
-  const gap = $derived(breaksAfter(node, span, SPARK_POINTS));
+  const gap = $derived(breaksAfter(node, day, SPARK_POINTS));
   const switches = $derived(
     controls
       .filter((p) => p.type === "bool")
@@ -54,6 +58,7 @@
       prop={chosen}
       name={values.includes(chosen) ? quantityName(t(), chosen.name) : propName(t(), chosen.name)}
       now={!tiles}
+      {span}
     />
   {/if}
 {/snippet}
@@ -127,13 +132,17 @@
   </div>
 
   {#if switches.length}
-    {#snippet hours()}<HoursControl />{/snippet}
-    <Switched lines={switches} span={{ seconds: view.span, end: null }} tools={hours} />
+    {#snippet hours()}<div class="hours"><NowButton {span} /><HoursControl {span} /></div>{/snippet}
+    <Switched lines={switches} {span} tools={hours} />
   {/if}
   {#if doesFirst}{@render chart()}{/if}
 {/if}
 
 <style>
+  .hours {
+    display: flex;
+    gap: 8px;
+  }
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));

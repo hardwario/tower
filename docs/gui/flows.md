@@ -12,6 +12,7 @@ editor connects.
 1. Open **Flows** in the menu and press **Turn on Flows**. The first time takes up to a minute.
 2. The editor opens with a first flow, *First steps*. Click the button of a node: the event shows in the *Debug*
    panel on the right (the icon with the beetle).
+   **Dashboard**, beside **Editor** at the top of the page, shows the last temperature that came.
 3. Change something and press **Deploy** on the top right. Only what is deployed runs.
 
 From then on the flows run whenever the app does, whichever page is open, and stop when it is closed. The button on

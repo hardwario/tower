@@ -20,6 +20,49 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T88. The documentation site and the STEM site for the new TOWER
+
+Status: in progress (2027-01-02). The maintainer's words of 2027-01-02: first the charts (T87), then docs and stem,
+by the rules of website-admin: a branch and a preview first, and nothing goes to `main` (which is the live site)
+without the maintainer's word.
+
+**Docs** (docs.hardwario.com, English and Czech; branch `tower-playground`, a worktree in `/private/tmp/tower-docs`):
+
+- [x] A new section *TOWER Playground*, 14 pages in each language, with the manual's pictures, first in the sidebar
+- [x] A note on the nine pages of HARDWARIO Playground that leads to the new app and the migration page
+- [x] Build, translation and copy checks, a look at the pages (light, dark, a phone)
+- [x] Commit on the branch (local)
+- [x] Draft pull requests of both sites, with previews (the maintainer said yes, 2027-01-02)
+- [ ] The rest of the TOWER part (the old SDK, `bcf`, the old MQTT topics, integrations, the server) by D51
+- [ ] Live on the day the first release can be downloaded, not before: the pages lead to its files
+
+**STEM** (the lessons, in English and Czech). Almost everything there runs on HARDWARIO Playground and the previous
+firmware, with its topics `node/...`:
+
+- [x] L103 (button) as the pilot, on the branch `tower-playground` of the STEM repository (a worktree in
+      `/private/tmp/tower-stem`, local): its flow was imported, deployed and watched in the app's own Node-RED
+- [x] The app's starter flow brings the dashboard's base and shows the last temperature on it, so a lesson's flow
+      names the broker and the dashboard without holding them (the editor stops and asks when it holds one it has)
+- [ ] The maintainer's word on the pilot
+- [ ] The rest of what today's firmware covers: L102, L104 (TOWER Bridge), L107 (LED strip), the mini-course
+      1 to 5, the projects with button, climate, CO2, motion, thermostat, relay and LED strip
+- [ ] What waits for firmware (D52): L105 (VOC), L106 (vibration), L108 (pulse counter), L109 (soil), door, flood
+- [ ] The projects built on Blynk: one by one, whether they stay
+
+### T87. The charts of TOWER Playground as good to work with as tower-bridge's (D50)
+
+Status: in progress (2027-01-02). Before the documentation takes its pictures of these pages.
+
+- [x] One stretch of time for all charts of a page (*History*, a node's page, the Dashboard): drag to move in it,
+      Ctrl/Cmd and the wheel or a pinch to zoom, Shift and drag to choose a part, the same with keys; *Now* leads back
+- [x] Finer values are read for what is shown, and some beside it, so that a chart that is moved has no holes
+- [x] A chart as large as the window
+- [x] Lines at the least, the mean and the greatest value, switched with a click on the number
+- [x] 90 days and a year, where the history is kept that long
+- [x] Unit tests, cases in the smoke test, the random users drag and zoom too; the manual, `docs/gui/design.md`, pictures
+- [ ] In the real window, with the boards: the build runs since 2027-01-02, 07:36, with the gateway and its three
+      nodes; the gestures were tried in Chrome and WebKit, not yet by hand (the Mac was locked)
+
 ### T86. TOWER Playground, page by page
 
 Status: in progress (2027-01-01). The maintainer, after using the app: the menu is right, the pages can be much better,
@@ -475,14 +518,26 @@ docs/gui/node-red.md. Left: T38, T43, T46, T47, T83 to T86.
 
 ## Decisions
 
-- **D50. The charts of TOWER Playground and those of tower-bridge** (T86, 2027-01-02). tower-bridge's can be moved
-  in: drag to pan, Ctrl/Cmd and the wheel or a pinch to zoom, Shift and drag to choose a stretch, all charts of a page
-  together, finer values loaded for what is shown, a chart as large as the window, a line of a source hidden with a
-  click, lines at the least, mean and greatest value. Playground's only have the value under the pointer, the arrow
-  keys and a step back or forward by the chosen time. Options: (a) as built; (b) these ways in Playground's own chart
-  (`gui/src/lib/components/TimeChart.svelte`, no new dependency), on *History*, a node's page and the Dashboard;
-  (c) tower-bridge's chart with uPlot. Recommendation: (b), before the documentation takes its pictures: Playground's
-  chart already draws many nodes, steps of a relay and the holes of a silent node, which the other does not need.
+- **D52. Which firmware the STEM lessons get first** (T88, 2027-01-02). Four lessons need something today's firmware
+  can't do; several projects need a door or a flood detector. The maintainer asked first which applications would carry
+  it. Proposed, three pieces of work and one new application:
+  1. **`radio_climate` grows** (L105): the VOC-LP Tag (SGPC3, I2C 0x58), found by itself as the other sensors are, and
+     the values on an LCD Module when there is one. Room for it: 35.8 KB of flash and about 6 KB of stack are free (r2);
+     the display takes about 13 KB in `radio_thermostat`.
+  2. **`radio_sensor`, new** (L108, L109, door, flood): the Sensor Module. What is on a terminal is a setting of the
+     node (pulse counter, contact, flood); what is on 1-Wire is found by itself: the Soil Sensor (behind a DS28E17
+     bridge, **not** on the module's I2C as this list said before) and DS18B20 thermometers.
+  3. **Vibration** (L106) uses the accelerometer of every Core Module, which already reports a tilt: a property in
+     `radio_motion` ("something moved", with or without the PIR Module), not an application of its own.
+  Recommendation: in this order. Until then those lessons stay on the previous generation.
+- **D51. What becomes of the previous generation in the documentation** (T88, 2027-01-02). The TOWER part of the docs is
+  about the C SDK, `bcf`, HARDWARIO Playground and the topics `node/...`. The maintainer's idea (2027-01-02): one page,
+  and one ZIP of all legacy repositories. Recommendation: **yes to the one page and the ZIP, and the repositories are
+  archived on GitHub (read-only), not deleted**: each old firmware has the SDK as a Git submodule at its GitHub address,
+  so a deleted repository breaks every build, and the list that the old Playground and `bcf` install from
+  (firmware.hardwario.com) leads to files in those repositories' releases. Before it:
+  the 34 STEM pages that lead into the old documentation have to be rewritten or lead to the page; the hardware pages
+  stay; the addresses of the removed pages are redirected to the one page.
 - **D48. Who may open the dashboard of the flows** (T83, 2027-01-01). Built: every program and user of this computer,
   without a login, as the broker on loopback (residual risk 5); no web page, and nobody on the network. Options:
   (a) as built; (b) a switch that serves the dashboard on the network, for a phone, with a login and HTTPS.

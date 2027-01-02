@@ -2,7 +2,7 @@
 // kept current by what the nodes say.
 
 import { api, follow } from "./api";
-import type { Point } from "./chart";
+import { reading, type Point } from "./chart";
 import { live } from "./live.svelte";
 import type { Series, StateSample, Values } from "./types";
 
@@ -22,46 +22,58 @@ export interface Wanted {
   points: number;
 }
 
+/** What is asked for while a chart is being moved waits this long for the next move (ms). */
+const SETTLES = 80;
+
 /**
  * Follow the history of what `wanted` names, for as long as the component that calls this is there (call
- * it while the component is set up).
+ * it while the component is set up). The values reach further than the window.
  */
 export function followHistory(wanted: () => Wanted) {
   let values = $state.raw<Values[]>([]);
   let loading = $state(true);
   let error = $state.raw<unknown>(null);
   let to = $state(now());
-  const span = $derived(wanted().span);
   // Only another question is asked again, not a list made anew.
-  const question = $derived(JSON.stringify(wanted()));
+  const question = $derived.by(() => {
+    const { series, span, end = null, points } = wanted();
+    const read = reading(span, end, points);
+    // What was not there yet when it was read.
+    const minute = read.from !== null && read.from + read.length > live.nowMs / 1000 ? Math.floor(live.nowMs / 60_000) : 0;
+    return JSON.stringify({ series, minute, ...read });
+  });
 
   $effect(() => {
-    const { series, span, end, points } = JSON.parse(question) as Wanted;
+    const { series, from, length, points } = JSON.parse(question) as { series: Series[] } & ReturnType<typeof reading>;
     let current = true;
     const said: StateSample[] = [];
     const sample = (s: StateSample) => {
-      if (end || !series.some((w) => w.addr === s.addr && w.prop === s.prop)) return;
+      if (!series.some((w) => w.addr === s.addr && w.prop === s.prop)) return;
       said.push(s);
-      if (!loading) values = values.map((v) => added(v, s, span));
+      if (!loading) values = values.map((v) => added(v, s, length));
     };
-    const streams = [follow("node-state", sample), follow("radio", sample)];
+    const streams = from === null ? [follow("node-state", sample), follow("radio", sample)] : [];
     loading = true;
-    void Promise.all(streams.map((s) => s.ready)).then(async () => {
+    const read = async () => {
+      await Promise.all(streams.map((s) => s.ready));
+      const until = from === null ? now() + 1 : from + length;
       try {
-        const until = end ?? now() + 1;
-        const read = series.length ? await api.history(series, until - span, until, points) : [];
+        const read = series.length ? await api.history(series, until - length, until, points) : [];
         if (!current) return;
         // What was said while it was read.
-        values = said.reduce((all, s) => all.map((v) => added(v, s, span)), read);
-        [to, error] = [until, null];
+        values = said.reduce((all, s) => all.map((v) => added(v, s, length)), read);
+        error = null;
+        if (from === null) to = until;
       } catch (e) {
         if (current) error = e;
       } finally {
         if (current) loading = false;
       }
-    });
+    };
+    const wait = setTimeout(read, from === null ? 0 : SETTLES);
     return () => {
       current = false;
+      clearTimeout(wait);
       for (const { stop } of streams) stop();
     };
   });
@@ -69,7 +81,7 @@ export function followHistory(wanted: () => Wanted) {
   // The window goes on with the time, as often as it shows.
   $effect(() => {
     const at = Math.floor(live.nowMs / 1000);
-    if (!loading && !wanted().end && at - to > Math.max(span / 500, 2)) to = at;
+    if (!loading && !wanted().end && at - to > Math.max(wanted().span / 500, 2)) to = at;
   });
 
   return {
@@ -84,7 +96,8 @@ export function followHistory(wanted: () => Wanted) {
       return error;
     },
     get window(): Window {
-      return { from: to - span, to };
+      const { span, end } = wanted();
+      return { from: (end ?? to) - span, to: end ?? to };
     },
     of(series: Series): Values | undefined {
       return values.find((v) => v.addr === series.addr && v.prop === series.prop);

@@ -126,6 +126,8 @@ fn deploy(port: u16, token: &str, nodes: &str) {
     };
     for node in serde_json::from_str::<Vec<serde_json::Value>>(nodes).unwrap() {
         match flows.iter().find(|f| f["id"] == node["id"]) {
+            // The starter's page of the dashboard has its name in the user's language.
+            Some(there) if there["type"] == "ui-page" => assert_eq!(there["path"], node["path"]),
             Some(there) => assert_eq!(*there, node, "another node of this name"),
             None => flows.push(node),
         }
@@ -256,11 +258,9 @@ fn the_flows_use_the_app_s_broker(hub: &ServiceHandle, port: u16, token: &str) {
 }
 
 fn the_examples_work(hub: &ServiceHandle, port: u16, token: &str) {
-    let (head, body) = ask(port, "GET /dashboard", &[], "");
-    assert!(
-        head.contains("404") && body.contains("Zatím tu není"),
-        "{head}\n{body}"
-    );
+    wait_for("dashboard of the starter flow", || {
+        status(port, "GET /dashboard/", &[]) == 200
+    });
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gui/node-red/tower/examples");
     let (_, offered) = ask(
         port,
@@ -279,7 +279,6 @@ fn the_examples_work(hub: &ServiceHandle, port: u16, token: &str) {
         deploy(port, token, &std::fs::read_to_string(path).unwrap());
     }
     assert!(names.len() >= 3, "{names:?}");
-    wait_for("dashboard", || status(port, "GET /dashboard/", &[]) == 200);
     let (head, body) = ask(port, "GET /dashboard/_setup", &[], "");
     assert!(
         head.contains("200") && body.contains("socketio"),
@@ -320,4 +319,10 @@ fn a_flow_that_ends_it_is_shown_and_not_run(hub: &ServiceHandle, port: u16, toke
     assert!(said("Node-RED ended: Error: bang"), "{log:?}");
     // The editor is there to repair it with; deploying runs the flows again.
     assert_eq!(status(port, "GET /flows", &[token]), 200);
+    // No flow runs, so none makes the dashboard: the page says how to get one.
+    let (head, body) = ask(port, "GET /dashboard", &[], "");
+    assert!(
+        head.contains("404") && body.contains("Zatím tu není"),
+        "{head}\n{body}"
+    );
 }

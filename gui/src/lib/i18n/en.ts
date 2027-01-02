@@ -196,8 +196,7 @@ export const en = {
     noEvents: "Nothing yet. A press of a button, or a movement, appears here at once.",
     older: "Show older",
     span: "Time shown",
-    spans: { "1": "1 h", "6": "6 h", "24": "24 h", "168": "7 d", "720": "30 d" },
-    stats: "min {min} · mean {mean} · max {max}",
+    spans: { "1": "1 h", "6": "6 h", "24": "24 h", "168": "7 d", "720": "30 d", "2160": "90 d", "8760": "1 y" },
     collecting: "Collecting values. The chart draws itself as the node reports.",
     settingsSleeping:
       "The node keeps these in its memory. It sleeps between its reports and takes a change at the next one, within {time}.",
@@ -481,6 +480,11 @@ export const en = {
     leftOut: "Left out, only if: {condition}",
     tooSoon: "Left out: it ran a moment ago",
     told: "Told you: {text}",
+  },
+  charts: {
+    hint: "Drag a chart to move in time. Zoom with {key} + scroll or a pinch, or choose a part with Shift + drag.",
+    line: "Show it as a line in the charts",
+    enlarge: "Enlarge the chart",
   },
   history: {
     title: "History",

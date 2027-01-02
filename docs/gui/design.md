@@ -133,6 +133,11 @@ itself, not even the only one there is (the supervisor, `tower_hub`).
   time; one that does something has its controls. At most four controls: the node's page has all of them.
 - How much time the charts show is one choice for the whole app (`lib/view.svelte.ts`). A chart that ends now is no
   longer than the history: on the first day it grows from ten minutes to the whole of it (`soFar`).
+- The charts of a page share one stretch of time (`lib/span.svelte.ts`), and it is moved in any of them
+  (`lib/moving.ts`): a drag moves, Ctrl or Cmd with the wheel and a pinch zoom, Shift with a drag chooses a part, and
+  the keys do the same. Plain scrolling stays the page's. It ends at now and begins where the history does; *Now*
+  leads back, and its place is kept, so that nothing moves under the pointer. The lines at the least, the mean and
+  the greatest value are one choice for the whole app too.
 - What a node has is its table without the sensors and relays that it never said anything of (`fitted` in
   `lib/props.ts`): a climate monitor with the Core Module alone is a thermometer, here and on every other page.
 - Below the shortest column: what happened last, at any node.
@@ -209,7 +214,7 @@ What most of the old flows did, as a form. The engine is `crates/rules`, the ser
 One choice of the nodes and of the time holds for the whole page. **Values**: a chart for each quantity with a
 line for each node, its colour the same wherever it is, the lowest, mean, highest and last value in a table;
 what is switched on and off as stretches of time; and how strong the gateway heard each node. **Events**: how
-many over time, and the list. Going back in time is step by step; the export is a CSV of what is shown, or of
+many over time, and the list. Time is moved in the charts, or step by step with the arrows; the export is a CSV of what is shown, or of
 everything.
 
 ### Messages
@@ -341,7 +346,9 @@ Svelte 5 and TypeScript, no other framework, and no router: `lib/nav.svelte.ts` 
 - **Numbered lines** (the console, the messages, the logs of Node-RED and of the rules) share `seq-feed`: load
   once, follow the event, load again after a gap.
 - **Charts** (`TimeChart`, `ActivityChart`, `Sparkline`) are SVG of ours: one axis, the colour belongs to the node
-  or to the quantity, the same values by mouse and by keyboard, and a gap where a node was silent.
+  or to the quantity, the same values by mouse and by keyboard, and a gap where a node was silent. More of the
+  history is read than a chart shows (`reading` in `lib/chart.ts`), so one that is moved has its values at once, and
+  few moves ask again. `Enlarge` shows the same chart over the whole window.
 
 State never changes the weight of a font; colours of status come with a word; cards never cut what is in them.
 

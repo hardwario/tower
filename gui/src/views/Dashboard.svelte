@@ -6,10 +6,12 @@
   import Failure from "../lib/components/Failure.svelte";
   import HoursControl from "../lib/components/HoursControl.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import NowButton from "../lib/components/NowButton.svelte";
   import PageHead from "../lib/components/PageHead.svelte";
   import { t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
   import { countText } from "../lib/props";
+  import { Span } from "../lib/span.svelte";
   import type { Node } from "../lib/types";
   import Arrange from "./dashboard/Arrange.svelte";
   import FirstSteps from "./dashboard/FirstSteps.svelte";
@@ -21,6 +23,8 @@
   const hidden = $derived(live.cards.filter((c) => c.hidden).map((c) => c.addr));
   const cards = $derived(arranged(nodes, live.cards).filter((n) => !hidden.includes(n.addr_num)));
   let arranging = $state(false);
+  /** The charts move together. */
+  const span = new Span();
 
   const CARD = 380;
   const GAP = 16;
@@ -45,7 +49,7 @@
   function about(node: Node): number {
     const table = live.tableOf(node);
     const controls = (table?.props ?? []).filter((p) => p.access === "control").length;
-    return (controls && node.kind === "actuator" ? 90 : 270) + Math.min(controls, 4) * 56;
+    return (controls && node.kind === "actuator" ? 90 : 300) + Math.min(controls, 4) * 56;
   }
 
   /** Whoever had nodes before is not shown the way to the first one, unless there really is none left. */
@@ -68,10 +72,11 @@
     {#if arranging && nodes.length}
       <button class="btn primary" type="button" data-action="arranged" onclick={() => (arranging = false)}>{t().dashboard.arranged}</button>
     {:else if nodes.length}
+      <NowButton {span} />
       <button class="btn ghost" type="button" data-action="arrange" onclick={() => (arranging = true)}>
         <Icon name="grid" size={14} />{t().dashboard.arrange}
       </button>
-      <HoursControl />
+      <HoursControl {span} />
     {/if}
   </PageHead>
 
@@ -87,7 +92,7 @@
       <div class="width" bind:clientWidth={width}></div>
       {#each columns as column, i (i)}
         <div class="column">
-          {#each column.nodes as node (node.addr)}<NodeCard {node} />{/each}
+          {#each column.nodes as node (node.addr)}<NodeCard {node} {span} />{/each}
           {#if column === last}
             <section class="card events">
               <h2>{t().node.events}</h2>

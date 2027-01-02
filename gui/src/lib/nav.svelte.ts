@@ -30,7 +30,7 @@ export const PAGES: { key: Tab; icon: IconName }[] = [
   { key: "manual", icon: "book" },
 ];
 
-const MAC = /^Mac/.test(navigator.platform);
+export const MAC = /^Mac/.test(navigator.platform);
 
 /** The key of a page, with Command or Ctrl: the first nine by their place, the settings as in other programs. */
 const keyOf = (page: Tab) => (page === "settings" ? "," : String(PAGES.findIndex((p) => p.key === page) + 1));

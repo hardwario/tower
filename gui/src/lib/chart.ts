@@ -40,6 +40,29 @@ export function filled(span: number, age: number): number {
   return Math.min(span, STEPS.find((s) => s >= Math.max(age, 10 * MINUTE)) ?? span);
 }
 
+/** How long a bar stands for, in a chart of `bars` bars at the most over `span` seconds: a round time. */
+export function stretchOf(span: number, bars: number): number {
+  return STEPS.find((s) => s >= span / bars) ?? 365 * DAY;
+}
+
+/** The last round `step` of the clock on the wall at or before `ts`. */
+export function clockFloor(ts: number, step: number): number {
+  const zone = -60 * new Date(ts * 1000).getTimezoneOffset();
+  return Math.floor((ts + zone) / step) * step - zone;
+}
+
+/**
+ * What is read of the history for the `span` seconds before `end`, or before now: more than is shown, so that
+ * a chart that is moved or made longer has values at once; and the same for small moves, so that not each of
+ * them reads it again. As fine as `points` points in what is shown.
+ */
+export function reading(span: number, end: number | null, points: number): { from: number | null; length: number; points: number } {
+  const whole = 2 ** Math.ceil(Math.log2(span));
+  if (end === null) return { from: null, length: whole, points: 2 * points };
+  const half = whole / 2;
+  return { from: Math.floor((end - span) / half) * half - half / 2, length: 2 * whole, points: 4 * points };
+}
+
 /** The room a label under the axis needs, in pixels. */
 export const TICK_WIDTH = 62;
 
@@ -48,16 +71,29 @@ export function timeTicks(from: number, to: number, count: number): { ticks: num
   const step = STEPS.find((s) => (to - from) / s <= count) ?? 365 * DAY;
   const ticks: number[] = [];
   const days = Math.max(1, step / DAY);
-  const begin = new Date(from * 1000);
-  const [year, month] = [begin.getFullYear(), begin.getMonth()];
+  const since = new Date(from * 1000);
+  const [year, month] = [since.getFullYear(), since.getMonth()];
   // Counted from a fixed day, so that the ticks stay where they are while the time passes.
-  const first = begin.getDate() - ((Date.UTC(year, month, begin.getDate()) / 1000 / DAY) % days);
+  const first = since.getDate() - ((Date.UTC(year, month, since.getDate()) / 1000 / DAY) % days);
   for (let day = first; new Date(year, month, day).getTime() / 1000 <= to; day += days) {
     // By the clock on the wall: the day on which it changes has an hour more or less.
-    for (let s = 0; s < DAY; s += step) ticks.push(new Date(year, month, day, 0, 0, s).getTime() / 1000);
+    const midnight = new Date(year, month, day).getTime() / 1000;
+    const begin = Math.max(0, Math.floor((from - midnight - HOUR) / step) * step);
+    for (let s = begin; s < Math.min(DAY, to - midnight + 2 * HOUR); s += step) {
+      ticks.push(new Date(year, month, day, 0, 0, s).getTime() / 1000);
+    }
   }
   // Once each: two times of the hour that the clock leaves out in spring are the same moment.
   return { ticks: [...new Set(ticks)].filter((t) => t >= from && t <= to), step };
+}
+
+/** What a chart draws from `from` to `to`: the points in it, and the next one on each side, where its line goes. */
+export function within(points: Point[], from: number, to: number): { shown: Point[]; drawn: Point[] } {
+  const first = points.findIndex((p) => p[0] >= from);
+  if (first < 0) return { shown: [], drawn: points.slice(-1) };
+  const after = points.findIndex((p) => p[0] > to);
+  const end = after < 0 ? points.length : after;
+  return { shown: points.slice(first, end), drawn: points.slice(Math.max(0, first - 1), end + 1) };
 }
 
 /** The pieces of a line: it breaks where nothing was said for longer than `gap` seconds. */
@@ -117,6 +153,7 @@ export function heldOn(values: Values, from: number, to: number): [number, numbe
   const all: [number, number][] = [];
   let since = values.before ? from : null;
   for (const [ts, , min, max] of values.points) {
+    if (ts > to) break;
     if (ts < from) {
       since = max ? from : null;
       continue;

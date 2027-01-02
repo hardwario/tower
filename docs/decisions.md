@@ -117,6 +117,10 @@ carried along for the sake of the past; but the mechanisms are to be ready on th
 
 D29 to D34 were GD1 to GD6 in the GUI's own list until 2026-12-15 (T48).
 
+- **D50. The charts of TOWER Playground and those of tower-bridge.** tower-bridge's could be dragged, zoomed and made
+  large, Playground's could not. They learn it (T87), as they are: SVG of our own, which already draws many nodes, a
+  relay's steps and what happened. Passed over: leaving them; tower-bridge's chart with the library it is drawn with
+  (uPlot), a second way to draw the same. 2027-01-02.
 - **D49. TOWER Playground on Windows: an installer, and a folder in a zip beside it.** Until Node-RED came it was one
   exe to copy anywhere; Node.js, Node-RED and the firmware images lie beside the program now. The installer (NSIS,
   Tauri's own) is the one file most users want: for the user alone, so without an administrator, with an entry in the

@@ -1,18 +1,22 @@
 <script lang="ts">
-  // How often something happened: a bar for each stretch of the time, and how many it was at the pointer.
+  // How often something happened: a bar for each stretch of the time, and how many it was at the pointer. It is
+  // moved and zoomed like the other charts.
   import { TICK_WIDTH, timeTicks } from "../chart";
   import { chartTimes } from "../format";
   import type { Window } from "../history.svelte";
   import { i18n, plural, t } from "../i18n/index.svelte";
   import type { Counted } from "../activity.svelte";
+  import { movedByKey, moving } from "../moving";
+  import type { Span } from "../span.svelte";
 
   let {
     activity,
+    span,
     window,
     color = "var(--c2)",
     height = 96,
     label,
-  }: { activity: Counted; window: Window; color?: string; height?: number; /** What is counted. */ label: string } = $props();
+  }: { activity: Counted; span: Span; window: Window; color?: string; height?: number; /** What is counted. */ label: string } = $props();
 
   const BOTTOM = 20;
   const TOP = 4;
@@ -23,7 +27,7 @@
   const x = $derived((ts: number) => ((ts - window.from) / (window.to - window.from)) * width);
   const most = $derived(Math.max(1, ...activity.counts.map(([, n]) => n)));
   const slot = $derived((activity.stretch / (window.to - window.from)) * width);
-  const bar = $derived(Math.max(1.5, Math.min(10, slot - 2)));
+  const bar = $derived(Math.max(1.5, Math.min(14, slot - 2)));
   const bars = $derived(
     activity.counts.map(([ts, n]) => {
       const h = Math.max(3, (n / most) * (height - BOTTOM - TOP));
@@ -44,7 +48,7 @@
   function onkeydown(e: KeyboardEvent) {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (e.key === "Escape") pointer = null;
-    if (by === undefined) return;
+    if (movedByKey(span, e) || by === undefined) return;
     e.preventDefault();
     pointer = Math.min(width - 1, Math.max(0, (pointer ?? width) + by * slot));
   }
@@ -56,8 +60,9 @@
   role="img"
   aria-label={label}
   tabindex="0"
+  {@attach moving(span, () => ({ left: 0, width, window }))}
   bind:clientWidth={width}
-  onpointermove={(e) => (pointer = e.clientX - e.currentTarget.getBoundingClientRect().left)}
+  onpointermove={(e) => (pointer = e.buttons ? null : e.clientX - e.currentTarget.getBoundingClientRect().left)}
   onpointerleave={() => (pointer = null)}
   onblur={() => (pointer = null)}
   {onkeydown}
@@ -74,6 +79,12 @@
           <text class="tick" x={x(ts)} y={height - 5} text-anchor="middle">{time.tick(ts)}</text>
         {/if}
       {/each}
+      {#if !bars.length}
+        <text class="tick" x={width / 2} y={height / 2} text-anchor="middle">{t().history.nothing}</text>
+      {/if}
+      {#if span.choosing}
+        <rect class="choosing" x={x(span.choosing.from)} y={TOP} width={x(span.choosing.to) - x(span.choosing.from)} height={height - BOTTOM - TOP} />
+      {/if}
     </svg>
     {#if under}
       <div class={["tip", { flip: under.x > width / 2 }]} style:left="{under.x}px">
@@ -89,6 +100,17 @@
     position: relative;
     min-width: 0;
     border-radius: var(--radius-sm);
+    cursor: crosshair;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .activity:global(.moving) {
+    cursor: grabbing;
+  }
+  .choosing {
+    fill: var(--series-band);
+    stroke: var(--series);
   }
   svg {
     display: block;

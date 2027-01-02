@@ -1,5 +1,5 @@
 // A user who does anything: walks over the pages of the browser preview at random, clicks, chooses, types
-// (nonsense, too) and presses keys, in a situation that is random as well. For what nobody thought of a case
+// (nonsense, too), drags charts and presses keys, in a situation that is random as well. For what nobody thought of a case
 // for (ui-cases.ts); what it finds becomes one. It fails on what the smoke test fails on, and on a page that
 // went away.
 //
@@ -36,7 +36,7 @@ const SITUATIONS: Record<string, string[]> = {
   theme: ["dark"],
 };
 const WORDS = ["", " ", "0", "-5", "21.5", "99999999", "1e9", "12:30", "#ff00aa", "a/b#+", "ž☃ <b>", "x".repeat(300)];
-const KEYS = ["Escape", "Enter", "Tab", "Space", "ArrowDown", "ArrowUp", "ArrowRight", "Delete", "End", "Home", "?"];
+const KEYS = ["Escape", "Enter", "Tab", "Space", "ArrowDown", "ArrowUp", "ArrowRight", "Delete", "End", "Home", "?", "+", "-", "0", "Shift+ArrowLeft"];
 
 /** Numbers from 0 to 1 that follow from `seed` (mulberry32). */
 function dice(seed: number): () => number {
@@ -74,6 +74,26 @@ function use([where, which, how]: number[], words: string[]): string {
   return done;
 }
 
+/** Drag in one of the charts, or turn the wheel over it, with or without a key held. */
+async function moveChart(page: Page, roll: () => number): Promise<string> {
+  const charts = await page.locator(".chart:visible, .activity:visible, .switched ul:visible").all();
+  const box = charts.length ? await charts[Math.floor(roll() * charts.length)].boundingBox().catch(() => null) : null;
+  if (!box) return "no chart";
+  const at = () => [box.x + roll() * box.width, box.y + roll() * box.height] as const;
+  const [key, wheel] = [["Shift", "Control", null][Math.floor(roll() * 3)], roll() < 0.5];
+  if (key) await page.keyboard.down(key);
+  await page.mouse.move(...at());
+  if (wheel) {
+    await page.mouse.wheel(0, roll() * 600 - 300);
+  } else {
+    await page.mouse.down();
+    await page.mouse.move(...at(), { steps: 3 });
+    await page.mouse.up();
+  }
+  if (key) await page.keyboard.up(key);
+  return `${key ?? "plain"} ${wheel ? "wheel" : "drag"} in a chart`;
+}
+
 /** One walk: what went wrong, after which steps. */
 async function walk(page: Page, seed: number): Promise<string | null> {
   const roll = dice(seed);
@@ -101,6 +121,7 @@ async function walk(page: Page, seed: number): Promise<string | null> {
       trail.push(`key ${key}`);
       await page.keyboard.press(key);
     }
+    if (roll() < 0.1) trail.push(await moveChart(page, roll));
     if (roll() < 0.3) await page.waitForTimeout(roll() * 150);
     if (i % 20 === 0) {
       await page.waitForTimeout(100); // a chart follows a new width a moment later

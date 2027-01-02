@@ -6,11 +6,13 @@
   import { chartTimes, runningFor } from "../../lib/format";
   import { followHistory } from "../../lib/history.svelte";
   import { fill, i18n, t } from "../../lib/i18n/index.svelte";
+  import { moving } from "../../lib/moving";
+  import type { Span } from "../../lib/span.svelte";
   import type { Snippet } from "svelte";
   import type { Line } from "./QuantityCard.svelte";
 
   /** `tools`: what stands beside the title. */
-  let { lines, span, tools }: { lines: Line[]; span: { seconds: number; end: number | null }; tools?: Snippet } = $props();
+  let { lines, span, tools }: { lines: Line[]; span: Span; tools?: Snippet } = $props();
 
   const history = followHistory(() => ({
     series: lines.map((l) => ({ addr: l.node.addr_num, prop: l.prop.name })),
@@ -20,6 +22,9 @@
   }));
   let width = $state(0);
   const { from, to } = $derived(history.window);
+  /** Where the strips are: under each other, as is the axis below them. */
+  let axis = $state<HTMLElement>();
+  const plot = () => ({ left: axis?.offsetLeft ?? 0, width, window: history.window });
   const share = $derived((ts: number) => (100 * (ts - from)) / (to - from));
   const rows = $derived(
     lines.flatMap((line) => {
@@ -41,7 +46,7 @@
   {#if history.error !== null}
     <Failure error={history.error} />
   {:else}
-    <ul class={{ old: history.loading }}>
+    <ul class={{ old: history.loading }} {@attach moving(span, plot)}>
       {#each rows as r (`${r.node.addr_num}/${r.prop.name}`)}
         <li>
           <span class="name" title={r.name}>{r.name}</span>
@@ -55,13 +60,16 @@
                 title={fill(t().history.between, { from: said.moment(a), to: said.moment(b) })}
               ></span>
             {/each}
+            {#if span.choosing}
+              <span class="choosing" style:left="{share(span.choosing.from)}%" style:width="{share(span.choosing.to) - share(span.choosing.from)}%"></span>
+            {/if}
           </span>
           <span class="total muted tabular">{r.total ? runningFor(t(), r.total) : t().history.notOn}</span>
         </li>
       {/each}
       <li class="axis" aria-hidden="true">
         <span class="name"></span>
-        <span class="times" bind:clientWidth={width}>
+        <span class="times" bind:this={axis} bind:clientWidth={width}>
           {#each times as ts (ts)}
             {#if share(ts) > 3 && share(ts) < 97}
               <span class="tick" style:left="{share(ts)}%">{said.tick(ts)}</span>
@@ -96,15 +104,26 @@
     color: var(--text-muted);
   }
   ul {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 8px;
     margin: 0;
     padding: 0;
     list-style: none;
+    cursor: crosshair;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
   }
-  .old {
-    opacity: 0.6;
+  ul:global(.moving) {
+    cursor: grabbing;
+  }
+  .choosing {
+    position: absolute;
+    inset: 0 auto;
+    background: var(--series-band);
+    outline: 1px solid var(--series);
   }
   li {
     display: flex;

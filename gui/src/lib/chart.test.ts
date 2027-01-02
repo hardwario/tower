@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { filled, heldOn, holding, linePath, nearest, pieces, stats, timeTicks, valueTicks, type Point } from "./chart";
+import {
+  clockFloor,
+  filled,
+  heldOn,
+  holding,
+  linePath,
+  nearest,
+  pieces,
+  reading,
+  stats,
+  stretchOf,
+  timeTicks,
+  valueTicks,
+  within,
+  type Point,
+} from "./chart";
 
 const at = (ts: number, v = 0): Point => [ts, v, v, v];
 
@@ -114,4 +129,52 @@ describe("what was on", () => {
   it("counts a point that stands for both as on", () => {
     expect(heldOn(values([[10, 0.4, 0, 1], at(20, 0)]), 0, 40)).toEqual([[10, 20]]);
   });
+});
+
+describe("what is read for a window", () => {
+  it("reaches beyond it on both sides, is fine enough, and seldom changes while it moves", () => {
+    for (const span of [300, 3600, 5000, 86_400, 30 * 86_400]) {
+      const asked = new Set<number>();
+      for (let moved = 0; moved < span; moved += span / 97) {
+        const end = 1_800_000_000 + Math.round(moved);
+        const { from, length, points } = reading(span, end, 400);
+        if (from === null) throw new Error("it ends at a time");
+        expect(from).toBeLessThanOrEqual(end - span - span / 4);
+        expect(from + length).toBeGreaterThanOrEqual(end + span / 4);
+        expect(length / points).toBeLessThanOrEqual(span / 400);
+        expect(Number.isInteger(from)).toBe(true);
+        asked.add(from);
+      }
+      expect(asked.size).toBeLessThanOrEqual(3);
+    }
+    expect(reading(86_400, null, 400)).toEqual({ from: null, length: 131_072, points: 800 });
+  });
+
+  it("draws the points in it, and its line goes on to the next ones", () => {
+    const points = [at(10), at(20), at(30), at(40)];
+    const ts = (all: Point[]) => all.map((p) => p[0]);
+    const { shown, drawn } = within(points, 15, 30);
+    expect([ts(shown), ts(drawn)]).toEqual([[20, 30], [10, 20, 30, 40]]);
+    expect(ts(within(points, 0, 100).drawn)).toEqual([10, 20, 30, 40]);
+    // Between two points, after the last, before the first.
+    expect([ts(within(points, 22, 28).shown), ts(within(points, 22, 28).drawn)]).toEqual([[], [20, 30]]);
+    expect(ts(within(points, 50, 60).drawn)).toEqual([40]);
+    expect(ts(within(points, 0, 5).drawn)).toEqual([10]);
+    expect(within([], 0, 5)).toEqual({ shown: [], drawn: [] });
+  });
+});
+
+it("a bar stands for a round stretch of the clock on the wall", () => {
+  expect(stretchOf(86_400, 48)).toBe(1800);
+  expect(stretchOf(7 * 86_400, 48)).toBe(6 * 3600);
+  expect(stretchOf(600, 48)).toBe(60);
+  const noon = new Date(2027, 5, 7, 12, 34, 56).getTime() / 1000;
+  expect(clockFloor(noon, 86_400)).toBe(new Date(2027, 5, 7).getTime() / 1000);
+  expect(clockFloor(noon, 1800)).toBe(new Date(2027, 5, 7, 12, 30).getTime() / 1000);
+});
+
+it("what comes after the time shown is not on yet", () => {
+  const values = { addr: 1, prop: "power-relay", before: 0, points: [at(10, 1), at(20, 0), at(70, 1), at(80, 0)] };
+  expect(heldOn(values, 0, 50)).toEqual([[10, 20]]);
+  expect(heldOn(values, 15, 75)).toEqual([[15, 20], [70, 75]]);
 });

@@ -1,15 +1,22 @@
-// How much time the charts show: one choice for the whole app, remembered on this machine.
+// What the charts show: how much time, and which lines beside the values. One choice for the whole app,
+// remembered on this machine.
 
 import { filled } from "./chart";
 import { live } from "./live.svelte";
 
-export const HOURS = ["1", "6", "24", "168", "720"] as const;
+export const HOURS = ["1", "6", "24", "168", "720", "2160", "8760"] as const;
 export type Hours = (typeof HOURS)[number];
 
-const KEY = "tower-playground.chart.hours";
+/** A line across the chart: at the least, the mean and the greatest of the values shown. */
+export const LEVELS = ["min", "mean", "max"] as const;
+export type Level = (typeof LEVELS)[number];
+
+const TIME = "tower-playground.chart.hours";
+const LINES = "tower-playground.chart.levels";
 
 class View {
-  private kept = $state<Hours>(read());
+  private kept = $state<Hours>(HOURS.find((h) => h === stored(TIME)) ?? "24");
+  levels = $state.raw<Level[]>(LEVELS.filter((l) => stored(LINES)?.split(",").includes(l)));
   /** In seconds, of a chart that ends now. */
   readonly span = $derived(soFar(Number(this.kept) * 3600));
 
@@ -19,11 +26,13 @@ class View {
 
   set hours(hours: Hours) {
     this.kept = hours;
-    try {
-      localStorage.setItem(KEY, hours);
-    } catch {
-      // Private mode: the choice lasts as long as the window.
-    }
+    store(TIME, hours);
+  }
+
+  /** Draw a line, or no longer. */
+  toggle(level: Level): void {
+    this.levels = LEVELS.filter((l) => this.levels.includes(l) !== (l === level));
+    store(LINES, this.levels.join());
   }
 }
 
@@ -32,11 +41,19 @@ export function soFar(span: number): number {
   return live.since === null ? span : filled(span, live.nowMs / 1000 - live.since);
 }
 
-function read(): Hours {
+function stored(key: string): string | null {
   try {
-    return HOURS.find((h) => h === localStorage.getItem(KEY)) ?? "24";
+    return localStorage.getItem(key);
   } catch {
-    return "24";
+    return null;
+  }
+}
+
+function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode: the choice lasts as long as the window.
   }
 }
 

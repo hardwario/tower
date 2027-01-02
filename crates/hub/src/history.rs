@@ -57,7 +57,7 @@ const WRITE_EVERY: Duration = Duration::from_secs(1);
 /// How often what is too old goes.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// The most points a series is answered with, and the most events.
-pub const MAX_POINTS: u32 = 2000;
+pub const MAX_POINTS: u32 = 4000;
 pub const MAX_EVENTS: u32 = 1000;
 
 /// A property of a node.

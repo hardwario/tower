@@ -287,6 +287,12 @@ textarea {
   color: var(--text-muted);
 }
 
+/* A chart whose values are read again, when that takes a while. */
+.old {
+  opacity: 0.6;
+  transition: opacity 0.15s 0.3s;
+}
+
 .small {
   font-size: 12px;
 }

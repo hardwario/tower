@@ -7,7 +7,8 @@
     disabled = false,
   }: {
     options: { value: T; label: string }[];
-    value: T;
+    /** `null`: none of them. */
+    value: T | null;
     label: string;
     onchange: (v: T) => void;
     disabled?: boolean;
@@ -21,19 +22,19 @@
     if (step === undefined || disabled) return;
     e.preventDefault();
     const i = options.findIndex((o) => o.value === value);
-    const next = options[(i + step + options.length) % options.length];
+    const next = i < 0 ? options[step > 0 ? 0 : options.length - 1] : options[(i + step + options.length) % options.length];
     onchange(next.value);
     queueMicrotask(() => group.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
   }
 </script>
 
 <div class="seg" role="radiogroup" aria-label={label} tabindex="-1" bind:this={group} {onkeydown}>
-  {#each options as o (o.value)}
+  {#each options as o, i (o.value)}
     <button
       type="button"
       role="radio"
       aria-checked={o.value === value}
-      tabindex={o.value === value ? 0 : -1}
+      tabindex={o.value === value || (value === null && i === 0) ? 0 : -1}
       class={{ active: o.value === value }}
       {disabled}
       onclick={() => onchange(o.value)}>{o.label}</button

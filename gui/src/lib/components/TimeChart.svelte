@@ -12,14 +12,18 @@
 <script lang="ts">
   // Values over time: a line for each series, and what it was at the pointer. A single line has its least
   // and greatest values around it where a point stands for many; a value that is reported when it changes
-  // (a relay) goes in steps.
-  import { holding, linePath, nearest, pieces, TICK_WIDTH, timeTicks, valueTicks } from "../chart";
+  // (a relay) goes in steps. It is moved and zoomed in place (`moving.ts`).
+  import { holding, linePath, nearest, pieces, stats, TICK_WIDTH, timeTicks, valueTicks, within } from "../chart";
   import { chartTimes } from "../format";
   import type { Window } from "../history.svelte";
-  import { i18n } from "../i18n/index.svelte";
+  import { i18n, t } from "../i18n/index.svelte";
+  import { movedByKey, moving, timeAt } from "../moving";
+  import type { Span } from "../span.svelte";
+  import { LEVELS, view } from "../view.svelte";
 
   let {
     series,
+    span,
     window,
     gap,
     format,
@@ -29,9 +33,11 @@
     height = 220,
     indent = 14,
     label,
-    at = $bindable(null),
   }: {
     series: ChartSeries[];
+    /** The time that the charts of the page share. */
+    span: Span;
+    /** What there are values for of it. */
     window: Window;
     /** A line breaks where nothing was said for this long (seconds). */
     gap: number;
@@ -46,8 +52,6 @@
     indent?: number;
     /** What the chart shows, for a screen reader. */
     label: string;
-    /** The time pointed at (Unix seconds): charts one above another share it. */
-    at?: number | null;
   } = $props();
 
   const TOP = 10;
@@ -59,12 +63,16 @@
   let mine = $state(false);
 
   const visible = $derived(
-    series.map((s) => ({ ...s, points: s.values.points.filter((p) => p[0] >= window.from && p[0] <= window.to) })),
+    series.map((s) => {
+      const { shown, drawn } = within(s.values.points, window.from, window.to);
+      return { ...s, points: shown, drawn, before: holding(s.values, window.from) };
+    }),
   );
   const ticks = $derived.by(() => {
     if (bool) return [0, 1];
-    const all = visible.flatMap((s) => s.points);
-    const held = step ? visible.flatMap((s) => (s.values.before === null ? [] : [s.values.before])) : [];
+    // Between two points far apart, zoomed in, there is only the line from one to the other.
+    const all = visible.flatMap((s) => (s.points.length ? s.points : pieces(s.drawn, gap).filter((p) => p.length > 1).flat()));
+    const held = step ? visible.flatMap((s) => (s.before === null ? [] : [s.before])) : [];
     const low = Math.min(...all.map((p) => p[2]), ...held);
     const high = Math.max(...all.map((p) => p[3]), ...held);
     const fine = decimals(Math.max(Math.abs(low), Math.abs(high)));
@@ -83,11 +91,11 @@
   const times = $derived(timeTicks(window.from, window.to, Math.max(2, Math.floor(plot.w / TICK_WIDTH))));
 
   const lines = $derived(
-    visible.map((s) => {
-      let points = s.points;
+    (ticks.length ? visible : []).map((s) => {
+      let points = step ? s.points : s.drawn;
       if (step) {
         // It holds from before the beginning, and until now.
-        if (s.values.before !== null) points = [[window.from, s.values.before, s.values.before, s.values.before], ...points];
+        if (s.before !== null) points = [[window.from, s.before, s.before, s.before], ...points];
         const last = points.at(-1);
         if (last) points = [...points, [window.to, last[3], last[3], last[3]]];
       }
@@ -109,10 +117,20 @@
     }),
   );
 
+  /** The lines at the least, the mean and the greatest value of each. */
+  const levels = $derived(
+    step
+      ? []
+      : visible.flatMap((s) => {
+          const of = stats(s.points);
+          return of ? LEVELS.filter((l) => view.levels.includes(l)).map((l) => ({ level: l, y: y(of[l]), color: s.color })) : [];
+        }),
+  );
+
   /** What each series was at the time pointed at, which is that of the nearest thing said. */
   const under = $derived.by(() => {
-    if (at === null || at < window.from || at > window.to) return null;
-    const ts = at;
+    const ts = span.at;
+    if (ts === null || ts < window.from || ts > window.to) return null;
     const near = visible.map((s) => nearest(s.points, ts)?.[0]).filter((t) => t !== undefined);
     if (!near.length && !step) return null;
     const moment = step ? ts : near.reduce((best, n) => (Math.abs(n - ts) < Math.abs(best - ts) ? n : best));
@@ -124,26 +142,27 @@
     return { at: moment, x: x(moment), rows: rows.filter((r) => r.value !== null) };
   });
 
-  const within = (ts: number) => Math.min(window.to, Math.max(window.from, ts));
+  const place = () => ({ left, width: plot.w, window });
 
   function onpointermove(e: PointerEvent & { currentTarget: HTMLElement }) {
-    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    if (e.buttons) return;
     mine = true;
-    at = within(window.from + ((px - left) / plot.w) * (window.to - window.from));
+    span.at = timeAt(e.currentTarget, place(), e.clientX);
   }
 
   function leave() {
     mine = false;
-    at = null;
+    span.at = null;
   }
 
   function onkeydown(e: KeyboardEvent) {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-    if (e.key === "Escape") leave();
+    if (movedByKey(span, e)) return;
     if (by === undefined) return;
     e.preventDefault();
     mine = true;
-    at = within((at ?? window.to) + (by * (window.to - window.from)) / 60);
+    const ts = (span.at ?? window.to) + (by * (window.to - window.from)) / 60;
+    span.at = Math.min(window.to, Math.max(window.from, ts));
   }
 
   const time = $derived(chartTimes(i18n.locale));
@@ -155,6 +174,7 @@
   role="img"
   aria-label={label}
   tabindex="0"
+  {@attach moving(span, place)}
   bind:clientWidth={width}
   {onpointermove}
   onpointerleave={leave}
@@ -172,11 +192,24 @@
           <text class="tick" x={x(ts)} y={height - 7} text-anchor="middle">{time.tick(ts)}</text>
         {/if}
       {/each}
-      {#each lines as l, i (i)}
-        {#each l.band as d (d)}<path class="band" {d} fill={l.color} />{/each}
-        {#each l.line as d (d)}<path class="line" {d} stroke={l.color} />{/each}
-        {#each l.dots as [cx, cy] (cx)}<circle {cx} {cy} r="2.5" fill={l.color} />{/each}
+      <!-- The lines go on beside the plot, which cuts them. -->
+      <svg x={left - 1} width={plot.w + 2} {height} viewBox="{left - 1} 0 {plot.w + 2} {height}">
+        {#each lines as l, i (i)}
+          {#each l.band as d (d)}<path class="band" {d} fill={l.color} />{/each}
+          {#each l.line as d (d)}<path class="line" {d} stroke={l.color} />{/each}
+          {#each l.dots as [cx, cy] (cx)}<circle {cx} {cy} r="2.5" fill={l.color} />{/each}
+        {/each}
+      </svg>
+      {#each levels as l, i (i)}
+        <line class={["level", l.level]} x1={left} x2={left + plot.w} y1={l.y} y2={l.y} stroke={l.color} />
       {/each}
+      {#if !ticks.length}
+        <text class="tick" x={left + plot.w / 2} y={TOP + plot.h / 2} text-anchor="middle">{t().history.nothing}</text>
+      {/if}
+      {#if span.choosing}
+        {const from = $derived(Math.max(left, x(span.choosing.from)))}
+        <rect class="choosing" x={from} y={TOP} width={Math.max(0, Math.min(left + plot.w, x(span.choosing.to)) - from)} height={plot.h} />
+      {/if}
       {#if under}
         <line class="cross" x1={under.x} x2={under.x} y1={TOP} y2={TOP + plot.h} />
         {#each under.rows as row, i (i)}
@@ -204,6 +237,14 @@
     position: relative;
     min-width: 0;
     border-radius: var(--radius-sm);
+    cursor: crosshair;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* (The class comes with a drag, from `moving.ts`.) */
+  .chart:global(.moving) {
+    cursor: grabbing;
   }
   svg {
     display: block;
@@ -224,6 +265,18 @@
   }
   .band {
     opacity: 0.12;
+  }
+  .level {
+    stroke-width: 1.25;
+    stroke-dasharray: 6 3;
+  }
+  .level.mean {
+    stroke-width: 1.5;
+    stroke-dasharray: 1.5 3;
+  }
+  .choosing {
+    fill: var(--series-band);
+    stroke: var(--series);
   }
   .cross {
     stroke: var(--axis);
