@@ -160,7 +160,7 @@ What a board on USB has to say: above its log as it runs, below its command line
 
 How other programs use your nodes:
 
-- **MQTT broker**: the address for any program that speaks MQTT, and the topics of each node ready to copy.
+- **MQTT broker**: the address for any program that speaks MQTT, and the topics of each node ready to copy. The broker runs without a Radio Dongle too, for example for TOWER Bridge.
 - **Home Assistant**: connect it to the broker, and it finds your nodes by itself, also those you add later. On another computer it needs the broker open to the network, and this computer's address, which the page then says.
 - **AI assistants**: Claude and others can look at your network, and with your permission change it. Then you can just say what you want: *"When somebody moves in the hall after dark, turn on the light for five minutes"* becomes a [rule](#rules).
 

@@ -160,7 +160,7 @@ To, co ma do powiedzenia płytka na USB: u góry jej dziennik na żywo, na dole 
 
 Jak inne programy korzystają z Twoich węzłów:
 
-- **Broker MQTT**: adres dla każdego programu, który obsługuje MQTT, i tematy każdego węzła gotowe do skopiowania.
+- **Broker MQTT**: adres dla każdego programu, który obsługuje MQTT, i tematy każdego węzła gotowe do skopiowania. Broker działa też bez Radio Dongle, na przykład dla TOWER Bridge.
 - **Home Assistant**: połącz go z brokerem, a sam znajdzie Twoje węzły, także te, które dodasz później. Na innym komputerze potrzebuje brokera otwartego dla sieci i adresu tego komputera, który strona wtedy podaje.
 - **Asystenci AI**: Claude i inni mogą zajrzeć do Twojej sieci, a za Twoją zgodą także ją zmieniać. Wtedy wystarczy powiedzieć, czego chcesz: *„Gdy po zmroku ktoś przejdzie przez przedpokój, włącz światło na pięć minut”* staje się [regułą](#reguły).
 

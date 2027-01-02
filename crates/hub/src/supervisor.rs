@@ -6,11 +6,12 @@
 //!
 //! One round of the loop, with the newest settings:
 //!
-//! 1. The chosen dongle is not plugged in, or none is chosen: `Asking`, look again every second.
-//! 2. It is: `Starting`, claim its port, start the bridge (`tower_mqtt::bridge`) on it.
-//! 3. It started: `Running`, relay its events. While the dongle is unplugged the bridge is kept
+//! 1. The embedded broker does not run: start it, with a dongle or without.
+//! 2. The chosen dongle is not plugged in, or none is chosen: `Asking`, look again every second.
+//! 3. It is: `Starting`, claim its port, start the bridge (`tower_mqtt::bridge`) on it.
+//! 4. It started: `Running`, relay its events. While the dongle is unplugged the bridge is kept
 //!    (its nodes stay visible, and it resumes by itself) and the state is `Asking` again.
-//! 4. Newer settings came, whichever they are, or the app is to flash the dongle: stop the bridge and begin
+//! 5. Newer settings came, whichever they are, or the app is to flash the dongle: stop the bridge and begin
 //!    the next round.
 //!
 //! What to do after a start that failed, or a bridge that ended:
@@ -26,9 +27,9 @@
 //!
 //! Newer settings end each of these waits. In remote mode the loop only waits for them.
 //!
-//! The embedded broker is the supervisor's, not the bridge's: the first start of the gateway starts it,
-//! the later bridges run on it, and MQTT clients stay connected over a change of the dongle or the
-//! prefix. A bridge that is stopped for another takes its retained topics with it. New settings of the
+//! The embedded broker is the supervisor's, not the bridge's: it runs from the first round on, the bridges
+//! run on it, and MQTT clients stay connected over a change of the dongle or the prefix. Without a gateway
+//! it serves what needs none: TOWER Bridge, the flows, other programs. The service's link reads it then too. A bridge that is stopped for another takes its retained topics with it. New settings of the
 //! broker itself start it again, and so does a crashed engine, whose topics nobody took back; remote
 //! mode ends it.
 //!
@@ -104,6 +105,7 @@ pub(crate) fn spawn(state: &ServiceState, hub: Sender<HubMsg>) -> std::io::Resul
         settings: state.settings(),
         tables: state.paths.tables(),
         broker: None,
+        announced: None,
         busy: None,
     };
     std::thread::Builder::new()
@@ -130,6 +132,11 @@ fn embedded(broker: &BrokerSettings) -> Embedded {
     }
 }
 
+/// What the clients of the embedded broker log in with.
+fn account(broker: &BrokerSettings) -> Result<Option<Credentials>, NotStarted> {
+    login(&broker.username, &broker.password, "broker").map_err(NotStarted::Settings)
+}
+
 /// What ends the wait for the next round; newer settings and a nudge always do.
 #[derive(Debug, PartialEq)]
 enum Next {
@@ -151,8 +158,10 @@ struct Supervisor {
     settings: Arc<Settings>,
     /// Where the gateway keeps the property tables of nodes that described themselves.
     tables: PathBuf,
-    /// The embedded broker once a gateway needed it, and what it runs with.
+    /// The embedded broker while it runs, and what it runs with.
     broker: Option<(EmbeddedBroker, BrokerSettings)>,
+    /// The prefix the hub's link reads the broker with, while it has one.
+    announced: Option<String>,
     /// The dongle whose port the last round found busy.
     busy: Option<SeenDongle>,
 }
@@ -165,6 +174,9 @@ impl Supervisor {
                 self.stop_broker();
             }
             let next = if local { self.round() } else { Next::Settings };
+            if next != Next::Now && self.announced.as_ref() != Some(&self.settings.prefix) {
+                self.announce(self.settings.clone(), false);
+            }
             self.wait(next);
         }
     }
@@ -186,9 +198,11 @@ impl Supervisor {
         find_dongle(chosen, ports)
     }
 
-    /// One round: look for the chosen dongle, start the gateway on it and relay its events until it
-    /// ends. What to wait for before the next one.
+    /// One round: see that the broker runs, look for the chosen dongle, start the gateway on it and relay
+    /// its events until it ends. What to wait for before the next one.
     fn round(&mut self) -> Next {
+        // Without a dongle the broker's own state says why it did not start.
+        let hosted = self.host();
         let ports = match self.usb.ports() {
             Ok(ports) => usb_like(ports),
             Err(error) => {
@@ -206,10 +220,13 @@ impl Supervisor {
             }
             Found::Twins => {
                 self.report(twins());
-                return Next::PortsChange(ports);
+                return match hosted {
+                    Ok(()) => Next::PortsChange(ports),
+                    Err(_) => Next::After(BROKER_EVERY),
+                };
             }
         };
-        match self.start(&dongle) {
+        match hosted.and_then(|()| self.start(&dongle)) {
             Ok(bridge) => {
                 self.busy = None;
                 self.relay(bridge, dongle)
@@ -223,23 +240,37 @@ impl Supervisor {
         }
     }
 
+    /// See that the embedded broker runs.
+    fn host(&mut self) -> Result<(), NotStarted> {
+        if self.broker.is_none() {
+            let with = self.settings.broker.clone();
+            let broker = self.start_broker(&with, account(&with)?.as_ref())?;
+            self.broker = Some((broker, with));
+        }
+        Ok(())
+    }
+
+    /// Tell the hub to read the broker, if it runs, as `started` has it, with the gateway on it or none.
+    fn announce(&mut self, started: Arc<Settings>, gateway: bool) {
+        let Some((broker, _)) = &self.broker else { return };
+        self.announced = Some(started.prefix.clone());
+        let _ = self.hub.send(HubMsg::BrokerReady {
+            addr: broker.local,
+            started,
+            gateway,
+        });
+    }
+
     /// Start the gateway on `dongle`, its port claimed meanwhile, on the embedded broker.
     fn start(&mut self, dongle: &SeenDongle) -> Result<Bridge, NotStarted> {
         let settings = self.settings.clone();
-        let account = login(&settings.broker.username, &settings.broker.password, "broker")
-            .map_err(NotStarted::Settings)?;
-        let (broker, with) = match self.broker.take() {
-            Some(running) => running,
-            None => (
-                self.start_broker(&settings.broker, account.as_ref())?,
-                settings.broker.clone(),
-            ),
+        let Some((broker, _)) = &self.broker else {
+            return Err(NotStarted::Other("the broker does not run".into()));
         };
-        let addr = broker.local;
         let config = BridgeConfig {
             port: None,
             prefix: settings.prefix.clone(),
-            login: account,
+            login: account(&settings.broker)?,
             broker: BrokerChoice::External(broker.server()),
             reset: settings.gateway.reset_on_attach,
             client_id: None,
@@ -247,7 +278,6 @@ impl Supervisor {
             // The broker is the app's own.
             home_assistant: true,
         };
-        self.broker = Some((broker, with));
         let claim = match self.ports.claim(&dongle.port, Action::StartGateway) {
             // The Devices page is only asking what the board runs.
             Err(held) if held.is_brief() => {
@@ -256,7 +286,7 @@ impl Supervisor {
             }
             claim => claim,
         };
-        let _claim = claim.map_err(|held| match held.action {
+        let claim = claim.map_err(|held| match held.action {
             Action::Flash(_) => NotStarted::Flashing,
             _ => NotStarted::Busy(format!("the app is using the Radio Dongle: {held}")),
         })?;
@@ -264,10 +294,8 @@ impl Supervisor {
         let bridge = self.usb.start(&dongle.port, config, &self.hub)?;
         // Before the claim ends: an open console would take the port for free.
         (self.ports).share(&dongle.usb_serial, bridge.consoles.clone());
-        let _ = self.hub.send(HubMsg::BrokerReady {
-            addr,
-            started: settings,
-        });
+        drop(claim);
+        self.announce(settings, true);
         Ok(bridge)
     }
 
@@ -292,8 +320,16 @@ impl Supervisor {
 
     /// End the embedded broker, if it runs: its clients are disconnected, and its port is free.
     fn stop_broker(&mut self) {
+        self.let_go();
         if self.broker.take().is_some() {
             let _ = self.hub.send(HubMsg::Broker(BrokerState::Off));
+        }
+    }
+
+    /// Tell the hub to read the broker no more.
+    fn let_go(&mut self) {
+        if self.announced.take().is_some() {
+            let _ = self.hub.send(HubMsg::BrokerLeft);
         }
     }
 
@@ -377,14 +413,14 @@ impl Supervisor {
 
     /// Stop the bridge that ran on `dongle` and take its network off the broker, which another one may run
     /// on next. The hub hears it after the bridge's last messages.
-    fn stop(&self, bridge: Bridge, dongle: &SeenDongle) {
+    fn stop(&mut self, bridge: Bridge, dongle: &SeenDongle) {
         let again = self.usb.simulated() || self.settings.gateway.choice() == Some(&dongle.usb_serial);
         if again {
             bridge.stop_for_the_next();
         } else {
             bridge.stop_and_clear();
         }
-        let _ = self.hub.send(HubMsg::GatewayStopped);
+        self.let_go();
     }
 
     /// Take on the newest settings, waiting up to `wait` for some: whether any came.

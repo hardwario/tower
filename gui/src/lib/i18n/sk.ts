@@ -330,6 +330,7 @@ export const sk: Messages = {
   },
   errors: {
     link_down: "Aplikácia nie je pripojená k brokeru.",
+    no_gateway: "Brána nebeží.",
     link_lost: "Spojenie s brokerom sa prerušilo skôr, než prišla odpoveď.",
     timeout: "Brána neodpovedala.",
     not_confirmed: "Uzol to nepotvrdil. Je v dosahu?",

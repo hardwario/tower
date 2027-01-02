@@ -362,6 +362,14 @@ impl Rig {
         });
     }
 
+    /// Wait until the app reads its broker and knows that no gateway runs on it.
+    fn wait_no_gateway(&self) {
+        self.wait_state("the broker without a gateway", |s| {
+            matches!(s.link(), LinkState::Connected { .. })
+                && self.hub.ask_gateway(Request::Describe) == Err(Error::NoGateway)
+        });
+    }
+
     fn saved(&self) -> Option<String> {
         Settings::load(&self.paths.settings()).settings.gateway.dongle
     }
@@ -598,7 +606,7 @@ fn a_chosen_dongle_that_fails_stays_chosen() {
     rig.wait("the busy port", |g| matches!(g, GatewayState::Busy { .. }));
     // No network is shown that nobody serves.
     assert!(rig.hub.state().nodes().is_empty());
-    assert_eq!(rig.hub.state().link(), LinkState::Disconnected);
+    rig.wait_no_gateway();
     assert_eq!(rig.saved().as_deref(), Some(B));
     bench.runs(B, Runs::Gateway);
     rig.wait_running(B);
@@ -644,6 +652,72 @@ fn a_crashed_engine_starts_again() {
     rig.wait("the crash", |g| matches!(g, GatewayState::Lost { .. }));
     rig.wait_running(A);
     assert_eq!(bench.starts(A), 2);
+    rig.end();
+}
+
+/// What another program publishes on the app's broker reaches the app.
+fn another_program_publishes(rig: &Rig, topic: &str) {
+    let broker: std::net::SocketAddr = rig.hub.state().settings().broker.bind.parse().unwrap();
+    let options = rumqttc::MqttOptions::new("bridge", broker.ip().to_string(), broker.port());
+    let (client, mut connection) = rumqttc::Client::new(options, 4);
+    // Kept by the broker: the app may subscribe after it.
+    client
+        .publish(topic, rumqttc::QoS::AtLeastOnce, true, "21.5")
+        .unwrap();
+    for event in connection.iter() {
+        if let rumqttc::Event::Incoming(rumqttc::Incoming::PubAck(_)) = event.unwrap() {
+            break;
+        }
+    }
+    rig.wait_state(topic, |s| s.mqtt_log(None).iter().any(|m| m.topic == topic));
+}
+
+#[test]
+fn the_broker_runs_without_a_dongle() {
+    let bench = Bench::new(&[("/dev/a", A)]);
+    bench.unplug(A);
+    let rig = Rig::new(&bench, None);
+    rig.wait_asking(&[]);
+    another_program_publishes(&rig, "elsewhere/before");
+    rig.wait_no_gateway();
+
+    // Under another prefix, on the same broker.
+    let mut settings = (*rig.hub.state().settings()).clone();
+    settings.prefix = "home".into();
+    assert_eq!(rig.hub.save_settings(settings), Ok(()));
+    another_program_publishes(&rig, "elsewhere/renamed");
+
+    // The gateway comes onto the same broker, and leaves it again.
+    bench.plug(A, "/dev/a");
+    rig.hub.choose_dongle(A).unwrap();
+    rig.wait_running(A);
+    let mut settings = (*rig.hub.state().settings()).clone();
+    settings.gateway.dongle = None;
+    assert_eq!(rig.hub.save_settings(settings), Ok(()));
+    rig.wait_asking(&[A]);
+    another_program_publishes(&rig, "elsewhere/after");
+    rig.wait_no_gateway();
+    assert!(rig.hub.state().nodes().is_empty());
+    rig.end();
+}
+
+#[test]
+fn a_broker_without_a_dongle_starts_once_its_port_is_free() {
+    let bench = Bench::new(&[]);
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let rig = Rig::new(&bench, None);
+    let mut settings = (*rig.hub.state().settings()).clone();
+    settings.broker.bind = taken.local_addr().unwrap().to_string();
+    assert_eq!(rig.hub.save_settings(settings), Ok(()));
+    rig.wait_state("the broker's port to be taken", |s| {
+        matches!(s.snapshot().broker, BrokerState::Error { .. })
+    });
+    rig.wait_asking(&[]);
+    drop(taken);
+    rig.wait_state("the broker", |s| {
+        matches!(s.snapshot().broker, BrokerState::Listening { .. })
+    });
+    another_program_publishes(&rig, "elsewhere/free");
     rig.end();
 }
 

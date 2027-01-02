@@ -118,6 +118,9 @@ itself, not even the only one there is (the supervisor, `tower_hub`).
 - Every other setting of the gateway applies at once too: another prefix, mode, reset on attach or
   embedded broker stops the gateway and starts it again within seconds. The broker itself keeps running,
   its MQTT clients connected, unless its own settings are what changed.
+- **The broker needs no dongle.** It runs as long as the app does, in every state above, and the app reads it: TOWER
+  Bridge, a flow or another program works with it while the gateway still asks for a dongle. A request to the gateway
+  is refused at once then (`no_gateway`).
 
 
 ## The pages

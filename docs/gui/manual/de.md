@@ -160,7 +160,7 @@ Was ein Board am USB zu sagen hat: oben sein laufendes Protokoll, unten seine Be
 
 Wie andere Programme Ihre Knoten verwenden:
 
-- **MQTT-Broker**: die Adresse für jedes Programm, das MQTT spricht, und die Topics jedes Knotens zum Kopieren.
+- **MQTT-Broker**: die Adresse für jedes Programm, das MQTT spricht, und die Topics jedes Knotens zum Kopieren. Der Broker läuft auch ohne Radio Dongle, zum Beispiel für TOWER Bridge.
 - **Home Assistant**: Verbinden Sie ihn mit dem Broker, dann findet er Ihre Knoten von selbst, auch die, die Sie später hinzufügen. Läuft er auf einem anderen Computer, muss der Broker für das Netzwerk geöffnet sein, und er braucht die Adresse dieses Computers, die dann auf der Seite steht.
 - **KI-Assistenten**: Claude und andere können Ihr Netzwerk ansehen und es mit Ihrer Erlaubnis ändern. Dann sagen Sie einfach, was Sie möchten: Aus *„Wenn sich nach Einbruch der Dunkelheit jemand im Flur bewegt, schalte das Licht für fünf Minuten ein“* wird eine [Regel](#regeln).
 

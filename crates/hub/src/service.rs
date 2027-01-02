@@ -963,7 +963,9 @@ impl Registrar for Registry<'_> {
             match e {
                 Error::Refused(e) => e,
                 // Nothing was sent.
-                Error::LinkDown => api::Error::new(ErrorCode::GatewayOffline, e.to_string()),
+                Error::LinkDown | Error::NoGateway => {
+                    api::Error::new(ErrorCode::GatewayOffline, e.to_string())
+                }
                 // The gateway may have done it all the same.
                 other => api::Error::new(ErrorCode::NoAnswer, other.to_string()),
             }

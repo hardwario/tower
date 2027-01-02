@@ -25,14 +25,15 @@ pub(crate) enum HubMsg {
     Gateway(GatewayState),
     Broker(BrokerState),
     GatewayLog(String),
-    /// The gateway runs on the embedded broker at `addr`: connect the link, with the broker login
-    /// and the prefix it `started` with (newer settings may have come meanwhile).
+    /// The embedded broker takes clients at `addr`: connect the link, with the login and the prefix it
+    /// `started` with (newer settings may have come meanwhile). Said again when a `gateway` runs on it.
     BrokerReady {
         addr: SocketAddr,
         started: Arc<Settings>,
+        gateway: bool,
     },
-    /// The gateway of the last `BrokerReady` stopped; the broker stays.
-    GatewayStopped,
+    /// What the last `BrokerReady` said no longer holds: the gateway stopped, or the broker.
+    BrokerLeft,
     Link {
         generation: u64,
         event: LinkEvent,

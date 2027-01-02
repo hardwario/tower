@@ -160,7 +160,7 @@ Co říká deska na USB: nahoře její záznam za běhu, dole příkazová řád
 
 Jak vaše uzly využijí jiné programy:
 
-- **MQTT broker**: adresa pro každý program, který umí MQTT, a topicy každého uzlu připravené ke zkopírování.
+- **MQTT broker**: adresa pro každý program, který umí MQTT, a topicy každého uzlu připravené ke zkopírování. Broker běží i bez zařízení Radio Dongle, třeba pro TOWER Bridge.
 - **Home Assistant**: připojte ho k brokeru a vaše uzly si najde sám, i ty, které přidáte později. Na jiném počítači potřebuje broker otevřený do sítě a adresu tohoto počítače, kterou pak stránka ukáže.
 - **AI asistenti**: Claude a další si mohou vaši síť prohlédnout a s vaším svolením ji i měnit. Pak stačí říct, co chcete: z věty *„Když se večer někdo pohne v předsíni, rozsviť na pět minut“* je [pravidlo](#pravidla).
 

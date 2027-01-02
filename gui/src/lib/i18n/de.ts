@@ -321,6 +321,7 @@ export const de: Messages = {
   },
   errors: {
     link_down: "Nicht mit dem Broker verbunden.",
+    no_gateway: "Das Gateway läuft nicht.",
     link_lost: "Die Verbindung zum Broker ist vor der Antwort abgebrochen.",
     timeout: "Das Gateway hat nicht geantwortet.",
     not_confirmed: "Der Knoten hat es nicht bestätigt. Ist er in Reichweite?",

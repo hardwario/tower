@@ -38,9 +38,14 @@ pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
 }
 
 /// Why the app does not see the network now, for an answer that depends on it, or `None` when
-/// it does (its MQTT link is up). Without it an empty node list reads as an empty network.
+/// it does (its MQTT link is up, and a gateway on the broker). Without it an empty node list reads as an
+/// empty network.
 pub(super) fn unseen(s: &Snapshot) -> Option<String> {
-    if matches!(s.link, LinkState::Connected { .. }) {
+    let waits = s.settings.gateway.mode == GatewayMode::Local
+        && !matches!(s.gateway, GatewayState::Off | GatewayState::Running { .. });
+    // A gateway that runs and lost its dongle still shows its nodes.
+    let shown = (s.status.as_ref()).is_some_and(|status| status.state != payload::GatewayState::Offline);
+    if matches!(s.link, LinkState::Connected { .. }) && (shown || !waits) {
         return None;
     }
     let why = match (&s.settings.gateway.mode, &s.gateway, &s.link) {
@@ -815,6 +820,10 @@ mod tests {
             target: "mqtt://127.0.0.1:1883".into(),
         };
         assert_eq!(unseen(&s), None, "the link is up");
+
+        // The broker runs without a gateway.
+        s.gateway = GatewayState::Asking { dongles: vec![] };
+        assert!(unseen(&s).unwrap().contains("no Radio Dongle for it is on USB"));
 
         s.link = LinkState::Disconnected;
         s.gateway = GatewayState::Asking {

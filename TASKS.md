@@ -962,6 +962,8 @@ One line each, highest number first; the commits have the rest. What was decided
 [docs/decisions.md](docs/decisions.md), what was measured on the boards in
 [docs/firmware/results/](docs/firmware/results/).
 
+- **T94.** The app's broker runs without a Radio Dongle: TOWER Bridge (the lesson L104), flows and other programs
+  need none. 2027-01-02 (the commit that says T94)
 - **T85.** TOWER Playground reviewed and brought up to date; *MQTT* is *Messages*. 2027-01-02 (7405a67, the rest with T86)
 - **T82.** The whole project reviewed: architecture, names, protocols, workflows; rmqtt as the embedded broker
   (D47). 2027-01-01 (de66a15)

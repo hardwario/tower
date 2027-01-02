@@ -160,7 +160,7 @@ Prvý Core Module (r1) má dve tlačidlá a vlastný konektor USB. Aplikácia si
 
 Ako s vašimi uzlami pracujú iné programy:
 
-- **MQTT broker**: adresa pre každý program, ktorý rozumie MQTT, a témy každého uzla pripravené na skopírovanie.
+- **MQTT broker**: adresa pre každý program, ktorý rozumie MQTT, a témy každého uzla pripravené na skopírovanie. Broker beží aj bez zariadenia Radio Dongle, napríklad pre TOWER Bridge.
 - **Home Assistant**: pripojte ho k brokeru a vaše uzly si nájde sám, aj tie, ktoré pridáte neskôr. Na inom počítači potrebuje broker prístupný zo siete a adresu tohto počítača, ktorú potom stránka ukáže.
 - **AI asistenti**: Claude a ďalší si môžu vašu sieť prezrieť a s vaším povolením ju aj meniť. Potom stačí povedať, čo chcete: z vety *„Keď sa po zotmení niekto pohne v predsieni, zasvieť na päť minút“* je [pravidlo](#pravidlá).
 

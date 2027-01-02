@@ -324,6 +324,7 @@ export const en = {
   },
   errors: {
     link_down: "Not connected to the broker.",
+    no_gateway: "The gateway is not running.",
     link_lost: "The broker link dropped before the answer.",
     timeout: "The gateway did not answer.",
     not_confirmed: "The node did not confirm it. Is it in reach?",

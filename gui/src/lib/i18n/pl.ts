@@ -337,6 +337,7 @@ export const pl: Messages = {
   },
   errors: {
     link_down: "Brak połączenia z brokerem.",
+    no_gateway: "Bramka nie działa.",
     link_lost: "Połączenie z brokerem zostało przerwane, zanim nadeszła odpowiedź.",
     timeout: "Bramka nie odpowiedziała.",
     not_confirmed: "Węzeł tego nie potwierdził. Czy jest w zasięgu?",

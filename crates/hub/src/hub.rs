@@ -140,6 +140,8 @@ pub(crate) struct Hub {
     link: Option<Link>,
     generation: u64,
     connected: bool,
+    /// The link reads the app's own broker, on which no gateway runs.
+    no_gateway: bool,
     /// When the last news of which nodes there are came: after a new link or a new start of the gateway they
     /// all come within a moment.
     news_at: Instant,
@@ -225,6 +227,7 @@ impl Hub {
             link: None,
             generation: 0,
             connected: false,
+            no_gateway: false,
             news_at: Instant::now(),
             registry: BTreeMap::new(),
             heard: (states
@@ -306,7 +309,7 @@ impl Hub {
             }
         }
         match settings.gateway.mode {
-            // The link follows the gateway (`BrokerReady`).
+            // The link follows the broker (`BrokerReady`).
             GatewayMode::Local => self.flows_mqtt = expected_broker(&settings),
             GatewayMode::Remote => self.connect_remote(&settings),
         }
@@ -347,12 +350,17 @@ impl Hub {
                 self.state.push_gateway_log(&line);
                 self.observer.gateway_log(&self.state, &line);
             }
-            HubMsg::BrokerReady { addr, started } => {
+            HubMsg::BrokerReady {
+                addr,
+                started,
+                gateway,
+            } => {
                 if self.is_local() {
                     self.connect_local(addr, &started);
+                    self.no_gateway = !gateway;
                 }
             }
-            HubMsg::GatewayStopped => {
+            HubMsg::BrokerLeft => {
                 if self.is_local() {
                     self.disconnect();
                 }
@@ -582,6 +590,7 @@ impl Hub {
             self.set_link(LinkState::Disconnected);
         }
         self.connected = false;
+        self.no_gateway = false;
         self.generation += 1;
         self.sent.clear();
         self.rpcs.fail_all(&Error::LinkLost);
@@ -623,9 +632,8 @@ impl Hub {
         }
     }
 
-    /// Local mode: connect to the embedded broker at `addr`, on which the gateway `started`: it
-    /// publishes under the prefix it started with, and its broker takes the login it started with
-    /// (newer settings may have been saved meanwhile).
+    /// Local mode: connect to the embedded broker at `addr`, which `started` with these settings: its login,
+    /// and the prefix its gateway publishes under (newer ones may have been saved meanwhile).
     fn connect_local(&mut self, addr: SocketAddr, started: &Settings) {
         self.set_prefix(&started.prefix);
         let target = Target {
@@ -991,6 +999,10 @@ impl Hub {
 
     /// Send `request` on `gateway/cmd` and keep `reply` for its answer, within its answer time.
     fn ask_gateway(&mut self, request: &Request, reply: Reply<serde_json::Value>) {
+        if self.no_gateway {
+            let _ = reply.send(Err(Error::NoGateway));
+            return;
+        }
         let link = match &self.link {
             Some(link) if self.connected => link,
             _ => {

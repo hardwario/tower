@@ -14,6 +14,8 @@ pub enum Error {
     Stopped,
     /// The link to the broker is down: nothing was sent.
     LinkDown,
+    /// The app's broker runs without a gateway (no dongle, or it did not start): nothing was sent.
+    NoGateway,
     /// The link dropped before the gateway's answer came.
     LinkLost,
     /// No answer from the gateway within the request's answer time.
@@ -79,6 +81,7 @@ impl Error {
         match self {
             Self::Stopped => "stopped",
             Self::LinkDown => "link_down",
+            Self::NoGateway => "no_gateway",
             Self::LinkLost => "link_lost",
             Self::Timeout => "timeout",
             Self::Refused(_) => "refused",
@@ -119,6 +122,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::Stopped => f.write_str("the service stopped"),
             Self::LinkDown => f.write_str("not connected to the broker"),
+            Self::NoGateway => f.write_str("the gateway is not running"),
             Self::LinkLost => f.write_str("the broker link dropped before the answer"),
             Self::Timeout => f.write_str("no answer from the gateway"),
             Self::RetainForbidden => f.write_str("the gateway refuses a retained request"),
@@ -187,6 +191,7 @@ mod tests {
         let table = [
             (Error::Stopped, "stopped"),
             (Error::LinkDown, "link_down"),
+            (Error::NoGateway, "no_gateway"),
             (Error::LinkLost, "link_lost"),
             (Error::Timeout, "timeout"),
             (Error::Refused(api::ErrorCode::Full.into()), "refused"),

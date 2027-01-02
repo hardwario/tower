@@ -330,6 +330,7 @@ export const cs: Messages = {
   },
   errors: {
     link_down: "Spojení s brokerem není navázáno.",
+    no_gateway: "Brána neběží.",
     link_lost: "Spojení s brokerem spadlo před odpovědí.",
     timeout: "Brána neodpověděla.",
     not_confirmed: "Uzel to nepotvrdil. Je v dosahu?",
