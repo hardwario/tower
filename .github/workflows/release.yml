@@ -667,7 +667,8 @@ jobs:
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           draft: true
-          generate_release_notes: true
+          # Written here, not generated: the work goes straight to main, so a list of pull requests says little.
+          generate_release_notes: false
           files: dist/*
           fail_on_unmatched_files: true
           body: |
@@ -677,6 +678,14 @@ jobs:
             **TOWER Playground** (the desktop app), the **`tower` CLI** and the **product
             firmware**. They are a matched set: the programs talk only to firmware of the same
             sources, so flash these images (or build from the tag).
+
+            **TOWER is still being developed.** Until we call it ready for production, a new release may
+            change anything: the radio protocol, the settings, the MQTT topics. When you update, update
+            the programs and the firmware of every device together, and expect to pair the nodes again.
+
+            Start here: the [quick start](https://docs.hardwario.com/tower/tower-playground/quick-start/).
+            Firmware of the previous generation does not work with these programs:
+            [moving from HARDWARIO Playground](https://docs.hardwario.com/tower/tower-playground/migration/).
 
             ### TOWER Playground
             The desktop app: pair nodes to the Radio Dongle, watch what they report, run rules
@@ -715,6 +724,10 @@ jobs:
             `radio_motion.bin`, `radio_sensor.bin`, `radio_actuator.bin`, `radio_thermostat.bin`), the gateway
             (`radio_gateway.bin`) and `blinky.bin`. Unpack it and flash an image with `tower flash
             radio_button.bin`.
+
+            New and not tried on real hardware yet: `radio_sensor.bin` as a whole; in `radio_climate.bin` the
+            VOC-LP Tag and the LCD Module; in `radio_motion.bin` the vibration. Please
+            [tell us](https://github.com/hardwario/tower/issues) how they work for you.
 
             ### Verify
             The macOS app, dmg and CLI are signed with HARDWARIO's Developer ID and notarized;

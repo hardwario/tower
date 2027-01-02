@@ -3,7 +3,7 @@ name = "tower-sdk"
 # The release line's version, which every image reports in its boot `Hello`. It repeats
 # `[workspace.package]` of the root Cargo.toml, as this is a workspace of its own;
 # `tools/version.py --check` (in `just check`) holds them equal.
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.101.0"
 license = "MIT"

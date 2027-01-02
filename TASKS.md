@@ -20,6 +20,27 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T93. The first release, v1.3.0
+
+Status: in progress (2027-01-02). The maintainer's word of 2027-01-02: "today" (D27 is met). The tag itself waits for the
+maintainer's yes to the exact commit, as a tag can't be taken back.
+
+- [x] The version 1.3.0 everywhere, with the three lockfiles; the gates green on it
+- [x] Apple's notary and the Node.js in the app (T83): the very binary we ship is notarized already, under its makers'
+      signature (`codesign -R=notarized --check-notarization`), so its `get-task-allow` is not in the way
+- [ ] The commit on `main` with a green CI
+- [ ] The dry run of `release.yml` on it, the files looked at
+- [ ] The maintainer: the `signing` environment (limited to `v*` tags, a reviewer), its variables, the three Apple secrets,
+      and the trust of Azure for `hardwario/tower`; what they are: the header of `release.yml`
+- [ ] The languages: D29 wanted Slovak, German and Polish with the first public release (T47); released with English and
+      Czech, or after the other three?
+- [ ] What of the firmware never ran on hardware (T89 to T91: `radio_sensor`, the VOC-LP Tag, the LCD Module and the
+      vibration) is either tried before, or the release says so
+- [ ] The notes: what it is, for whom, and that anything may still change until "production" (D45)
+- [ ] The tag `v1.3.0` after the maintainer's yes; the environment asks the reviewer twice
+- [ ] After it: a download tried on each system; the note on three pages of the documentation goes (T88); the lessons go
+      live (T88); the Windows files sent to AVG and Avast (tower-bridge's `docs/release.md`, step 5)
+
 ### T91. Vibration in `radio_motion` (D52)
 
 Status: in progress (2027-01-02), written without hardware. Lesson L106 watches a machine or a door by its vibration.
@@ -90,7 +111,8 @@ firmware, with its topics `node/...`:
       `/private/tmp/tower-stem`, local): its flow was imported, deployed and watched in the app's own Node-RED
 - [x] The app's starter flow brings the dashboard's base and shows the last temperature on it, so a lesson's flow
       names the broker and the dashboard without holding them (the editor stops and asks when it holds one it has)
-- [ ] The maintainer's word on the pilot
+- [x] The maintainer's word on the pilot: good for now, the others the same way; a large upgrade of the lessons and their
+      pictures comes later, then both ways to a flow, pasted and built by the pupils (2027-01-02)
 - [ ] The rest of what today's firmware covers: L102, L104 (TOWER Bridge), L107 (LED strip), the mini-course
       1 to 5, the projects with button, climate, CO2, motion, thermostat, relay and LED strip
 - [ ] What waits for firmware: L105 (T89), L106 (T91), L108, L109, door and flood (T90)
@@ -596,12 +618,13 @@ repositories of the organization: `twr-*`, `bch-*`, `bcf-*`, `hardwario-playgrou
 - [x] The security notice (HWIO-SA-2027-01, `src/lib/security.ts` of the company's web) sends people to HARDWARIO Playground
       1.6.0 at `tower-legacy` (live before the old repository went)
 - [ ] The STEM pages that lead into the old documentation or to an old repository, rewritten (T88)
-- [ ] STEM: 36 pages link to the deleted repositories; the pull request that leads them to `tower-legacy` waits for the
-      maintainer's word (website-hardwario-stem #23)
-- [ ] The list at firmware.hardwario.com/tower/api/v1/list (the old Playground, `bcf`) still answers, but its 352 files were
-      in the deleted repositories. Led to `tower-legacy/raw/main/binaries`, the old app and the lessons would install from
-      it again; it is a container on the company's server, so the maintainer decides. The SDK as a submodule: the handbook
-      says how to repair the link
+- [x] STEM: the 36 pages that linked to the deleted repositories lead to `tower-legacy` (live 2027-01-02)
+- [ ] The list at firmware.hardwario.com/tower/api/v1/list (the old Playground, `bcf`) still answers, but its 286 files were
+      in the deleted repositories; 280 of them are in `tower-legacy/binaries`, the other 6 (`twr-gps-ice`,
+      `twr-radio-burglar-alarm`) had been gone before. **It is built from GitHub at every start of its container, so the
+      next restart empties it**; a copy is in the backup. The service is `cloud/firmware/tower-api` on the company's
+      GitLab, on the server `spine` (`/srv/tower-api`, image v1.1.0). The repair is a commit on a local branch, tried
+      with `bcf`: the list as a file with the new addresses. It waits for the maintainer's word
 - [x] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
       (on the same local branch)
 - [x] The 66 repositories are deleted (2027-01-02, the maintainer's yes to the list), each compared with its backup right
