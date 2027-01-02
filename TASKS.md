@@ -77,9 +77,11 @@ without the maintainer's word.
 - [x] Build, translation and copy checks, a look at the pages (light, dark, a phone)
 - [x] Commit on the branch (local)
 - [x] Draft pull requests of both sites, with previews (the maintainer said yes, 2027-01-02)
-- [ ] The rest of the TOWER part (the old SDK, `bcf`, the old MQTT topics, integrations, the server): one page for the
+- [x] The rest of the TOWER part (the old SDK, `bcf`, the old MQTT topics, integrations, the server): one page for the
       whole previous generation, with a download, in place of all of them (D51, T15); their addresses lead to it
-- [ ] Live on the day the first release can be downloaded, not before: the pages lead to its files
+- [x] Live since 2027-01-02, before the first release, as the maintainer asked; a note on three pages says that the release
+      is being prepared
+- [ ] On the day of the first release: that note goes (quick start, installation, moving from HARDWARIO Playground)
 
 **STEM** (the lessons, in English and Czech). Almost everything there runs on HARDWARIO Playground and the previous
 firmware, with its topics `node/...`:
@@ -590,14 +592,20 @@ repositories of the organization: `twr-*`, `bch-*`, `bcf-*`, `hardwario-playgrou
       documentation: the battery voltage is `battery/-/voltage`, and a Radio Dongle holds 31 nodes, not 32
 - [ ] On hardware, as it is written from the code only: back from the new firmware to the old one with
       `bcf flash --erase-eeprom` and pairing again; the LED of a full Radio Dongle; the calibration of CO₂
-- [ ] The page goes live with the first release
-- [ ] The security notice (HWIO-SA-2027-01, `src/lib/security.ts` of the company's web) sends people to HARDWARIO Playground
-      1.6.0: its link moves to `tower-legacy` before the old repository goes
+- [x] The page is live (2027-01-02, the maintainer's word: at once, not with the first release)
+- [x] The security notice (HWIO-SA-2027-01, `src/lib/security.ts` of the company's web) sends people to HARDWARIO Playground
+      1.6.0 at `tower-legacy` (live before the old repository went)
 - [ ] The STEM pages that lead into the old documentation or to an old repository, rewritten (T88)
-- [ ] What installs from there: the list at firmware.hardwario.com (the old Playground, `bcf`), the SDK as a submodule
+- [ ] STEM: 36 pages link to the deleted repositories; the pull request that leads them to `tower-legacy` waits for the
+      maintainer's word (website-hardwario-stem #23)
+- [ ] The list at firmware.hardwario.com/tower/api/v1/list (the old Playground, `bcf`) still answers, but its 352 files were
+      in the deleted repositories. Led to `tower-legacy/raw/main/binaries`, the old app and the lessons would install from
+      it again; it is a container on the company's server, so the maintainer decides. The SDK as a submodule: the handbook
+      says how to repair the link
 - [x] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
       (on the same local branch)
-- [ ] The maintainer sees the exact list and says yes; then the repositories are deleted
+- [x] The 66 repositories are deleted (2027-01-02, the maintainer's yes to the list), each compared with its backup right
+      before. The backup stays on the maintainer's Mac, `~/hardwario/tower-legacy-backup`
 
 ## Decisions
 

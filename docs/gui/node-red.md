@@ -41,7 +41,7 @@ commitment; the GUI has no design yet.
 
 ## Node-RED in Playground
 
-HARDWARIO Playground 2.0.0 (`github.com/hardwario/hardwario-playground`): Electron 28, React 18,
+HARDWARIO Playground 2.0.0 (its repository is now in `github.com/hardwario/tower-legacy`, with its history in the ZIP): Electron 28, React 18,
 Vite. What its Node-RED was:
 
 | Aspect | What Playground did | Where |
@@ -103,7 +103,7 @@ nothing and showed whatever was listening there.
   (the 2017 BigClown site), `github.com/wooferx/doc.bigclown.com` (2017).
 - **Hackster.io** project pages of HARDWARIO and BigClown, read through web.archive.org
   snapshots (Hackster answers automated requests with 403), and the GitHub gists they link.
-- **GitHub repositories** with flow files: `github.com/hardwario/twr-*`, and the HARDWARIO project
+- **GitHub repositories** with flow files: `github.com/hardwario/twr-*` (now in `tower-legacy`), and the HARDWARIO project
   repositories now under `github.com/SmejkalJakub/`.
 - **Archived pages** (web.archive.org) of developers.hardwario.com, tower.hardwario.com and
   docs.hardwario.com, and **forum.hardwario.com** threads about Node-RED.
