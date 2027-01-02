@@ -1,30 +1,31 @@
-//! The rule data: what the app edits and `rules.json` holds. serde, snake_case, internally
-//! tagged enums (`{"kind": "crosses", ...}`). Nodes are referenced by address only (names change,
-//! addresses do not); a grouped property is one string (`temperature/climate`). Validation
-//! against the property tables lives in the service, which has them.
+//! What a rule is, as data: what the app edits and `rules.json` holds. serde, snake_case, tagged enums
+//! (`{"kind": "becomes", ...}`). A node is meant by its address (names change, addresses do not), a property
+//! by its name in the MQTT API (`temperature/climate`). Whether the node has the property, and takes the
+//! value, is known where the property tables are: in the service.
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
-/// A rule's id: `r-` and 8 hex digits, minted by the service; stable across renames.
+/// A rule's id: `r-` and 8 hex digits, made by the service.
 pub type RuleId = String;
 
-/// One rule: when its trigger fires and every condition holds, its actions run in order.
+/// One rule: when `when` comes and every condition of `only_if` holds, `then` is done, step by step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RuleSpec {
+pub struct Rule {
+    #[serde(default)]
     pub id: RuleId,
+    /// Empty: the app says what the rule does in its place.
+    #[serde(default)]
     pub name: String,
     pub enabled: bool,
     pub when: Trigger,
-    /// All must hold (AND); an OR is two rules.
+    /// All must hold; for "one of them" there are two rules.
     #[serde(default)]
     pub only_if: Vec<Condition>,
     pub then: Vec<Action>,
-    /// 0 = none; per rule, on the engine's clock.
+    /// What comes sooner than this after the last run is left out; 0: nothing is.
     #[serde(default)]
-    pub cooldown_ms: u64,
-    /// What a trigger does while `then` is still waiting.
-    #[serde(default)]
-    pub retrigger: Retrigger,
+    pub pause_ms: u64,
 }
 
 /// A property of a node: `{"addr": "0x0000ab12", "prop": "temperature/climate"}`.
@@ -35,7 +36,7 @@ pub struct PropRef {
     pub prop: String,
 }
 
-/// A property value in its MQTT form; an enum is its name.
+/// A value as the MQTT API has it; one of an enumeration is its name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -47,83 +48,106 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Trigger {
-    /// Fires when the value crosses `value` towards `edge`; re-arms past `hysteresis` back.
-    Crosses {
-        prop: PropRef,
-        edge: Edge,
-        value: f64,
-        hysteresis: f64,
-    },
-    /// Fires when the value becomes `value`.
-    Equals { prop: PropRef, value: Value },
-    /// Fires on any change.
-    Changes { prop: PropRef },
-    /// Fires on an event (of `value`, or any).
-    Event { prop: PropRef, value: Option<Value> },
-    /// Fires on `n` events within `window_ms`.
-    EventsWithin {
+    /// Something happened at a node: `value`, or whatever (`null`). With `times` above 1, that many of them
+    /// `within_ms`: two clicks in a second, motion five times in a minute.
+    Event {
+        #[serde(flatten)]
         prop: PropRef,
         value: Option<Value>,
-        n: u32,
-        window_ms: u64,
-        count: Count,
+        #[serde(default = "once")]
+        times: u32,
+        #[serde(default)]
+        within_ms: u64,
     },
-    /// Fires once `cond` has held for `duration_ms`.
-    LastsLongerThan { cond: StateCond, duration_ms: u64 },
-    /// Fires at a time of day on the allowed weekdays (bit 0 = Monday).
-    Schedule { at: TimeOfDay, weekdays: u8 },
-    /// Fires every `interval_ms`.
-    Every { interval_ms: u64 },
+    /// A value became so, and for `for_ms` it stayed so. A number has to go `slack` back before it can become
+    /// so again, or a temperature that wavers around 26 °C would say so each time.
+    Becomes {
+        #[serde(flatten)]
+        is: Comparison,
+        #[serde(default)]
+        slack: f64,
+        #[serde(default)]
+        for_ms: u64,
+    },
+    /// A value changed, whatever it is now.
+    Changes {
+        #[serde(flatten)]
+        prop: PropRef,
+    },
+    /// Nothing came from a node for so long that something is wrong with it (`payload::Health::Lost`).
+    Silent {
+        #[serde(with = "hex_addr")]
+        addr: u32,
+    },
+    /// A time of day, on some days of the week.
+    Time { at: TimeOfDay, days: Days },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Edge {
-    Above,
-    Below,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Count {
-    AtLeast,
-    Exactly,
+fn once() -> u32 {
+    1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeOfDay {
+    #[serde(deserialize_with = "up_to::<23, _>")]
     pub hour: u8,
+    #[serde(deserialize_with = "up_to::<59, _>")]
     pub minute: u8,
 }
 
-/// A comparison of a property's current value.
+fn up_to<'de, const MAX: u8, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let n = u8::deserialize(d)?;
+    if n <= MAX {
+        Ok(n)
+    } else {
+        Err(D::Error::custom(format!(
+            "no time of day: {n} is more than {MAX}"
+        )))
+    }
+}
+
+/// Days of the week: bit 0 is Monday.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Days(pub u8);
+
+impl Days {
+    pub const ALL: Self = Self(0x7f);
+
+    /// Whether the day `weekday` (0: Monday) is one of them.
+    pub fn has(self, weekday: u8) -> bool {
+        self.0 & (1 << (weekday % 7)) != 0
+    }
+}
+
+/// A property's value against another.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StateCond {
+pub struct Comparison {
+    #[serde(flatten)]
     pub prop: PropRef,
-    pub op: Cmp,
+    pub op: Op,
     pub value: Value,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Cmp {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
+pub enum Op {
+    Is,
+    IsNot,
+    Above,
+    Below,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Condition {
-    PropertyIs(StateCond),
-    /// `from` later than `to` wraps midnight.
-    TimeWindow {
+    Value(Comparison),
+    /// Between two times of day; over midnight when `from` is the later one, and the day is the one it began
+    /// on. From a time to the same time is the whole day.
+    Time {
         from: TimeOfDay,
         to: TimeOfDay,
-        weekdays: u8,
+        days: Days,
     },
 }
 
@@ -131,66 +155,32 @@ pub enum Condition {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Set {
+        #[serde(flatten)]
         prop: PropRef,
-        value: SetValue,
+        to: NewValue,
     },
-    Wait {
-        ms: u64,
-    },
-    /// Templates, rendered by the service.
+    /// What follows is done this much later. The same rule, started again meanwhile, begins from the start:
+    /// "on, wait five minutes, off" keeps the light on for five minutes after the last motion.
+    Wait { ms: u64 },
+    /// Tell the user. An empty text: the app says what happened.
     Notify {
-        title: String,
-        body: String,
-    },
-    Webhook(WebhookSpec),
-    Log {
-        message: String,
+        #[serde(default)]
+        text: String,
     },
 }
 
-/// What a `Set` writes: a value, or one derived from the current one (`Toggle` a Bool, `Next`
-/// in a list, from its first when the current value is not in it, `Step` a Number).
+/// What a property is set to: a value, or one made of what it is now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum SetValue {
+#[serde(rename_all = "snake_case")]
+pub enum NewValue {
     Value(Value),
+    /// What is on goes off, what is off goes on.
     Toggle,
-    Next(Vec<Value>),
-    Step(f64),
+    /// So much more, or less.
+    Add(f64),
 }
 
-/// An HTTP request a rule sends (its body a template, rendered by the service).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WebhookSpec {
-    pub url: String,
-    pub method: Method,
-    #[serde(default)]
-    pub headers: Vec<(String, String)>,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub content_type: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Method {
-    Get,
-    Post,
-    Put,
-}
-
-/// A trigger while `then` still waits (after a `Wait`): `Restart` runs it again from the start
-/// (the hall light: new motion restarts the five minutes), `Ignore` drops the trigger.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Retrigger {
-    #[default]
-    Restart,
-    Ignore,
-}
-
-/// A node address as the MQTT API writes it: `0x` and 8 hex digits.
+/// A node's address as the MQTT API writes it: `0x` and 8 hex digits.
 mod hex_addr {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 

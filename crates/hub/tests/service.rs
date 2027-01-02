@@ -947,6 +947,13 @@ fn a_changed_prefix_restarts_the_gateway_at_once() {
     let service = start(&paths, paced(Pace::FAST), Arc::new(Silent)).unwrap();
     let hub = service.handle();
     wait_online(&hub, "tower/");
+    // The nodes are there before the link has all that the broker kept.
+    let replayed = || hub.state().mqtt_log(None).iter().filter(|m| m.retained).count();
+    let mut seen = None;
+    while seen != Some(replayed()) {
+        seen = Some(replayed());
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let mut settings = (*hub.state().settings()).clone();
     settings.prefix = "home/".into();
     let before = hub.state().mqtt_log(None).last().map_or(0, |m| m.seq);
@@ -959,6 +966,31 @@ fn a_changed_prefix_restarts_the_gateway_at_once() {
         .map(|m| (m.topic, m.payload.is_some_and(|p| p.contains("offline"))))
         .collect();
     assert_eq!(old, [("tower/gateway/status".to_string(), true)]);
+    assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+/// A node that says nothing for now, as a sleeping one does between two reports: its last values are from the
+/// history, and a gateway that starts again, which takes its nodes out of the broker first, keeps them.
+#[test]
+fn what_a_node_said_outlasts_the_gateway() {
+    let (_dir, paths) = folder(|_| {});
+    let network = "{past_hours: 1, nodes: [{kind: climate, offline: true, values: {co2: 700}}]}";
+    let service = start(&paths, Some(network.parse().unwrap()), Arc::new(Silent)).unwrap();
+    let hub = service.handle();
+    let co2 = |s: &ServiceState| {
+        (s.nodes().first()).and_then(|n| Some((n.states.get("co2").cloned()?, n.heard_ts?)))
+    };
+    wait_for(&hub, 10, "the value from before", |s| {
+        online(s) && co2(s).is_some()
+    });
+    let before = co2(hub.state());
+
+    let mut settings = (*hub.state().settings()).clone();
+    settings.gateway.reset_on_attach = !settings.gateway.reset_on_attach;
+    assert_eq!(hub.save_settings(settings), Ok(()));
+    wait_for(&hub, 10, "the gateway's stop", |s| s.nodes().is_empty());
+    wait_for(&hub, 10, "the node again", |s| !s.nodes().is_empty());
+    assert_eq!(co2(hub.state()), before);
     assert!(service.shutdown(Duration::from_secs(5)));
 }
 

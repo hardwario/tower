@@ -194,6 +194,8 @@ tower gateway --mqtt host:1883      # use an existing broker instead of hosting 
                                     #   (--mqtt-user + TOWER_MQTT_PASSWORD for auth)
 tower gateway --mqtt mqtts://host   # the same over TLS (port 8883; --mqtt-ca for a private CA)
 tower gateway --prefix tower/       # MQTT topic prefix (default tower/)
+tower gateway --home-assistant      # Home Assistant on the same broker finds the nodes by itself
+                                    #   (docs/cli/mqtt-api.md, section 7)
 tower gateway --reset               # NRST-pulse the dongle on attach (clears its RAM queue)
 tower gateway --simulate            # no hardware: a simulated dongle with a node of each kind
                                     #   (--simulate=FILE: a scenario, docs/gui/simulate.md)

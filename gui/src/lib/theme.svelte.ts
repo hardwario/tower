@@ -27,32 +27,3 @@ class ThemeState {
 }
 
 export const theme = new ThemeState();
-
-/** Chart colours from CSS custom properties. */
-export interface ChartTheme {
-  series: string;
-  band: string;
-  grid: string;
-  axis: string;
-  muted: string;
-  text: string;
-  surface: string;
-  critical: string;
-  criticalWeak: string;
-}
-
-export function chartTheme(): ChartTheme {
-  const s = getComputedStyle(document.documentElement);
-  const v = (name: string) => s.getPropertyValue(name).trim();
-  return {
-    series: v("--series"),
-    band: v("--series-band"),
-    grid: v("--grid"),
-    axis: v("--axis"),
-    muted: v("--text-muted"),
-    text: v("--text"),
-    surface: v("--surface"),
-    critical: v("--critical"),
-    criticalWeak: v("--critical-weak"),
-  };
-}

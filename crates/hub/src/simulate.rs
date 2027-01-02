@@ -44,6 +44,7 @@ use crate::console::Cable;
 use crate::devices::{Described, DeviceError};
 use crate::error::Error;
 use crate::msg::{HubMsg, Reply};
+use crate::past::{Chance, Past};
 use crate::scenario::{Addr, NodeSetup, Scenario, SimCmd, free_addr, parse_value};
 use crate::usb::Usb;
 
@@ -145,6 +146,10 @@ impl Usb for Simulated {
         true
     }
 
+    fn past(&self) -> Option<Past> {
+        (self.scenario.past_hours > 0).then(|| Past::of(&self.scenario))
+    }
+
     fn ports(&self) -> Result<Vec<Port>, String> {
         let dongle = Port {
             name: PORT.into(),
@@ -235,7 +240,7 @@ pub struct FakeDongle {
     window: Option<Window>,
     session_id: u32,
     next_ambient: Instant,
-    rng: u64,
+    rng: Chance,
     pace: Pace,
     commands: Receiver<SimRequest>,
     schedule: Vec<(Instant, SimCmd)>,
@@ -258,7 +263,7 @@ impl FakeDongle {
             window: None,
             session_id: 1,
             next_ambient: Instant::now() + pace.ambient_every,
-            rng: seed | 1,
+            rng: Chance(seed | 1),
             pace,
             commands,
             schedule: Vec::new(),
@@ -290,17 +295,11 @@ impl FakeDongle {
         }
         n.period = setup.period;
         n.offline = setup.offline;
-        for &(id, value) in &setup.values {
-            set_value(&mut n.values, id, value);
-        }
+        n.values = setup.values();
     }
 
-    /// A pseudo-random number (xorshift: plenty for drifting values).
     fn random(&mut self) -> u64 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        self.rng
+        self.rng.next()
     }
 
     fn add_node(&mut self, addr: u32, kind: Option<&'static Kind>, first: Instant) -> &mut Node {
@@ -871,12 +870,7 @@ impl FakeDongle {
 
     /// Now and then an event of node `i`'s kind: a click, a motion.
     fn maybe_event(&mut self, i: usize) -> Option<Vec<u8>> {
-        let kind = self.nodes[i].kind?;
-        let (prop, value) = match kind.name {
-            "button" => (props::common::BUTTON, 2), // click
-            "motion" => (props::motion::MOTION, 1),
-            _ => return None,
-        };
+        let (prop, value) = usual_event(self.nodes[i].kind?)?;
         if !self.random().is_multiple_of(3) {
             return None;
         }
@@ -1132,7 +1126,16 @@ fn reports(kind: Option<&Kind>, values: &[(u8, i32)]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn set_value(values: &mut Vec<(u8, i32)>, id: u8, value: i32) {
+/// What happens to a node of this kind now and then: a click, a motion.
+pub(crate) fn usual_event(kind: &Kind) -> Option<(u8, i32)> {
+    match kind.name {
+        "button" => Some((props::common::BUTTON, 2)), // click
+        "motion" => Some((props::motion::MOTION, 1)),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_value(values: &mut Vec<(u8, i32)>, id: u8, value: i32) {
     match values.iter_mut().find(|(i, _)| *i == id) {
         Some(slot) => slot.1 = value,
         None => values.push((id, value)),
@@ -1140,7 +1143,7 @@ fn set_value(values: &mut Vec<(u8, i32)>, id: u8, value: i32) {
 }
 
 /// A kind's starting values: every state, control and setting, plausible for a room.
-fn initial_values(kind: &'static Kind) -> Vec<(u8, i32)> {
+pub(crate) fn initial_values(kind: &'static Kind) -> Vec<(u8, i32)> {
     kind.all()
         .filter(|p| !matches!(p.access, Access::Event | Access::LocalSetting { .. }))
         .map(|p| (p.id, initial(p)))

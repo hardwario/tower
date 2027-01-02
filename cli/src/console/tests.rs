@@ -15,6 +15,7 @@ use tower_protocol::{CONSOLE_TAG, MsgType};
 use super::draw::ui;
 use super::keys::{on_key, on_mouse, on_paste};
 use super::*;
+use crate::random_user::RandomUser;
 
 /// An app without a board, and with a clock that stands.
 fn test_app() -> App {
@@ -651,6 +652,41 @@ fn every_size_is_drawn() {
 }
 
 /// Holding stops the view, not the capture: the newest line comes into sight when it is let go.
+/// Whatever is pressed, clicked and pasted while the board goes on, nothing panics.
+#[test]
+fn any_key_at_any_time() {
+    for run in 0..25 {
+        let mut user = RandomUser::new(run);
+        let mut app = session();
+        for _ in 0..200 {
+            let (w, h) = (1 + user.below(150), 1 + user.below(45));
+            if user.below(3) > 0 {
+                app.seen.read_at_once(app.modal.as_ref());
+            }
+            match user.below(16) {
+                0 => on_mouse(&mut app, user.mouse(w, h)),
+                1 => on_paste(&mut app, user.text()),
+                2 => app.push_log(record(Level::Warn, "radio", user.text())),
+                3 => {
+                    press(&mut app, KeyCode::Tab);
+                    let (start, of) = (user.below(9), CandidateKind::Menu);
+                    for tab in 1..40 {
+                        offers(&mut app, tab, start, "s", &[("system", of), ("sensor", of)]);
+                    }
+                }
+                4 => connect(&mut app),
+                _ => {
+                    let (code, mods) = user.key();
+                    on_key(&mut app, code, mods);
+                }
+            }
+            if user.below(4) == 0 {
+                render_sized(&mut app, w, h);
+            }
+        }
+    }
+}
+
 #[test]
 fn holding_keeps_the_view_while_lines_arrive() {
     let mut app = test_app();

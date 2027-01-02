@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -13,7 +14,7 @@ use tower_mqtt::topics;
 use tower_protocol::mgmt::MAX_NODE_NAME;
 use tower_protocol::props::{self, Access, Kind, Prop};
 
-use crate::simulate::{FIRST_NODE, GATEWAY_ADDR, Pace};
+use crate::simulate::{FIRST_NODE, GATEWAY_ADDR, Pace, initial_values, set_value};
 
 /// The simulated network: its pace, its nodes and its schedule.
 #[derive(Clone, Debug, Deserialize)]
@@ -22,6 +23,8 @@ pub struct Scenario {
     pub pace: Pace,
     pub(crate) nodes: Vec<NodeSetup>,
     pub(crate) schedule: Vec<Timed>,
+    /// Hours of made-up history before the start (`past`).
+    pub(crate) past_hours: u32,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +35,8 @@ struct File {
     nodes: Vec<NodeSpec>,
     #[serde(default)]
     schedule: Vec<Timed>,
+    #[serde(default)]
+    past_hours: u32,
 }
 
 /// One command to the simulated dongle while it runs: an entry of a scenario's `schedule`, the
@@ -185,6 +190,17 @@ pub(crate) struct NodeSetup {
     pub offline: bool,
 }
 
+impl NodeSetup {
+    /// What it starts with: its kind's values, and those the scenario gives.
+    pub(crate) fn values(&self) -> Vec<(u8, i32)> {
+        let mut values = initial_values(self.kind);
+        for &(id, value) in &self.values {
+            set_value(&mut values, id, value);
+        }
+        values
+    }
+}
+
 impl NodeSpec {
     pub(crate) fn resolve(&self, taken: &mut Vec<u32>) -> Result<Vec<NodeSetup>, String> {
         let kind = crate::simulate::kind_named(&self.kind)
@@ -280,6 +296,7 @@ impl TryFrom<File> for Scenario {
             pace,
             nodes,
             schedule: file.schedule,
+            past_hours: file.past_hours,
         })
     }
 }
@@ -303,6 +320,7 @@ impl Default for Scenario {
                 })
                 .collect(),
             schedule: Vec::new(),
+            past_hours: 0,
         }
     }
 }
@@ -315,9 +333,18 @@ impl Scenario {
         let parsed = if path.extension().is_some_and(|e| e == "json") {
             serde_json::from_str(&text).map_err(|e| e.to_string())
         } else {
-            serde_saphyr::from_str(&text).map_err(|e| e.to_string())
+            text.parse()
         };
         parsed.map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// From YAML, for a scenario that a program brings along.
+impl FromStr for Scenario {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        serde_saphyr::from_str(text).map_err(|e| e.to_string())
     }
 }
 

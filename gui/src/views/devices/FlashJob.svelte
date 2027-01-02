@@ -4,20 +4,20 @@
   import type { Job } from "../../lib/boards.svelte";
   import Failure from "../../lib/components/Failure.svelte";
   import Icon from "../../lib/components/Icon.svelte";
-  import { kib } from "../../lib/devices";
+  import { fileSize } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import type { FlashStep } from "../../lib/types";
 
   let {
     job,
-    paired,
+    kept,
     onpair,
     onclose,
     onretry,
   }: {
     job: Extract<Job, { kind: "flash" }>;
-    /** The node is paired with this gateway, as it was before the flash. */
-    paired: boolean;
+    /** What the board still has: a node its pairing, the gateway its nodes. */
+    kept: string | null;
     /** Pair it by cable; only when that is possible. */
     onpair?: () => void;
     onclose: () => void;
@@ -25,58 +25,57 @@
   } = $props();
 
   const percent = $derived(Math.round(job.fraction * 100));
+  const image = $derived(t().devices.images[job.image.firmware]?.name ?? job.image.firmware);
 
   function phase(step: FlashStep | null): string {
     const m = t().devices.phases;
     if (!step) return m.preparing;
-    switch (step.phase) {
-      case "connecting":
-        return fill(m.connecting, { attempt: step.attempt, of: step.of });
-      default:
-        return m[step.phase];
-    }
+    return step.phase === "connecting" ? fill(m.connecting, { attempt: step.attempt, of: step.of }) : m[step.phase];
   }
 </script>
 
-<div class="panel" data-step={job.state}>
+<div class="job" data-step={job.state}>
   {#if job.state === "running"}
     <div class="row">
-      <span>{fill(t().devices.flashing, { image: job.image.name })} <span class="muted">· {phase(job.step)}</span></span>
+      <strong>{fill(t().devices.flashing, { image })}</strong>
       <span class="muted tabular">{percent} %</span>
     </div>
     <div
       class="bar"
       role="progressbar"
-      aria-label={fill(t().devices.flashing, { image: job.image.name })}
+      aria-label={fill(t().devices.flashing, { image })}
       aria-valuemin="0"
       aria-valuemax="100"
       aria-valuenow={percent}
     >
       <span style:width="{job.fraction * 100}%"></span>
     </div>
-    <p class="muted small">{t().devices.keepPlugged}</p>
+    <p class="muted small">{phase(job.step)} · {t().devices.keepPlugged}</p>
   {:else if job.state === "done"}
-    <p class="ok" role="status">
-      <Icon name="check" size={15} />
-      {fill(t().devices.done, { image: job.image.name, kb: kib(job.image.size), s: job.seconds })}
-    </p>
-    {#if paired}
-      <p class="muted">{t().devices.doneStillPaired}</p>
-    {:else if onpair}
-      <p class="muted">{t().devices.doneNode}</p>
-    {/if}
-    <div class="buttons">
-      <button class="btn" type="button" data-action="close" onclick={onclose}>{t().devices.close}</button>
-      {#if onpair && !paired}
+    <div class="end">
+      <div class="text">
+        <p class="ok" role="status"><Icon name="check" size={16} />{fill(t().devices.done, { image })}</p>
+        <p class="muted small">
+          {kept ? `${kept} ` : onpair ? `${t().devices.doneNode} ` : ""}{fill(t().devices.doneDetail, {
+            size: fileSize(job.image.size),
+            s: job.seconds,
+          })}
+        </p>
+      </div>
+      <button class={["btn", { ghost: onpair && !kept }]} type="button" data-action="close" onclick={onclose}>
+        {t().devices.close}
+      </button>
+      {#if onpair && !kept}
         <button class="btn primary" type="button" data-action="pair-next" onclick={onpair}>
-          <Icon name="link" size={14} />{t().devices.pair}
+          <Icon name="link" size={14} />{t().devices.pairNow}
         </button>
       {/if}
     </div>
   {:else}
-    <p class="failed"><Icon name="warning" size={15} />{fill(t().devices.failedTitle, { image: job.image.name })}</p>
+    <p class="failed"><Icon name="warning" size={15} />{fill(t().devices.failedTitle, { image })}</p>
     <Failure error={job.error} />
-    <div class="buttons">
+    <div class="end">
+      <span class="text"></span>
       <button class="btn ghost" type="button" data-action="close" onclick={onclose}>{t().devices.close}</button>
       <button class="btn" type="button" data-action="retry" onclick={onretry}>{t().devices.retry}</button>
     </div>
@@ -84,52 +83,55 @@
 </div>
 
 <style>
-  .panel {
+  .job {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 14px;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    box-shadow: inset 0 0 0 1px var(--border);
   }
   p {
     margin: 0;
   }
   .row {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
   }
-  .buttons {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+  strong {
+    font-weight: 600;
   }
   .bar {
     height: 8px;
-    border-radius: 4px;
-    background: var(--border);
     overflow: hidden;
+    border-radius: 4px;
+    background: var(--hover);
   }
   .bar span {
     display: block;
     height: 100%;
+    border-radius: 4px;
     background: var(--accent);
-    transition: width 0.2s ease-out;
+    transition: width 0.2s linear;
+  }
+  .end {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .text {
+    flex: 1 1 260px;
   }
   .ok,
   .failed {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-weight: 500;
+    gap: 7px;
+    font-weight: 600;
   }
-  .ok {
-    color: var(--good-text);
+  .ok :global(svg) {
+    color: var(--good);
   }
   .failed {
-    color: var(--critical);
+    color: var(--critical-text);
   }
 </style>

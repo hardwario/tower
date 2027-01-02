@@ -28,15 +28,18 @@ tower-kv = { path = "../crates/kv" }
 tower-shell = { path = "../crates/shell" }
 tower-radio = { path = "../crates/radio" }
 tower-net = { path = "../crates/net" }
+tower-rules = { path = "../crates/rules" }
 
 # Re-encoding decoded values for the round-trip checks needs the same serializer and collection
 # types the protocol crate uses (same major versions, no_std-safe features, as in the root).
-postcard = { version = "1.1", default-features = false }
+postcard = { version = "~1.1.3", default-features = false }
 serde = { version = "1.0", default-features = false }
 heapless = { version = "0.9", default-features = false, features = ["serde"] }
 # Pure-Rust AES-128 as the `AesBlock` behind the CCM checks in `radio_kernels` (the same crate
 # tower-radio's own CCM tests use; the device uses the L0 hardware AES).
 aes = "0.9"
+# What `rules.json` is read and written with.
+serde_json = "1"
 # Independent AES-128-CCM (RustCrypto) as the differential oracle for tower-radio's CCM core.
 ccm = { version = "0.6", default-features = false }
 
@@ -92,6 +95,13 @@ bench = false
 [[bin]]
 name = "net_kernels"
 path = "fuzz_targets/net_kernels.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules_engine"
+path = "fuzz_targets/rules_engine.rs"
 test = false
 doc = false
 bench = false

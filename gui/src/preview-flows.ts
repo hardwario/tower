@@ -3,5 +3,8 @@
 
 const say = (dirty: boolean) => window.parent.postMessage({ towerFlows: { dirty } }, "*");
 
-document.querySelector("input")?.addEventListener("input", () => say(true));
+const flow = document.querySelector("input");
+flow?.addEventListener("input", () => say(true));
 document.querySelector("button")?.addEventListener("click", () => say(false));
+// Somebody was faster than this script.
+if (flow?.value) say(true);

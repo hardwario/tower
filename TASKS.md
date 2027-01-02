@@ -20,38 +20,72 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
-### T85. TOWER Playground reviewed and brought up to date
+### T86. TOWER Playground, page by page
 
-Status: in progress (2027-01-01). The maintainer, after trying the app: a complete review of what is built, the
-bugs fixed, the components updated, and the page *MQTT* called **Messages** in the menu.
+Status: in progress (2027-01-01). The maintainer, after using the app: the menu is right, the pages can be much better,
+Devices and Nodes first, then every page and every path through the app. What a page is for, and how, is in
+docs/gui/design.md, which now describes what is built; for its users docs/gui/manual/. What the phases T41 to T45 and
+T47 had left is built with it; what is still to come of them is in T47.
 
-- [x] *MQTT* is *Messages*: the menu, the page, its files and texts (`en`, `cs`), the preview, the smoke test, the
-      docs
-- [x] The review: the front end, the Tauri side and what the hub gives them, by me and by a reader who has not seen
-      the code; what was found and is fixed:
-  - [x] A flash or a cable pairing outlives the page it was started on (`lib/boards.svelte.ts`), is not offered twice,
-        and the app closes only after it (`flashing.rs`)
-  - [x] After a flash the card shows the new firmware by itself, and a node that kept its pairing is not sent to pair
-        again
-  - [x] `gateway/pairing`'s `refused` has a place: the node in the list is removed with one button and joins again
-  - [x] Every error code of the service and every reason why the gateway does not run has a text in both languages
-        (`GatewayState::{Refused,Lost}.why`, `Error::refusal`; a test reads the codes from the Rust side); one cause,
-        one banner
-  - [x] Passwords and the API token stay in the service (`window_settings.rs`); the window's permissions are its
-        events; the CSP without `asset:`
-  - [x] *Messages*: a filter, a draft and an open message survive a look at another page; a request published again
-        gets a new id; the list fills the window
-  - [x] *Nodes*: an action on one row leaves the editor of another alone; a small window keeps the buttons; the join
-        panel does not come back with an old retained join
-  - [x] A change of the settings that fails does not take the next one with it
-  - [x] Accessibility: contrast 4.5 to 1, names of the rows' buttons, the focus after a question, switches with their
-        words; texts for a beginner (no "gesture", "window", "uplink")
-  - [x] The smoke test checks that nothing is wider than its place, in the smallest window and in both languages
-- [x] The npm packages and the crates at their latest versions (T26's rule: stable, 7 days old)
-- [x] The release builds carry the firmware images (T43 left them to development builds)
-- [x] The embedded broker sends a client one copy of a message, however many of its subscriptions match
-      (`crates/mqtt/src/broker/router.rs`): in Node-RED, whose flows are one client, each click came twice
-- [ ] The app's bundle tried on the Mac with the bench (its simulated mode is done); `docs/gui/design.md` follows
+- [x] One design for all pages: the head of a page with its chapter of the manual, cards, lists, empty pages that say
+      what to do, questions in place, times
+- [x] *Nodes*: what each node is and says now, without opening anything; its own page with the values, the controls, the
+      settings, what it sent, its rules, its shell, and what can be done to it (T42)
+- [x] *Devices*: what each board is, what is on it, and the one thing to do next; from a bare board to a paired node in
+      one path
+- [x] The first start: what to plug in, which firmware, which node, each step seen as done (T41, T43)
+- [x] *Dashboard*: a card for every node, made from what the node says about itself; charts (T44)
+- [x] *History*: what the nodes said, kept on the computer, shown and exported (T44)
+- [x] *Settings* (T41, T46) and *Connect* (T46): the broker, Home Assistant, the AI assistants
+- [x] *Messages*, *Console* and *Flows* in the same design
+- [x] *Rules* (T45): the engine, the form, ideas made for the nodes there are, the log, notifications; docs/rules.md.
+      Webhooks and scripts are left to Flows (D46)
+- [x] The rules engine has a fuzz target of its own (`fuzz/fuzz_targets/rules_engine.rs`)
+- [x] Random users on the pages, weekly in both browsers (`just gui walk`): found a field that showed what it had not
+      taken, which kept a rule from being saved, and a long word that stretched the Rules page. The same for both
+      TUIs (`any_key_at_any_time`): nothing found
+- [x] *Manual* (T47) in the app and in docs/, `en` + `cs`, with pictures that `just gui pictures` takes (the same
+      ones serve the documentation and the website)
+- [x] *Settings*: open at login, and whether there is a newer version (once a day, from GitHub; a link, no installer)
+- [x] `en` + `cs`, both themes, the smallest window; the smoke test in Chrome and WebKit
+- [x] cargo and npm hold T26's seven days themselves (`.cargo/config.toml`, `.npmrc`)
+- [x] A firmware file of the user's own, the export of messages, rules and the history for the AI assistants
+- [x] The gateway's own dongle is updated from its card while the gateway runs (bench, 2027-01-02: 44 s for 145 KB, the
+      gateway back 3 s later with its three nodes)
+- [x] The nodes' last values are there from the start, out of the history, until each reports again
+      (`crates/hub/src/said.rs`)
+- [x] Three reviews by readers who had not seen the code: 52 findings, fixed (a rule for a time of day started nine
+      times in its second; a node with the app's own firmware was offered an update; a list in a file that somebody
+      edited stopped the start)
+- [x] The radio band of the gateway is a choice in the app, in place of a command on the console of each board
+      (bench, 2027-01-02: to US 915 and back to EU 868 in 4 to 5 s each)
+- [x] The gateway's page shows how well it hears each node, over the noise on the channel; the history keeps both, so a
+      node that fell silent can be explained afterwards (`crates/hub/src/radio.rs`)
+- [x] Home Assistant finds the nodes by itself (MQTT discovery, by the bridge): the app always tells it,
+      `tower gateway` with `--home-assistant`; a thermostat is one `climate`, a strip one `light`. Tried with a real one
+      (`just home-assistant`, docs/cli/mqtt-api.md, section 7)
+- [x] The licences of what the app brings are shown in *Settings*, with those of its fonts and icons, which the list
+      (`THIRD-PARTY-NOTICES.md`) did not have
+- [x] The Dashboard in the user's own order, without the cards they do not need, each with the value they chose
+- [x] Pairing over the air with one click and three pictures of what the board does
+- [x] Every page seen in the real window with the boards on the bench (2027-01-02), and what only real nodes show put
+      right: a node shows what it has, not what its table could hold; the charts of the first day; the radio's noise
+      out of *Messages*
+- [x] A walk by a beginner who did not know the code: 15 things in the way, and what helps against each: a board without
+      firmware at pairing, *Install* always in sight, a new rule without a step nobody asked for, Home Assistant on
+      another computer, a silent node, the broker's port in use, when a relay was on, the thermostat's program, a
+      search of the manual that understands words; and the pages from the keyboard
+- [x] *Try the demo*, for who has no board at hand: the app starts again with a small home of simulated nodes and a
+      made-up day behind it, in a data folder of its own; *End the demo* brings it back
+- [x] The nodes in the order of their names on every page, and what is to be typed set apart in a hint
+- [x] A fourth review, of what came last (2027-01-02): Home Assistant was not told of a node that came back from
+      another gateway; a gateway that started again lost the nodes' last values; the first steps told to install a
+      dongle that was fine, and greeted who had nodes before; two wrong sentences of the manual; 14 small ones
+- [x] A gateway that has just started asks each node for all its values after its first word, one node at a time,
+      instead of waiting for its heartbeat (up to 15 minutes); tried on the boards (2027-01-02). These questions
+      are not counted as changes that wait for a node
+- [ ] A rule with a real button, a notification of the system, in the built app
+- [x] Tried by the maintainer (2027-01-02)
 
 ### T84. The console in TOWER Playground
 
@@ -422,145 +456,33 @@ firmware files too), a tag keeps `v1.3.0`.
 
 ### T43. Phase 3: firmware (GT4)
 
-Status: in progress (2026-12-14), the Devices page first (flash and pair by cable from the app,
-asked for after a board without TOWER firmware could not be paired); like the Messages page it rests
-on the device protocol and the flasher, not on the menu, so the official plan is unlikely to
-change it. The images of a development build come from the checkout (`just gui firmware`).
+Status: in progress. The Devices page flashes both kinds of Core Module and the Radio Dongle from the set built with
+the app, and pairs a node by cable; how: docs/gui/design.md, *Devices*. The hub's `devices` module, `tower_host::dfu`
+(shared with `tower`) and the r1's images in the firmware set came with it (2026-12-14 to 2027-01-01). The gateway
+steps aside while its dongle is flashed.
 
-- [ ] `tower-flasher` in the app (UART and DFU), `target.rs` moved to `tower-host`
-  - [x] The hub's `devices` module: the TOWER boards on USB (the gateway's port marked), `Describe`
-        of a free port, reset, flash with progress (UART), cable pairing through the service's RPC
-        (describe, `node_add`, `Provision`, the rollback); ports claimed so the supervisor keeps off
-        them, and a nudge that retries a refused dongle after a flash; tests
-  - [ ] DFU (the Core Module r1) and the DFU device list; `target.rs` into `tower-host`
-- [ ] The Devices page: the USB list with `Describe` when free, `FlashWizard` (the bundled
-      matched set or a file, confirm, progress, done or error with hints), Reset, Pair by cable
-  - [x] Commands `list_devices`, `describe_device`, `reset_device`, `list_firmware`,
-        `flash_firmware` (the `flash-progress` event), `pair_by_cable`
-  - [x] The page: cards per board, the wizard (the set filtered to the board, "Show all"),
-        progress, done ("Next: pair it") or the error with hints; pair by cable with a name;
-        `en` + `cs`
-  - [x] Unit tests, preview mocks, smoke cases
-  - [x] A node's pairing from both records, the board's (`Describe`) and the gateway's registry:
-        paired here, orphan (the gateway removed it), lost key (the board was wiped), elsewhere,
-        or only the board's side while no gateway is online; the two broken ones in amber
-  - [x] Tried with a board (2026-12-15, by the maintainer: `radio_gateway` flashed onto the
-        Radio Dongle from the page, two boards paired, the pairing line now tells the states
-        apart); Reset not reported yet
-  - [ ] Later: Browse for a `.bin` (needs a file dialog plugin)
-- [ ] The matched images bundled at build time (the `firmware` CI job's artifacts as Tauri
-      resources; a dev build downloads the release's `tower-firmware-v<version>.zip`)
-  - [x] Development builds: `just gui firmware` builds the release's set into
-        `gui/src-tauri/firmware/` (not committed), which a debug build reads
-- [ ] The gateway pause while its dongle is flashed (the hub can stop the gateway and start it again,
-      T54, but does not for a flash yet); the `wrong_firmware` / `schema_mismatch` banner actions
-- [ ] The first-run card's "flash `radio_gateway`" step wired to the wizard
-
-**Done when.** A fresh Core Module becomes a `radio_climate` node from the app alone and is
-paired by cable; a dongle on another schema is reflashed from the banner. The console is T84.
-
-### T42. Phase 2: control and see (GT3)
-
-Status: in progress (2026-12-14), the MQTT ring and page first: they rest on the MQTT API,
-not on the GUI's plan, so they are unlikely to change while the official plan is pending; the
-rest of the phase after T41.
-
-- [ ] The node detail (State with `TopicInfo`, Controls with pending, Settings, live Events, the
-      Remote shell, Danger)
-- [ ] The property tables in the snapshot (`kinds`), `props.ts` (`widgetFor`, `health`,
-      `groupByAccess`, `labelOf`), `PropertyWidget` and its five widgets, `pending.svelte.ts`
-- [ ] `set_property` validation in the back end (range, settable, kind known, gateway down)
-- [ ] The shell surface (`send_shell`, `drop_queued`, `list_queue`, `shell-response`,
-      `shell-pending`)
-- [x] The MQTT message ring in the hub (sequence numbers, both directions, secrets redacted;
-      moved here from T40, 2026-12-14; done 2026-12-14)
-  - [x] The ring (`mqtt_log_size`), `#` on the embedded broker, `Observer::mqtt_message`
-  - [x] Publishing through the hub (the bridge's retain refusals), clear; tests on the
-        simulated dongle
-- [ ] The Messages page (the ring, filters, pins, the publish form, `mqtt_watch` on an external
-      broker, export)
-  - [x] The commands and the batched `mqtt-messages` event
-  - [x] The page: head, toolbar (filter with wildcards, node, direction, retained,
-        auto-scroll), pinned topics, the list, the publish form; `en` + `cs`
-  - [x] Unit tests (topic filter, ring), preview mocks, smoke cases
-  - [x] Tried with the dongle (2026-12-14: sets published from the page reached a node and its
-        `state` confirmations came back; the hidden-row bug it found is fixed)
-  - [ ] Later: export (needs a save dialog plugin), `mqtt_watch` (needs remote mode)
-- [ ] Preview and smoke cases for every state of the phase
-
-**Done when.** A relay is switched from the detail with the pending state clearing on the node's
-report; a remote shell line runs; the Messages page shows the `set` the GUI sent. Deferred: charts,
-history, rules.
-
-### T41. Phase 1: the shell and the Nodes page (GT2)
-
-Status: in progress (2026-12-14). Order: the Tauri side on the hub service and the Nodes page
-first, so the maintainer can try it with a Radio Dongle; then simulated mode, Settings, the
-banners and the rest of the shell.
-
-- [x] Milestone 1 built (2026-12-14): the Tauri side (the service in the app, `AppObserver`,
-      the phase's commands, `logging.rs`, single instance, `--simulate`), the copied shell and
-      style with the sidebar and every nav entry, the Nodes page (pairing, table, rename,
-      remove, gateway card, banners), `en` + `cs` (a node is "uzel" in Czech); the preview's
-      mocks and 16 smoke cases (Chrome and WebKit), unit tests of `status.ts` and `format.ts`;
-      `tower-hub`: `NodeState.heard_ts`, `Service::shutdown(&self)`
-- [x] Milestone 1 tried (2026-12-14), by the maintainer with a Radio Dongle (`radio_gateway`),
-      a `radio_button` and a `radio_climate` board, all flashed from the checkout: **pairing
-      over the air works** (the Climate Module board paired twice from the app, the SAS logged
-      by the dongle; a window that ran out without the gesture logged as such), removing and
-      cable pairing (`tower nodes add --port`, the app running) work, "Last heard" follows a
-      tilt of either board
-- [x] From that test: rumqttd off in the app's default log filter (as in the CLI: it logged the
-      broker's start-up probe and the service's link at exit as errors); the log file without
-      ANSI codes (`PlainFields`); the dongle's log lines in the log file, and a pairing window
-      that closed without a join
-- [ ] `docs/gui/design.md` follows what the phase built: the IPC carries the hub's serde
-      shapes (`GatewayState` / `LinkState` / `BrokerState` tagged by `state`) and Unix seconds,
-      not the design's milliseconds; health from `heard_ts` and the node's `heartbeat`
-
-- [ ] The copied shell and style (`app.css`, fonts, logos, `App.svelte`, the sidebar, the status
-      block, badges, About); i18n `en` + `cs`; `src/preview.ts` mocking the phase's commands;
-      `scripts/ui-smoke.ts` with the phase's cases (T38 left a placeholder page, a preview
-      that mocks only the version, one smoke case and `src/repo.test.ts`)
-- [ ] The app's own icon (`gui/src-tauri/icons`: T38 copied tower-bridge's as a placeholder)
-- [x] The `gui` CI job green (T38): green since 2026-12-15 on Ubuntu 22.04 and 24.04, macOS
-      and Windows
-- [ ] The Tauri shell: the window (`main`, 1060 x 820, min 780 x 560), `logging.rs`, single
-      instance, update notices, `AppObserver` turning Observer calls into events, the commands
-      of the phase
-- [ ] The Nodes page: the pairing panel (OTA window, SAS, cancel, errors with hints), the table
-      (rename, remove with inline confirm), the gateway card
-- [ ] The banners (every row but the API one) and the first-run card
-- [ ] Settings General / Gateway / About
-- [ ] Simulated mode (`--simulate`, "Try the demo")
-- [ ] `gui/AGENTS.md`, `gui/README.md`
-
-**Done when.** A user with a dongle pairs a node, names it and sees it in the table; the same
-flow runs in simulated mode in CI; every nav entry exists ("Coming in a later version" on the
-unbuilt pages).
+- [x] On the bench's r1 (2027-01-01): flashed from its bootloader and again while it ran, 52 s each, by the service as
+      the app calls it (`crates/hub/tests/boards.rs`); it kept its pairing
+- [x] The same by clicks in the app's window (2027-01-02, 55 s); its card keeps its place in the list meanwhile
+- [x] A `.bin` of one's own
+- [ ] An r1 on Windows (the WinUSB driver from Zadig) and on Linux (the udev rule)
 
 ### T36. Graphical interface
 
-Status: in progress (2026-12-08). The GUI's phases are T40 to T47 and its decisions D29 to
-D34 (until 2026-12-15 GT1 to GT8 and GD1 to GD6 in `gui/TASKS.md`, T48); the monorepo-wide
-parts (the crate split, the workspace, CI and the release line) are T37 and T38.
-Since 2026-12-15 the GUI's work comes as tasks from Hynek.
-
-- [x] Survey of the current tools and the neighbouring projects (tower-bridge, HARDWARIO
-      Playground) (2026-12-08)
-- [x] What the previous generation's Node-RED flows did and what the GUI needs instead:
-      `docs/gui/node-red.md` (2026-12-09)
-- [x] D21: no bundled Node-RED; a core that works on its own, composable and hackable from
-      outside (2026-12-09). The first half is revised by D46: Node-RED is part of the app (T83)
-- [x] The design: `docs/architecture.md` (the crates, the service, the rules engine, the
-      store, the REST API, build and release; removed 2026-12-15, T48) and `docs/gui/design.md`
-      (the pages, the dashboard generation, the IPC contract, the phases); D22 to D24 answered
-      (2026-12-09)
-- [ ] T37 (done 2026-12-10), T38 (its build side), then T40 to T47: T40 done 2026-12-14 (the
-      service, `crates/hub`), T41 to T43 in progress
+Status: in progress (2026-12-08). The GUI's work, T37 to T49 and T83 to T86; its decisions are D21 to D26, D29 to D34
+and D46 to D49. What it is: docs/gui/design.md; what the previous generation's Node-RED flows did:
+docs/gui/node-red.md. Left: T38, T43, T46, T47, T83 to T86.
 
 ## Decisions
 
+- **D50. The charts of TOWER Playground and those of tower-bridge** (T86, 2027-01-02). tower-bridge's can be moved
+  in: drag to pan, Ctrl/Cmd and the wheel or a pinch to zoom, Shift and drag to choose a stretch, all charts of a page
+  together, finer values loaded for what is shown, a chart as large as the window, a line of a source hidden with a
+  click, lines at the least, mean and greatest value. Playground's only have the value under the pointer, the arrow
+  keys and a step back or forward by the chosen time. Options: (a) as built; (b) these ways in Playground's own chart
+  (`gui/src/lib/components/TimeChart.svelte`, no new dependency), on *History*, a node's page and the Dashboard;
+  (c) tower-bridge's chart with uPlot. Recommendation: (b), before the documentation takes its pictures: Playground's
+  chart already draws many nodes, steps of a relay and the holes of a silent node, which the other does not need.
 - **D48. Who may open the dashboard of the flows** (T83, 2027-01-01). Built: every program and user of this computer,
   without a login, as the broker on loopback (residual risk 5); no web page, and nobody on the network. Options:
   (a) as built; (b) a switch that serves the dashboard on the network, for a phone, with a login and HTTPS.
@@ -604,77 +526,26 @@ Since 2026-12-15 the GUI's work comes as tasks from Hynek.
 
 ## Tasks
 
-### T47. Phase 7: finish (GT8)
+### T47. Finish (GT8)
 
-Status: open (after T46)
+Status: open. What is left of the app's phases, none of it in the way of trying it.
 
-- [ ] The Manual (`docs/gui/manual/<lang>.md`, `manual-screenshots.mjs`)
-- [ ] `sk`, `de`, `pl` (D29)
-- [ ] The radio RSSI sparkline on the gateway card
-- [ ] Dashboard customisation (hidden props, property cards, titles; D33)
-- [ ] Open at login (the window opens at login; closing it quits, D30)
-- [ ] The About page's notices (`THIRD-PARTY-NOTICES.md`, written by `tools/notices.py` since
-      T38); the fonts and icons the shell brings added to its list
+- [ ] `sk`, `de`, `pl`: the dictionaries and the manual (D29, before the first public release)
+- [ ] *Messages*: topics outside the prefix on a remote broker
+- [ ] *Dashboard*: several nodes in one chart (D33; the order and what is hidden came with T86, History has the
+      charts of several nodes)
 - [ ] The release dry run (`release.yml` by `workflow_dispatch` on `main`); the signing
       environment and its secrets (the maintainer's step, listed in `release.yml`'s header)
 
-**Done when.** A signed `.dmg`, an AppImage and a portable `.exe` come out of one dry run; the
-manual opens in every shipped language. Deferred: a phone dashboard, Rust-written rules in the
-app.
-
 ### T46. Phase 6: connect (GT7)
 
-Status: open (after T45)
+Status: open. The Connect page (the broker, a node's topics, Home Assistant, the AI assistants) and the broker's
+settings (the network with a login and TLS, a remote one) came with T86.
 
-- [ ] The REST API (`crates/hub/src/api/`, beside the MCP endpoint on the server and access
-      policy T51 brought: the `ROUTES` table, OpenAPI, `/metrics`; the server tests and the
-      contract test over `docs/rest-api.md`)
-- [ ] HTTPS for the API server, and with it the switch to listen on the network (`allow_lan`,
-      removed in T51 while the server spoke plain HTTP; residual risk 13)
-- [ ] `docs/rest-api.md` and its row in `docs/README.md`; the API's additions to
-      `docs/security-model.md`
-- [ ] The Connect page (broker, REST API with the token, the Home Assistant generator, how an
-      outside Node-RED connects; the one in the app is T83)
-- [ ] Settings Broker (embedded on the network with login and TLS; external), API, History
-      retention, the explorer size; "Reveal key" in the detail
-
-**Done when.** `curl` with the token reads a node's history over the LAN; a Node-RED outside
-the app shows events; `tower nodes list` works against the app's
-broker. Deferred: MQTT discovery.
-
-### T45. Phase 5: rules (GT6)
-
-Status: open (after T44)
-
-- [ ] `tower-rules`: the data, the engine, the semantics, their scripted and invariant tests;
-      the fuzz target and its row in `docs/fuzzing.md`
-- [ ] The runner in the hub (timers, `Tick`, notify through the Observer, the webhooks thread
-      with its limits, templates, `rules.json`, the `rule_log` table)
-- [ ] The Rules page: the list, `RuleForm` with its editors, the examples (`gui/examples/
-      rules.json`), "Test actions", Notifications, Recent
-- [ ] The built-in notifications (gateway lost or back, a node silent beyond 3 x its heartbeat,
-      a node joined while pairing) and the OS notification path (macOS inside the signed bundle)
-- [ ] `docs/rules.md` (the user-facing guide) and its row in `docs/README.md`
-
-**Done when.** The eleven base examples load against the simulated nodes; the hall light and the
-triple click work on real boards; a webhook reaches a test endpoint. Deferred: thresholds drawn
-in charts.
-
-### T44. Phase 4: the dashboard and the history (GT5)
-
-Status: open (after T43)
-
-- [ ] The history store (`crates/hub/src/store/`: schema, writes in batches, hourly, retention,
-      history ladder and gap rule, events, export CSV / XLSX; their tests)
-- [ ] `get_history`, `get_events`, `get_event_counts`, `get_data_range`, `export_csv`,
-      `export_xlsx`, `export-progress`
-- [ ] The Dashboard: `NodeCard` (header, body by content, sparkline, chart, maximize, drag),
-      `dashboard.json` with `dashboard-layout.svelte.ts`, the span control
-- [ ] The History page: the series picker, `PropertyChart`, the table, Events, export
-- [ ] The sidebar node lines with health; "N today" in `EventSummary`; "Load older" in the detail
-
-**Done when.** After a night of running, the dashboard shows every node's card with a chart and
-the History page exports a CSV of it. Deferred: property cards, pages, hidden props, °F.
+- [ ] HTTPS for the API server, and with it the switch to listen on the network (`allow_lan`, removed in T51 while the
+      server spoke plain HTTP; residual risk 13); the dashboard of the flows on a phone (D48)
+- [ ] A REST API (`crates/hub/src/api/`, beside the MCP endpoint on its server and access policy: OpenAPI, `/metrics`,
+      `docs/rest-api.md`, the contract test), when something needs it that neither MQTT nor MCP gives: nothing does yet
 
 ### T38. `gui/` in the workspace, CI and the one release line
 
@@ -728,10 +599,14 @@ Status: waiting (a PPK2, the LED strip). The last round was T58 (2026-12-30). Un
 Dependabot, which the organization switched off on 2026-12-12, the rounds are by hand.
 
 **Rule.** Released, stable versions only: no pre-releases, no git revisions; at least 7 days old, unless it is the
-only fix of a hole. A version that cannot be taken is listed here with the reason.
+only fix of a hole. Since 2027-01-01 cargo and npm refuse a younger one (`.cargo/config.toml`, `.npmrc`). A version
+that cannot be taken is listed here with the reason.
 
 - [ ] cortex-m 0.7.10 on the bench (an `isb` after every critical section): the STOP floor (a PPK2), and the
       strip's timing over the sweep of its effects. All else passed, 2026-11-10 and 2026-12-31
+
+**Taken younger, as the only fix.** zbus 5.19.3 and 6.12.0 with zvariant 5.15.2 and their helpers (the app's
+D-Bus on Linux), tar 8.2.2 (Node-RED's installer of blocks): 2027-01-01.
 
 **Not taken, and why.**
 - openssl-src 400 (OpenSSL 4): openssl-sys 0.9.118, the newest, requires `^300.2.0`.
@@ -741,7 +616,8 @@ only fix of a hole. A version that cannot be taken is listed here with the reaso
 - generic-array 0.14.9: crypto-common 0.1.7 pins `=0.14.7`.
 - embassy-usb-synopsys-otg 0.4.0: embassy-stm32 0.6.0 requires 0.3.
 - postcard 1.2.0 (and postcard-schema 0.2.6, postcard-derive 0.2.3): 0.6 to 1.9 KB more flash in every app, for
-  nothing the firmware uses; 1.1.3 has no advisory. Look again at the next release, or when a fix needs one.
+  nothing the firmware uses; 1.1.3 has no advisory. Look again at the next release, or when a fix needs one. Held in
+  the manifests too since 2027-01-01 (`~1.1.3`): an update of the lockfiles had moved it that day, unseen.
 - Node 26: nothing in the app's tree needs it, and 24 is supported to 2028-04.
 
 ### T22. The LCD thermostat: what the bench left open
@@ -941,6 +817,7 @@ One line each, highest number first; the commits have the rest. What was decided
 [docs/decisions.md](docs/decisions.md), what was measured on the boards in
 [docs/firmware/results/](docs/firmware/results/).
 
+- **T85.** TOWER Playground reviewed and brought up to date; *MQTT* is *Messages*. 2027-01-02 (7405a67, the rest with T86)
 - **T82.** The whole project reviewed: architecture, names, protocols, workflows; rmqtt as the embedded broker
   (D47). 2027-01-01 (de66a15)
 - **T81.** The Radio Dongle on the new firmware, all HIL groups with it. 2027-01-01 (with T82)
@@ -972,6 +849,10 @@ One line each, highest number first; the commits have the rest. What was decided
 - **T52.** A generated API token is saved (issue #34). 2026-12-18 (605b804)
 - **T49.** `just gui <recipe>`: the app's recipes in `gui/justfile`. 2026-12-16 (efcf133)
 - **T48.** One task list; the standalone GUI plan retired. 2026-12-15 (eb9cc29)
+- **T45.** Rules: the engine, the page, the notifications (GT6). 2027-01-01 (with T86)
+- **T44.** The dashboard and the history (GT5). 2027-01-01 (with T86)
+- **T42.** A node's page and the Messages page (GT3). 2027-01-01 (with T86)
+- **T41.** The shell of the app, the Nodes page, Settings, the first start, the simulated mode (GT2). 2027-01-01 (with T86)
 - **T40.** The service skeleton (GT1): `crates/hub`. 2026-12-14 (eb9cc29)
 - **T39.** `node status` right after a reset said "not paired". 2026-12-30 (456d2ab)
 - **T37.** The host bridge as libraries: `crates/host`, `crates/mqtt`, `crates/rules`. 2026-12-10 (da7ef45, 2131db7, f6e2ee1)

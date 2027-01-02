@@ -12,8 +12,12 @@ pages call, so they check what the pages check.
 
 ## Turning it on
 
-Off by default. Until the app has its Settings page, the switches are keys of `settings.json` in
-the app's data folder (shared with the `tower` CLI):
+Off by default. On the app's **Connect** page, *AI assistants* has two switches: one lets assistants on this
+computer connect, the other lets them change things too. Below them is what to paste into Claude Code, or the
+address and the token for another client.
+
+They are keys of `settings.json` in the app's data folder (shared with the `tower` CLI), for a computer that is
+set up by a script:
 
 | OS | Data folder |
 |---|---|
@@ -46,10 +50,10 @@ does not know are kept):
 | `allow_control` | `false` | The tools that change anything (below) are listed and may be called |
 | `token` | generated | What every request must carry: 48 hex characters, made at the first start and kept; at least 16 characters if you set your own |
 
-Start the app. The server listens at `http://127.0.0.1:8181/mcp` (IPv4 only: a client that
-resolves `localhost` to `::1` first needs the address); a port that is taken is in the
-app's log (`logs/` in the data folder), and the app goes on without it. When the app saves its
-settings, the server follows them at once: it stops, or starts again on the new port.
+The server listens at `http://127.0.0.1:8181/mcp` (IPv4 only: a client that
+resolves `localhost` to `::1` first needs the address). A port that is taken is said on the Connect page and in the app's log (`logs/` in the data
+folder), and the app goes on without the server. It follows the settings at once: it stops, or starts again on
+the new port.
 
 It binds 127.0.0.1 only while it speaks plain HTTP: on a network the token and every answer could
 be read and changed on the way. Remote clients reach it through an encrypted tunnel (below); a
@@ -57,8 +61,8 @@ network listener comes back together with HTTPS (T46).
 
 ## Connecting a client
 
-Every request carries the token: copy `api.token` from `settings.json` (the app makes it at its
-first start). Claude Code:
+Every request carries the token, which the app makes at its first start. The Connect page copies this line with
+the token in it. Claude Code:
 
 ```sh
 claude mcp add --transport http tower http://127.0.0.1:8181/mcp --header "Authorization: Bearer <token>"
@@ -87,8 +91,8 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8181/mcp --transport 
 
 The token is a password: whoever has it can use every tool the server lists. `settings.json`
 holds it in plain text (as it holds the broker's passwords), so take it out before you share the
-file, in a bug report for example. To replace it, quit the app, delete the value of `api.token`
-and start the app: it makes a new one, and every client needs it.
+file, in a bug report for example. *New token* on the Connect page replaces it, and every client needs the new
+one.
 
 Clients that only start a local program over stdio (Claude Desktop) are not supported yet: they
 need a small forwarder to the running app, as tower-bridge's `--mcp-stdio`.
@@ -133,8 +137,10 @@ Always listed:
 |---|---|
 | `get_app_status` | The app and its version, the data folder, whether the network is simulated, the gateway mode, the gateway's state (while it is `asking`: the Radio Dongles plugged in, to choose from), the MQTT link and broker, the API server, whether control is allowed |
 | `get_gateway` | Each fact once: the app's gateway state (with its port and USB serial number), the dongle (address, firmware and version, its session, which changes at every restart, and whether its firmware matches this app), the bridge (`online`, `degraded` without its dongle, or `offline`, and its counters in `gateway/stats`, from its own start, not the dongle's: uptime, uplinks, the commands waiting for all nodes; `get_node` has one node's), the radio's ambient RSSI and channel, the pairing window (and the last join's address) |
-| `list_nodes` | Every node: address, name, kind, sleeping or listening, last heard (also a node heard before the app started, dated by the bridge's `last_seen`), its `health` (`good`, `late` after two heartbeats without a word, `lost` after four, `unknown`), RSSI, uplinks, queued commands, latest values with units and its settings apart; a row the dongle keeps for a node it has not heard says `heard: "not since the dongle started"` |
+| `list_nodes` | Every node: address, name, kind, sleeping or listening, last heard (also a node heard before the app started, dated by the bridge's `last_seen`), its `health` (`good`, `late` after two heartbeats without a word, `lost` after four, `unknown`), RSSI, uplinks, queued commands, latest values with units and its settings apart; a node that was not heard since the gateway started says so (`heard`), and its values are the last ones from the history, each with its time |
 | `get_node` | One node: its values and settings with their times, the commands waiting for it (`queue`, as `nodes/{addr}/queue` has them) and the last five shell lines that ended (`recent_shell`: the line, the output joined, or the bridge's error), its kind's property table (type, range, unit, default, settable) |
+| `get_history` | What one property of a node was over the last hours (`hours`, 24 by default), from the history the app keeps: of a value, the mean, the least and the greatest of each stretch of that time (`points`, 48 by default); of an event, when it happened. `radio/signal` is how strong the gateway heard the node |
+| `list_rules` | The app's [rules](rules.md), each as `save_rule` takes it, the names of the nodes they are about, and the last lines of what they did |
 | `get_mqtt_log` | The MQTT explorer's feed, filtered by a topic's text (and without one, `exclude`: the ambient RSSI is about two messages a second): the newest, or paged forward from `after`, every message once, with `more` while others follow; a message's `direction` is `to_gateway`, `from_gateway` or `other` (any other topic), and `ours` says the app sent it |
 | `get_gateway_log` | A local gateway's last log lines: the bridge's and the dongle's own |
 | `list_devices` | The TOWER boards on USB, the gateway's marked (none in the simulated mode, which leaves the boards on USB alone: there `describe_device`, `reset_device`, `flash_firmware` and `pair_by_cable` are refused) |
@@ -150,11 +156,13 @@ Listed only with `allow_control`:
 | `cancel_pairing` | Closes the window; `cancelled` is false when none was open |
 | `pair_by_cable` | Pairs the node on a USB port by its cable (a Core Module; a Radio Dongle is refused as the wrong board) and answers its address at once. The node is heard only once it has rebooted and introduced itself: a sleeping node within seconds, a listening node on US 915 after it has found the gateway's hop schedule (up to 24 s). An unnamed node gets its name then (`button:0` style), so it is not in the answer: `get_node` shows it later |
 | `set_property` | Sets a control or a setting, checked against the kind's table (the property exists and can be set over the radio, the value is in range) and refused while the gateway's serial link is down, then publishes `nodes/{addr}/set/{prop}`; waits for the node's confirming report, the first live report of the value after the set (by default 5 s for a listening node, none for a sleeping one, which takes it after its next uplink), and says whether it came; an unconfirmed set of a sleeping node says how it travels (the node takes it after its next uplink; the gateway holds two commands per node, more wait in the app; a newer set of the same property replaces it), and `get_node`'s `queued` counts what waits |
+| `save_rule` | Keeps a [rule](rules.md), a new one or in the place of the one with its `id`, checked against what the nodes have and take; the app runs it while it is open, with the assistant or without |
+| `run_rule`, `delete_rule` | Does what a rule does, now, also when it is turned off; deletes one |
 | `rename_node`, `remove_node` | The gateway's `node_rename`, `node_remove`; a rename answers once the app shows the new name. A name is stored in Unicode NFC, and one that differs from another node's only in case or form is refused, naming the other |
 | `renew_node_key` | The gateway's `node_key_renew`: a new link key over the radio. It answers when the gateway has the request; `get_node`'s `key_being_replaced` turns false when the node has the new key |
 | `reboot_gateway` | Restarts the dongle (its queue for sleeping nodes is lost); `get_gateway` shows it back with a new session within about 5 s |
 | `reset_device` | Resets the board on a USB port |
-| `flash_firmware` | Writes an image of the set onto a board, answering when it runs, after one to two minutes (a client that gives up first should not flash again: `describe_device` says the flash still runs). Only onto the board it is for (`radio_gateway` onto a Radio Dongle, every other onto a Core Module); another is refused as the wrong board. An image not in the set is refused with the set's names |
+| `flash_firmware` | Writes an image of the set onto a board, answering when it runs, after one to two minutes (a client that gives up first should not flash again: `describe_device` says the flash still runs). Only onto the board it is for (`radio_gateway` onto a Radio Dongle, every other onto a Core Module); another is refused as the wrong board. On the gateway's own dongle the gateway stops for that time and goes on by itself, with its nodes still paired; it is refused while a node is being paired. An image not in the set is refused with the set's names |
 | `node_shell` | Runs one line in a node's shell (at most 56 bytes) and answers its output and whether the command worked there (`ok`, and if not the `error`, its `code` one of `not_found`, `bad_argument`, `storage`, `denied`, `busy`, `failed`); a sleeping node runs it at its next uplink, so a line unanswered within `wait_s` (30 s by default) is answered pending with its `id`, stays queued, and its output comes later, in `get_node`'s `recent_shell`; a full queue on the gateway (2 commands per node, 4 in all) is refused in those words |
 | `mqtt_publish` | Publishes a message on the app's broker, as the MQTT explorer's form |
 | `update_settings` | Changes some of the app's settings, given nested as `get_settings` shows them (`{"theme": "dark", "notifications": {"pairing": false}}`), checked and saved as the app saves them; answers what changed and what the app adjusted into range. Everything applies at once: a new `gateway.*` or `prefix` stops the gateway and starts it again within seconds, so it is refused while a node is being paired |
@@ -166,8 +174,8 @@ and to answer as this app's gateway firmware. Otherwise the call is refused with
 nothing is saved, and the gateway runs on where it was.
 
 `update_settings` changes theme, language, `gateway.mode`, `gateway.dongle`,
-`gateway.reset_on_attach`, `prefix`, `retention_days`, `mqtt_log_size`, `notifications.*`,
-`check_for_updates` and `autostart`, nothing else: never the API's settings, the embedded
+`gateway.reset_on_attach`, `prefix`, `retention_days`, `mqtt_log_size`, `notifications.*`
+and `check_for_updates`, nothing else: never the API's settings, the embedded
 broker's, or the remote broker's host, port, login and TLS, so a client can neither widen its own
 access nor point the app, and its stored login, at a broker of its choosing (a request naming one
 is refused whole). It saves over the settings it read; when you saved yours meanwhile, it merges

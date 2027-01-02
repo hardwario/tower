@@ -4,21 +4,26 @@
   // turns it on. The page stays when another one is shown: the editor keeps what was not deployed.
   import Confirm from "../lib/components/Confirm.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import PageHead from "../lib/components/PageHead.svelte";
+  import SegmentedControl from "../lib/components/SegmentedControl.svelte";
   import { api } from "../lib/api";
   import { flows } from "../lib/flows.svelte";
   import { explain } from "../lib/format";
   import { fill, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
+  import FlowPicture from "./flows/FlowPicture.svelte";
   import FlowsLog from "./flows/FlowsLog.svelte";
 
   let view = $state<"editor" | "dashboard">("editor");
   let log = $state(false);
-  let turningOff = $state(false);
   let error = $state<string | null>(null);
 
   const enabled = $derived(live.settings?.flows.enabled ?? false);
   const state_ = $derived(live.flows);
   const port = $derived(state_.state === "running" ? state_.port : null);
+
+  /** The editor is on, and gets all the room there is. */
+  const tool = $derived(enabled && state_.state !== "failed");
 
   $effect(() => {
     if (port !== null) void act(() => flows.load());
@@ -34,20 +39,6 @@
     }
   }
 
-  async function turn(on: boolean) {
-    turningOff = false;
-    await live.save((s) => (s.flows.enabled = on));
-    if (enabled) return;
-    // The editor is gone, and what was not deployed with it: the user was asked.
-    flows.setUnsaved(false);
-    flows.address = null;
-    log = false;
-  }
-
-  function askToTurnOff() {
-    if (flows.unsaved) turningOff = true;
-    else void turn(false);
-  }
 </script>
 
 <svelte:window onmessage={(e) => flows.hear(e)} />
@@ -56,68 +47,67 @@
   <div class="cover" role="status"><Icon name="loader" size={20} /><p class="muted">{text}</p></div>
 {/snippet}
 
-<div class="view full flows" data-flows={state_.state}>
-  <div class="page-head">
-    <h1>{t().flows.title}</h1>
+<div class={["view full flows", { tool }]} data-flows={state_.state}>
+  <PageHead page="flows">
     {#if enabled}
-      <div class="head-actions">
-        {#if port !== null}
-          <div class="tabs" role="group" aria-label={t().flows.show}>
-            {#each ["editor", "dashboard"] as const as v (v)}
-              <button type="button" aria-pressed={view === v} data-view={v} onclick={() => (view = v)}>
-                {t().flows.views[v]}
-              </button>
-            {/each}
-          </div>
-          <button class="btn" type="button" data-action="browser" onclick={() => act(() => api.openFlows(view))}>
-            <Icon name="external" size={14} />{t().flows.browser}
-          </button>
-        {/if}
-        {#if state_.state !== "failed"}
-          <button
-            class="btn icon"
-            type="button"
-            data-action="log"
-            aria-pressed={log}
-            aria-label={t().flows.log}
-            title={t().flows.log}
-            onclick={() => (log = !log)}
-          >
-            <Icon name="log" size={14} />
-          </button>
-        {/if}
-        {#if port !== null}
-          <button
-            class="btn icon"
-            type="button"
-            data-action="restart"
-            aria-label={t().flows.restart}
-            title={t().flows.restart}
-            onclick={() => act(() => api.restartFlows())}
-          >
-            <Icon name="reset" size={14} />
-          </button>
-        {/if}
-        {#if !turningOff}
-          <button
-            class="btn icon"
-            type="button"
-            data-action="turn-off"
-            aria-label={t().flows.turnOff}
-            title={t().flows.turnOff}
-            onclick={askToTurnOff}
-          >
-            <Icon name="power" size={14} />
-          </button>
-        {/if}
-      </div>
+      {#if port !== null}
+        <SegmentedControl
+          label={t().flows.show}
+          options={[
+            { value: "editor", label: t().flows.views.editor },
+            { value: "dashboard", label: t().flows.views.dashboard },
+          ]}
+          value={view}
+          onchange={(v) => (view = v)}
+        />
+        <button class="btn" type="button" data-action="browser" onclick={() => act(() => api.openFlows(view))}>
+          <Icon name="external" size={14} />{t().flows.browser}
+        </button>
+      {/if}
+      {#if state_.state !== "failed"}
+        <button
+          class="btn icon"
+          type="button"
+          data-action="log"
+          aria-pressed={log}
+          aria-label={t().flows.log}
+          title={t().flows.log}
+          onclick={() => (log = !log)}
+        >
+          <Icon name="log" size={14} />
+        </button>
+      {/if}
+      {#if port !== null}
+        <button
+          class="btn icon"
+          type="button"
+          data-action="restart"
+          aria-label={t().flows.restart}
+          title={t().flows.restart}
+          onclick={() => act(() => api.restartFlows())}
+        >
+          <Icon name="reset" size={14} />
+        </button>
+      {/if}
+      {#if !flows.turningOff}
+        <button
+          class="btn icon"
+          type="button"
+          data-action="turn-off"
+          aria-label={t().flows.turnOff}
+          title={t().flows.turnOff}
+          onclick={() => flows.turn(false)}
+        >
+          <Icon name="power" size={14} />
+        </button>
+      {/if}
     {/if}
-  </div>
+  </PageHead>
 
-  {#if turningOff}
+  {#if flows.turningOff}
     <div class="card ask" role="alert">
       <span>{t().flows.unsaved}</span>
-      <Confirm yes={t().flows.turnOffAnyway} onyes={() => turn(false)} onno={() => (turningOff = false)} />
+      <Confirm yes={t().flows.turnOffAnyway} onyes={() => flows.turn(false, true)} onno={() => (flows.turningOff = false)} />
     </div>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -143,11 +133,11 @@
 
   {#if !enabled}
     <div class="card empty">
-      <Icon name="flow" size={28} stroke={1.5} />
+      <FlowPicture />
       <h2>{t().flows.introTitle}</h2>
       <p class="muted">{t().flows.intro}</p>
       <p class="muted">{t().flows.introRuns}</p>
-      <button class="btn primary" type="button" data-action="turn-on" onclick={() => turn(true)}>
+      <button class="btn primary" type="button" data-action="turn-on" onclick={() => flows.turn(true)}>
         {t().flows.turnOn}
       </button>
     </div>
@@ -196,41 +186,9 @@
 </div>
 
 <style>
-  .view.flows {
+  .view.flows.tool {
     gap: 10px;
     padding: 14px 16px 16px;
-  }
-  .page-head {
-    align-items: center;
-  }
-  .head-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .tabs {
-    display: flex;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--hover);
-  }
-  .tabs button {
-    height: 26px;
-    padding: 0 12px;
-    border: none;
-    border-radius: calc(var(--radius-sm) - 2px);
-    background: none;
-    color: var(--text-2);
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .tabs button[aria-pressed="true"] {
-    background: var(--surface);
-    color: var(--text);
-    box-shadow: var(--shadow);
   }
   .btn[aria-pressed="true"] {
     background: var(--hover);

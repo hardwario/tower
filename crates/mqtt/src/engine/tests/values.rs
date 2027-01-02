@@ -192,3 +192,42 @@ fn set_requests_are_validated_and_queued() {
     let out = e.handle(mqtt_in("tower/nodes/0x00000001/set/power-relay", b"on"));
     assert_eq!(pushes(&e, &out, &mut waiting), 0);
 }
+
+/// Of nodes that were paired before the bridge began: a node says all it has with its heartbeat only, so each
+/// is asked for it after its first word, one at a time, and not once it said what it is, as its values
+/// follow.
+#[test]
+fn a_node_is_asked_for_what_it_did_not_say() {
+    /// What node `id` says, and whether it is asked to describe itself.
+    fn asked(e: &mut Engine, said: Input) -> bool {
+        let out = e.handle(said);
+        let pushed = sent_pushes(&out);
+        drain(e, out);
+        pushed.iter().any(|(_, op)| match op {
+            MgmtOp::QueuePush { data, .. } => radio::decode_node_cmd(data) == Ok(NodeCmd::Describe),
+            _ => false,
+        })
+    }
+    let value = |id: u32, counter: u32| {
+        let values = [(props::common::TEMPERATURE_SYSTEM, 2150)].into_iter().collect();
+        msg_uplink(id, counter, &report(mark_of("climate"), values))
+    };
+    let (a, b, c) = (0xAB10, 0xAB11, 0xAB12);
+    let mut e = engine();
+    let start = e.start();
+    let (list, _) = start.iter().find_map(sent_op).expect("start issues NodeList");
+    let registry = [(a, "attic"), (b, "hall"), (c, "cellar")]
+        .map(|(id, name)| stored_record(id, name, Class::Sleeping, table_of("radio_climate")));
+    let out = reply_all(&mut e, list, &registry);
+    drain(&mut e, out);
+
+    assert!(asked(&mut e, value(a, 1)));
+    assert!(!asked(&mut e, value(a, 2)), "it is on its way");
+    assert!(!asked(&mut e, value(b, 1)), "the gateway's queue is short");
+    assert!(!asked(&mut e, info_uplink(a, 3, "radio_climate")));
+    assert!(!asked(&mut e, value(a, 4)), "it says all it has");
+    assert!(asked(&mut e, value(b, 2)), "its turn");
+    assert!(!asked(&mut e, info_uplink(c, 1, "radio_climate")));
+    assert!(!asked(&mut e, info_uplink(b, 3, "radio_climate")));
+    assert!(!asked(&mut e, value(c, 2)), "it began to by itself");
+}

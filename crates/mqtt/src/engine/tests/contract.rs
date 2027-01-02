@@ -894,6 +894,30 @@ fn the_payload_examples_are_real() {
     assert!(json_examples(DOC).len() > 40);
 }
 
+/// What Home Assistant is told of a node, to the letter.
+#[test]
+fn the_home_assistant_example_is_real() {
+    let mut b = Bridge::new();
+    b.e.announce_to_home_assistant();
+    with_kind(&mut b.e, A, "radio_climate");
+    for input in [Input::MqttUp, Input::Tick, Input::Tick] {
+        let _ = b.handle(input);
+    }
+    let humidity = (props::climate::HUMIDITY, 455);
+    let values = [humidity].into_iter().collect();
+    let _ = b.handle(msg_uplink(A, 2, &report(mark_of("climate"), values)));
+    let page = section("7. Home Assistant");
+    let topic = code_spans(page)
+        .into_iter()
+        .find(|s| s.starts_with("homeassistant/"))
+        .expect("the topic")
+        .replace("{addr}", &format!("{A:08x}"));
+    assert_eq!(
+        b.json_since(0, &topic).pop().as_ref(),
+        json_examples(page).first()
+    );
+}
+
 /// The request tables: the keys a client sends are the keys the code reads, optional where the
 /// page says so.
 #[test]
@@ -1685,7 +1709,7 @@ fn the_shell_dialog_ends_with_the_documented_errors() {
     // The bridge stopped.
     let mut b = Bridge::with_kitchen();
     b.queue_line("s14", 9, 0);
-    b.handle(Input::Stop { clear: false });
+    b.handle(Input::Stop(Leave::Everything));
     ends.insert(ended(&b, &rsp_topic, "s14"));
     let t = table(section("5. Remote shell"), "`code`");
     let documented: BTreeSet<String> = t
@@ -2187,7 +2211,7 @@ fn the_last_will_is_the_documented_one() {
 fn a_clean_stop_leaves_what_is_documented() {
     let mut b = session();
     // The session ends by removing node A; node B, which paired, is still there.
-    b.handle(Input::Stop { clear: true });
+    b.handle(Input::Stop(Leave::Nothing));
     let mut retained = std::collections::BTreeMap::new();
     for (topic, payload, _) in b.pubs.iter().filter(|(_, _, retain)| *retain) {
         retained.insert(topic.strip_prefix(P).expect("under the prefix"), payload);

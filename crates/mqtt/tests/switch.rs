@@ -156,6 +156,7 @@ fn start(server: Server, login: Option<Credentials>, dongle: Dongle) -> Bridge {
         reset: false,
         client_id: None,
         tables: None,
+        home_assistant: false,
     };
     let info = DeviceInfoOwned {
         role: DeviceRole::Gateway {

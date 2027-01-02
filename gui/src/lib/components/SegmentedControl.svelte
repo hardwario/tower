@@ -73,7 +73,7 @@
     opacity: 0.5;
   }
   button.active {
-    background: var(--surface);
+    background: var(--raised);
     color: var(--text);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
   }

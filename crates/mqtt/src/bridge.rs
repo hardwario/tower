@@ -35,7 +35,7 @@ use tower_protocol::mgmt::DeviceRole;
 
 use crate::broker::{self, BrokerError, Embedded, EmbeddedBroker, front};
 use crate::config::{ConfigError, Server};
-use crate::engine::{Engine, Event, Input, MqttDir, MqttMsg, Now, Output};
+use crate::engine::{Engine, Event, Input, Leave, MqttDir, MqttMsg, Now, Output};
 use crate::login::Credentials;
 use crate::probe::{Refusal, Wanted, probe};
 use crate::publisher::Publisher;
@@ -59,6 +59,9 @@ pub struct BridgeConfig {
     /// The folder of the property tables that nodes described themselves with (`tables::Folder`):
     /// read at the start, and a new one is kept there. `None`: a node is asked again in every run.
     pub tables: Option<PathBuf>,
+    /// Tell Home Assistant about the nodes, on a topic of its own outside the prefix
+    /// (docs/cli/mqtt-api.md).
+    pub home_assistant: bool,
 }
 
 /// The broker the bridge publishes to.
@@ -116,7 +119,7 @@ pub struct Bridge {
 pub struct Consoles(Weak<mpsc::Sender<serial::Outbound>>);
 
 impl Consoles {
-    /// Listen in on the dongle, in place of the console that did before; `None` once the bridge ended.
+    /// Listen in on the dongle, beside whoever else does; `None` once the bridge ended.
     pub fn open(&self) -> Option<serial::Tapped> {
         let (tap, tapped) = serial::tap();
         self.0.upgrade()?.send(serial::Outbound::Tap(tap)).ok()?;
@@ -128,8 +131,8 @@ impl Consoles {
 /// apart from [`Bridge`] so that a front end can take the channels out of that).
 pub struct Running {
     stop: mpsc::Sender<Input>,
-    /// Take the retained topics back at the end ([`Bridge::stop_and_clear`]).
-    clear: bool,
+    /// What stays on the broker at the end.
+    leave: Leave,
     engine: Option<JoinHandle<()>>,
     serial: Option<JoinHandle<()>>,
     ticker: Option<JoinHandle<()>>,
@@ -156,7 +159,7 @@ impl Drop for Running {
         // The engine says that the gateway is offline, closes the connection to the broker behind that,
         // and hangs up on the others.
         self.link.stopping.store(true, Ordering::SeqCst);
-        let _ = self.stop.send(Input::Stop { clear: self.clear });
+        let _ = self.stop.send(Input::Stop(self.leave));
         for thread in [self.engine.take(), self.serial.take(), self.ticker.take()] {
             let _ = thread.map(JoinHandle::join);
         }
@@ -364,6 +367,9 @@ impl Bridge {
         // Random per-process dedup epoch + starting cmd_id: a fresh host must not be
         // mistaken for (or credited with) a previous one's commands. See the note.
         engine.randomize_ids();
+        if config.home_assistant {
+            engine.announce_to_home_assistant();
+        }
         let mut publisher = Publisher::new(client, prefix.clone());
         let engine = thread("engine").spawn(move || {
             let _ticking = ticking;
@@ -371,7 +377,7 @@ impl Bridge {
             let mut connected = false;
             execute(engine.start(), &mut publisher, &frame_tx, &event_tx, folder);
             while let Ok(input) = input_rx.recv() {
-                let last = matches!(input, Input::Stop { .. });
+                let last = matches!(input, Input::Stop(_));
                 match &input {
                     // Mirror inbound broker traffic too (client shell/req + RPCs).
                     Input::MqttIn {
@@ -404,7 +410,7 @@ impl Bridge {
             consoles,
             running: Running {
                 stop: input_tx,
-                clear: false,
+                leave: Leave::Everything,
                 engine: Some(engine),
                 serial: Some(serial),
                 ticker: Some(ticker),
@@ -433,7 +439,12 @@ impl Bridge {
     /// Stop it and take back what it keeps on the broker (its nodes above all): for a broker that goes on
     /// with another gateway, or with this one under another prefix. Only the status `offline` stays.
     pub fn stop_and_clear(mut self) {
-        self.running.clear = true;
+        self.running.leave = Leave::Nothing;
+    }
+
+    /// The same where a bridge on the same dongle follows: Home Assistant keeps the nodes.
+    pub fn stop_for_the_next(mut self) {
+        self.running.leave = Leave::Devices;
     }
 }
 
@@ -584,6 +595,7 @@ mod tests {
             reset: false,
             client_id: None,
             tables: None,
+            home_assistant: false,
         };
         let info = DeviceInfoOwned {
             role: GATEWAY,

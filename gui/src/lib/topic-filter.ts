@@ -29,20 +29,26 @@ export function topicMatches(filter: string, topic: string): boolean {
 
 /**
  * The filter box: with `+` or `#` for a whole level, an MQTT filter on the topic (under the prefix or
- * whole); otherwise words that must all appear in the topic or the payload, case ignored (`#00ff00` is
- * a word).
+ * whole); otherwise words that must all appear in the topic, the payload or the node's name, case ignored
+ * (`#00ff00` is a word).
  */
-export function textMatches(query: string, message: MqttMessage, prefix: string): boolean {
+export function textMatches(query: string, message: MqttMessage, prefix: string, name = ""): boolean {
   const q = query.trim();
   if (!q) return true;
   if (!/\s/.test(q) && q.split("/").some((level) => level === "+" || level === "#")) {
     return topicMatches(q, message.topic) || topicMatches(q, shortTopic(message.topic, prefix));
   }
-  const haystack = `${message.topic}\n${message.payload ?? ""}`.toLowerCase();
+  const haystack = `${message.topic}\n${name}\n${message.payload ?? ""}`.toLowerCase();
   return q
     .toLowerCase()
     .split(/\s+/)
     .every((word) => haystack.includes(word));
+}
+
+/** The address of the node whose topic it is (`nodes/{addr}` and under it). */
+export function addrOf(topic: string, prefix: string): string | null {
+  if (prefix && !topic.startsWith(prefix)) return null;
+  return /^nodes\/([^/]+)/.exec(shortTopic(topic, prefix))?.[1] ?? null;
 }
 
 /** A request topic: the bridge refuses it retained (the MQTT API, *Retained*). */
@@ -76,12 +82,6 @@ export function again(m: MqttMessage, prefix: string): string {
     // Not a request the bridge would take either.
   }
   return payload;
-}
-
-/** Whether a topic belongs to a node (`nodes/{addr}` and under it). */
-export function isNodeTopic(topic: string, prefix: string, addr: string): boolean {
-  const rest = shortTopic(topic, prefix);
-  return rest === `nodes/${addr}` || rest.startsWith(`nodes/${addr}/`);
 }
 
 /** Whether a topic can be published: not empty, no wildcard, no NUL. */

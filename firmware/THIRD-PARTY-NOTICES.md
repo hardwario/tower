@@ -136,7 +136,7 @@ SOFTWARE.
 - bare-metal 0.2.5: MIT OR Apache-2.0, used under MIT, https://github.com/japaric/bare-metal
 - bit_field 0.10.4: MIT OR Apache-2.0, used under MIT, https://github.com/phil-opp/rust-bit-field
 - bitfield 0.13.2: MIT OR Apache-2.0, used under MIT, https://github.com/dzamlo/rust-bitfield
-- bitflags 2.13.3: MIT OR Apache-2.0, used under MIT, https://github.com/bitflags/bitflags
+- bitflags 2.13.2: MIT OR Apache-2.0, used under MIT, https://github.com/bitflags/bitflags
 - block-buffer 0.12.3: MIT OR Apache-2.0, used under MIT, https://github.com/RustCrypto/utils
 - block-device-driver 0.2.0: MIT, https://crates.io/crates/block-device-driver
 - byteorder 1.5.1: Unlicense OR MIT, used under MIT, https://github.com/BurntSushi/byteorder
@@ -201,10 +201,10 @@ SOFTWARE.
 - num-traits 0.2.19: MIT OR Apache-2.0, used under MIT, https://github.com/rust-num/num-traits
 - pin-project-lite 0.2.19: Apache-2.0 OR MIT, used under MIT, https://github.com/taiki-e/pin-project-lite
 - portable-atomic 1.15.0: Apache-2.0 OR MIT, used under MIT, https://github.com/taiki-e/portable-atomic
-- postcard 1.2.0: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
+- postcard 1.1.3: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
 - postcard-derive 0.2.2: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
 - postcard-schema 0.2.5: MIT OR Apache-2.0, used under MIT, https://github.com/jamesmunns/postcard
-- proc-macro2 1.0.113: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/proc-macro2
+- proc-macro2 1.0.108: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/proc-macro2
 - quote 1.0.47: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/quote
 - rand_core 0.6.4: MIT OR Apache-2.0, used under MIT, https://github.com/rust-random/rand
 - rand_core 0.9.5: MIT OR Apache-2.0, used under MIT, https://github.com/rust-random/rand
@@ -220,9 +220,9 @@ SOFTWARE.
 - strsim 0.11.1: MIT, https://github.com/rapidfuzz/strsim-rs
 - syn 1.0.109: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/syn
 - syn 2.0.119: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/syn
-- syn 3.0.13: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/syn
-- thiserror 2.0.27: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/thiserror
-- thiserror-impl 2.0.27: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/thiserror
+- syn 3.0.10: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/syn
+- thiserror 2.0.24: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/thiserror
+- thiserror-impl 2.0.24: MIT OR Apache-2.0, used under MIT, https://github.com/dtolnay/thiserror
 - trait-set 0.3.0: MIT, https://github.com/popzxc/trait-set
 - typenum 1.20.1: MIT OR Apache-2.0, used under MIT, https://github.com/paholg/typenum
 - unicode-ident 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0, used under MIT AND Unicode-3.0, https://github.com/dtolnay/unicode-ident
@@ -354,7 +354,7 @@ SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: bitflags 2.13.3, log 0.4.35, num-traits 0.2.19</summary>
+<summary>MIT: bitflags 2.13.2, log 0.4.35, num-traits 0.2.19</summary>
 
 ```text
 Copyright (c) 2014 The Rust Project Developers
@@ -1231,7 +1231,7 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: pin-project-lite 0.2.19, portable-atomic 1.15.0, proc-macro2 1.0.113, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, syn 1.0.109, syn 2.0.119, syn 3.0.13, thiserror 2.0.27, thiserror-impl 2.0.27</summary>
+<summary>MIT: pin-project-lite 0.2.19, portable-atomic 1.15.0, proc-macro2 1.0.108, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, syn 1.0.109, syn 2.0.119, syn 3.0.10, thiserror 2.0.24, thiserror-impl 2.0.24</summary>
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -1262,7 +1262,7 @@ DEALINGS IN THE SOFTWARE.
 </details>
 
 <details>
-<summary>MIT: postcard 1.2.0, postcard-derive 0.2.2, postcard-schema 0.2.5</summary>
+<summary>MIT: postcard 1.1.3, postcard-derive 0.2.2, postcard-schema 0.2.5</summary>
 
 ```text
 Copyright (c) 2019 Anthony James Munns

@@ -9,8 +9,9 @@ TOWER Playground offers what `just gui firmware` builds with the same recipe. `j
 documents that name the images against it (tools/lists.py).
 
 Called by the justfile, which passes the apps built at opt-level "z" and exports the flags every image
-is built with. The images are for the Core Module r2 and the Radio Dongle, one for each: raw
-binaries, as `tower flash` takes them. Python >= 3.11, standard library only.
+is built with. The images are raw binaries, as `tower flash` takes them: `<name>.bin` for the Core Module
+r2 (the gateway's for the Radio Dongle) and, of each node, `<name>-r1.bin` for the Core Module r1, whose
+console is a USB port of its own. Python >= 3.11, standard library only.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parent.parent
 ROOT = FIRMWARE.parent
-TARGET = FIRMWARE / (os.environ.get("CARGO_TARGET_DIR") or "target") / "thumbv6m-none-eabi"
+TARGET = FIRMWARE / (os.environ.get("CARGO_TARGET_DIR") or "target")
+TRIPLE = "thumbv6m-none-eabi"
 
 # name: what it is, for the README.md of the archive. `blinky` is an example, the rest are apps.
 IMAGES: dict[str, str] = {
@@ -37,6 +39,9 @@ IMAGES: dict[str, str] = {
     "blinky": "the LED blink example",
 }
 EXAMPLES = {"blinky"}
+# Without an image for the Core Module r1: the gateway runs on a Radio Dongle, and the actuator with its LED
+# strip does not fit beside the r1's USB console (the r1's build is a stub that says so).
+NOT_R1 = {"radio_gateway", "radio_actuator"}
 
 README = """\
 # TOWER firmware {version}
@@ -45,8 +50,9 @@ Raw images for `tower flash <image>.bin`, the `tower` binary of the same release
 
 {images}
 
-The node images are for the Core Module r2. For a Core Module r1, build from the tag with the
-`core-module-r1` feature (docs/firmware/console.md, "Core Module rev 1.3 (native USB)").
+Each `<name>-r1.bin` is the same program for the Core Module r1 (its USB connector is the chip's own, without
+a USB-UART bridge); its thermostat has no screen, and its flash has no room for the actuator. An image for the
+other board does not run.
 
 In https://github.com/hardwario/tower, docs/getting-started.md leads from the boards to their
 values, docs/firmware/taf.md describes the nodes and docs/firmware/gateway.md the gateway.
@@ -89,32 +95,42 @@ def main(argv: list[str]) -> int:
         parser.error(f"not in the set: {', '.join(unknown)} (it has {', '.join(IMAGES)})")
     names = [n for n in IMAGES if not args.names or n in args.names]
     folder = args.base / args.dir
-    at_z = [n for n in names if n in args.z_apps.split()]
-    at_s = [n for n in names if n not in at_z]
-
-    # One cargo run a profile: cargo links the images in parallel.
-    for profile, images in (("release", at_s), ("release-z", at_z)):
-        if images:
-            select = [w for n in images for w in ("--example" if n in EXAMPLES else "--bin", n)]
-            run("cargo", "build", "--locked", "--profile", profile, *select)
-    # The gate on exactly these images: enough stack, and no absolute source path left.
-    apps = [f"{n}@release-z" if n in at_z else n for n in names if n not in EXAMPLES]
-    if apps:
-        run(sys.executable, "tools/check_ram_budget.py", *apps)
 
     folder.mkdir(parents=True, exist_ok=True)
     tool = objcopy()
-    for name in names:
-        elf = TARGET / ("release-z" if name in at_z else "release")
-        elf = elf / "examples" / name if name in EXAMPLES else elf / name
-        run(tool, "-O", "binary", elf, folder / f"{name}.bin")
+    built = 0
+    # The r1's in a target directory of their own, which `just fw check-r1` shares: an r1 image left where
+    # the r2 one of the same name belongs would end up on the wrong board.
+    for suffix, target, options in (
+        ("", TARGET, []),
+        ("-r1", TARGET / "core-module-r1", ["--features", "core-module-r1"]),
+    ):
+        images = [n for n in names if not (suffix and n in NOT_R1)]
+        at_z = [n for n in images if n in args.z_apps.split()]
+        at_s = [n for n in images if n not in at_z]
+        # One cargo run a profile: cargo links the images in parallel.
+        for profile, some in (("release", at_s), ("release-z", at_z)):
+            if some:
+                select = [w for n in some for w in ("--example" if n in EXAMPLES else "--bin", n)]
+                run("cargo", "build", "--locked", "--profile", profile, "--target-dir", target, *options, *select)
+        # The gate on exactly these images: enough stack, and no absolute source path left.
+        apps = [f"{n}@release-z" if n in at_z else n for n in images if n not in EXAMPLES]
+        if apps:
+            run(sys.executable, "tools/check_ram_budget.py", "--target-dir", target, *apps)
+        for name in images:
+            elf = target / TRIPLE / ("release-z" if name in at_z else "release")
+            elf = elf / "examples" / name if name in EXAMPLES else elf / name
+            run(tool, "-O", "binary", elf, folder / f"{name}{suffix}.bin")
+        built += len(images)
     if not args.names:
         version = output(sys.executable, ROOT / "tools/version.py")
-        listed = "\n".join(f"- `{n}.bin`: {what}" for n, what in IMAGES.items())
+        listed = "\n".join(
+            f"- `{n}.bin`{'' if n in NOT_R1 else f', `{n}-r1.bin`'}: {what}" for n, what in IMAGES.items()
+        )
         (folder / "README.md").write_text(README.format(version=version, images=listed), encoding="utf-8")
         shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
         shutil.copyfile(FIRMWARE / "THIRD-PARTY-NOTICES.md", folder / "THIRD-PARTY-NOTICES.md")
-    print(f"{len(names)} images in {folder}")
+    print(f"{built} images in {folder}")
     return 0
 
 

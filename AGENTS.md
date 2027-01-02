@@ -82,7 +82,7 @@ just check                     # every hardware-free gate CI runs, both workspac
 just test                      # host workspace tests (cargo test --workspace --exclude tower-gui --locked)
 just fw <recipe...>            # a firmware/justfile recipe, run inside firmware/
 just hil <recipe...>           # a hil/justfile recipe, run inside hil/
-just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, flows, install)
+just gui <recipe...>           # a gui/justfile recipe, run inside gui/ (dev, check, build, firmware, flows, pictures, walk, install)
 just install-cli               # cargo install --locked --path cli
 just fmt                       # rustfmt both workspaces
 just versions                  # one version everywhere (tools/version.py)
@@ -92,6 +92,7 @@ just mutants [crate...]        # cargo-mutants on the shared kernels (slow, not 
 just sim [runs] [first]        # the simulated radio network with random faults, many runs (docs/firmware/simulation.md)
 just x25519                    # the module's X25519 assembly on an emulated Cortex-M0 (QEMU; crates/net/tools/x25519_cm0.py)
 just mosquitto                 # the MQTT bridge against a real Mosquitto: TLS, logins, a restart (tools/mosquitto.py)
+just home-assistant            # the gateway's nodes in a real Home Assistant, in a container (tools/home_assistant.py)
 just notices [--check]         # regenerate both THIRD-PARTY-NOTICES.md (root, firmware/) after a dependency change (tools/notices.py)
 ```
 
@@ -235,7 +236,7 @@ user asks).
 - **CI / supply chain:** `.github/workflows/ci.yml` (jobs `host`, `host-os`, `gui`,
   `firmware`, `audit`; the fast gates of every push and pull request, each step a recipe of the
   justfiles, so CI and `just check` cannot drift apart), `nightly.yml` (the slower builds, when
-  `main` moved), `weekly.yml` (the long searches: random runs of the simulated network, fuzzing,
+  `main` moved), `weekly.yml` (the long searches: random runs of the simulated network, random users of the app, fuzzing,
   mutation tests), `release.yml` and `build-gui.yml` (the app's installers, which the release and
   the nightly call). Every GitHub Action is pinned to a full commit SHA with a `# vX.Y.Z`
   comment (bumped with a 7-day cooldown; by hand until D28 names Dependabot's successor); workflow
@@ -245,7 +246,9 @@ user asks).
   `persist-credentials: false`; every cargo call is `--locked`; `cargo-audit` checks all three
   lockfiles (host, firmware, fuzz; vulnerabilities fail, unmaintained warnings don't) and `npm
   audit` the app's two (`npm ci` installs exactly `gui/package-lock.json` and `gui/node-red/package-lock.json`;
-  the exceptions of Node-RED's are in `gui/scripts/flows-audit.ts`). Security reports go
+  the exceptions of Node-RED's are in `gui/scripts/flows-audit.ts`). No dependency is younger than 7 days:
+  cargo and npm refuse it (`.cargo/config.toml`, `gui/.npmrc`, `gui/node-red/.npmrc`), and only the one fix of a
+  hole goes past them, by hand (the command is in `.cargo/config.toml`). Security reports go
   through GitHub private vulnerability reporting
   (`SECURITY.md`). The threat model, mechanisms and residual risks are in `docs/security-model.md`:
   update it with any change to keys, counters, pairing, the MQTT access policy or readout

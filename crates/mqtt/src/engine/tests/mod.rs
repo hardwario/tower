@@ -25,6 +25,7 @@ mod chaos;
 /// The MQTT contract: docs/cli/mqtt-api.md held against this engine, with the helpers below.
 mod contract;
 mod describing;
+mod home_assistant;
 mod lost;
 mod mgmt;
 mod nodes;

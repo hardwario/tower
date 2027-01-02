@@ -67,6 +67,21 @@ impl Paths {
         self.root.join("settings.json")
     }
 
+    /// The rules (`rules.json`, `tower-hub`'s `rules`).
+    pub fn rules(&self) -> PathBuf {
+        self.root.join("rules.json")
+    }
+
+    /// How the Dashboard is arranged (`dashboard.json`, `tower-hub`'s `dashboard`).
+    pub fn dashboard(&self) -> PathBuf {
+        self.root.join("dashboard.json")
+    }
+
+    /// What the nodes said (`history.db`, `tower-hub`'s `history`).
+    pub fn history(&self) -> PathBuf {
+        self.root.join("history.db")
+    }
+
     /// The lock a running instance holds (`tower.lock`, see `tower-hub`'s `lock`).
     pub fn lock(&self) -> PathBuf {
         self.root.join("tower.lock")

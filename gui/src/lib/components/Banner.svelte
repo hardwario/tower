@@ -45,7 +45,7 @@
     color: var(--warning);
   }
   .error .icon {
-    color: var(--critical);
+    color: var(--critical-text);
   }
   .content {
     flex: 1;

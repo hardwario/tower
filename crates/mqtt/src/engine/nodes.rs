@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use tower_host::mgmt::NodeEntryOwned;
 use tower_protocol::mgmt::{self, MgmtOp};
-use tower_protocol::props::{COMMON, Class, common};
+use tower_protocol::props::{COMMON, Class, Prop, common};
 use tower_protocol::radio::{self, NodeMsg};
 use tower_protocol::table::{NO_TABLE, Table};
 
@@ -59,6 +59,13 @@ pub(super) struct NodeMirror {
     /// Its message, or its queue, no longer says how it is: published when the input is done with
     /// ([`Engine::tell_changes`]).
     pub(super) changed: bool,
+    /// What Home Assistant was told of it, and that it may have to be told more.
+    pub(super) announced: Option<serde_json::Value>,
+    pub(super) news: bool,
+    /// It said what it is since this bridge began: all its values come with that.
+    pub(super) introduced: bool,
+    /// Another gateway tells it of this node, which was not heard here since.
+    pub(super) elsewhere: bool,
 }
 
 impl NodeMirror {
@@ -80,7 +87,18 @@ impl NodeMirror {
             seen: None,
             told_health: Health::Unknown,
             changed: true,
+            announced: None,
+            news: true,
+            introduced: false,
+            elsewhere: false,
         }
+    }
+
+    /// The value of `prop`, no event, that it reported last.
+    pub(super) fn value(&self, prefix: &str, prop: &Prop) -> Option<serde_json::Value> {
+        let topic = topics::node_prop(prefix, self.entry.addr, prop);
+        let said: payload::State = serde_json::from_slice(self.props.retained.get(&topic)?).ok()?;
+        Some(said.value)
     }
 
     /// Everything about it has to be published again: the broker may have lost it.
@@ -91,7 +109,7 @@ impl NodeMirror {
 
     /// The seconds between its full reports: as it reported the setting, or the default of it.
     fn heartbeat(&self) -> u32 {
-        let of = |props: &[tower_protocol::props::Prop]| {
+        let of = |props: &[Prop]| {
             let setting = props.iter().find(|p| p.id == common::HEARTBEAT)?;
             u32::try_from(setting.access.default()?).ok()
         };
@@ -246,6 +264,7 @@ impl Engine {
         // The device tracks this too; mirrored, it is live without polling NodeList.
         node.seen = Some(self.now.unix);
         node.entry.rssi = Some(u.rssi);
+        node.elsewhere = false;
         node.entry.uplinks = node.entry.uplinks.saturating_add(1);
         node.changed = true;
         self.uplinks += 1;
@@ -267,6 +286,7 @@ impl Engine {
         });
         self.on_node_msg(src, u.counter, &u.data, out);
         self.want_table(src, out);
+        self.want_values(src, out);
     }
 
     /// Account one uplink from a sender the registry doesn't know: log at 1, 10, 100, …
@@ -372,6 +392,7 @@ impl Engine {
         let Some(i) = self.node_index(src) else {
             return; // unregistered node: forwarded but not ours to manage
         };
+        self.nodes[i].introduced = true;
         if self.nodes[i].fingerprint != info.table {
             self.app_changed(i, info.table, out);
             if info.table == NO_TABLE {
@@ -512,6 +533,7 @@ impl Engine {
         gone: Option<NodeMirror>,
         why: &Error,
     ) {
+        self.withdraw(id, gone.as_ref().is_some_and(|n| n.elsewhere), out);
         let mut tables = [None, None];
         let mut topics = BTreeSet::from([
             topics::node(&self.prefix, id),
@@ -607,6 +629,7 @@ impl Engine {
         }
         let node = self.nodes[i].payload(self.now.unix);
         self.nodes[i].told_health = node.health;
+        self.nodes[i].news = true;
         out.push(Output::Publish {
             topic: topics::node(&self.prefix, self.nodes[i].entry.addr),
             payload: json(&node),

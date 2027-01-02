@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, clock, explain, nameBytes, remaining, shortAddr, uptime } from "./format";
+import { ago, chartTimes, clock, explain, nameBytes, remaining, shortAddr, uptime } from "./format";
 import { cs } from "./i18n/cs";
 import { en } from "./i18n/en";
 
@@ -45,5 +45,15 @@ describe("clock", () => {
   it("shows the local time with milliseconds", () => {
     const at = new Date(2026, 11, 14, 9, 5, 7, 42).getTime();
     expect(clock(at)).toBe("09:05:07.042");
+  });
+});
+
+describe("the times of a chart", () => {
+  const at = (h: number, m: number) => new Date(2027, 0, 2, h, m).getTime() / 1000;
+  it("are short under the axis", () => {
+    const en = chartTimes("en-US");
+    expect([en.tick(at(0, 0)), en.tick(at(18, 0)), en.tick(at(18, 30))]).toEqual(["Jan 2", "6 PM", "6:30 PM"]);
+    const cs = chartTimes("cs-CZ");
+    expect([cs.tick(at(0, 0)), cs.tick(at(18, 0)), cs.tick(at(6, 30))]).toEqual(["2. 1.", "18:00", "6:30"]);
   });
 });

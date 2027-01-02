@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { overall } from "./status";
+import { overall, waiting } from "./status";
 import type { GatewayState, GatewayStatus, LinkState } from "./types";
 
 const RUNNING: GatewayState = { state: "running", port: "p", usb_serial: "bc-usb-dongle-1", addr: "0x1" };
@@ -18,6 +18,19 @@ function status(state: GatewayStatus["state"]): GatewayStatus {
   };
 }
 
+describe("waiting", () => {
+  it("counts what somebody sent and the node does not have yet", () => {
+    expect(waiting([{ ref: 1, state: "queued", kind: "describe" }, { ref: 2, state: "queued", kind: "time" }])).toBe(0);
+    expect(
+      waiting([
+        { ref: 1, state: "delivered", kind: "shell", id: "a", line: "help" },
+        { ref: 2, state: "queued", kind: "shell", id: "b", line: "help" },
+        { ref: null, state: "waiting", kind: "set", prop: "heartbeat", value: 600 },
+      ]),
+    ).toBe(2);
+  });
+});
+
 describe("overall", () => {
   it("is online with a running gateway, a link and an online status", () => {
     expect(overall(RUNNING, CONNECTED, status("online"), false)).toEqual({ tone: "good", key: "online" });
@@ -32,6 +45,11 @@ describe("overall", () => {
       tone: "warn",
       key: "asking",
     });
+  });
+
+  it("says that the gateway gets new firmware", () => {
+    const flashing: GatewayState = { state: "flashing", port: "p", usb_serial: "bc-usb-dongle-1" };
+    expect(overall(flashing, CONNECTED, status("degraded"), false)).toEqual({ tone: "idle", key: "flashing" });
   });
 
   it("follows the link and the retained status", () => {

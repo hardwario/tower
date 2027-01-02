@@ -42,6 +42,9 @@ pub enum Error {
     BadValue(String),
     /// The gateway's serial link to its dongle is down: the bridge refuses a set until it is back.
     SerialDown,
+    /// The gateway's dongle was set to another band, but did not restart: the change waits for its next
+    /// start.
+    BandWaits,
     /// Settings made from a base that changed meanwhile; nothing was saved.
     SettingsChanged,
     /// A node is being paired (an open window, or by cable), which the change would cut off: it
@@ -57,6 +60,13 @@ pub enum Error {
     LineTooLong,
     /// Node-RED does not run now (`FlowsState` says why).
     FlowsNotRunning,
+    /// There is no such rule (any more).
+    NoRule,
+    /// A rule that a change of a value starts was to change the same value step by step, without a pause: it
+    /// would go on for ever.
+    RuleStartsItself,
+    /// A rule was to change a value the node has not told yet (the other state of a relay).
+    ValueUnknown,
     /// An action on a board failed.
     Device(DeviceError),
 }
@@ -80,6 +90,7 @@ impl Error {
             Self::NotSettable { .. } => "not_settable",
             Self::BadValue(_) => "bad_value",
             Self::SerialDown => "serial_down",
+            Self::BandWaits => "band_waits",
             Self::SettingsChanged => "settings_changed",
             Self::Pairing => "pairing",
             Self::Io(_) => "io",
@@ -87,6 +98,9 @@ impl Error {
             Self::ConsoleDown => "console_down",
             Self::LineTooLong => "line_too_long",
             Self::FlowsNotRunning => "flows_not_running",
+            Self::NoRule => "no_rule",
+            Self::RuleStartsItself => "rule_starts_itself",
+            Self::ValueUnknown => "value_unknown",
             Self::Device(e) => e.code(),
         }
     }
@@ -120,6 +134,9 @@ impl std::fmt::Display for Error {
             }
             Self::NotSettable { property, why } => write!(f, "'{property}' is {why}"),
             Self::SerialDown => f.write_str("the gateway's serial link to its dongle is down"),
+            Self::BandWaits => {
+                f.write_str("the dongle is set to the new band, but did not restart: plug it out and in again")
+            }
             Self::SettingsChanged => f.write_str("the settings changed meanwhile; read them again"),
             Self::Pairing => f.write_str(
                 "a node is being paired, and the change stops the gateway: finish or cancel the pairing first",
@@ -128,6 +145,11 @@ impl std::fmt::Display for Error {
             Self::ConsoleDown => f.write_str("the board cannot be reached now"),
             Self::LineTooLong => write!(f, "a line has {MAX_LINE} bytes at most"),
             Self::FlowsNotRunning => f.write_str("Node-RED is not running"),
+            Self::NoRule => f.write_str("there is no such rule"),
+            Self::RuleStartsItself => {
+                f.write_str("the rule would start itself again and again: it changes the value it waits for")
+            }
+            Self::ValueUnknown => f.write_str("the node has not told its value yet"),
             Self::Refused(e) => e.fmt(f),
             Self::Invalid(text) | Self::BadValue(text) | Self::Io(text) => f.write_str(text),
             Self::Device(e) => e.fmt(f),
@@ -136,6 +158,18 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// As the window explains it: its code, the gateway's own code when it refused, the text for people.
+impl serde::Serialize for Error {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut fields = s.serialize_struct("Error", 3)?;
+        fields.serialize_field("code", self.code())?;
+        fields.serialize_field("refusal", &self.refusal())?;
+        fields.serialize_field("message", &self.to_string())?;
+        fields.end()
+    }
+}
 
 impl From<DeviceError> for Error {
     fn from(e: DeviceError) -> Self {
@@ -176,6 +210,7 @@ mod tests {
             ),
             (Error::BadValue(text()), "bad_value"),
             (Error::SerialDown, "serial_down"),
+            (Error::BandWaits, "band_waits"),
             (Error::SettingsChanged, "settings_changed"),
             (Error::Pairing, "pairing"),
             (Error::Io(text()), "io"),
@@ -183,6 +218,9 @@ mod tests {
             (Error::ConsoleDown, "console_down"),
             (Error::LineTooLong, "line_too_long"),
             (Error::FlowsNotRunning, "flows_not_running"),
+            (Error::NoRule, "no_rule"),
+            (Error::RuleStartsItself, "rule_starts_itself"),
+            (Error::ValueUnknown, "value_unknown"),
             // A board's failure keeps its own code and its own words.
             (DeviceError::HeldByGateway.into(), "held_by_gateway"),
             (DeviceError::Gateway(text()).into(), "gateway"),

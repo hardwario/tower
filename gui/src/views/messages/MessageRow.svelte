@@ -13,6 +13,7 @@
   let {
     message,
     prefix,
+    node,
     open,
     pinned,
     ontoggle,
@@ -21,6 +22,8 @@
   }: {
     message: MqttMessage;
     prefix: string;
+    /** The name of the node it is about. */
+    node?: string;
     open: boolean;
     pinned: boolean;
     ontoggle: () => void;
@@ -62,6 +65,7 @@
       <Icon name={message.direction === "to_gateway" ? "arrow-in" : message.direction === "from_gateway" ? "arrow-out" : "minus"} size={13} />
     </span>
     <span class="topic mono" title={message.topic}>{shortTopic(message.topic, prefix)}</span>
+    {#if node}<span class="node">{node}</span>{/if}
     {#if message.retained}<span class="chip">{t().messages.retained}</span>{/if}
     {#if message.ours}<span class="ours" title={t().messages.ours}><Icon name="send" size={12} /></span>{/if}
     <span class="payload mono">
@@ -157,6 +161,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+  }
+  .node {
+    flex-shrink: 0;
+    max-width: 16%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 12.5px;
   }
   .chip {
     flex-shrink: 0;

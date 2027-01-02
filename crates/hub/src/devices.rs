@@ -1,15 +1,18 @@
 //! The boards on USB (docs/gui/design.md, *Devices*; T43): the TOWER boards among the serial
-//! ports, what a free one runs (`Describe`), a reset, flashing an image with progress (the UART
-//! bootloader, `tower-flasher`), and the images of the matched firmware set.
+//! ports and the bootloaders of Core Modules r1, what a free one runs (`Describe`), a reset, flashing an
+//! image with progress (`tower-flasher`: the UART bootloader, or USB DFU on an r1), and the images of the
+//! matched firmware set.
 //!
 //! Only the boards: nothing here knows the service or its state. The service's handle claims the
 //! port an action works on (`ports`), and pairs a node by its cable (`tower_mqtt::pair`).
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use tower_flasher::flash::{FlashOptions, Progress};
+use tower_host::dfu::{self, DeviceInfo, Dfu, EnterError};
 use tower_host::mgmt::{BOOT_ANSWER, DescribeOutcome, describe_within};
 use tower_host::port::{Board, OpenError, OpenErrorKind, Port, READ_TIMEOUT, open_console};
 use tower_host::term::sanitize_line;
@@ -19,13 +22,15 @@ use tower_mqtt::topics;
 use tower_protocol::FrameDecoder;
 use tower_protocol::mgmt::DeviceRole;
 
+use crate::usb::Bootloader;
+
 /// A TOWER board on USB.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardKind {
     CoreModule,
-    /// A Core Module r1.x: its firmware's own USB console (no USB-UART bridge). Flashed over
-    /// USB DFU, which the app does not do yet.
+    /// A Core Module r1.x: its firmware's own USB console (no USB-UART bridge), and its chip's USB
+    /// bootloader, which it is flashed over.
     CoreModuleR1,
     RadioDongle,
 }
@@ -44,8 +49,12 @@ impl BoardKind {
 /// One TOWER board among the serial ports (nothing is opened to list it).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Device {
+    /// The serial port, or `dfu:<where it is attached>` of a bootloader.
     pub port: String,
     pub board: BoardKind,
+    /// It is in its bootloader and waits for a program: a Core Module r1 that has none, or whose buttons
+    /// were held. (An r2 in its bootloader looks like any other: its USB bridge is there all the same.)
+    pub bootloader: bool,
     /// The USB bridge's serial number (`hio-core-module-...`, `bc-usb-dongle-...`).
     pub usb_serial: Option<String>,
     /// The local gateway runs on this board, or starts on it.
@@ -72,6 +81,8 @@ pub enum Described {
     Mismatch { what: String },
     /// No answer: other firmware, no firmware, or a board stuck in its bootloader.
     Silent,
+    /// A Core Module r1 in its bootloader: there is nothing to ask.
+    Bootloader,
     /// It answered, but refused the probe.
     Refused { reason: String },
 }
@@ -87,11 +98,27 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum FlashStep {
-    Connecting { attempt: u32, of: u32 },
-    Identified { chip: u16 },
-    Erase { done: usize, total: usize },
-    Write { done: usize, total: usize },
-    Verify { done: usize, total: usize },
+    /// A Core Module r1 reboots into its bootloader.
+    Rebooting,
+    Connecting {
+        attempt: u32,
+        of: u32,
+    },
+    Identified {
+        chip: u16,
+    },
+    Erase {
+        done: usize,
+        total: usize,
+    },
+    Write {
+        done: usize,
+        total: usize,
+    },
+    Verify {
+        done: usize,
+        total: usize,
+    },
     Starting,
 }
 
@@ -163,8 +190,9 @@ pub enum DeviceError {
     Mismatch(String),
     /// Cable pairing: the gateway's side failed (offline, refused, timed out).
     Gateway(String),
-    /// A Core Module r1 (USB DFU), which the app cannot flash yet.
-    Unsupported,
+    /// The system keeps the bootloader of a Core Module r1 from the app: on Linux a udev rule is missing, on
+    /// Windows the WinUSB driver.
+    UsbAccess(String),
     /// The simulated mode, which works without hardware: it leaves the boards on USB alone.
     Simulated,
     Failed(String),
@@ -188,7 +216,7 @@ impl DeviceError {
             Self::NoAnswer => "no_answer",
             Self::Mismatch(_) => "mismatch",
             Self::Gateway(_) => "gateway",
-            Self::Unsupported => "unsupported",
+            Self::UsbAccess(_) => "usb_access",
             Self::Simulated => "simulated",
             Self::Failed(_) => "failed",
         }
@@ -207,6 +235,7 @@ impl std::fmt::Display for DeviceError {
             | Self::NotAGateway(e)
             | Self::Mismatch(e)
             | Self::Gateway(e)
+            | Self::UsbAccess(e)
             | Self::Failed(e) => f.write_str(e),
             Self::SameNumber => write!(
                 f,
@@ -214,7 +243,6 @@ impl std::fmt::Display for DeviceError {
                  unplug one of them"
             ),
             Self::NoAnswer => write!(f, "the board does not answer; does it run TOWER firmware?"),
-            Self::Unsupported => write!(f, "a Core Module r1 is flashed over USB DFU (`tower flash`)"),
             Self::Simulated => write!(
                 f,
                 "the simulated mode works without hardware and leaves the boards on USB alone"
@@ -238,7 +266,23 @@ impl From<tower_flasher::error::Error> for DeviceError {
             }
             E::Open(e) => e.into(),
             E::Io(_) | E::Serial(_) => Self::Unplugged(text),
+            E::Usb { source, .. } => match source.kind() {
+                // How `nusb` says that another driver than WinUSB has the device.
+                ErrorKind::PermissionDenied | ErrorKind::Unsupported => Self::UsbAccess(text),
+                ErrorKind::NotConnected | ErrorKind::NotFound => Self::Unplugged(text),
+                _ => Self::Failed(text),
+            },
             _ => Self::Failed(text),
+        }
+    }
+}
+
+impl From<EnterError> for DeviceError {
+    fn from(e: EnterError) -> Self {
+        match e {
+            EnterError::NotThere { .. } => Self::NoBootloader(e.to_string()),
+            EnterError::List(_) => Self::Failed(e.to_string()),
+            EnterError::Failed(e) => e.into(),
         }
     }
 }
@@ -277,6 +321,25 @@ impl From<PairError> for DeviceError {
     }
 }
 
+/// The port of the bootloader attached at `location`, as `tower` writes it too.
+pub(crate) fn bootloader_port(location: &str) -> String {
+    format!("{BOOTLOADER}{location}")
+}
+
+const BOOTLOADER: &str = "dfu:";
+
+/// The board in the bootloader `found`. Any STM32 with the same ROM looks like this one; the flash itself
+/// checks its memory.
+pub(crate) fn in_bootloader(found: Bootloader) -> Device {
+    Device {
+        port: bootloader_port(&found.location),
+        board: BoardKind::CoreModuleR1,
+        bootloader: true,
+        usb_serial: found.usb_serial,
+        gateway: false,
+    }
+}
+
 /// The TOWER boards among `ports`; the gateway's is marked by its USB serial number, `gateway`, and is a
 /// Radio Dongle also when that number does not say so (`usb::find_dongle`). A front end lists them
 /// through the service's handle, which knows it.
@@ -296,6 +359,7 @@ pub(crate) fn boards(ports: Vec<Port>, gateway: Option<&str>) -> Vec<Device> {
                 gateway: is_gateway,
                 port: p.name,
                 board,
+                bootloader: false,
                 usb_serial: p.usb_serial,
             })
         })
@@ -326,7 +390,9 @@ pub(crate) fn check_gateway(usb_serial: &str, described: Described) -> Result<()
             ..
         } => not(format!("runs \"{}\"", sanitize_line(&firmware))),
         Described::Mismatch { what } => Err(DeviceError::Mismatch(what)),
-        Described::Silent => not("does not answer, so it runs other firmware or none".into()),
+        Described::Silent | Described::Bootloader => {
+            not("does not answer, so it runs other firmware or none".into())
+        }
         Described::Refused { reason } => {
             not(format!("refused the probe ({reason}), so it runs other firmware"))
         }
@@ -371,11 +437,14 @@ fn modified_ms(path: &Path) -> Option<u64> {
 /// a development build's `just gui firmware`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Image {
-    /// The file name without `.bin`: `radio_climate`, `radio_gateway`, `blinky`.
+    /// The file name without `.bin`: `radio_climate`, `radio_climate-r1`, `radio_gateway`, `blinky`.
     pub name: String,
+    /// The program in it, as the board tells it: `radio_climate` in both of the above.
+    pub firmware: String,
     pub size: u64,
     pub modified_ms: Option<u64>,
-    /// The board it is for: `radio_dongle` for the gateway, `core_module` for the rest.
+    /// The board it is for: `radio_dongle` for the gateway, `core_module_r1` for a name that ends with
+    /// `-r1`, `core_module` for the rest.
     pub board: BoardKind,
 }
 
@@ -392,8 +461,10 @@ pub fn images(dir: &Path) -> Vec<Image> {
             if !valid_name(&name) {
                 return None;
             }
+            let (firmware, board) = made_for(&name);
             Some(Image {
-                board: board_for(&name),
+                firmware: firmware.to_string(),
+                board,
                 size: e.metadata().ok()?.len(),
                 modified_ms: modified_ms(&path),
                 name,
@@ -404,30 +475,27 @@ pub fn images(dir: &Path) -> Vec<Image> {
     images
 }
 
-/// The board an image of the set is for: the gateway's runs on a Radio Dongle, every other on a
-/// Core Module.
-fn board_for(image: &str) -> BoardKind {
-    if image == "radio_gateway" {
-        BoardKind::RadioDongle
-    } else {
-        BoardKind::CoreModule
+/// The program in an image of the set, and the board it is for (firmware/tools/bundle.py names them).
+fn made_for(image: &str) -> (&str, BoardKind) {
+    match image.strip_suffix("-r1") {
+        Some(firmware) => (firmware, BoardKind::CoreModuleR1),
+        None if image == "radio_gateway" => (image, BoardKind::RadioDongle),
+        None => (image, BoardKind::CoreModule),
     }
 }
 
 /// Whether `image` may be flashed onto `port`, whose board is `on_port` (`None`: not a TOWER
-/// board by its USB bridge, so nothing to hold it against). A Core Module r1 is flashed over USB
-/// DFU, which the app does not do; any other board takes only the images made for it.
+/// board by its USB bridge, so nothing to hold it against): a board takes only the images made for it.
 pub(crate) fn check_board(
     image: &LoadedImage,
     port: &str,
     on_port: Option<&BoardKind>,
 ) -> Result<(), DeviceError> {
-    match on_port {
-        Some(BoardKind::CoreModuleR1) => Err(DeviceError::Unsupported),
-        Some(board) if *board != image.board => Err(DeviceError::WrongBoard(format!(
+    match (&image.board, on_port) {
+        (Some(made_for), Some(board)) if made_for != board => Err(DeviceError::WrongBoard(format!(
             "{} is for {}; {port} is {}",
             image.name,
-            image.board.a(),
+            made_for.a(),
             board.a()
         ))),
         _ => Ok(()),
@@ -435,39 +503,54 @@ pub(crate) fn check_board(
 }
 
 /// Whether the board on `port` (`on_port`, as for [`check_board`]) can be paired by its cable: a
-/// Radio Dongle never, even one that runs a node's firmware and would pass the probe.
-pub(crate) fn check_node_board(port: &str, on_port: Option<&BoardKind>) -> Result<(), DeviceError> {
+/// Radio Dongle never, even one that runs a node's firmware and would pass the probe, and no board that
+/// runs nothing.
+pub(crate) fn check_node_board(port: &str, on_port: Option<&Device>) -> Result<(), DeviceError> {
     match on_port {
-        Some(BoardKind::RadioDongle) => Err(DeviceError::WrongBoard(format!(
+        Some(device) if device.board == BoardKind::RadioDongle => Err(DeviceError::WrongBoard(format!(
             "{port} is a Radio Dongle; a node is a Core Module"
         ))),
+        Some(device) if device.bootloader => Err(DeviceError::NoAnswer),
         _ => Ok(()),
     }
 }
 
-/// An image name is a plain file name: letters, digits and `_` (never a path).
+/// An image name is a plain file name: letters, digits, `_` and `-` (never a path).
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// An image read from the matched set and checked as a raw image: what a flash takes
-/// ([`load_image`] gives one). It keeps its name for the log.
+/// An image checked as a raw image: what a flash takes. It is one of the matched set ([`load_image`]) or
+/// the user's own file ([`LoadedImage::own`]), and keeps its name for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedImage {
     name: String,
-    board: BoardKind,
+    board: Option<BoardKind>,
     data: Vec<u8>,
 }
 
 impl LoadedImage {
-    /// The image's name in its set: `radio_climate`.
+    /// A file the user has built. Nothing in it says which board it is for, so it goes onto any.
+    pub fn own(name: String, data: Vec<u8>) -> Result<Self, DeviceError> {
+        Self::checked(name, None, data)
+    }
+
+    fn checked(name: String, board: Option<BoardKind>, data: Vec<u8>) -> Result<Self, DeviceError> {
+        tower_flasher::firmware::validate(&data).map_err(|e| DeviceError::BadImage(e.to_string()))?;
+        Ok(Self { name, board, data })
+    }
+
+    /// The image's name in its set, `radio_climate`, or the name of the user's file.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The board it is for.
-    pub fn board(&self) -> &BoardKind {
-        &self.board
+    /// The board it is for, as far as that is known.
+    pub fn board(&self) -> Option<&BoardKind> {
+        self.board.as_ref()
     }
 
     /// Its bytes, as they go into the flash.
@@ -483,7 +566,7 @@ pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
     }
     let path = dir.join(format!("{name}.bin"));
     let data = std::fs::read(&path).map_err(|e| {
-        DeviceError::BadImage(if e.kind() == std::io::ErrorKind::NotFound {
+        DeviceError::BadImage(if e.kind() == ErrorKind::NotFound {
             let names: Vec<String> = images(dir).into_iter().map(|i| i.name).collect();
             match names.as_slice() {
                 [] => format!("no image named {name:?}: the firmware set is empty"),
@@ -493,16 +576,14 @@ pub fn load_image(dir: &Path, name: &str) -> Result<LoadedImage, DeviceError> {
             format!("reading {}: {e}", path.display())
         })
     })?;
-    tower_flasher::firmware::validate(&data).map_err(|e| DeviceError::BadImage(e.to_string()))?;
-    Ok(LoadedImage {
-        name: name.to_string(),
-        board: board_for(name),
-        data,
-    })
+    LoadedImage::checked(name.to_string(), Some(made_for(name).1), data)
 }
 
 /// What a free port runs (its answer to `Describe`; nothing is reset or written).
 pub(crate) fn describe(port: &str) -> Result<Described, DeviceError> {
+    if port.starts_with(BOOTLOADER) {
+        return find_bootloader(port).map(|_| Described::Bootloader);
+    }
     let mut sp = open_console(port, false, READ_TIMEOUT)?;
     described(describe_within(
         &mut *sp,
@@ -512,34 +593,69 @@ pub(crate) fn describe(port: &str) -> Result<Described, DeviceError> {
     ))
 }
 
-/// Reset a board into its application (the NRST pulse).
+/// Reset a board into its application (the NRST pulse; a bootloader is told to start it).
 pub(crate) fn reset(port: &str) -> Result<(), DeviceError> {
+    if port.starts_with(BOOTLOADER) {
+        return Ok(Dfu::open(&find_bootloader(port)?)?.leave()?);
+    }
     open_console(port, true, READ_TIMEOUT)?;
     Ok(())
 }
 
-/// A board's port, open for a flash: between [`open_for_flash`] and [`flash`](Self::flash).
-pub(crate) struct FlashTarget(tower_flasher::port::Port);
-
-/// Open `port` for a flash over the board's UART bootloader; nothing is written yet.
-pub(crate) fn open_for_flash(port: &str) -> Result<FlashTarget, DeviceError> {
-    Ok(FlashTarget(tower_flasher::port::Port::open(port)?))
+fn find_bootloader(port: &str) -> Result<DeviceInfo, DeviceError> {
+    let mut found = dfu::list()?.into_iter();
+    found
+        .find(|d| bootloader_port(&d.location()) == port)
+        .ok_or_else(|| DeviceError::Unplugged(format!("no board in its bootloader at {port}")))
 }
 
-impl FlashTarget {
-    /// Flash `image` onto the board: erase the image's footprint, write, verify, start it.
-    /// Blocks until done; `progress` sees every step. The port is closed when it returns.
-    pub(crate) fn flash(
-        mut self,
-        image: &[u8],
-        progress: &mut dyn FnMut(FlashStep),
-    ) -> Result<(), DeviceError> {
-        let result = tower_flasher::flash::flash(&mut self.0, image, &FlashOptions::default(), &mut |p| {
-            if let Some(step) = FlashStep::of(&p) {
-                progress(step);
-            }
-        });
-        result.map_err(DeviceError::from)
+/// Flash `image` over the UART bootloader of the board on `port`: erase the image's footprint, write,
+/// verify, start it. Blocks until done; `progress` sees every step.
+pub(crate) fn flash(
+    port: &str,
+    image: &[u8],
+    progress: &mut dyn FnMut(FlashStep),
+) -> Result<(), DeviceError> {
+    let mut port = tower_flasher::port::Port::open(port)?;
+    let options = FlashOptions::default();
+    Ok(tower_flasher::flash::flash(
+        &mut port,
+        image,
+        &options,
+        &mut steps(progress),
+    )?)
+}
+
+/// Flash `image` onto a Core Module r1 over USB DFU, as [`flash`] does: the board in the bootloader `port`,
+/// or `running`, which is rebooted into it first. Returns the port of its console, which the new firmware
+/// brings up.
+pub(crate) fn flash_r1(
+    port: &str,
+    running: Option<&dfu::Console>,
+    image: &[u8],
+    progress: &mut dyn FnMut(FlashStep),
+) -> Result<String, DeviceError> {
+    let bootloader = match running {
+        Some(console) => {
+            progress(FlashStep::Rebooting);
+            console.enter(&mut |step| tracing::debug!("{port} into its bootloader: {step:?}"))?
+        }
+        None => find_bootloader(port)?,
+    };
+    let mut target = Dfu::open(&bootloader)?;
+    let options = FlashOptions::default();
+    tower_flasher::dfu::flash(&mut target, image, &options, &mut steps(progress))?;
+    drop(target);
+    dfu::wait_for_console(&bootloader.location())
+        .ok_or_else(|| DeviceError::Unplugged("the board is flashed, but did not come back on USB".into()))
+}
+
+/// The flasher's events as the window's steps.
+fn steps(progress: &mut dyn FnMut(FlashStep)) -> impl FnMut(Progress) {
+    move |event| {
+        if let Some(step) = FlashStep::of(&event) {
+            progress(step);
+        }
     }
 }
 
@@ -582,18 +698,23 @@ mod tests {
         for name in [
             "radio_gateway.bin",
             "radio_climate.bin",
+            "radio_climate-r1.bin",
             "notes.txt",
             "bad name.bin",
         ] {
             std::fs::write(dir.path().join(name), &image).unwrap();
         }
         let found = images(dir.path());
-        let names: Vec<_> = found.iter().map(|i| (i.name.as_str(), i.board.clone())).collect();
+        let names: Vec<_> = found
+            .iter()
+            .map(|i| (i.name.as_str(), i.firmware.as_str(), i.board.clone()))
+            .collect();
         assert_eq!(
             names,
             [
-                ("radio_climate", BoardKind::CoreModule),
-                ("radio_gateway", BoardKind::RadioDongle)
+                ("radio_climate", "radio_climate", BoardKind::CoreModule),
+                ("radio_climate-r1", "radio_climate", BoardKind::CoreModuleR1),
+                ("radio_gateway", "radio_gateway", BoardKind::RadioDongle)
             ]
         );
         assert_eq!(found[0].size, 64);
@@ -604,7 +725,8 @@ mod tests {
         assert_eq!(
             load_image(dir.path(), "missing").unwrap_err(),
             DeviceError::BadImage(
-                "no image named \"missing\"; the set has radio_climate, radio_gateway".into()
+                "no image named \"missing\"; the set has radio_climate, radio_climate-r1, radio_gateway"
+                    .into()
             )
         );
         assert_eq!(
@@ -617,7 +739,7 @@ mod tests {
 
         // Each image goes only onto its board.
         let gateway = load_image(dir.path(), "radio_gateway").unwrap();
-        assert_eq!(gateway.board(), &BoardKind::RadioDongle);
+        assert_eq!(gateway.board(), Some(&BoardKind::RadioDongle));
         let port = "/dev/cu.usbserial-14130";
         assert_eq!(
             check_board(&gateway, port, Some(&BoardKind::CoreModule)).unwrap_err(),
@@ -631,10 +753,14 @@ mod tests {
                 .code(),
             "wrong_board"
         );
-        assert_eq!(
-            check_board(&loaded, port, Some(&BoardKind::CoreModuleR1)),
-            Err(DeviceError::Unsupported)
-        );
+        let r1 = load_image(dir.path(), "radio_climate-r1").unwrap();
+        assert_eq!(check_board(&r1, port, Some(&BoardKind::CoreModuleR1)), Ok(()));
+        for (image, board) in [(&loaded, BoardKind::CoreModuleR1), (&r1, BoardKind::CoreModule)] {
+            assert_eq!(
+                check_board(image, port, Some(&board)).unwrap_err().code(),
+                "wrong_board"
+            );
+        }
         assert_eq!(check_board(&loaded, port, Some(&BoardKind::CoreModule)), Ok(()));
         assert_eq!(check_board(&gateway, port, Some(&BoardKind::RadioDongle)), Ok(()));
         assert_eq!(
@@ -642,6 +768,18 @@ mod tests {
             Ok(()),
             "not a TOWER board by its USB bridge"
         );
+
+        // The user's own file goes onto any board, if it is an image at all.
+        let own = LoadedImage::own("mine.bin".into(), gateway.data().to_vec()).unwrap();
+        for board in [
+            BoardKind::RadioDongle,
+            BoardKind::CoreModule,
+            BoardKind::CoreModuleR1,
+        ] {
+            assert_eq!(check_board(&own, port, Some(&board)), Ok(()));
+        }
+        let text = LoadedImage::own("notes.bin".into(), b"not a firmware image".to_vec());
+        assert_eq!(text.unwrap_err().code(), "bad_image");
     }
 
     #[test]
@@ -705,15 +843,45 @@ mod tests {
     }
 
     #[test]
+    fn a_bootloader_the_system_keeps_says_so() {
+        let usb = |kind: ErrorKind| tower_flasher::error::Error::Usb {
+            context: "opening it",
+            source: kind.into(),
+        };
+        for (kind, code) in [
+            (ErrorKind::PermissionDenied, "usb_access"),
+            (ErrorKind::Unsupported, "usb_access"),
+            (ErrorKind::NotConnected, "unplugged"),
+            (ErrorKind::Other, "failed"),
+        ] {
+            assert_eq!(DeviceError::from(usb(kind)).code(), code);
+            assert_eq!(DeviceError::from(EnterError::Failed(usb(kind))).code(), code);
+        }
+        let port = "COM4".into();
+        let none = DeviceError::from(EnterError::NotThere { port });
+        assert_eq!(none.code(), "no_bootloader");
+    }
+
+    #[test]
     fn a_radio_dongle_is_never_paired_as_a_node() {
         let port = "/dev/cu.usbserial-14120";
-        let refused = check_node_board(port, Some(&BoardKind::RadioDongle)).unwrap_err();
+        let device = |board, bootloader| Device {
+            port: port.into(),
+            board,
+            bootloader,
+            usb_serial: None,
+            gateway: false,
+        };
+        let refused = check_node_board(port, Some(&device(BoardKind::RadioDongle, false))).unwrap_err();
         assert_eq!(refused.code(), "wrong_board");
         assert_eq!(
             refused.to_string(),
             "/dev/cu.usbserial-14120 is a Radio Dongle; a node is a Core Module"
         );
-        assert_eq!(check_node_board(port, Some(&BoardKind::CoreModule)), Ok(()));
+        let core = device(BoardKind::CoreModule, false);
+        assert_eq!(check_node_board(port, Some(&core)), Ok(()));
+        let bare = device(BoardKind::CoreModuleR1, true);
+        assert_eq!(check_node_board(port, Some(&bare)), Err(DeviceError::NoAnswer));
         assert_eq!(check_node_board(port, None), Ok(()));
     }
 

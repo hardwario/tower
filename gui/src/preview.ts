@@ -3,12 +3,17 @@
 // (scripts/ui-smoke.ts) drives the same page.
 //
 // Query parameters:
-//   ?gateway=running|asking|busy|refused|lost|off   the local gateway (running by default)
+//   ?gateway=running|asking|flashing|busy|refused|lost|off   the local gateway (running by default)
+//   ?gateway=remote                                      one on another computer, which runs
 //   &dongles=0..2                                        how many free Radio Dongles are on USB (1 by default)
 //   &chosen=none                                         no dongle chosen yet (the gateway's by default)
+//   &started                                             the gateway just started: most nodes were not heard yet
+//   &firmware=v0.9.0                                     what the gateway's dongle runs (this version by default)
 //   &choose=fail                                         a dongle that cannot be the gateway
 //   &link=connected|connecting|failed|mismatch          the broker link (connected by default)
 //   &nodes=0..5                                          how many nodes (5 by default)
+//   &known                                               with nodes=0: there were some before
+//   &band=us915                                          the gateway's radio band (Europe's by default)
 //   &pairing=open|joined|refused                         a pairing window open, a join to confirm, a node to remove first
 //   &service=fail                                        the service did not start
 //   &simulated=1                                         the simulated mode's banner
@@ -19,6 +24,10 @@
 //   &flows=running|safe|failed|unpacking                 Node-RED, turned on (off by default)
 //   &download=saved|failed                               its editor exports a file
 //   &closing=flashing|flows_unsaved                      the window was asked to close, and stays
+//   &r1=1                                                a Core Module r1 in its bootloader, too
+//   &history=empty                                       nothing in the history yet
+//   &rules=none                                          no rules yet (a few by default)
+//   &set=fail                                            a value that the gateway refuses
 //   &board=orphan|lost_key|elsewhere                     the plugged node's pairing (here by default)
 //   &lang=en|cs  &theme=system|light|dark
 
@@ -27,7 +36,10 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
+import { firmwareOf } from "./lib/devices";
+import { activityOf, ALL_NODES, HEARTBEAT_S, TABLES, eventsOf, historyInfo, newNode, shellAnswer, valuesOf } from "./preview-data";
 import type {
+  ApiState,
   Completions,
   ConsoleLine,
   ConsoleState,
@@ -42,12 +54,18 @@ import type {
   LinkState,
   LogSaid,
   MqttMessage,
+  Network,
+  EventsQuery,
   Node,
-  NodeClass,
   PairingEnd,
   PairingState,
+  Rule,
+  RuleLine,
+  Secret,
   SeenDongle,
+  Series,
   Settings,
+  ShellRecord,
   ShellSaid,
   Snapshot,
   ThemePref,
@@ -58,6 +76,8 @@ const params = new URLSearchParams(location.search);
 const now = () => Math.floor(Date.now() / 1000);
 const PORT = "/dev/cu.usbmodem14101";
 const DONGLE = "bc-usb-dongle-1.0-0001";
+/** As a board writes its version. */
+const FIRMWARE = firmwareOf(pkg.version);
 
 /** The Radio Dongles that can become the gateway; the one it runs on is not among them. */
 const FREE_DONGLES: SeenDongle[] = [
@@ -69,6 +89,8 @@ function gateway(): GatewayState {
   switch (params.get("gateway")) {
     case "asking":
       return { state: "asking", dongles: FREE_DONGLES };
+    case "flashing":
+      return { state: "flashing", port: PORT, usb_serial: DONGLE };
     case "busy":
       return { state: "busy", port: PORT, error: "Resource busy" };
     case "refused":
@@ -81,6 +103,7 @@ function gateway(): GatewayState {
     case "lost":
       return { state: "lost", why: "broker", error: "127.0.0.1:1883: address already in use" };
     case "off":
+    case "remote":
       return { state: "off" };
     default:
       return { state: "running", port: PORT, usb_serial: DONGLE, addr: "0x00a1b2c3" };
@@ -100,38 +123,12 @@ function link(): LinkState {
   }
 }
 
-/** The `heartbeat` of every node here, in seconds. */
-const HEARTBEAT_S = 900;
+let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? ALL_NODES.length)).map((n, i) =>
+  params.has("started") && i % 3 !== 0 ? { ...n, health: "unknown" } : n,
+);
 
-function node(num: number, kind: string, name: string, cls: NodeClass, silentS: number): Node {
-  const heard = now() - silentS;
-  return {
-    addr: `0x${num.toString(16).padStart(8, "0")}`,
-    addr_num: num,
-    name,
-    kind,
-    table: null,
-    class: cls,
-    last_seen: heard,
-    health: silentS <= 2 * HEARTBEAT_S ? "good" : silentS <= 4 * HEARTBEAT_S ? "late" : "lost",
-    rssi: -58 - (num % 7) * 6,
-    uplinks: 40 + (num % 13),
-    queued: num === 0xab12 ? 1 : 0,
-    renewing: false,
-    queue: num === 0xab12 ? [{ ref: 1, state: "queued", kind: "set", prop: "setpoint", value: 21.5 }] : [],
-    states: { heartbeat: { value: HEARTBEAT_S, ts: heard } },
-    heard_ts: heard,
-  };
-}
-
-const ALL_NODES: Node[] = [
-  node(0xab10, "button", "kitchen", "sleeping", 3),
-  node(0xab11, "climate", "living room", "sleeping", 140),
-  node(0xab12, "thermostat", "bedroom", "listening", 25),
-  node(0xab13, "motion", "hallway", "sleeping", 2400),
-  node(0xab14, "actuator", "garage", "listening", 9000),
-];
-let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? ALL_NODES.length));
+/** The whole history was deleted. */
+let forgotten = params.get("history") === "empty" || (params.get("nodes") === "0" && !params.has("known"));
 
 let pairing: PairingState =
   params.get("pairing") === "open" || params.get("pairing") === "joined"
@@ -141,6 +138,7 @@ let pairing: PairingState =
       : { state: "idle" };
 // A join is news only of a window the app saw open.
 const closing = params.get("closing");
+const network: Network = { addr: "0x00a1b2c3", band: params.get("band") === "us915" ? "us915" : "eu868", channel: 0 };
 if (closing !== null) setTimeout(() => void emit("closing", closing), 400);
 if (params.get("pairing") === "joined") setTimeout(() => setPairing({ state: "idle", joined: "0x0000cd34" }), 400);
 
@@ -162,15 +160,23 @@ const settings: Settings = {
     allow_plaintext: false,
   },
   remote: { host: "", port: 1883, tls: false, ca: "", client_identity: "", client_identity_password: false, username: "", password: false },
-  prefix: "tower",
-  api: { enabled: false, port: 8686, allow_control: false, token: true },
+  prefix: "tower/",
+  api: { enabled: false, port: 8181, allow_control: false, token: true },
   flows: { enabled: params.has("flows") },
   retention_days: 30,
   mqtt_log_size: 1000,
   notifications: { node_lost: true, gateway_lost: true, pairing: true },
   check_for_updates: true,
-  autostart: false,
 };
+
+let token = "a1".repeat(24);
+let atLogin = false;
+
+function apiState(): ApiState {
+  if (!settings.api.enabled) return { state: "off" };
+  if (params.get("api") === "busy") return { state: "error", message: `port ${settings.api.port}: address already in use` };
+  return { state: "listening", addr: `127.0.0.1:${settings.api.port}` };
+}
 
 /** Node-RED: what the page's frame shows is preview-flows.html. */
 function flows(): FlowsState {
@@ -214,9 +220,137 @@ async function startFlows(): Promise<void> {
   await setFlows({ state: "running", port: 1880, safe: false }, "Started flows");
 }
 
+const [KITCHEN, LIVING, BEDROOM, HALLWAY, GARAGE] = ALL_NODES.map((n) => n.addr);
+const EVERY_DAY = 127;
+const ruleOf = (id: string, rule: Partial<Rule> & Pick<Rule, "when" | "then">): Rule => ({
+  id,
+  name: "",
+  enabled: true,
+  only_if: [],
+  pause_ms: 0,
+  ...rule,
+});
+const evening = { from: { hour: 18, minute: 0 }, to: { hour: 23, minute: 0 } };
+let rules: Rule[] =
+  params.get("rules") === "none"
+    ? []
+    : [
+        ruleOf("r-00000001", {
+          name: "Light in the evening",
+          when: { kind: "event", addr: HALLWAY, prop: "motion", value: null, times: 1, within_ms: 0 },
+          only_if: [{ kind: "time", ...evening, days: EVERY_DAY }],
+          then: [
+            { kind: "set", addr: GARAGE, prop: "strip", to: { value: true } },
+            { kind: "wait", ms: 300_000 },
+            { kind: "set", addr: GARAGE, prop: "strip", to: { value: false } },
+          ],
+        }),
+        ruleOf("r-00000002", {
+          when: { kind: "event", addr: KITCHEN, prop: "button", value: "hold", times: 1, within_ms: 0 },
+          then: [{ kind: "set", addr: GARAGE, prop: "power-relay", to: "toggle" }],
+        }),
+        ruleOf("r-00000003", {
+          name: "Time to air the room",
+          when: { kind: "becomes", addr: LIVING, prop: "co2", op: "above", value: 1200, slack: 100, for_ms: 300_000 },
+          then: [{ kind: "notify", text: "Open a window: the air in here is stale." }],
+          pause_ms: 3_600_000,
+        }),
+        ruleOf("r-00000004", {
+          name: "Cooler at night",
+          enabled: false,
+          when: { kind: "time", at: { hour: 22, minute: 0 }, days: 0x1f },
+          then: [{ kind: "set", addr: BEDROOM, prop: "setpoint", to: { add: -2 } }],
+        }),
+        ruleOf("r-00000005", {
+          name: "The old fan",
+          when: { kind: "becomes", addr: LIVING, prop: "humidity", op: "above", value: 65, slack: 2, for_ms: 0 },
+          then: [{ kind: "set", addr: "0x0000beef", prop: "power-relay", to: { value: true } }],
+        }),
+      ];
+type RuleSaid = RuleLine extends infer L ? (L extends RuleLine ? Omit<L, "seq" | "ts_ms"> : never) : never;
+const ruleLine = (agoS: number, said: RuleSaid): RuleLine => ({ ...said, seq: ruleLog.length + 1, ts_ms: Date.now() - agoS * 1000 });
+const ruleLog: RuleLine[] = [];
+if (rules.length) {
+  const [light, , air, , fan] = rules;
+  const LOGGED: [number, RuleSaid][] = [
+    [7300, { rule: light, what: "started", ended: "only_if", condition: 0 }],
+    [2400, { rule: light, what: "started", ended: "done" }],
+    [2400, { rule: light, what: "set", addr: GARAGE, prop: "strip", value: true }],
+    [2100, { rule: light, what: "set", addr: GARAGE, prop: "strip", value: false }],
+    [1200, { rule: air, what: "started", ended: "done" }],
+    [1200, { rule: air, what: "notify", text: "Open a window: the air in here is stale." }],
+    [900, { rule: air, what: "started", ended: "too_soon" }],
+    [60, { rule: fan, what: "started", ended: "done" }],
+    [60, { rule: fan, what: "not_set", addr: "0x0000beef", prop: "power-relay", error: { code: "unknown_node", message: "no such node" } }],
+  ];
+  for (const [agoS, said] of LOGGED) ruleLog.push(ruleLine(agoS, said));
+}
+
+async function keepRules(next: Rule[]): Promise<void> {
+  rules = next;
+  await emit("rules", rules);
+}
+
+async function runRule(id: string): Promise<null> {
+  const rule = rules.find((r) => r.id === id);
+  if (!rule) throw { code: "no_rule", message: `no rule ${id}` };
+  const said: RuleSaid[] = [{ rule, what: "started", ended: "done" }];
+  for (const a of rule.then) {
+    if (a.kind === "notify") said.push({ rule, what: "notify", text: a.text });
+    if (a.kind === "set" && typeof a.to === "object" && "value" in a.to) {
+      said.push({ rule, what: "set", addr: a.addr, prop: a.prop, value: a.to.value });
+    }
+  }
+  for (const s of said) {
+    ruleLog.push(ruleLine(0, s));
+    await emit("rule-log", ruleLog.slice(-1));
+  }
+  return null;
+}
+
+/** What a node is asked to be, which it is after a moment (a sleeping one after its next report). */
+function setProperty(addr: number, prop: string, value: unknown): { value: unknown; confirmed: boolean } {
+  const n = nodes.find((n) => n.addr_num === addr);
+  if (!n) throw { code: "unknown_node", message: "no such node" };
+  if (params.get("set") === "fail") throw { code: "refused", refusal: "busy", message: "the gateway is busy" };
+  const queue = (queue: Node["queue"]) => {
+    nodes = nodes.map((x) => (x.addr_num === addr ? { ...x, queue, queued: queue.length } : x));
+    void emit("nodes", nodes);
+  };
+  if (n.class === "sleeping") {
+    queue([...n.queue.filter((q) => q.kind !== "set" || q.prop !== prop), { ref: 3, state: "queued", kind: "set", prop, value }]);
+  }
+  setTimeout(
+    () => {
+      if (n.class === "sleeping") queue([]);
+      const ts = now();
+      nodes = nodes.map((x) =>
+        x.addr_num === addr ? { ...x, heard_ts: ts, states: { ...x.states, [prop]: { value, ts } } } : x,
+      );
+      void emit("node-state", { addr, prop, value, ts });
+    },
+    n.class === "sleeping" ? 6000 : 300,
+  );
+  return { value, confirmed: false };
+}
+
+const shellRecords: Record<number, ShellRecord[]> = {};
+let shellSeq = 0;
+
+function nodeShell(addr: number, line: string): { state: "pending"; id: string } {
+  const id = `preview-${++shellSeq}`;
+  setTimeout(() => {
+    (shellRecords[addr] ??= []).push({ id, line, ...shellAnswer(line) });
+    void emit("node-shell", { addr, id, done: true });
+  }, 1500);
+  return { state: "pending", id };
+}
+
 let g = gateway();
+/** What the gateway's dongle says that it runs (`&firmware=`). */
+let gatewayRuns = params.get("firmware") ?? FIRMWARE;
 const l = link();
-const isOnline = () => g.state === "running" && l.state === "connected";
+const isOnline = () => (g.state === "running" || params.get("gateway") === "remote") && l.state === "connected";
 
 function snapshot(): Snapshot {
   const online = isOnline();
@@ -235,13 +369,14 @@ function snapshot(): Snapshot {
       g.state === "lost"
         ? { state: "error", message: g.error }
         : { state: "listening", addr: "127.0.0.1:1883", tls: false, login: false },
+    api: apiState(),
     status: online
       ? {
           state: "online",
           schema: 9,
           addr: "0x00a1b2c3",
           firmware: "radio_gateway",
-          firmware_version: pkg.version,
+          firmware_version: gatewayRuns,
           session_id: 7,
           wire: "f00d",
           serial_port: g.state === "running" ? g.port : PORT,
@@ -250,7 +385,10 @@ function snapshot(): Snapshot {
     stats: online ? { uptime: 93784, nodes: nodes.length, uplinks: 1234, queued: 1, rssi: -101, channel: 3 } : null,
     pairing: online ? pairing : null,
     nodes,
+    tables: TABLES,
     flows: f,
+    rules,
+    cards: [],
   };
 }
 
@@ -270,6 +408,12 @@ function endPairing(r: PairingEnd) {
   pairingDone = undefined;
 }
 
+/** A node that is paired anew is in the list once. */
+function paired(node: Node) {
+  nodes = [...nodes.filter((n) => n.addr !== node.addr), node];
+  void emit("nodes", nodes);
+}
+
 function startPairing(windowS: number): Promise<PairingEnd> {
   let left = windowS;
   setPairing({ state: "open", remaining: left });
@@ -279,9 +423,12 @@ function startPairing(windowS: number): Promise<PairingEnd> {
       setPairing({ state: "open", remaining: left });
       return;
     }
-    nodes = [...nodes, node(0xcd34, "climate", "climate:0", "sleeping", 0)];
-    void emit("nodes", nodes);
-    endPairing({ joined: "0x0000cd34" });
+    // The first one that is not paired yet: one that was removed joins again.
+    let i = 0;
+    while (nodes.some((n) => n.addr_num === 0xcd34 + i)) i += 1;
+    const node = newNode(0xcd34 + i, "climate", `climate:${i}`, 0);
+    paired(node);
+    endPairing({ joined: node.addr });
   }, 1000);
   return new Promise((resolve) => (pairingDone = resolve));
 }
@@ -346,6 +493,12 @@ if (mqttMode !== "empty") {
   }
   mqtt.push({ ...mqttMessage("sensors/attic/raw", ""), payload: null, size: 6 });
   if (mqttMode !== "quiet") {
+    if (s.stats) {
+      setInterval(() => {
+        const rssi = -103 + Math.round(Math.random() * 2);
+        pushMqtt(mqttMessage("tower/radio/rssi", JSON.stringify({ rssi, channel: 3, ts: now() }), { qos: 0 }));
+      }, 500);
+    }
     let i = 0;
     setInterval(() => {
       const n = nodes[i++ % Math.max(nodes.length, 1)];
@@ -372,6 +525,15 @@ if (mqttMode !== "empty") {
 /** The boards on USB: the dongle the gateway holds, a paired button node, a board without TOWER firmware. */
 const NODE_PORT = "/dev/cu.usbserial-14140";
 const BLANK_PORT = "/dev/cu.usbserial-14130";
+/** A Core Module r1 in its bootloader (`&r1=1`), which has a serial port once it has firmware. */
+let r1Port = params.has("r1") ? "dfu:20-1" : null;
+/** It leaves USB for a while as it is flashed, and is the last one to come back. */
+let r1Away = false;
+let r1First = true;
+const r1 = (): Device[] =>
+  r1Port && !r1Away
+    ? [{ port: r1Port, board: "core_module_r1", usb_serial: null, gateway: false, bootloader: r1Port.startsWith("dfu:") }]
+    : [];
 const devices = (): Device[] =>
   params.get("devices") === "0"
     ? []
@@ -379,16 +541,19 @@ const devices = (): Device[] =>
         ...[...(g.state === "asking" ? [] : [{ port: PORT, usb_serial: DONGLE }]), ...FREE_DONGLES].map((d) => ({
           ...d,
           board: "radio_dongle" as const,
-          gateway: g.state === "running" && g.usb_serial === d.usb_serial,
+          bootloader: false,
+          gateway: (g.state === "running" || g.state === "flashing") && g.usb_serial === d.usb_serial,
         })),
-        { port: NODE_PORT, board: "core_module", usb_serial: "hio-core-module-0002", gateway: false },
-        { port: BLANK_PORT, board: "core_module", usb_serial: "hio-core-module-0003", gateway: false },
+        ...(r1First ? r1() : []),
+        { port: NODE_PORT, board: "core_module", usb_serial: "hio-core-module-0002", gateway: false, bootloader: false },
+        { port: BLANK_PORT, board: "core_module", usb_serial: "hio-core-module-0003", gateway: false, bootloader: false },
+        ...(r1First ? [] : r1()),
       ];
 const GATEWAY: Described = {
   state: "tower",
   role: "gateway",
   firmware: "radio_gateway",
-  version: pkg.version,
+  version: FIRMWARE,
   addr: "0x00a1b2c3",
   provisioned: true,
   paired_to: null,
@@ -400,7 +565,7 @@ const described: Record<string, Described> = {
     state: "tower",
     role: "node",
     firmware: "radio_button",
-    version: pkg.version,
+    version: FIRMWARE,
     // The kitchen node, paired here; `&board=` breaks one of the two records.
     addr: params.get("board") === "orphan" ? "0x5a64fba2" : "0x0000ab10",
     provisioned: params.get("board") !== "lost_key",
@@ -408,6 +573,7 @@ const described: Record<string, Described> = {
       params.get("board") === "lost_key" ? null : params.get("board") === "elsewhere" ? "0x00c0ffee" : "0x00a1b2c3",
   },
   [BLANK_PORT]: { state: "silent" },
+  "dfu:20-1": { state: "bootloader" },
 };
 const IMAGES: FirmwareImage[] = [
   ["radio_button", 166_776],
@@ -417,12 +583,12 @@ const IMAGES: FirmwareImage[] = [
   ["radio_motion", 171_200],
   ["radio_thermostat", 191_440],
   ["blinky", 76_104],
-].map(([name, size]) => ({
-  name: String(name),
-  size: Number(size),
-  modified_ms: Date.now() - 3_600_000,
-  board: name === "radio_gateway" ? "radio_dongle" : "core_module",
-}));
+].flatMap(([name, size]): FirmwareImage[] => {
+  const image = { name: String(name), firmware: String(name), size: Number(size), modified_ms: Date.now() - 3_600_000 };
+  if (name === "radio_gateway") return [{ ...image, board: "radio_dongle" }];
+  const r1: FirmwareImage = { ...image, name: `${name}-r1`, board: "core_module_r1" };
+  return [{ ...image, board: "core_module" }, ...(name === "radio_actuator" ? [] : [r1])];
+});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -434,7 +600,7 @@ async function chooseDongle(usbSerial: string): Promise<null> {
   if (params.get("choose") === "fail") throw { code: "not_a_gateway", message: "the Radio Dongle runs other firmware" };
   settings.gateway.dongle = usbSerial;
   g = { state: "running", port: dongle.port, usb_serial: usbSerial, addr: "0x00a1b2c3" };
-  nodes = [node(0xbe01, "climate", "greenhouse", "sleeping", 3)];
+  nodes = [newNode(0xbe01, "climate", "greenhouse", 3)];
   const { status, stats } = snapshot();
   await emit("settings-changed", settings);
   await emit("gateway-state", g);
@@ -444,15 +610,26 @@ async function chooseDongle(usbSerial: string): Promise<null> {
 }
 
 /** A flash in about two seconds, with the steps the flasher reports; the board's console steps aside. */
-async function flash(port: string, image: string): Promise<null> {
+async function flash(port: string, image: string): Promise<string> {
   const before = consoleState;
+  const gateways = g.state === "running" && g.port === port ? g : null;
+  const turn = async (state: GatewayState) => {
+    g = state;
+    const { status, stats } = snapshot();
+    await emit("gateway-state", g);
+    await emit("gateway-status", { status, stats });
+  };
+  if (gateways) await turn({ state: "flashing", port, usb_serial: gateways.usb_serial });
   if (before?.port === port) {
     consoleState = { ...before, link: { state: "aside", action: "flash", image } };
     await sayConsole([]);
   }
   try {
-    return await flashNow(port, image);
+    const now = await flashNow(port, image);
+    if (gateways) gatewayRuns = FIRMWARE;
+    return now;
   } finally {
+    if (gateways) await turn(gateways);
     if (consoleState?.port === port) {
       consoleState = { ...consoleState, link: { state: "cable" } };
       await sayConsole([]);
@@ -460,9 +637,10 @@ async function flash(port: string, image: string): Promise<null> {
   }
 }
 
-async function flashNow(port: string, image: string): Promise<null> {
-  const size = IMAGES.find((i) => i.name === image)?.size ?? 100_000;
+async function flashNow(port: string, name: string): Promise<string> {
+  const { size, firmware: image } = IMAGES.find((i) => i.name === name) ?? { size: 100_000, firmware: name };
   const step = (s: object) => emit("flash-progress", { port, ...s });
+  if (port === r1Port) [r1Away, r1First] = [true, false];
   await step({ phase: "connecting", attempt: 1, of: 5 });
   await sleep(200);
   await step({ phase: "identified", chip: 0x447 });
@@ -480,15 +658,19 @@ async function flashNow(port: string, image: string): Promise<null> {
     await step({ phase: "verify", done: Math.round((size * i) / 4), total: size });
   }
   await step({ phase: "starting" });
+  if (port === r1Port) {
+    port = r1Port = "/dev/cu.usbmodem11201";
+    r1Away = false;
+  }
   if (image === "blinky") {
     // It has no radio, so nothing in it answers what it is.
     described[port] = { state: "silent" };
-    return null;
+    return port;
   }
   described[port] = image === "radio_gateway"
     ? GATEWAY
-    : { state: "tower", role: "node", firmware: image, version: pkg.version, addr: "0x0000ee01", provisioned: false, paired_to: null };
-  return null;
+    : { state: "tower", role: "node", firmware: image, version: FIRMWARE, addr: "0x0000ee01", provisioned: false, paired_to: null };
+  return port;
 }
 
 /** The console: a board that logs every 2 s, with a small shell. */
@@ -634,8 +816,47 @@ mockIPC(
         setTimeout(() => mark(false), 3000);
         return null;
       }
+      case "get_gateway_network":
+        return network;
+      case "set_gateway_band":
+        await sleep(900);
+        return Object.assign(network, { band: a.band });
+      case "get_notices":
+        return "# Third-party notices\n\n- Inter, the font: OFL-1.1\n".repeat(40);
+      case "save_cards":
       case "reboot_gateway":
+      case "drop_queued":
+      case "open_folder":
         return null;
+      case "set_property":
+        return setProperty(Number(a.addr), String(a.prop), a.value);
+      case "node_shell":
+        return nodeShell(Number(a.addr), String(a.line));
+      case "get_node_shell":
+        return shellRecords[Number(a.addr)] ?? [];
+      case "get_history": {
+        const q = a.query as { series: Series[]; from_ts: number; to_ts: number; points: number };
+        await sleep(120);
+        return forgotten ? q.series.map((w) => ({ ...w, before: null, points: [] })) : q.series.map((w) => valuesOf(w, q));
+      }
+      case "get_activity": {
+        const q = a.query as { series: Series[]; from_ts: number; to_ts: number; points: number };
+        return q.series.map((w) => activityOf(w, forgotten ? { ...q, to_ts: q.from_ts } : q));
+      }
+      case "get_events":
+        return forgotten ? [] : eventsOf(a.query as EventsQuery);
+      case "network_address":
+        return "192.168.1.20";
+      case "get_history_info":
+        return forgotten ? { oldest_ts: null, bytes: 4096, values: [], events: [] } : historyInfo();
+      case "forget_history":
+        forgotten ||= a.addr === null;
+        return null;
+      case "export_history":
+        await sleep(300);
+        return { path: "/Users/preview/Downloads/TOWER history.csv", lines: 18_240 };
+      case "export_messages":
+        return { path: "/Users/preview/Downloads/TOWER messages.jsonl", lines: (a.lines as string[]).length };
       case "get_gateway_log":
         return LOG;
       case "get_mqtt_log": {
@@ -691,10 +912,30 @@ mockIPC(
         if (d?.state !== "tower" || d.role !== "node") throw { code: "no_answer", message: "no answer" };
         await sleep(400);
         described[port] = { ...d, provisioned: true, paired_to: "0x00a1b2c3" };
-        nodes = [...nodes, node(Number(d.addr), d.firmware.replace("radio_", ""), String(a.name) || "node:0", "sleeping", 0)];
-        void emit("nodes", nodes);
+        paired(newNode(Number(d.addr), d.firmware.replace("radio_", ""), String(a.name) || "node:0", 0));
         return d.addr;
       }
+      case "save_rule": {
+        const rule = a.rule as Rule;
+        if (rule.id && !rules.some((r) => r.id === rule.id)) throw { code: "no_rule", message: `no rule ${rule.id}` };
+        const kept = rule.id ? rule : { ...rule, id: `r-${String(Date.now()).slice(-8)}` };
+        await keepRules(rule.id ? rules.map((r) => (r.id === rule.id ? kept : r)) : [...rules, kept]);
+        return kept;
+      }
+      case "delete_rule":
+        await keepRules(rules.filter((r) => r.id !== a.id));
+        return null;
+      case "run_rule":
+        return runRule(String(a.id));
+      case "get_rule_log":
+        return ruleLog;
+      case "get_open_at_login":
+        return atLogin;
+      case "set_open_at_login":
+        atLogin = a.on as boolean;
+        return null;
+      case "notify":
+        return null;
       case "get_flows_log":
         return flowsLog;
       case "flows_address":
@@ -702,6 +943,9 @@ mockIPC(
         if (params.has("download"))
           void emit("download", { path: "/Users/eva/Downloads/flows.json", saved: params.get("download") === "saved" });
         return `${location.origin}/preview-flows.html?access_token=preview`;
+      case "simulate":
+        location.search = a.on ? "simulated=1" : "nodes=0&devices=0";
+        return null;
       case "open_flows":
       case "flows_unsaved":
       case "close_window":
@@ -709,9 +953,20 @@ mockIPC(
       case "restart_flows":
         void startFlows();
         return null;
+      case "get_api_token":
+        return token;
       case "save_settings": {
         const before = settings.flows.enabled;
-        Object.assign(settings, a.settings);
+        const next = a.settings as Settings;
+        // The window never gets a secret back.
+        const kept = (secret: Secret) => (typeof secret === "string" ? secret !== "" : secret);
+        for (const part of [next.broker, next.remote]) part.password = kept(part.password);
+        next.broker.tls_identity_password = kept(next.broker.tls_identity_password);
+        next.remote.client_identity_password = kept(next.remote.client_identity_password);
+        if (next.api.token === "") token = "b7".repeat(24);
+        next.api.token = true;
+        Object.assign(settings, next);
+        void emit("api-state", apiState());
         if (settings.flows.enabled && !before) void startFlows();
         if (!settings.flows.enabled && before) void setFlows({ state: "off" }, "Stopped flows");
         return settings;

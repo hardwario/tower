@@ -3,6 +3,7 @@
 //! starts the supervisor or the remote link. [`ServiceHandle`] is what every front end calls the
 //! running service through, the device actions too.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -11,16 +12,23 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use tower_host::console::Completions;
+use tower_host::dfu;
 use tower_host::port::Port;
+use tower_mqtt::api::answer::Network;
 use tower_mqtt::api::{self, ErrorCode, Request};
 use tower_mqtt::pair::{self, PairError, Registrar};
 use tower_mqtt::{payload, topics};
+use tower_protocol::mgmt::Band;
+use tower_protocol::props::Type;
+use tower_rules::Rule;
 
 use crate::Paths;
-use crate::console::{Ask, Board, ConsoleLink};
+use crate::console::{self, Ask, Board, ConsoleLink};
+use crate::dashboard::Card;
 use crate::devices::{self, BoardKind, Described, Device, DeviceError, FlashStep, LoadedImage};
 use crate::error::Error;
 use crate::flows::{self, FlowsConfig, FlowsPage, FlowsState};
+use crate::history::{Activity, EventRecord, EventsQuery, Export, HistoryInfo, Series, Values, ValuesQuery};
 use crate::hub::Hub;
 use crate::lock::{Holder, InstanceLock};
 use crate::mqtt_log::MqttMessage;
@@ -28,6 +36,7 @@ use crate::msg::{HubMsg, Reply};
 use crate::observer::Observer;
 use crate::ports::{Action, Claim, WAIT_FOR_PORT, same_port};
 use crate::property::{self, SetOutcome};
+use crate::radio;
 use crate::scenario::{Scenario, SimCmd};
 use crate::settings::{Found, Settings};
 use crate::shell::{self, ShellDialog, ShellLine, ShellRecord};
@@ -40,6 +49,14 @@ use crate::usb::{Computer, Found as Dongle, Usb, find_dongle};
 pub const MAX_WAIT: Duration = Duration::from_secs(3600);
 /// How often a call that waits for a node's answer reads the MQTT feed.
 const WATCH_EVERY: Duration = Duration::from_millis(50);
+
+/// How long a restart of the gateway's dongle takes at most, and how often it is asked meanwhile.
+const RESTARTS_WITHIN: Duration = Duration::from_secs(20);
+const ASK_AGAIN: Duration = Duration::from_millis(500);
+
+/// How long the gateway may take to let go of its dongle for a flash: it takes its network off the broker
+/// first.
+const STEPS_ASIDE: Duration = Duration::from_secs(10);
 
 /// A request id of the handle's own (`shell-<session>-<n>`): unique for the program's life, and
 /// apart from the hub thread's (`hub-<session>-<n>`), as the bridge drops a repeated id.
@@ -471,6 +488,43 @@ impl ServiceHandle {
         }
     }
 
+    /// The gateway's radio network: its address, band and channel.
+    pub fn gateway_network(&self) -> Result<Network, Error> {
+        let answer = self.ask_gateway(Request::Describe)?;
+        let answer = api::Response::new(String::new(), Ok(answer));
+        answer.into_result().map_err(Error::Refused)
+    }
+
+    /// Move the gateway to another radio band: its dongle keeps that, and is restarted. Returns once it is
+    /// there. The nodes stay on theirs, so each has to be paired again, over its cable the first time: that
+    /// gives it the band too. Refused while a node is being paired.
+    pub fn set_gateway_band(&self, band: Band) -> Result<Network, Error> {
+        self.hardware()?;
+        if self.state.is_pairing() {
+            return Err(Error::Pairing);
+        }
+        let mut dongle = match self.state.gateway() {
+            GatewayState::Running { usb_serial, .. } => self.state.ports.shared(&usb_serial),
+            _ => None,
+        }
+        .ok_or(Error::SerialDown)?;
+        tracing::info!("the gateway moves to the band {}", band.name());
+        console::run_line(&mut dongle, &format!("system settings set band={}", band.name()))?;
+        self.ask_gateway(Request::Reboot).map_err(|e| {
+            tracing::warn!("the gateway did not restart for its new band: {e}");
+            Error::BandWaits
+        })?;
+        let restarted = Instant::now();
+        loop {
+            match self.gateway_network() {
+                Ok(network) if network.band() == Some(band) => return Ok(network),
+                Err(Error::Stopped) => return Err(Error::Stopped),
+                _ if restarted.elapsed() >= RESTARTS_WITHIN => return Err(Error::Timeout),
+                _ => std::thread::sleep(ASK_AGAIN),
+            }
+        }
+    }
+
     /// Refuse a newly chosen dongle the gateway could not run on; anything else in `new` passes.
     fn check_choice(&self, new: &Settings) -> Result<(), Error> {
         match new.gateway.choice() {
@@ -519,19 +573,27 @@ impl ServiceHandle {
             }
             GatewayState::Asking { .. } => self.state.settings().gateway.choice().map(str::to_string),
             GatewayState::Off
+            | GatewayState::Flashing { .. }
             | GatewayState::Refused { .. }
             | GatewayState::Busy { .. }
             | GatewayState::Lost { .. } => None,
         }
     }
 
+    /// The boards on USB, those in their bootloaders last. One that is flashed there stays what it was.
+    fn boards(&self, gateway: Option<&str>) -> Result<Vec<Device>, Error> {
+        let mut boards = devices::boards(self.ports()?, gateway);
+        boards.extend(self.state.usb.bootloaders().into_iter().map(|found| {
+            let waiting = devices::in_bootloader(found);
+            self.state.ports.board_in(&waiting.port).unwrap_or(waiting)
+        }));
+        Ok(boards)
+    }
+
     /// The board on `port`; `None` for no TOWER board by its USB bridge.
-    fn board_on(&self, port: &str) -> Result<Option<BoardKind>, Error> {
-        let boards = devices::boards(self.ports()?, None);
-        Ok(boards
-            .into_iter()
-            .find(|d| same_port(&d.port, port))
-            .map(|d| d.board))
+    fn board_on(&self, port: &str) -> Result<Option<Device>, Error> {
+        let mut boards = self.boards(None)?.into_iter();
+        Ok(boards.find(|d| same_port(&d.port, port)))
     }
 
     /// A device action, or a call that waits for a node, begins only while the service runs:
@@ -560,11 +622,20 @@ impl ServiceHandle {
     /// gets `wait` to end first.
     fn claim(&self, port: &str, action: Action, wait: Duration) -> Result<Claim<'_>, Error> {
         self.hardware()?;
-        let on_port = self.ports()?.into_iter().find(|p| same_port(&p.name, port));
-        let gateways = self.gateways_dongle();
-        if gateways.is_some() && gateways == on_port.and_then(|p| p.usb_serial) {
+        if self.is_gateways(port)? {
             return Err(DeviceError::HeldByGateway.into());
         }
+        self.claim_from_app(port, action, wait)
+    }
+
+    /// Whether the gateway's dongle is on `port`.
+    fn is_gateways(&self, port: &str) -> Result<bool, Error> {
+        let on_port = self.ports()?.into_iter().find(|p| same_port(&p.name, port));
+        let gateways = self.gateways_dongle();
+        Ok(gateways.is_some() && gateways == on_port.and_then(|p| p.usb_serial))
+    }
+
+    fn claim_from_app(&self, port: &str, action: Action, wait: Duration) -> Result<Claim<'_>, Error> {
         self.state
             .ports
             .claim_within(port, action, wait)
@@ -574,7 +645,7 @@ impl ServiceHandle {
     /// The TOWER boards on USB, the gateway's marked (nothing is opened to list them).
     pub fn list_devices(&self) -> Result<Vec<Device>, Error> {
         self.hardware()?;
-        Ok(devices::boards(self.ports()?, self.gateways_dongle().as_deref()))
+        self.boards(self.gateways_dongle().as_deref())
     }
 
     /// What a free port runs (its answer to `Describe`; nothing is reset or written).
@@ -589,20 +660,26 @@ impl ServiceHandle {
         Ok(devices::reset(port)?)
     }
 
-    /// Flash `image` onto the board on `port` over its UART bootloader: erase the image's
-    /// footprint, write, verify, start it. Blocks until done; `progress` sees every step, and the
-    /// log gets the flash's begin and its end.
+    /// Whether a board is being flashed, by whom ever it was asked.
+    pub fn is_flashing(&self) -> bool {
+        self.state.ports.flashing(None)
+    }
+
+    /// Flash `image` onto the board on `port` over its bootloader: erase the image's footprint, write,
+    /// verify, start it. The gateway stops for a flash of its dongle and goes on after it. Blocks until done;
+    /// `progress` sees every step, and the log gets the flash's begin and its end. Returns the port the board
+    /// runs on, which is another one only for a Core Module r1 whose `port` was its bootloader.
     pub fn flash_device(
         &self,
         port: &str,
         image: &LoadedImage,
         progress: &mut dyn FnMut(FlashStep),
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         let name = image.name();
         tracing::info!("flashing {name} onto {port}");
         let result = self.flash(port, image, progress);
         match &result {
-            Ok(()) => tracing::info!("flashed {name} onto {port}"),
+            Ok(runs_on) => tracing::info!("flashed {name} onto {port}, runs on {runs_on}"),
             Err(e) => tracing::warn!("flashing {name} onto {port} failed: {e}"),
         }
         result
@@ -613,15 +690,45 @@ impl ServiceHandle {
         port: &str,
         image: &LoadedImage,
         progress: &mut dyn FnMut(FlashStep),
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         self.hardware()?;
-        devices::check_board(image, port, self.board_on(port)?.as_ref())?;
-        let _claim = self.claim(port, Action::Flash(image.name().to_string()), WAIT_FOR_PORT)?;
-        let target = devices::open_for_flash(port)?;
-        let result = target.flash(image.data(), progress);
+        let board = self.board_on(port)?;
+        devices::check_board(image, port, board.as_ref().map(|b| &b.board))?;
+        // The gateway steps aside for it, unless that cuts off a pairing.
+        if self.is_gateways(port)? && self.state.is_pairing() {
+            return Err(Error::Pairing);
+        }
+        let _claim = self.claim_from_app(port, Action::Flash(image.name().to_string()), WAIT_FOR_PORT)?;
+        let claimed = Instant::now();
+        while self.is_gateways(port)? {
+            self.running()?;
+            if claimed.elapsed() >= STEPS_ASIDE {
+                return Err(DeviceError::HeldByGateway.into());
+            }
+            std::thread::sleep(WATCH_EVERY);
+        }
+        let result = match board {
+            Some(board) if board.board == BoardKind::CoreModuleR1 => self.flash_r1(board, image, progress),
+            _ => devices::flash(port, image.data(), progress).map(|()| port.to_string()),
+        };
         // A refused dongle may now run the gateway: the supervisor looks again.
         self.state.ports.nudge();
         Ok(result?)
+    }
+
+    fn flash_r1(
+        &self,
+        board: Device,
+        image: &LoadedImage,
+        progress: &mut dyn FnMut(FlashStep),
+    ) -> Result<String, DeviceError> {
+        let port = board.port.clone();
+        let running = dfu::Console::on(&port)?;
+        let _followed = running.as_ref().map(|console| {
+            let bootloader = devices::bootloader_port(console.location());
+            self.state.ports.follow(board, bootloader)
+        });
+        devices::flash_r1(&port, running.as_ref(), image.data(), progress)
     }
 
     /// Pair the node on `port` to the gateway by its cable ([`pair::by_cable`], as `tower nodes add
@@ -660,11 +767,14 @@ impl ServiceHandle {
     /// Open the console on the board on `port`, the running gateway's dongle too. What becomes of it, and
     /// what the board says, the observer hears (`console`).
     pub fn open_console(&self, port: &str) -> Result<(), Error> {
-        let boards = self.list_devices()?.into_iter();
-        let Some(found) = boards.into_iter().find(|d| same_port(&d.port, port)) else {
+        let mut boards = self.list_devices()?.into_iter();
+        let Some(found) = boards.find(|d| same_port(&d.port, port)) else {
             let why = format!("there is no TOWER board on {port}");
             return Err(DeviceError::Unplugged(why).into());
         };
+        if found.bootloader {
+            return Err(DeviceError::NoAnswer.into());
+        }
         let board = Board {
             port: found.port,
             usb_serial: found.usb_serial,
@@ -707,6 +817,106 @@ impl ServiceHandle {
     /// Empty the console's lines (their numbers go on).
     pub fn clear_console(&self) -> Result<(), Error> {
         self.ask(|reply| HubMsg::ClearConsole { reply })
+    }
+}
+
+/// What the nodes said, kept on disk (`history`). Each call waits for the disk: make it off the UI thread.
+impl ServiceHandle {
+    /// The values of some properties over some time.
+    pub fn history(&self, query: ValuesQuery) -> Result<Vec<Values>, Error> {
+        self.state.history.values(query)
+    }
+
+    /// How often something happened, by stretches of time.
+    pub fn history_activity(&self, query: ValuesQuery) -> Result<Vec<Activity>, Error> {
+        self.state.history.activity(query)
+    }
+
+    /// The events, newest first.
+    pub fn history_events(&self, query: EventsQuery) -> Result<Vec<EventRecord>, Error> {
+        self.state.history.events(query)
+    }
+
+    /// Since when there is a history, of what, and how big it is.
+    pub fn history_info(&self) -> Result<HistoryInfo, Error> {
+        self.state.history.info()
+    }
+
+    /// Delete the history of a node, or all of it.
+    pub fn forget_history(&self, addr: Option<u32>) -> Result<(), Error> {
+        self.state.history.forget(addr)
+    }
+
+    /// Write the history from a time to another to a file of comma-separated values: of some properties,
+    /// or of all. Returns how many lines it has.
+    pub fn export_history(
+        &self,
+        path: PathBuf,
+        (from_ts, to_ts): (u64, u64),
+        series: Option<Vec<Series>>,
+    ) -> Result<u64, Error> {
+        let mut export = Export {
+            path,
+            from_ts,
+            to_ts,
+            series,
+            names: BTreeMap::new(),
+            units: BTreeMap::new(),
+        };
+        let known = self.state.snapshot();
+        if let Some(status) = &known.status
+            && let Some(addr) = topics::parse_node_hex(&status.addr)
+        {
+            export.names.insert(addr, "gateway".into());
+            let noise = Series {
+                addr,
+                prop: radio::NOISE.into(),
+            };
+            export.units.insert(noise, radio::UNIT.into());
+        }
+        for (&addr, node) in &known.nodes {
+            export.names.insert(addr, node.node.name.clone());
+            let signal = Series {
+                addr,
+                prop: radio::SIGNAL.into(),
+            };
+            export.units.insert(signal, radio::UNIT.into());
+            for prop in node.node.known_table().into_iter().flat_map(|t| t.props) {
+                if let Type::Number { unit, .. } = prop.ty {
+                    let prop = prop.name.to_string();
+                    export.units.insert(Series { addr, prop }, unit.to_string());
+                }
+            }
+        }
+        self.state.history.export(export)
+    }
+}
+
+/// The rules (`rules`). What they did is in [`ServiceState::rule_log`].
+impl ServiceHandle {
+    /// Keep a rule: a new one (its id is empty) at the end of the list, another in its place. It is checked
+    /// against the nodes, unless it is turned off. Answers it as kept.
+    pub fn save_rule(&self, rule: Rule) -> Result<Rule, Error> {
+        let rule = Box::new(rule);
+        self.ask(|reply| HubMsg::SaveRule { rule, reply })
+    }
+
+    pub fn delete_rule(&self, id: &str) -> Result<(), Error> {
+        let id = id.to_string();
+        self.ask(|reply| HubMsg::DeleteRule { id, reply })
+    }
+
+    /// Do what a rule does now, without waiting for what starts it.
+    pub fn run_rule(&self, id: &str) -> Result<(), Error> {
+        let id = id.to_string();
+        self.ask(|reply| HubMsg::RunRule { id, reply })
+    }
+}
+
+/// The Dashboard (`dashboard`), which only its window arranges: nobody else is told.
+impl ServiceHandle {
+    pub fn save_cards(&self, cards: Vec<Card>) -> Result<(), Error> {
+        self.ask(|reply| HubMsg::SaveCards { cards, reply })
     }
 }
 

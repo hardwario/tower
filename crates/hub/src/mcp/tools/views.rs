@@ -7,10 +7,15 @@ use tower_gateway::queue::PER_NODE_CAP;
 use tower_protocol::props::{Access, Prop, Type};
 
 use crate::devices::{Described, Image};
+use crate::history::{EventRecord, Point, Values};
 use crate::payload::Class;
+use crate::rules::RuleLine;
 use crate::settings::GatewayMode;
 use crate::state::{GatewayState, LinkState, NodeState, ServiceState, Snapshot};
 use crate::{MqttMessage, SetOutcome, ShellAnswer, payload, settable};
+
+/// The lines of the rules' log that `list_rules` shows.
+const RULE_LINES: usize = 30;
 
 /// The program, where its gateway is, and the state of its parts.
 pub(super) fn app_status(state: &ServiceState, s: &Snapshot) -> Value {
@@ -55,6 +60,9 @@ pub(super) fn unseen(s: &Snapshot) -> Option<String> {
         }
         (GatewayMode::Local, GatewayState::Refused { reason, .. }, _) => {
             format!("the gateway is not running, its port was refused: {reason}")
+        }
+        (GatewayMode::Local, GatewayState::Flashing { .. }, _) => {
+            "the gateway's dongle is being flashed; the gateway goes on right after".to_string()
         }
         (GatewayMode::Local, GatewayState::Busy { error, .. }, _) => {
             format!("the gateway is not running, its port is busy: {error}")
@@ -181,10 +189,10 @@ pub(super) fn node_summary(n: &NodeState, now: u64) -> Value {
         "values": values,
         "settings": settings,
     });
-    if n.heard_ts.is_none() {
+    if n.node.health == payload::Health::Unknown {
         // A row the dongle keeps for a node it has not heard: asleep, out of reach, without
-        // power, or paired elsewhere since.
-        out["heard"] = json!("not since the dongle started");
+        // power, or paired elsewhere since. What it said before comes from the history.
+        out["heard"] = json!("not since the gateway started; its values are from before, each with its time");
     }
     out
 }
@@ -206,6 +214,68 @@ pub(super) fn node_detail(n: &NodeState, now: u64) -> Value {
         }
     }
     out
+}
+
+/// What a property was over some time, each point as the mean of its stretch of it.
+pub(super) fn history(n: &NodeState, p: &Prop, values: &[Values]) -> Value {
+    let points = values.iter().flat_map(|v| &v.points);
+    let round = |v: f64| match p.ty {
+        // One digit more than the node sends, as it is a mean.
+        Type::Number { decimals, .. } => {
+            let scale = 10f64.powi(i32::from(decimals) + 1);
+            json!((v * scale).round() / scale)
+        }
+        _ => json!(v),
+    };
+    let over_all =
+        |pick: fn(f64, f64) -> f64, of: fn(&Point) -> f64| points.clone().map(of).reduce(pick).map(round);
+    json!({
+        "addr": n.node.addr,
+        "name": n.node.name,
+        "property": p.name,
+        "unit": unit(p),
+        "before": values.iter().find_map(|v| v.before).map(round),
+        "min": over_all(f64::min, |p| p.2),
+        "max": over_all(f64::max, |p| p.3),
+        "points": points.clone().map(|p| json!({
+            "time": local_time(p.0),
+            "mean": round(p.1),
+            "min": round(p.2),
+            "max": round(p.3),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// When something happened at a node, newest first.
+pub(super) fn events(n: &NodeState, p: &Prop, events: &[EventRecord]) -> Value {
+    json!({
+        "addr": n.node.addr,
+        "name": n.node.name,
+        "property": p.name,
+        "events": events.iter().map(|e| json!({
+            "time": local_time(e.event.ts),
+            "value": e.event.value,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The rules, the names of the nodes there are, and the newest lines of what the rules did.
+pub(super) fn rules(s: &Snapshot, log: &[RuleLine]) -> Value {
+    let names = s
+        .nodes
+        .values()
+        .map(|n| (n.node.addr.clone(), json!(n.node.name)));
+    let newest = &log[log.len().saturating_sub(RULE_LINES)..];
+    json!({
+        "rules": s.rules,
+        "names": names.collect::<serde_json::Map<_, _>>(),
+        "log": newest.iter().map(|line| {
+            let mut v = json!(line.what.what);
+            v["rule"] = json!(line.what.rule.id);
+            v["time"] = json!(local_time_ms(line.ts_ms));
+            v
+        }).collect::<Vec<_>>(),
+    })
 }
 
 /// A property's unit, when it has one.
@@ -365,6 +435,7 @@ impl TopicFilter {
 pub(super) fn firmware_image(i: &Image) -> Value {
     json!({
         "name": i.name,
+        "firmware": i.firmware,
         "board": i.board,
         "size": i.size,
         "modified": i.modified_ms.and_then(local_time_ms),
@@ -379,6 +450,7 @@ pub(super) fn described(d: &Described) -> Value {
             "No TOWER firmware answered: not a TOWER board, or one that runs other firmware, none, \
              or sits in its bootloader. flash_firmware gives it TOWER firmware.",
         ),
+        Described::Bootloader => Some("It waits in its bootloader: flash_firmware gives it TOWER firmware."),
         Described::Mismatch { .. } => {
             Some("TOWER firmware of another version: flash_firmware puts this app's on it.")
         }
@@ -509,13 +581,17 @@ mod tests {
         assert!(summary["values"].get("heartbeat").is_none());
         assert!(summary["values"].get("temperature/system").is_some());
 
-        // A row the dongle keeps for a node it has not heard.
-        let mut stale = node("button", Sleeping);
-        (stale.node.last_seen, stale.heard_ts) = (None, None);
-        assert_eq!(
-            node_summary(&stale, 1_030)["heard"],
-            "not since the dongle started"
+        // A row the dongle keeps for a node it has not heard, with what the node said before.
+        assert!(summary.get("heard").is_none());
+        button.node.health = payload::Health::Unknown;
+        let stale = node_summary(&button, 1_030);
+        assert!(
+            stale["heard"]
+                .as_str()
+                .unwrap()
+                .starts_with("not since the gateway started")
         );
+        assert_eq!(stale["settings"]["heartbeat"]["value"], 900);
 
         // Not introduced yet: no kind, the class from the registry, no property table.
         let unknown = node_detail(&node("", Listening), 1_030);

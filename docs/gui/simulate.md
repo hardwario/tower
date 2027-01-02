@@ -2,7 +2,7 @@
 
 TOWER Playground can run on a simulated Radio Dongle instead of a real one: the app, the real
 gateway engine and the embedded broker all run, only the dongle and its nodes are played by
-`tower_hub::simulate`. It serves "Try the demo", development without hardware and the app's
+`tower_hub::simulate`. It serves the demo, development without hardware and the app's
 tests in CI. A simulated app keeps its data in a folder of its own (`<data>/simulated/`) and may
 run next to the installed app.
 
@@ -10,12 +10,15 @@ run next to the installed app.
 
 | How | What it plays |
 |---|---|
-| `--simulate`, `TOWER_SIMULATE=1` | One unnamed node of each standard kind, at demo pace |
+| **Try the demo** on the Dashboard while no board is plugged in, `--simulate`, `TOWER_SIMULATE=1` | The demo: a small home of six nodes ([`demo.yaml`](../../gui/simulate/demo.yaml), built into the app) |
 | `--simulate=<file>`, `TOWER_SIMULATE=<file>` | The scenario in the file |
 
 ```bash
-TOWER_SIMULATE=gui/simulate/demo.yaml just gui dev
+TOWER_SIMULATE=gui/simulate/faults.yaml just gui dev
 ```
+
+The button starts the app again (`simulate` in `gui/src-tauri/src/commands.rs`), and *End the demo* in the banner does
+the same without it.
 
 A file that does not load (a typo, an unknown kind, an address taken twice) stops the app before
 its window opens: the reason goes to stderr, with the line for a YAML file, and the exit code is
@@ -28,6 +31,7 @@ fields below, so a misspelt field is an error. Examples are in [`gui/simulate/`]
 
 ```yaml
 pace: demo                 # demo (default), fast, or {sleeping_period_ms: 2000, ...}
+past_hours: 24             # made-up history before the start; default 0
 nodes:
   - kind: climate          # a kind of the property tables: actuator, button, climate, motion, thermostat
     count: 3               # default 1
@@ -41,6 +45,10 @@ schedule:                  # seconds from the start (or from a `load`)
   - {at_s: 20, do: offline, node: "0x51570201"}
   - {at_s: 40, do: disconnect, for_s: 5}
 ```
+
+With `past_hours` the history begins anew with every start of the app: each measured value every 5 minutes, on a curve
+of a day that ends at the value the node starts with, its signal, when its relays were on, and the presses and motions
+of the day (`crates/hub/src/past.rs`). The demo has a day of it, so its charts are not empty.
 
 A custom `pace` names only what differs from `demo`: `sleeping_period_ms`,
 `listening_period_ms`, `join_after_ms` (a pairing window's join), `listening_delivery_ms` (a

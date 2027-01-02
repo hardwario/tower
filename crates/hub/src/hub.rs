@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rumqttc::QoS;
 use serde::de::DeserializeOwned;
@@ -25,16 +25,23 @@ use tower_mqtt::login::Credentials;
 use tower_mqtt::payload::{self, RpcRequest};
 use tower_mqtt::tls::{self, Target};
 use tower_mqtt::topics::{self, Published};
+use tower_rules::{Ended, Engine, Input, Output, PropRef, Rule, RuleId};
 
 use crate::api;
 use crate::console::{self, Ask, Board, ConsoleLink, ConsoleState};
+use crate::dashboard;
 use crate::error::Error;
 use crate::flows::{self, FlowsState, FlowsWhy};
+use crate::lines::now_ms;
 use crate::link::{self, Link};
 use crate::lock::InstanceLock;
 use crate::mqtt_log::{self, Direction};
 use crate::msg::{HubMsg, LinkEvent, Reply};
 use crate::observer::Observer;
+use crate::property;
+use crate::radio;
+use crate::rules::{self, RuleNews, RuleSaid};
+use crate::said::Said;
 use crate::service::ServiceHandle;
 use crate::settings::{GatewayMode, Settings, login};
 use crate::simulate::SimRequest;
@@ -43,6 +50,9 @@ use crate::supervisor;
 
 /// The observer's periodic refresh.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
+
+/// No news for this long: all the nodes there are have come.
+const SETTLED_AFTER: Duration = Duration::from_secs(1);
 
 /// How long the broker's echo of our own publish is waited for: the link subscribes to the topics
 /// it publishes to (MQTT 3.1.1 has no "no local"), so each comes back once; the feed already holds
@@ -130,13 +140,20 @@ pub(crate) struct Hub {
     link: Option<Link>,
     generation: u64,
     connected: bool,
+    /// When the last news of which nodes there are came: after a new link or a new start of the gateway they
+    /// all come within a moment.
+    news_at: Instant,
     /// The retained node data, as the broker has it; a node's `NodeState` is built from these
     /// once its registry row is there (the retained topics come in any order).
     registry: BTreeMap<u32, payload::Node>,
-    states: BTreeMap<u32, BTreeMap<String, payload::State>>,
+    states: BTreeMap<u32, Said>,
     queues: BTreeMap<u32, Vec<payload::Queued>>,
     /// The newest time each node was heard at.
     heard: BTreeMap<u32, u64>,
+    /// The rules at work, and by which of them a property was set last, until its node answers.
+    rules: Engine,
+    set_by: BTreeMap<PropRef, RuleId>,
+    noise: radio::Noise,
     rpcs: PendingRpcs,
     /// This run's RPC id prefix and counter.
     rpc_session: String,
@@ -183,6 +200,16 @@ impl Hub {
     ) -> std::io::Result<JoinHandle<()>> {
         let mut session = [0u8; 3];
         let _ = getrandom::fill(&mut session);
+        let mut rules = Engine::default();
+        rules.set_rules(&state.read().rules);
+        let before = state.history.last().unwrap_or_else(|e| {
+            tracing::warn!("the nodes' last values: {e}");
+            BTreeMap::new()
+        });
+        let states: BTreeMap<u32, Said> = (before
+            .into_iter()
+            .map(|(addr, values)| (addr, Said::before(values))))
+        .collect();
         let hub = Hub {
             prefix: topics::normalize_prefix(&state.settings().prefix),
             state,
@@ -198,10 +225,17 @@ impl Hub {
             link: None,
             generation: 0,
             connected: false,
+            news_at: Instant::now(),
             registry: BTreeMap::new(),
-            states: BTreeMap::new(),
+            heard: (states
+                .iter()
+                .filter_map(|(addr, said)| Some((*addr, said.newest()?))))
+            .collect(),
+            states,
             queues: BTreeMap::new(),
-            heard: BTreeMap::new(),
+            rules,
+            set_by: BTreeMap::new(),
+            noise: radio::Noise::default(),
             rpcs: PendingRpcs::default(),
             rpc_session: session.iter().map(|b| format!("{b:02x}")).collect(),
             next_rpc: 0,
@@ -227,6 +261,7 @@ impl Hub {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             self.rpcs.expire(Instant::now());
+            self.tell_rules(None);
             if refreshed.elapsed() >= REFRESH_EVERY {
                 refreshed = Instant::now();
                 self.observer.refresh(&self.state);
@@ -253,6 +288,7 @@ impl Hub {
         if let Some(flows) = self.flows.take() {
             flows.wait();
         }
+        self.state.history.end();
         drop(self);
     }
 
@@ -404,6 +440,27 @@ impl Hub {
                     None => Err(Error::FlowsNotRunning),
                 });
             }
+            HubMsg::SaveRule { rule, reply } => {
+                let _ = reply.send(self.save_rule(*rule));
+            }
+            HubMsg::DeleteRule { id, reply } => {
+                let mut rules = self.state.read().rules.clone();
+                rules.retain(|r| r.id != id);
+                let _ = reply.send(self.keep_rules(rules));
+            }
+            HubMsg::SaveCards { cards, reply } => {
+                let saved = dashboard::save(&self.state.paths.dashboard(), &cards);
+                if saved.is_ok() {
+                    self.state.write().cards = cards;
+                }
+                let _ = reply.send(saved);
+            }
+            HubMsg::RunRule { id, reply } => {
+                let known = self.state.read().rules.iter().any(|r| r.id == id);
+                let todo = self.rules.run(&id);
+                let _ = reply.send(if known { Ok(()) } else { Err(Error::NoRule) });
+                self.follow_rules(todo);
+            }
             HubMsg::Shutdown => {}
         }
     }
@@ -531,13 +588,13 @@ impl Hub {
         self.forget_network();
     }
 
-    /// Start from no nodes and no gateway status, as a new link's retained topics replay them.
+    /// Start from no nodes and no gateway status, as a new link's retained topics replay them. What a node
+    /// said last is shown with it until it says more.
     fn forget_network(&mut self) {
         let had_nodes = !self.registry.is_empty();
         self.registry.clear();
-        self.states.clear();
+        self.states.values_mut().for_each(Said::remember);
         self.queues.clear();
-        self.heard.clear();
         {
             let mut s = self.state.write();
             s.nodes.clear();
@@ -634,6 +691,7 @@ impl Hub {
         match event {
             LinkEvent::Up => {
                 self.connected = true;
+                self.news_at = Instant::now();
                 // The retained topics are replayed now: start from nothing, so a node removed
                 // while the link was down does not linger.
                 self.forget_network();
@@ -657,7 +715,7 @@ impl Hub {
                 if !self.is_echo(&topic, &payload) {
                     self.log_mqtt(&topic, &payload, retained, qos, false);
                 }
-                self.on_message(&topic, &payload);
+                self.on_message(&topic, &payload, retained);
             }
         }
     }
@@ -675,11 +733,15 @@ impl Hub {
         }
     }
 
-    /// A message of the MQTT API.
-    fn on_message(&mut self, topic: &str, payload: &[u8]) {
+    /// A message of the MQTT API; `retained`: the broker had kept it.
+    fn on_message(&mut self, topic: &str, payload: &[u8], retained: bool) {
         let cleared = payload.is_empty();
+        if retained {
+            self.news_at = Instant::now();
+        }
         match topics::classify_published(&self.prefix, topic) {
             Published::Status => {
+                self.news_at = Instant::now();
                 let status = if cleared {
                     None
                 } else {
@@ -717,10 +779,12 @@ impl Hub {
             }
             Published::Node(addr) => {
                 if cleared {
+                    // Also by our own gateway before it starts again: what the node said, and when, is shown
+                    // with it when it comes back.
                     self.registry.remove(&addr);
-                    self.states.remove(&addr);
+                    self.states.entry(addr).or_default().remember();
                     self.queues.remove(&addr);
-                    self.heard.remove(&addr);
+                    self.tell_rules(Some(Input::Removed { addr }));
                 } else {
                     let Some(node) = self.parse::<payload::Node>(topic, payload) else {
                         return;
@@ -729,7 +793,14 @@ impl Hub {
                     if let Some(ts) = node.last_seen {
                         self.heard_at(addr, ts);
                     }
-                    self.registry.insert(addr, node);
+                    if let Some(signal) = radio::signal(addr, &node, self.registry.get(&addr)) {
+                        self.keep_radio(&signal);
+                    }
+                    let lost = node.health == payload::Health::Lost;
+                    if self.registry.insert(addr, node).is_none() {
+                        self.news_at = Instant::now();
+                    }
+                    self.tell_rules(Some(Input::Lost { addr, lost }));
                 }
                 self.rebuild(addr);
                 let nodes = self.state.nodes();
@@ -737,8 +808,11 @@ impl Hub {
             }
             Published::State(addr, prop) | Published::Setting(addr, prop) => {
                 if cleared {
-                    if let Some(states) = self.states.get_mut(&addr) {
-                        states.remove(&prop);
+                    // (The rest of a node that is gone, whose own topic went first, is not the node's word.)
+                    if self.registry.contains_key(&addr)
+                        && let Some(said) = self.states.get_mut(&addr)
+                    {
+                        said.clear(&prop);
                     }
                     self.rebuild(addr);
                     return;
@@ -753,9 +827,20 @@ impl Hub {
                     ts: state.ts,
                 };
                 self.heard_at(addr, state.ts);
-                self.states.entry(addr).or_default().insert(prop, state);
+                self.states.entry(addr).or_default().say(prop, state);
                 self.rebuild(addr);
+                self.state.history.value(&sample);
                 self.observer.node_state(&self.state, &sample);
+                let StateSample { prop, value, .. } = sample;
+                let prop = PropRef { addr, prop };
+                self.set_by.remove(&prop);
+                if let Some(value) = rules::value(&value) {
+                    self.tell_rules(Some(Input::State {
+                        prop,
+                        value,
+                        retained,
+                    }));
+                }
             }
             Published::Event(addr, prop) => {
                 if let Some(event) = self.parse::<payload::PropEvent>(topic, payload) {
@@ -769,17 +854,25 @@ impl Hub {
                         counter: event.counter,
                         ts: event.ts,
                     };
+                    self.state.history.event(&sample);
                     self.observer.node_event(&self.state, &sample);
+                    let EventSample {
+                        prop, value, counter, ..
+                    } = sample;
+                    let prop = PropRef { addr, prop };
+                    if let Some(value) = rules::value(&value) {
+                        self.tell_rules(Some(Input::Event { prop, value, counter }));
+                    }
                 }
             }
             // What a node that is no standard app reports and takes. The gateway's own process knows it
             // already; in remote mode this is where it comes from (`payload::Node::known_table`).
             Published::Table(fingerprint) => {
-                if !cleared
-                    && let Some(table) = self.parse::<payload::Table>(topic, payload)
-                    && let Err(why) = table.learn(fingerprint)
-                {
-                    tracing::warn!("cannot read the property table {topic}: {why}");
+                if !cleared && let Some(table) = self.parse::<payload::Table>(topic, payload) {
+                    match table.learn(fingerprint) {
+                        Ok(_) => self.observer.table(&self.state, fingerprint, &table),
+                        Err(why) => tracing::warn!("cannot read the property table {topic}: {why}"),
+                    }
                 }
             }
             // The node's own message says that the renewal is over.
@@ -804,12 +897,38 @@ impl Hub {
                 let nodes = self.state.nodes();
                 self.observer.registry(&self.state, &nodes);
             }
+            // The call that waits for the set reads it too (`ServiceHandle::set_property`), from the ring;
+            // a sleeping node's is rejected long after the call ended.
+            Published::Rejected(addr, prop) => {
+                if let Some(rejected) = self.parse::<payload::Rejected>(topic, payload) {
+                    self.observer.rejected(&self.state, addr, &prop, &rejected);
+                    let prop = PropRef { addr, prop };
+                    self.rules.asked(&prop, None);
+                    if let Some(rule) = self.set_by.remove(&prop) {
+                        let error = Error::Refused(rejected.error);
+                        self.log_rules(vec![(rule, RuleNews::NotSet { prop, error })]);
+                    }
+                }
+            }
+            // Ours or another client's.
+            Published::Set(addr, prop) => {
+                if let Ok(value) = serde_json::from_slice(payload) {
+                    self.rules.asked(&PropRef { addr, prop }, Some(value));
+                }
+            }
             // Requests (ours and other clients'), the debug uplinks and the radio samples: read
-            // by the phases that show them (the MQTT ring and the radio page, T42). A rejected set is
-            // read by the call that waits for it (`ServiceHandle::set_property`), from the ring.
+            // by the phases that show them (the MQTT ring and the radio page, T42).
+            Published::Radio(topics::Radio::Rssi) => {
+                let gateway = self.state.read().status.as_ref().map(|s| s.addr.clone());
+                let gateway = gateway.and_then(|addr| topics::parse_node_hex(&addr));
+                if let Some(gateway) = gateway
+                    && let Some(now) = self.parse::<payload::RadioRssi>(topic, payload)
+                    && let Some(noise) = self.noise.measured(gateway, now.rssi, now.ts)
+                {
+                    self.keep_radio(&noise);
+                }
+            }
             Published::Cmd
-            | Published::Set(..)
-            | Published::Rejected(..)
             | Published::Uplink(_)
             | Published::ShellReq(_)
             | Published::Radio(_)
@@ -845,13 +964,18 @@ impl Hub {
         *heard = (*heard).max(ts);
     }
 
+    fn keep_radio(&self, sample: &StateSample) {
+        self.state.history.value(sample);
+        self.observer.radio(&self.state, sample);
+    }
+
     /// Bring node `addr`'s `NodeState` in line with the retained data.
     fn rebuild(&mut self, addr: u32) {
         let node = self.registry.get(&addr).map(|node| NodeState {
             node: node.clone(),
             addr_num: addr,
             queue: self.queues.get(&addr).cloned().unwrap_or_default(),
-            states: self.states.get(&addr).cloned().unwrap_or_default(),
+            states: (self.states.get(&addr)).map_or_else(BTreeMap::new, |said| said.values().clone()),
             heard_ts: self.heard.get(&addr).copied(),
         });
         let mut s = self.state.write();
@@ -902,6 +1026,111 @@ impl Hub {
         self.sent_ours(&topic, &body, false, 1);
         self.rpcs
             .insert(id, Instant::now() + request.timeout(ANSWER_WITHIN), reply);
+    }
+
+    /// What happened, for the rules, with what time it is; what they make of it is done.
+    fn tell_rules(&mut self, input: Option<Input>) {
+        let online =
+            (self.state.read().status.as_ref()).is_some_and(|s| s.state == payload::GatewayState::Online);
+        self.rules
+            .network(self.connected && online && self.news_at.elapsed() >= SETTLED_AFTER);
+        let mut todo = self.rules.handle(&Input::Tick(rules::clock()));
+        if let Some(input) = input {
+            todo.extend(self.rules.handle(&input));
+        }
+        self.follow_rules(todo);
+    }
+
+    fn follow_rules(&mut self, todo: Vec<Output>) {
+        let mut news = Vec::new();
+        for output in todo {
+            news.push(match output {
+                Output::Started { rule, ended } => {
+                    let what = RuleNews::Started(ended);
+                    // Motion every few seconds, in the pause of a rule, is worth one line.
+                    let again = |said: &RuleSaid| said.rule.id == rule && said.what == what;
+                    if ended != Ended::Done
+                        && self
+                            .state
+                            .rule_lines()
+                            .last(|s| s.rule.id == rule)
+                            .is_some_and(again)
+                    {
+                        continue;
+                    }
+                    (rule, what)
+                }
+                Output::Set { rule, prop, value } => match self.set_by_rule(&prop, &value) {
+                    Ok(value) => {
+                        self.set_by.insert(prop.clone(), rule.clone());
+                        self.rules.asked(&prop, Some(value.clone()));
+                        (rule, RuleNews::Set { prop, value })
+                    }
+                    Err(error) => (rule, RuleNews::NotSet { prop, error }),
+                },
+                Output::NotSet { rule, prop } => {
+                    let error = Error::ValueUnknown;
+                    (rule, RuleNews::NotSet { prop, error })
+                }
+                Output::Notify { rule, text, value } => (rule, RuleNews::Notify { text, value }),
+            });
+        }
+        self.log_rules(news);
+    }
+
+    fn log_rules(&mut self, news: Vec<(RuleId, RuleNews)>) {
+        if news.is_empty() {
+            return;
+        }
+        let all = self.state.read().rules.clone();
+        // A rule that was deleted meanwhile has nothing more to say.
+        let said = news.into_iter().filter_map(|(id, what)| {
+            let rule = all.iter().find(|r| r.id == id)?.clone();
+            Some((now_ms(), RuleSaid { rule, what }))
+        });
+        let new = self.state.rule_lines().push(said);
+        self.observer.rule_log(&self.state, &new);
+    }
+
+    /// Send what a rule sets; answers the value as the property has it.
+    fn set_by_rule(&mut self, prop: &PropRef, value: &rules::Value) -> Result<rules::Value, Error> {
+        let (set, topic) = {
+            let s = self.state.read();
+            let node = s.nodes.get(&prop.addr).map(|n| &n.node);
+            let value = rules::within(node, prop, value);
+            let set = property::check(node, s.status.as_ref(), prop.addr, &prop.prop, &value)?;
+            let topic = topics::node_set(&s.prefix, prop.addr, set.prop.name);
+            (set, topic)
+        };
+        let sent = set.value();
+        self.publish(&topic, sent.to_string().into_bytes(), 1, false)?;
+        Ok(rules::value(&sent).unwrap_or_else(|| value.clone()))
+    }
+
+    fn save_rule(&mut self, mut rule: Rule) -> Result<Rule, Error> {
+        let mut all = {
+            let s = self.state.read();
+            rules::check(&rule, &s.nodes)?;
+            s.rules.clone()
+        };
+        if rule.id.is_empty() {
+            rule.id = rules::new_id();
+            all.push(rule.clone());
+        } else {
+            let old = all.iter_mut().find(|r| r.id == rule.id).ok_or(Error::NoRule)?;
+            *old = rule.clone();
+        }
+        self.keep_rules(all)?;
+        Ok(rule)
+    }
+
+    /// Write the rules and work by them from now on.
+    fn keep_rules(&mut self, all: Vec<Rule>) -> Result<(), Error> {
+        rules::save(&self.state.paths.rules(), &all)?;
+        self.rules.set_rules(&all);
+        self.state.write().rules = all.clone();
+        self.observer.rules(&self.state, &all);
+        Ok(())
     }
 
     /// Publish a message of the explorer's form. The bridge refuses a retained request (the
@@ -963,9 +1192,6 @@ impl Hub {
 
     fn log_mqtt(&mut self, topic: &str, payload: &[u8], retained: bool, qos: u8, ours: bool) {
         let class = topics::classify_published(&self.prefix, topic);
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
         let message = self.state.mqtt_ring().push(mqtt_log::Incoming {
             topic,
             payload,
@@ -973,7 +1199,8 @@ impl Hub {
             qos,
             direction: Direction::of(&class),
             ours,
-            ts_ms,
+            endless: matches!(class, Published::Radio(topics::Radio::Rssi)),
+            ts_ms: now_ms(),
         });
         self.observer.mqtt_message(&self.state, &message);
     }
@@ -987,7 +1214,7 @@ impl Hub {
         let new = new.validated();
         let old = self.state.settings();
         let restarts = old.gateway != new.gateway || old.broker != new.broker || old.prefix != new.prefix;
-        if restarts && self.is_pairing() {
+        if restarts && self.state.is_pairing() {
             return Err(Error::Pairing);
         }
         new.save(&self.state.paths.settings())
@@ -997,6 +1224,9 @@ impl Hub {
             let mut s = self.state.write();
             s.first_run = false;
             s.settings = new.clone();
+        }
+        if old.retention_days != new.retention_days {
+            self.state.history.keep(new.retention_days);
         }
         if old.mqtt_log_size != new.mqtt_log_size {
             self.state.mqtt_ring().set_capacity(new.mqtt_log_size as usize);
@@ -1031,16 +1261,6 @@ impl Hub {
         self.sync_flows();
         Ok(())
     }
-
-    /// Whether a node is being paired to the running local gateway: a pairing window is open, or
-    /// a cable pairing is under way.
-    fn is_pairing(&self) -> bool {
-        let s = self.state.read();
-        let running = matches!(s.gateway, GatewayState::Running { .. });
-        let window = s.pairing.as_ref().is_some_and(payload::Pairing::is_open);
-        running && (window || self.state.ports.pairing_by_cable())
-    }
-
     fn set_prefix(&mut self, prefix: &str) {
         self.prefix = topics::normalize_prefix(prefix);
         self.state.write().prefix = self.prefix.clone();
@@ -1052,7 +1272,8 @@ impl Hub {
         let (state, tx) = (self.state.clone(), self.tx.clone());
         let handle = move || ServiceHandle::new(state, tx, std::thread::current().id());
         if let Some(api) = self.api.sync(&self.state.settings().api, handle) {
-            self.state.write().api = api;
+            self.state.write().api = api.clone();
+            self.observer.api(&self.state, &api);
             self.observer.refresh(&self.state);
         }
     }
@@ -1097,6 +1318,7 @@ fn no_gateway(gateway: &GatewayState) -> Option<String> {
             ))
         }
         GatewayState::Refused { reason, .. } => Some(reason.clone()),
+        GatewayState::Flashing { port, .. } => Some(format!("the gateway waits for the flash of {port}")),
         GatewayState::Busy { port, error } => Some(match port {
             Some(port) => format!("{port} is busy: {error}"),
             None => error.clone(),

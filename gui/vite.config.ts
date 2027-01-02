@@ -11,6 +11,8 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: host || false,
+    // The manual is in docs/.
+    fs: { allow: [".", "../docs/gui/manual"] },
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
     // The Rust sources and the build output of the whole workspace sit next to (and above) gui/.
     watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"] },

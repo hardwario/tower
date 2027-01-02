@@ -142,7 +142,7 @@ impl Rig {
         loop {
             match self.hub.recv_timeout(Duration::from_secs(10)).expect("a state") {
                 HubMsg::Flows(state) => return state,
-                HubMsg::FlowsLog(new) => self.log.extend(new.into_iter().map(|e| e.text)),
+                HubMsg::FlowsLog(new) => self.log.extend(new.into_iter().map(|(_, said)| said.text)),
                 _ => panic!("another message"),
             }
         }
@@ -288,27 +288,13 @@ fn one_that_cannot_start_waits_for_the_user() {
 }
 
 #[test]
-fn the_log_is_numbered_and_bounded() {
-    let mut log = FlowsLog::default();
-    let new = |n: usize| {
-        (0..n)
-            .map(|i| entry(FlowsLevel::Info, &format!("line {i}")))
-            .collect()
-    };
-    assert_eq!(log.push(new(2)).iter().map(|l| l.seq).collect::<Vec<_>>(), [1, 2]);
-    log.push(new(LOG_LINES));
-    assert_eq!(log.since(None).len(), LOG_LINES);
-    assert_eq!(log.since(Some(LOG_LINES as u64 + 1)).len(), 1);
-}
-
-#[test]
 fn a_log_line_is_clean_and_not_endless() {
     assert_eq!(
-        entry(FlowsLevel::Error, "\nError: a\n  at b\n").text,
+        said(FlowsLevel::Error, "\nError: a\n  at b\n").text,
         "Error: a\n  at b"
     );
-    assert!(!entry(FlowsLevel::Info, "\x1b[31mred").text.contains('\x1b'));
-    let long = entry(FlowsLevel::Info, &"č".repeat(LINE_LENGTH)).text;
+    assert!(!said(FlowsLevel::Info, "\x1b[31mred").text.contains('\x1b'));
+    let long = said(FlowsLevel::Info, &"č".repeat(LINE_LENGTH)).text;
     assert!(long.len() <= LINE_LENGTH + 4 && long.ends_with("č ..."));
 }
 

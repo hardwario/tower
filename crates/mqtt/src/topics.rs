@@ -139,6 +139,19 @@ pub fn node_shell_rsp(prefix: &str, addr: u32) -> String {
 pub fn node_queue(prefix: &str, addr: u32) -> String {
     format!("{prefix}nodes/{}/queue", node_hex(addr))
 }
+/// What Home Assistant is told of `addr` (its MQTT discovery), on a topic of its own: under no prefix of
+/// ours.
+pub fn home_assistant(addr: u32) -> String {
+    format!("homeassistant/device/tower_{addr:08x}/config")
+}
+/// Everybody's such messages, and the node that one of ours is about.
+pub const HOME_ASSISTANT_FILTER: &str = "homeassistant/device/+/config";
+pub fn home_assistant_node(topic: &str) -> Option<u32> {
+    let id = topic
+        .strip_prefix("homeassistant/device/tower_")?
+        .strip_suffix("/config")?;
+    parse_node_hex(&format!("0x{id}"))
+}
 pub fn radio_rssi(prefix: &str) -> String {
     format!("{prefix}radio/rssi")
 }

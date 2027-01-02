@@ -3,11 +3,16 @@
 // then apply the snapshot only where no event beat it.
 
 import { api, on, type Events } from "./api";
-import { i18n, resolveLang } from "./i18n/index.svelte";
+import { i18n, resolveLang, t } from "./i18n/index.svelte";
+import { byName, fitted } from "./props";
+import { NOISE } from "./radio";
 import { theme } from "./theme.svelte";
+import { normalizePrefix } from "./topic-filter";
 import type {
+  ApiState,
   AppInfo,
   BrokerState,
+  Card,
   FlowsState,
   GatewayState,
   GatewayStats,
@@ -15,6 +20,8 @@ import type {
   LinkState,
   Node,
   PairingState,
+  PropTable,
+  Rule,
   Settings,
 } from "./types";
 
@@ -24,11 +31,15 @@ class Live {
   gateway = $state<GatewayState>({ state: "off" });
   link = $state<LinkState>({ state: "disconnected" });
   broker = $state<BrokerState>({ state: "off" });
+  /** The server for AI assistants (the Connect page). */
+  api = $state<ApiState>({ state: "off" });
   status = $state<GatewayStatus | null>(null);
   stats = $state<GatewayStats | null>(null);
   pairing = $state<PairingState | null>(null);
-  /** The registry in address order; replaced whole by the `nodes` event. */
+  /** The registry in the order of the names, as every page lists it; replaced whole by the `nodes` event. */
   nodes = $state.raw<Node[]>([]);
+  /** What the nodes report and take, by fingerprint; only ever grows. */
+  tables = $state.raw<Record<string, PropTable>>({});
   /** What is stored, with the changes still on their way to it. */
   settings = $state.raw<Settings | null>(null);
   /** Why a change of the settings was not stored, until the next change. */
@@ -41,14 +52,34 @@ class Live {
   private joinIsNews = $state(false);
   /** Node-RED, for the Flows page. */
   flows = $state.raw<FlowsState>({ state: "off" });
+  rules = $state.raw<Rule[]>([]);
+  /** How the user arranged the Dashboard, and why it was not kept. */
+  cards = $state.raw<Card[]>([]);
+  cardsError = $state.raw<unknown>(null);
   /** Why the window did not close when the user closed it. */
   closing = $state<Events["closing"] | null>(null);
-  /** Counts seconds, so relative times re-render. */
-  tick = $state(0);
+  /** What time it is, every second: what is shown as "5 min ago" goes on with it. */
+  nowMs = $state(Date.now());
+  /** Since when there is a history (Unix seconds), once it said so. */
+  since = $state<number | null>(null);
+  /** Whether a node was ever heard, as far back as the history goes. */
+  hadNodes = $state<boolean | null>(null);
   private stored: Settings | null = null;
   /** The changes that are not stored yet, oldest first. */
   private changes: ((s: Settings) => void)[] = [];
   private saving: Promise<void> = Promise.resolve();
+
+  /** Where the history begins: with what comes next, when there is none. */
+  readSince(): void {
+    api.historyInfo().then(
+      (info) => {
+        this.since = info.oldest_ts ?? Math.floor(Date.now() / 1000);
+        this.hadNodes = info.events.length > 0 || info.values.some((s) => s.prop !== NOISE.name);
+      },
+      // The charts say why there is no history.
+      () => (this.hadNodes = false),
+    );
+  }
 
   async init(): Promise<void> {
     const fresh = new Set<string>();
@@ -65,6 +96,10 @@ class Live {
         fresh.add("broker");
         this.broker = b;
       }),
+      on("api-state", (a) => {
+        fresh.add("api");
+        this.api = a;
+      }),
       on("gateway-status", (s) => {
         fresh.add("status");
         this.status = s.status;
@@ -72,7 +107,7 @@ class Live {
       }),
       on("nodes", (n) => {
         fresh.add("nodes");
-        this.nodes = sortNodes(n);
+        this.nodes = byName(t(), n, i18n.locale);
       }),
       on("node-state", (s) => {
         // One property of one node: the registry event carries it too, this is sooner.
@@ -91,6 +126,9 @@ class Live {
           n.addr_num === e.addr ? { ...n, heard_ts: Math.max(n.heard_ts ?? 0, e.ts) } : n,
         );
       }),
+      on("node-table", ({ fingerprint, table }) => {
+        this.tables = { ...this.tables, [fingerprint]: table };
+      }),
       on("pairing", (p) => {
         fresh.add("pairing");
         if (p?.state === "open") this.joinIsNews = true;
@@ -100,29 +138,38 @@ class Live {
         fresh.add("flows");
         this.flows = f;
       }),
+      on("rules", (r) => {
+        fresh.add("rules");
+        this.rules = r;
+      }),
       on("closing", (why) => (this.closing = why)),
       on("settings-changed", (s) => {
         fresh.add("settings");
         this.setStored(s);
       }),
     ]);
+    this.readSince();
     const s = await api.snapshot();
     this.app = s.app;
+    this.cards = s.cards;
+    this.tables = { ...s.tables, ...this.tables };
     if (!fresh.has("gateway")) this.gateway = s.gateway;
     if (!fresh.has("link")) this.link = s.link;
     if (!fresh.has("broker")) this.broker = s.broker;
+    if (!fresh.has("api")) this.api = s.api;
     if (!fresh.has("status")) {
       this.status = s.status;
       this.stats = s.stats;
     }
-    if (!fresh.has("nodes")) this.nodes = sortNodes(s.nodes);
+    if (!fresh.has("nodes")) this.nodes = byName(t(), s.nodes, i18n.locale);
     if (!fresh.has("pairing")) {
       this.pairing = s.pairing;
       this.joinIsNews = s.pairing?.state === "open";
     }
     if (!fresh.has("flows")) this.flows = s.flows;
+    if (!fresh.has("rules")) this.rules = s.rules;
     if (!fresh.has("settings")) this.setStored(s.settings);
-    setInterval(() => this.tick++, 1000);
+    setInterval(() => (this.nowMs = Date.now()), 1000);
     this.ready = true;
   }
 
@@ -141,27 +188,67 @@ class Live {
    * that cannot be stored is put back, which says why, and the others stay.
    */
   async save(change: (s: Settings) => void): Promise<void> {
-    if (!this.stored) return;
     this.saveError = null;
+    return this.store(change).catch((e) => void (this.saveError = e));
+  }
+
+  /** The same for a form, which says itself why a change was not stored: it rejects with that. */
+  async store(change: (s: Settings) => void): Promise<void> {
+    if (!this.stored) return;
     this.changes.push(change);
     this.setStored(this.stored);
-    this.saving = this.saving.then(async () => {
+    const stored = this.saving.then(async () => {
       try {
         const next = structuredClone(this.stored as Settings);
         change(next);
         this.stored = await api.saveSettings(next);
-      } catch (e) {
-        this.saveError = e;
+      } finally {
+        this.changes.shift();
+        this.setStored(this.stored as Settings);
       }
-      this.changes.shift();
-      this.setStored(this.stored as Settings);
     });
-    return this.saving;
+    // The next change does not fail with this one.
+    this.saving = stored.catch(() => undefined);
+    return stored;
+  }
+
+  /** What the gateway's topics begin with, as the bridge writes it: nothing, or a text ending in `/`. */
+  get prefix(): string {
+    return normalizePrefix(this.settings?.prefix ?? "");
   }
 
   /** The node of a join on `gateway/pairing` not acknowledged yet (from this app, another client or late). */
   get join(): string | null {
     return (this.joinIsNews && this.pairing?.joined) || null;
+  }
+
+  /** A pairing window is open. What the gateway said of it ends with the link to it. */
+  get pairs(): boolean {
+    return this.connected && this.pairing?.state === "open";
+  }
+
+  /** What a node reports and takes; `null` until it has said so. */
+  tableOf({ table, states }: Pick<Node, "table" | "states">): PropTable | null {
+    const known = table && this.tables[table];
+    return known ? fitted(known, states) : null;
+  }
+
+  /** Arrange the Dashboard, and keep it so. */
+  arrange(cards: Card[]): void {
+    this.cards = cards;
+    this.saving = this.saving
+      .then(() => api.saveCards(cards))
+      .then(
+        () => (this.cardsError = null),
+        (e) => (this.cardsError = e),
+      );
+  }
+
+  /** Take a node out, and what the Dashboard has of it: paired again, it is a new one. */
+  async removeNode(addr: string): Promise<void> {
+    await api.removeNode(addr);
+    const others = this.cards.filter((c) => c.addr !== Number(addr));
+    if (others.length !== this.cards.length) this.arrange(others);
   }
 
   /** The user has seen the join on `gateway/pairing`: stop showing it. */
@@ -178,10 +265,6 @@ class Live {
   get online(): boolean {
     return this.connected && this.status?.state === "online";
   }
-}
-
-export function sortNodes(nodes: Node[]): Node[] {
-  return [...nodes].sort((a, b) => a.addr_num - b.addr_num);
 }
 
 export const live = new Live();

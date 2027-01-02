@@ -2,7 +2,8 @@
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) + libFuzzer targets for the hardware-free
 crates every TOWER end builds on: the wire protocol, the EEPROM key-value store, the shell kernels,
-the radio timing / compliance / CCM logic and the security decisions of the network layer. Each target feeds arbitrary input to the code and
+the radio timing / compliance / CCM logic, the security decisions of the network layer and the rules of TOWER
+Playground. Each target feeds arbitrary input to the code and
 asserts the properties the crate documents; a panic (a failed assertion, an overflow, an
 out-of-bounds index), a hang or runaway memory is a finding.
 
@@ -58,6 +59,7 @@ cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml   # the pinned rustfmt + the 
 | `shell_kernels` | `tower-shell`: `parse_addr`, `xorshift32_nonzero`, `Window`, `common_prefix`, `CompletionBudget` | `parse_addr` on arbitrary UTF-8 and lossily decoded bytes matches an independent implementation of its grammar, accepted literals re-parse from their canonical forms; the PRNG never yields 0. The shell's re-run pagination loop over a stable stream reassembles it exactly, every pass captures exactly its documented byte range within `cap`; over a stream that drifts between passes it never splits a char and terminates. `common_prefix` is the longest char-boundary common prefix. The completer's budget really fits: the actual postcard encoding of the admitted `ShellCompletions` stays within `used()`, and at `MAX_PAYLOAD` it fits one console frame. |
 | `radio_kernels` | `tower-radio`: `DutyGovernor`, `frame_toa_ms`, `hop_channel`, `ccm::Ccm` | The duty governor under any refill / consume sequence matches a wide-integer model of its arithmetic and never spends more than its cap plus the duty share of the time credited (EU duty / FCC §15.247 dwell). `frame_toa_ms` is the exact ceiling for any length (saturating, never wrapping low) and monotonic. `hop_channel` is a perfect permutation for any seed, identical in every cycle (§15.247 spacing), for N = 80 and edge sizes. CCM agrees byte for byte with RustCrypto's `ccm` (ciphertext and tag), opens exactly what the reference opens (every single-bit tamper is refused), and the key-check value is `AES_K(0)`. |
 | `net_kernels` | `tower-net`: `TxCounter`, `ReplayLane`, `assign_lane`, `handshake`, `renewal` | A sender under any order of transfers, reboots, failed watermark writes, power cuts before or after one, a lost record and a key taken over with a counter floor never hands out a counter twice (it is the CCM nonce), and a floor it accepted holds across every reboot. A receiver under fresh frames, replays of recorded ones, reboots and torn records accepts nothing twice in one boot, and less than one persist period of accepts is open again after a reboot, however many came before. `assign_lane` matches a reference written from its documentation. The pairing handshake: both ends agree on the key and accept each other's tag, any other public key or address the gateway heard ends in another key and a refused tag, and no received tag but the right one verifies. The key renewal: the same from payload to payload, nobody without the node's present key gets the new one, and any bytes are no message or one that encodes back to them. It found two faults on its first day (2026-12-30): a receiver that restarted before every 32nd accept never stored its lane, and a floor counted as stored after the boot's own watermark write had failed. |
+| `rules_engine` | `tower-rules`: `Engine`, the rules as JSON | A few rules about two nodes, and what then happens: values, events, nodes lost and removed, and the time, which ticks, jumps, is set back and has a summer. A rule starts once for one input at the most, never while it is turned off, and is done again after its pause at the earliest; a rule for a time of day starts when that time of an allowed day goes by, and only then; one for a value only while the value is so, or within its slack; what is set follows from the rule and from what the node said or was asked for. The same rules given again change nothing, and a rule is the same after a way through `rules.json`. |
 
 `src/lib.rs` holds the protocol oracles shared by the three protocol targets.
 
@@ -72,8 +74,8 @@ small, each reaching something the others do not.
 - `protocol_radio`: the raw bytes of a radio envelope (`RADIO_TAG`, 2 bytes LE, then the postcard
   body) or of one management record.
 - `protocol_table`: the raw bytes of a table.
-- `kv_store`, `shell_kernels`, `radio_kernels`, `net_kernels`: structured inputs decoded by `arbitrary`, so they
-  are not written by hand. Run the target, pick a file from `corpus/<target>/` that reaches the
+- `kv_store`, `shell_kernels`, `radio_kernels`, `net_kernels`, `rules_engine`: structured inputs decoded by
+  `arbitrary`, so they are not written by hand. Run the target, pick a file from `corpus/<target>/` that reaches the
   behaviour you want (`cargo +nightly fuzz fmt <target> <file>` prints it as a Rust value), and
   copy it into `seeds/<target>/`.
 

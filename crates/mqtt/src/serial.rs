@@ -25,7 +25,7 @@ pub enum Outbound {
     Frame(Vec<u8>),
     /// Pulse the dongle's reset line (the modem lines, as `tower reset` does): a hardware reboot.
     Reset,
-    /// Let a console listen in, in place of the one that did before.
+    /// Let a console listen in, beside those that do.
     Tap(Tap),
 }
 
@@ -68,31 +68,43 @@ pub fn tap() -> (Tap, Tapped) {
     (tap, Tapped { heard, frames })
 }
 
-/// The console that listens in, if one does: gone at the first sign that its other end is.
+/// The consoles that listen in: each is gone at the first sign that its other end is.
 #[derive(Default)]
-struct Listener(Option<Tap>);
+struct Listeners(Vec<Tap>);
 
-impl Listener {
-    fn tell(&mut self, heard: Heard) {
-        self.0.take_if(|tap| tap.heard.send(heard).is_err());
+impl Listeners {
+    fn tell(&mut self, heard: &Heard) {
+        self.0.retain(|tap| tap.heard.send(heard.clone()).is_ok());
     }
 
-    /// The next frame it has for the dongle.
+    /// The next frame one of them has for the dongle.
     fn frame(&mut self) -> Option<Vec<u8>> {
-        match self.0.as_ref()?.frames.try_recv() {
-            Ok(frame) => Some(frame),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.0 = None;
-                None
+        let mut next = None;
+        self.0.retain(|tap| {
+            if next.is_some() {
+                return true;
             }
-        }
+            let frame = tap.frames.try_recv();
+            let gone = matches!(frame, Err(TryRecvError::Disconnected));
+            next = frame.ok();
+            !gone
+        });
+        next
     }
 
     fn up(&mut self, port: &str) {
-        // What it sent while the link was down is late.
+        // What they sent while the link was down is late.
         while self.frame().is_some() {}
-        self.tell(Heard::Up(port.to_string()));
+        self.tell(&Heard::Up(port.to_string()));
+    }
+
+    /// Take one in: it hears first how the link is, which the others know.
+    fn add(&mut self, tap: Tap, link: Heard) {
+        // What it sent before it knew is as late.
+        while tap.frames.try_recv().is_ok() {}
+        if tap.heard.send(link).is_ok() {
+            self.0.push(tap);
+        }
     }
 }
 
@@ -189,9 +201,9 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 512];
     let mut foreign = false;
-    let mut listener = Listener::default();
-    let down = |error: String, listener: &mut Listener| {
-        listener.tell(Heard::Down);
+    let mut listeners = Listeners::default();
+    let down = |error: String, listeners: &mut Listeners| {
+        listeners.tell(&Heard::Down);
         input.send(Input::SerialDown { error }).is_ok()
     };
     loop {
@@ -200,7 +212,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
         loop {
             let next = if link.is_up() {
                 frames.try_recv().or_else(|e| match e {
-                    TryRecvError::Empty => listener.frame().map(Outbound::Frame).ok_or(e),
+                    TryRecvError::Empty => listeners.frame().map(Outbound::Frame).ok_or(e),
                     TryRecvError::Disconnected => Err(e),
                 })
             } else {
@@ -211,12 +223,11 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
             };
             let done = match next {
                 Ok(Outbound::Tap(tap)) => {
-                    listener.0 = Some(tap);
-                    if link.is_up() {
-                        listener.up(link.port());
-                    } else {
-                        listener.tell(Heard::Down);
-                    }
+                    let now = match link.is_up() {
+                        true => Heard::Up(link.port().to_string()),
+                        false => Heard::Down,
+                    };
+                    listeners.add(tap, now);
                     continue;
                 }
                 // A frame issued while down is dropped (the engine's op timeout and its
@@ -238,7 +249,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
                 // Half a frame may have gone out: whatever failed, start over on a new handle.
                 link.close();
                 dec.reset();
-                if !down(error, &mut listener) {
+                if !down(error, &mut listeners) {
                     return;
                 }
             }
@@ -253,7 +264,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
                 {
                     return;
                 }
-                listener.up(link.port());
+                listeners.up(link.port());
             }
             continue;
         }
@@ -262,7 +273,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
             Ok(n) => {
                 for &b in &buf[..n] {
                     let Some(inner) = dec.push(b) else { continue };
-                    listener.tell(Heard::Frame(inner.to_vec()));
+                    listeners.tell(&Heard::Frame(inner.to_vec()));
                     if let Some(msg) = to_serial_msg(inner)
                         && let Some(msg) = schema_gate(&mut foreign, msg)
                         && input.send(Input::SerialFrame(msg)).is_err()
@@ -273,7 +284,7 @@ pub fn run(mut link: Link, input: Sender<Input>, frames: Receiver<Outbound>) {
             }
             Err(e) => {
                 dec.reset();
-                if !down(e.to_string(), &mut listener) {
+                if !down(e.to_string(), &mut listeners) {
                     return;
                 }
             }
@@ -605,6 +616,32 @@ mod tests {
         thread.join().unwrap();
         // What the console sent before the link was known to be up is not among it.
         assert_eq!(*written.lock().unwrap(), b"from the console, from the engine");
+    }
+
+    /// One more console does not cut off the one before it.
+    #[test]
+    fn two_consoles_listen_in() {
+        let (input, _inputs) = channel();
+        let (frames, outbound) = channel();
+        let port = MockPort::new(a_frame());
+        let written = port.written();
+        let (first, one) = tap();
+        let (second, two) = tap();
+        frames.send(Outbound::Tap(first)).unwrap();
+        frames.send(Outbound::Tap(second)).unwrap();
+        let thread = std::thread::spawn(move || run(Link::mock("/dev/ttyTEST", port), input, outbound));
+        for console in [&one, &two] {
+            assert_eq!(console.heard.recv().unwrap(), Heard::Up("/dev/ttyTEST".into()));
+            assert!(matches!(console.heard.recv().unwrap(), Heard::Frame(_)));
+        }
+        drop(one);
+        two.frames.send(b"still here".to_vec()).unwrap();
+        while written.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        drop(frames);
+        thread.join().unwrap();
+        assert_eq!(*written.lock().unwrap(), b"still here");
     }
 
     #[test]

@@ -6,12 +6,15 @@
   let {
     yes,
     busy = false,
+    harmless = false,
     onyes,
     onno,
   }: {
     /** What is about to happen: "Remove". */
     yes: string;
     busy?: boolean;
+    /** Nothing is lost by it. */
+    harmless?: boolean;
     onyes: () => void;
     onno: () => void;
   } = $props();
@@ -26,7 +29,7 @@
 </script>
 
 <span class="confirm">
-  <button class="btn danger" type="button" data-action="yes" disabled={busy} {onkeydown} onclick={onyes}>{yes}</button>
+  <button class={["btn", harmless ? "primary" : "danger"]} type="button" data-action="yes" disabled={busy} {onkeydown} onclick={onyes}>{yes}</button>
   <button class="btn ghost" type="button" data-action="no" disabled={busy} {@attach focus} {onkeydown} onclick={onno}>
     {t().common.cancel}
   </button>

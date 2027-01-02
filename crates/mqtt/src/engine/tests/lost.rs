@@ -469,7 +469,8 @@ fn a_node_paired_again_starts_a_new_count() {
     let mut e = engine();
     with_kind(&mut e, 0xAB12, "radio_actuator");
     let report = |n| msg_uplink(0xAB12, n, &relay_is(1));
-    let _ = e.handle(report(5000));
+    let out = e.handle(report(5000));
+    drain(&mut e, out);
     let window = open_ota(&mut e, 60);
     let joined = postcard::to_stdvec(&Paired { addr: 0xAB12 }).unwrap();
     let out = reply(&mut e, window, MgmtResult::Ok, &joined);

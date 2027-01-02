@@ -14,6 +14,10 @@ use tower_mqtt::topics::Published;
 /// a stranger's client can make the ring hold).
 const PAYLOAD_KEPT: usize = 16 * 1024;
 
+/// How many messages of a measurement that never ends are stored (`radio/rssi`, two a second): with all of
+/// them, the ring would hold little else.
+const ENDLESS_KEPT: usize = 120;
+
 /// Which way a message goes, seen from the gateway, as the CLI's traffic feed sees it: a request
 /// to the gateway (`gateway/cmd`, `nodes/+/set/+`, `nodes/+/shell/req`, whoever sent it) or
 /// what the gateway publishes; `Other` is outside the TOWER tree (another application on the
@@ -66,11 +70,15 @@ pub(crate) struct Incoming<'a> {
     pub qos: u8,
     pub direction: Direction,
     pub ours: bool,
+    /// One of a measurement that never ends ([`ENDLESS_KEPT`]).
+    pub endless: bool,
     pub ts_ms: u64,
 }
 
 pub(crate) struct MqttLog {
     messages: VecDeque<MqttMessage>,
+    /// The numbers of the endless ones among them.
+    endless: VecDeque<u64>,
     capacity: usize,
     next_seq: u64,
 }
@@ -79,6 +87,7 @@ impl MqttLog {
     pub fn new(capacity: usize) -> Self {
         Self {
             messages: VecDeque::new(),
+            endless: VecDeque::new(),
             capacity: capacity.max(1),
             next_seq: 1,
         }
@@ -111,6 +120,15 @@ impl MqttLog {
         };
         self.next_seq += 1;
         self.messages.push_back(message.clone());
+        if m.endless {
+            self.endless.push_back(message.seq);
+            if self.endless.len() > ENDLESS_KEPT
+                && let Some(oldest) = self.endless.pop_front()
+                && let Ok(i) = self.messages.binary_search_by_key(&oldest, |m| m.seq)
+            {
+                self.messages.remove(i);
+            }
+        }
         self.trim();
         message
     }
@@ -129,6 +147,7 @@ impl MqttLog {
 
     pub fn clear(&mut self) {
         self.messages.clear();
+        self.endless.clear();
     }
 
     /// The messages after sequence number `after` (all with `None`), oldest first.
@@ -156,6 +175,7 @@ mod tests {
             qos: 1,
             direction: Direction::FromGateway,
             ours: false,
+            endless: false,
             ts_ms: 1,
         }
     }
@@ -178,6 +198,28 @@ mod tests {
             6,
             "a cleared ring keeps counting"
         );
+    }
+
+    /// An hour of noise does not push out what a node said before it.
+    #[test]
+    fn a_measurement_without_end_takes_little_of_the_ring() {
+        let mut log = MqttLog::new(1_000);
+        log.push(msg("tower/nodes/0x1/event/button", b"{}"));
+        for _ in 0..7_200 {
+            log.push(Incoming {
+                endless: true,
+                ..msg("tower/radio/rssi", b"{}")
+            });
+        }
+        let all = log.since(None);
+        assert_eq!((all[0].seq, all.len()), (1, 1 + ENDLESS_KEPT));
+        assert_eq!(all.last().map(|m| m.seq), Some(7_201), "the latest stay");
+        log.clear();
+        log.push(Incoming {
+            endless: true,
+            ..msg("tower/radio/rssi", b"{}")
+        });
+        assert_eq!(log.since(None).len(), 1);
     }
 
     #[test]

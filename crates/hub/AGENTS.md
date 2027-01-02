@@ -46,6 +46,13 @@ The headless service of the host side: what TOWER Playground runs behind its win
   and its run are exhaustive matches) with its `Effect`: one that changes anything is control,
   listed only with `settings.api.allow_control`. It goes into `docs/mcp.md` and, when it can,
   into the scenario of `tests/mcp.rs`. The server never waits for a tool call when it stops.
+- **The rules run on the hub thread** (`rules.rs`; the engine is `tower_rules`, pure): every state, event and lost
+  node goes into it as it comes, a tick about once a second, and what it says goes out as a `set` like anybody
+  else's, never waiting for the node. What can be a rule is checked when it is saved, against the nodes' property
+  tables. A new trigger, condition or action is a variant in `tower_rules::spec` with its tests in the engine, and
+  a row in `docs/rules.md`.
+- **The history has a thread and a file of its own** (`history.rs`, SQLite): the hub thread hands it what came and
+  never waits for the disk; who asks it something waits on their own thread.
 - **Node-RED is a child of the service** (`flows`): one thread, the `Keeper`, starts it, reads what it says and
   ends it; the hub thread only tells it what should run (`sync_flows`, after every change of the settings, the
   gateway or the broker) and takes over its state. Our program around it, `gui/node-red`, gets everything

@@ -117,6 +117,7 @@ impl Engine {
                     .props
                     .retained
                     .insert(topic.clone(), payload.clone());
+                self.nodes[i].news = true;
                 payload
             }
         };
@@ -182,6 +183,19 @@ impl Engine {
             .flat_map(topics_of)
             .filter(|topic| !keep.contains(topic))
             .collect()
+    }
+
+    /// An uplink came from `src`. A node says all it has with its heartbeat only, so of one that was paired
+    /// before this bridge began little is known for a while: it is asked for the rest. One node at a time, as
+    /// the gateway's queue is short and a sleeping node takes its command with the uplink after this one.
+    pub(super) fn want_values(&mut self, src: u32, out: &mut Vec<Output>) {
+        let Some(i) = self.node_index(src) else {
+            return;
+        };
+        let wanted = self.nodes[i].table.is_some() && !self.nodes[i].introduced;
+        if wanted && !self.nodes.iter().any(|n| n.queue.describe_asked) {
+            self.ask_to_describe(out, src);
+        }
     }
 
     /// `nodes/{addr}/set/{prop}`: validate against the node's table and queue a `Set`. The

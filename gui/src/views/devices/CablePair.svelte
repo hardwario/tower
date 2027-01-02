@@ -8,6 +8,8 @@
   import { NAME_MAX_BYTES, nameBytes, shortAddr } from "../../lib/format";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
+  import { nav } from "../../lib/nav.svelte";
+  import { nodeName } from "../../lib/props";
   import type { Device } from "../../lib/types";
 
   let {
@@ -25,89 +27,118 @@
 
   const busy = $derived(job?.state === "running");
   const tooLong = $derived(nameBytes(name.trim()) > NAME_MAX_BYTES);
+  /** The node that was paired, once it is in the list. */
+  const node = $derived(job?.addr ? live.nodes.find((n) => n.addr === job.addr) : undefined);
+
+  const focus = (el: HTMLInputElement) => el.focus();
 </script>
 
-<form
-  class="pair"
-  onsubmit={(e) => {
-    e.preventDefault();
-    if (!busy && !tooLong && live.online && job?.state !== "done") void boards.pair(device, name.trim());
-  }}
->
-  <h3>{t().devices.pairTitle}</h3>
-  {#if job?.state === "done"}
-    <p class="ok" role="status">
-      <Icon name="check" size={15} />{fill(t().devices.paired, { addr: shortAddr(job.addr ?? "") })}
-    </p>
-    <div class="buttons">
-      <button class="btn primary" type="button" onclick={onclose}>{t().devices.close}</button>
+{#if job?.state === "done"}
+  <div class="end">
+    <div class="text">
+      <p class="ok" role="status">
+        <Icon name="check" size={16} />{fill(t().devices.paired, { name: node ? nodeName(t(), node) : shortAddr(job.addr ?? "") })}
+      </p>
+      <p class="muted small">{t().devices.pairedBody}</p>
     </div>
-  {:else}
-    <p class="muted">{t().devices.pairBody}</p>
-    <label class="field">
-      <span>{t().devices.pairName}</span>
-      <input
-        class={["input", { bad: tooLong }]}
-        name="node-name"
-        autocomplete="off"
-        aria-invalid={tooLong}
-        bind:value={name}
-        disabled={busy}
-      />
-    </label>
-    {#if tooLong}<p class="error small" role="alert">{t().nodes.nameTooLong}</p>{/if}
-    {#if !live.online}<p class="muted">{t().devices.pairOffline}</p>{/if}
-    {#if job?.state === "failed"}<Failure error={job.error} />{/if}
-    <div class="buttons">
+    <button class="btn ghost" type="button" data-action="close" onclick={onclose}>{t().devices.close}</button>
+    {#if node}
+      <button
+        class="btn primary"
+        type="button"
+        data-action="open-node"
+        onclick={() => {
+          // Closing forgets the job, and with it which node it paired.
+          const { addr_num } = node;
+          onclose();
+          nav.openNode(addr_num);
+        }}
+      >
+        {t().devices.next.open_node}
+      </button>
+    {/if}
+  </div>
+{:else}
+  <form
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (!busy && !tooLong && live.online) void boards.pair(device, name.trim());
+    }}
+  >
+    <div>
+      <h3>{t().devices.pairTitle}</h3>
+      <p class="muted">{t().devices.pairBody}</p>
+    </div>
+    <div class="end">
+      <label>
+        <span>{t().devices.pairName}</span>
+        <input
+          class={["input", { bad: tooLong }]}
+          name="node-name"
+          autocomplete="off"
+          placeholder={t().devices.pairNameHint}
+          aria-invalid={tooLong}
+          bind:value={name}
+          disabled={busy}
+          {@attach focus}
+        />
+      </label>
+      <span class="text"></span>
       <button class="btn ghost" type="button" disabled={busy} onclick={onclose}>{t().devices.cancel}</button>
       <button class="btn primary" type="submit" data-action="pair-now" disabled={busy || tooLong || !live.online}>
         <Icon name={busy ? "loader" : "link"} size={14} />
         {t().devices.pairNow}
       </button>
     </div>
-  {/if}
-</form>
+    {#if tooLong}<p class="error small" role="alert">{t().nodes.nameTooLong}</p>{/if}
+    {#if !live.online}<p class="warn-text small">{t().devices.pairOffline}</p>{/if}
+    {#if job?.state === "failed"}<Failure error={job.error} />{/if}
+  </form>
+{/if}
 
 <style>
-  .pair {
+  form {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    box-shadow: inset 0 0 0 1px var(--border);
+    gap: 12px;
   }
   h3 {
-    font-size: 14px;
+    font-size: 14.5px;
   }
   p {
     margin: 0;
   }
-  .field {
+  label {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-width: 260px;
-  }
-  .field > span {
-    font-size: 12px;
+    align-items: center;
+    gap: 8px;
     font-weight: 500;
-    color: var(--text-muted);
+  }
+  label .input {
+    width: 200px;
   }
   .input.bad {
     border-color: var(--critical);
   }
-  .buttons {
+  .end {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+  .text {
+    flex: 1 1 0;
+  }
+  div.text {
+    flex-basis: 260px;
   }
   .ok {
     display: flex;
     align-items: center;
-    gap: 6px;
-    color: var(--good-text);
-    font-weight: 500;
+    gap: 7px;
+    font-weight: 600;
+  }
+  .ok :global(svg) {
+    color: var(--good);
   }
 </style>

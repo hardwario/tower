@@ -5,6 +5,7 @@
     disabled = false,
     label,
     hint,
+    bare = false,
     onchange,
   }: {
     checked: boolean;
@@ -12,6 +13,8 @@
     label: string;
     /** More about it, or why it is disabled. */
     hint?: string;
+    /** Its words stand elsewhere already: only the switch. */
+    bare?: boolean;
     onchange: (v: boolean) => void;
   } = $props();
 </script>
@@ -28,7 +31,7 @@
   >
     <span class="knob"></span>
   </button>
-  <span aria-hidden="true">{label}</span>
+  {#if !bare}<span aria-hidden="true">{label}</span>{/if}
 </label>
 
 <style>

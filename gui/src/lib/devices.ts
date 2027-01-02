@@ -4,32 +4,32 @@
 import { shortAddr } from "./format";
 import type { BoardKind, Described, Device, FirmwareImage, FlashStep, Settings } from "./types";
 
-/** The order the wizard lists images in: the products, then the example. */
+/** The order in which the firmware is offered: the products, then the example. */
 const ORDER = [
   "radio_gateway",
-  "radio_button",
   "radio_climate",
+  "radio_button",
   "radio_motion",
   "radio_actuator",
   "radio_thermostat",
   "blinky",
 ];
 
-function rank(name: string): number {
-  const i = ORDER.indexOf(name);
+function rank(firmware: string): number {
+  const i = ORDER.indexOf(firmware);
   return i < 0 ? ORDER.length : i;
 }
 
-/**
- * The images the wizard offers for a board: those made for it (the gateway for a Radio Dongle,
- * the rest for a Core Module; the service refuses the others), in the products' order, unknown names last.
- */
+/** The images made for a board (the service refuses the others), in the products' order, unknown names last. */
 export function imagesFor(images: FirmwareImage[], board: BoardKind): FirmwareImage[] {
-  const fits = (i: FirmwareImage) =>
-    board === "radio_dongle" ? i.board === "radio_dongle" : i.board !== "radio_dongle";
   return images
-    .filter(fits)
-    .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+    .filter((i) => i.board === board)
+    .sort((a, b) => rank(a.firmware) - rank(b.firmware) || a.firmware.localeCompare(b.firmware));
+}
+
+/** What a node with this firmware is (`Node.kind`), for its icon: `climate` of `radio_climate`. */
+export function kindOf(firmware: string): string {
+  return firmware.replace(/^radio_/, "");
 }
 
 /**
@@ -41,6 +41,7 @@ export function flashFraction(step: FlashStep): number {
   const part = (done: number, total: number) => (total > 0 ? Math.min(done / total, 1) : 0);
   switch (step.phase) {
     case "connecting":
+    case "rebooting":
       return 0.01;
     case "identified":
       return 0.05;
@@ -55,10 +56,8 @@ export function flashFraction(step: FlashStep): number {
   }
 }
 
-/** Kilobytes, rounded, for an image size. */
-export function kib(bytes: number): number {
-  return Math.round(bytes / 1024);
-}
+/** What the chip of every TOWER board holds, in bytes. */
+export const FLASH_SIZE = 192 * 1024;
 
 /**
  * A node board's pairing, from both of its records: the board's own (the gateway whose key it
@@ -103,11 +102,6 @@ export function pairing(
   return holds ? { kind: "elsewhere", gateway: holds } : { kind: "none" };
 }
 
-/** Whether a pairing needs the user: the two records disagree, so the node can't talk to it. */
-export function pairingBroken(p: Pairing): boolean {
-  return p.kind === "orphan" || p.kind === "lost_key";
-}
-
 /** How long the page waits before it asks again a board whose last answer was not settled. */
 export const RECHECK_EVERY_MS = 10_000;
 
@@ -138,22 +132,101 @@ export function describeDue(known: LastAnswer | undefined, usb: string | null, n
   return known.described?.state !== "tower" && now - known.at >= RECHECK_EVERY_MS;
 }
 
-/**
- * What a board offers: flash (not the gateway's board, not an r1), pair (a node), reset, and to run
- * the gateway (another Radio Dongle that answers as one; in remote mode no board here does).
- */
-export function actions(device: Device, described: Described | null, mode: Settings["gateway"]["mode"]) {
+/** What a board offers besides what its card leads with ([`standing`]). */
+export function actions(device: Device, described: Described | null) {
   const free = !device.gateway;
   return {
-    flash: free && device.board !== "core_module_r1",
+    /** The gateway steps aside for a flash of its own dongle. */
+    flash: true,
     pair: free && described?.state === "tower" && described.role === "node",
     reset: free,
-    gateway:
-      free &&
-      mode === "local" &&
-      device.board === "radio_dongle" &&
-      device.usb_serial !== null &&
-      described?.state === "tower" &&
-      described.role === "gateway",
+    /** There is something to talk to: not a board that waits for a program. */
+    console: !device.bootloader,
   };
+}
+
+/** Where a board stands (its sentence, `devices.standing`) and what helps it on: the one button of its card. */
+export interface Standing {
+  key:
+    | "gateway"
+    | "gateway_outdated"
+    | "checking"
+    | "waits"
+    | "blank"
+    | "blank_dongle"
+    | "mismatch"
+    | "refused"
+    | "spare_gateway"
+    | "a_gateway"
+    | "wrong_firmware"
+    | "here"
+    | "outdated"
+    | "orphan"
+    | "lost_key"
+    | "elsewhere"
+    | "credentials"
+    | "not_paired";
+  tone: "good" | "warn" | "idle";
+  next: "open_gateway" | "firmware" | "update" | "use_as_gateway" | "pair" | "open_node" | null;
+}
+
+/** How the firmware that comes with this version of the app names itself (`FW_VERSION` of the SDK). */
+export const firmwareOf = (app: string) => `v${app}`;
+
+/** What a board is measured by: the app's firmware ([`firmwareOf`]) and the gateway. */
+export interface Measure {
+  mode: Settings["gateway"]["mode"];
+  version: string;
+  /** What the gateway's dongle runs, `null` until it said so. */
+  gateway: string | null;
+}
+
+/** Where a board stands. `paired`: its pairing, of a node ([`pairing`]). */
+export function standing(
+  device: Device,
+  described: Described | null,
+  paired: Pairing | null,
+  { mode, version, gateway }: Measure,
+): Standing {
+  const dongle = device.board === "radio_dongle";
+  if (device.gateway) {
+    return gateway === null || gateway === version
+      ? { key: "gateway", tone: "good", next: "open_gateway" }
+      : { key: "gateway_outdated", tone: "good", next: "update" };
+  }
+  if (!described) return { key: "checking", tone: "idle", next: null };
+  switch (described.state) {
+    case "bootloader":
+      return { key: "waits", tone: "idle", next: "firmware" };
+    case "silent":
+      return { key: dongle ? "blank_dongle" : "blank", tone: "idle", next: "firmware" };
+    case "mismatch":
+      return { key: "mismatch", tone: "warn", next: "firmware" };
+    case "refused":
+      return { key: "refused", tone: "warn", next: "firmware" };
+    case "tower":
+      break;
+  }
+  if (described.role === "gateway") {
+    const usable = mode === "local" && dongle && device.usb_serial !== null;
+    return usable
+      ? { key: "spare_gateway", tone: "good", next: "use_as_gateway" }
+      : { key: "a_gateway", tone: "good", next: null };
+  }
+  if (dongle) return { key: "wrong_firmware", tone: "warn", next: "firmware" };
+  switch (paired?.kind) {
+    case "here":
+      return described.version === version
+        ? { key: "here", tone: "good", next: "open_node" }
+        : { key: "outdated", tone: "good", next: "update" };
+    case "orphan":
+    case "lost_key":
+      return { key: paired.kind, tone: "warn", next: "pair" };
+    case "elsewhere":
+      return { key: "elsewhere", tone: "idle", next: "pair" };
+    case "credentials":
+      return { key: "credentials", tone: "good", next: null };
+    default:
+      return { key: "not_paired", tone: "idle", next: "pair" };
+  }
 }

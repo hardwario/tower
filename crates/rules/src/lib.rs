@@ -1,30 +1,20 @@
-//! The rules engine of TOWER's host side, sans-IO: property changes, events, node records and
-//! timers go in ([`Input`]), actions come out ([`Output`]), and whoever runs it (the hub of
-//! TOWER Playground, or a headless runner) carries them out: MQTT sets, notifications,
-//! webhooks, the timers themselves.
+//! The rules of TOWER Playground, "when, only if, then": what one is ([`Rule`], the data the app edits and
+//! keeps in `rules.json`) and what it does ([`Engine`]). No I/O and no clock: what the nodes say and what
+//! time it is go in ([`Input`]), what is to be done comes out ([`Output`]), and whoever runs it (the hub)
+//! does it. What a rule cannot say is a flow in Node-RED (docs/decisions.md, D46).
 //!
-//! Two kinds of rule implement [`Rule`]: [`DataRule`], built from a [`RuleSpec`] (the data the
-//! app edits and keeps in `rules.json`), and any rule written in Rust, pushed into the same list
-//! by whoever builds the binary.
-//!
-//! **Determinism and sleep.** The engine never reads a clock: [`Input::Tick`] (1 Hz, from the
-//! runner's wall clock) is its only time, and its timers are ids the runner arms on that same
-//! clock. After the computer wakes from sleep, every timer whose due passed fires on the first
-//! tick, in due order, with the real `now`; schedules skip what lies beyond their grace.
-//!
-//! **Status (T37): a skeleton.** The data, the engine's plumbing (the [`World`], timers routed to
-//! the rule that armed them, event de-duplication, [`Engine::replace`]) and the [`Rule`] trait
-//! are here; a [`DataRule`] does not act yet. Its semantics and their tests come with phase 5
-//! (TASKS.md, T45).
+//! - **A rule looks at what changes while it runs.** A value the broker had kept says how things stand and
+//!   starts nothing, as does the first value of a property: an app that starts in a warm room does not say
+//!   that it became warm.
+//! - **Time is told** ([`Input::Tick`], about once a second), and is the only one there is: a wait that ended
+//!   while the computer slept goes on at the first tick after it, and a time of day that passed in its
+//!   sleep is made up for only within [`LATE`].
+//! - **A rule is done once at a time.** Started again while it waits, it begins from the start.
 
 mod engine;
 mod spec;
 
-pub use engine::{
-    Clock, Ctx, DataRule, Engine, EventSample, Input, Level, LocalTime, NodeRecord, Output, Rule, Sample,
-    TimerId, World,
-};
+pub use engine::{Clock, Ended, Engine, Input, LATE, Output};
 pub use spec::{
-    Action, Cmp, Condition, Count, Edge, Method, PropRef, Retrigger, RuleId, RuleSpec, SetValue, StateCond,
-    TimeOfDay, Trigger, Value, WebhookSpec,
+    Action, Comparison, Condition, Days, NewValue, Op, PropRef, Rule, RuleId, TimeOfDay, Trigger, Value,
 };

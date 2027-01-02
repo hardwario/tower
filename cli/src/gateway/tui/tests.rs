@@ -15,6 +15,7 @@ use tower_protocol::table::Table;
 use super::draw::json_spans;
 use super::keys::{on_key, on_mouse, on_paste};
 use super::*;
+use crate::random_user::RandomUser;
 
 const KITCHEN: u32 = 0x0000_AB12;
 const GREENHOUSE: u32 = 0x0000_CD34;
@@ -1459,6 +1460,43 @@ fn every_size_is_drawn() {
             }
             for modal in modals {
                 app.modal = modal();
+                render_sized(&mut app, w, h);
+            }
+        }
+    }
+}
+
+/// Whatever is pressed, clicked and pasted while the gateway goes on, nothing panics.
+#[test]
+fn any_key_at_any_time() {
+    for run in 0..25 {
+        let mut user = RandomUser::new(run);
+        let mut app = busy();
+        for _ in 0..200 {
+            let (w, h) = (1 + user.below(150), 1 + user.below(45));
+            if user.below(3) > 0 {
+                app.seen.read_at_once(app.modal.as_ref());
+            }
+            match user.below(16) {
+                0 => on_mouse(&mut app, user.mouse(w, h)),
+                1 => on_paste(&mut app, user.text()),
+                2 => app.on_event(without_kitchen()),
+                3 => app.on_event(Event::Registry(vec![kitchen()])),
+                4 => answer(
+                    &mut app,
+                    Ok(serde_json::json!({ "addr": kitchen_addr(), "key": "00" })),
+                ),
+                5 => answer(&mut app, Err(ErrorCode::NoAnswer.into())),
+                _ => {
+                    let (code, mods) = user.key();
+                    on_key(&mut app, code, mods);
+                }
+            }
+            // The boards on this computer are not for a test.
+            if let Some(Modal::PairPorts { ports, .. }) = &mut app.modal {
+                ports.clear();
+            }
+            if user.below(4) == 0 {
                 render_sized(&mut app, w, h);
             }
         }

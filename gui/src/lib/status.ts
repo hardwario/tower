@@ -3,13 +3,24 @@
 // cover every combination.
 
 import type { Messages } from "./i18n/en";
-import type { GatewayState, GatewayStatus, LinkState } from "./types";
+import type { GatewayState, GatewayStatus, LinkState, Queued } from "./types";
 
 export type Tone = "good" | "warn" | "idle" | "bad";
 
 export interface Overall {
   tone: Tone;
   key: keyof Messages["status"];
+}
+
+/** The port of a dongle that other firmware would make the gateway, where that is what is wrong. */
+export function installHelps(gateway: GatewayState): string | null {
+  const helps = gateway.state === "refused" && ["other_firmware", "mismatch", "silent"].includes(gateway.why);
+  return helps ? gateway.port : null;
+}
+
+/** How many commands that somebody sent wait for a node: the gateway's own questions in its queue are not news. */
+export function waiting(queue: Queued[]): number {
+  return queue.filter((q) => (q.kind === "set" || q.kind === "shell") && q.state !== "delivered").length;
 }
 
 export function overall(
@@ -22,7 +33,8 @@ export function overall(
     case "asking":
       return { tone: "warn", key: "asking" };
     case "starting":
-      return { tone: "idle", key: "starting" };
+    case "flashing":
+      return { tone: "idle", key: gateway.state };
     case "refused":
     case "busy":
     case "lost":

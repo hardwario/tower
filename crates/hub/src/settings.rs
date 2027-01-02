@@ -18,6 +18,8 @@ use tower_mqtt::broker::AccessRefusal;
 use tower_mqtt::login::Credentials;
 use tracing::warn;
 
+use crate::files::{self, backup};
+
 /// The settings file's version.
 pub const VERSION: u32 = 1;
 
@@ -206,7 +208,6 @@ pub struct Settings {
     pub mqtt_log_size: u32,
     pub notifications: NotificationSettings,
     pub check_for_updates: bool,
-    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -225,7 +226,6 @@ impl Default for Settings {
             mqtt_log_size: 10_000,
             notifications: NotificationSettings::default(),
             check_for_updates: true,
-            autostart: false,
         }
     }
 }
@@ -359,33 +359,16 @@ impl Settings {
     /// user only. Keys of the file this build does not know stay. Each save has its own
     /// temporary file, so concurrent saves cannot mix.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.tmp-{}-{n}", std::process::id()));
         let mut value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         // A newer build wrote them (the app next to an older CLI): dropping them would turn its
         // settings back to their defaults.
         if let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(old) = serde_json::from_str::<serde_json::Value>(strip_bom(&text))
+            && let Ok(old) = serde_json::from_str::<serde_json::Value>(files::strip_bom(&text))
         {
             keep_unknown(&mut value, &old);
         }
         let text = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        // Without it, a power cut right after the rename can leave an empty file, and the next
-        // start would fall back to the defaults.
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
+        files::write(path, &text)
     }
 }
 
@@ -440,13 +423,8 @@ enum Parsed {
     NotJson(String),
 }
 
-/// Windows editors may save a byte order mark, which is no JSON.
-fn strip_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
-}
-
 fn parse(text: &str) -> Parsed {
-    let v = match serde_json::from_str::<serde_json::Value>(strip_bom(text)) {
+    let v = match serde_json::from_str::<serde_json::Value>(files::strip_bom(text)) {
         Ok(v) => v,
         Err(e) => return Parsed::NotJson(e.to_string()),
     };
@@ -489,18 +467,6 @@ fn keep_unknown(new: &mut serde_json::Value, old: &serde_json::Value) {
             }
         }
     }
-}
-
-/// Keep a copy of a settings file that cannot be used as it is: moved aside, or copied when the
-/// part that fits is kept and saved over it.
-fn backup(path: &Path, copy: bool) {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let target = path.with_extension(format!("json.bak-{stamp}"));
-    let _ = if copy {
-        std::fs::copy(path, &target).map(|_| ())
-    } else {
-        std::fs::rename(path, &target)
-    };
 }
 
 /// The defaults with every value from `v` that fits, two levels deep (a bad broker field costs

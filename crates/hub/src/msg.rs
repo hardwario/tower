@@ -7,10 +7,12 @@ use std::sync::mpsc::Sender;
 
 use tower_host::console::Said;
 use tower_mqtt::api::Request;
+use tower_rules::{Rule, RuleId};
 
 use crate::console::{Ask, Board, ConsoleState};
+use crate::dashboard::Card;
 use crate::error::Error;
-use crate::flows::{self, FlowsState};
+use crate::flows::{FlowsSaid, FlowsState};
 use crate::scenario::SimCmd;
 use crate::settings::Settings;
 use crate::simulate::SimRequest;
@@ -84,13 +86,32 @@ pub(crate) enum HubMsg {
     },
     /// Node-RED's state, and its new log lines.
     Flows(FlowsState),
-    FlowsLog(Vec<flows::Entry>),
+    FlowsLog(Vec<(u64, FlowsSaid)>),
     /// The address that opens the editor in the browser, once.
     OpenFlows {
         reply: Reply<String>,
     },
     /// Start Node-RED again.
     RestartFlows {
+        reply: Reply<()>,
+    },
+    /// Keep a rule: a new one (without an id) at the end of the list, another in its place.
+    SaveRule {
+        rule: Box<Rule>,
+        reply: Reply<Rule>,
+    },
+    DeleteRule {
+        id: RuleId,
+        reply: Reply<()>,
+    },
+    /// Do what a rule does, now.
+    RunRule {
+        id: RuleId,
+        reply: Reply<()>,
+    },
+    /// Keep how the Dashboard is arranged.
+    SaveCards {
+        cards: Vec<Card>,
         reply: Reply<()>,
     },
     Shutdown,

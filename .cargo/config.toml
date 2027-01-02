@@ -1,0 +1,5 @@
+# The dependencies' cooldown (T26, docs/security-model.md, *Supply chain*): `cargo update` takes no version
+# younger than this, so that a hijacked release is found before it gets here. It holds for all three
+# workspaces. For the only fix of a hole: `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p ...`.
+[registry]
+global-min-publish-age = "7 days"

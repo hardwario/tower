@@ -64,8 +64,8 @@ the schema's types, and a board or a program from another checkout is refused in
 | `flasher` | The STM32 ROM bootloader, over UART and USB DFU: flash, erase, verify, chip, readout protection |
 | `host` | The computer's end of the serial console: ports, sessions, the console as `tower` and the app show it (`console`, no I/O), the management channel, safe text, the data folder |
 | `mqtt` | The bridge: its engine (no I/O), its serial and MQTT threads, the embedded broker and TLS, the MQTT API's topics and payloads, the client of `tower nodes` |
-| `hub` | The service TOWER Playground runs: the gateway it supervises, its settings, the console of a board, the Node-RED it runs for the Flows page, the MCP server, the simulated dongle |
-| `rules` | The rules engine, no I/O and no clock |
+| `hub` | The service TOWER Playground runs: the gateway it supervises, its settings, the history (SQLite), the rules at work, flashing and the console of a board, the Node-RED it runs for the Flows page, the MCP server, the simulated dongle |
+| `rules` | What a [rule](rules.md) is, and the engine that runs them; no I/O and no clock |
 | `sim` | The radio network in simulation: the firmware's own files over a simulated radio, EEPROM and clock (tests only) |
 
 Those crates are libraries that never print; a program decides what its user sees.
@@ -90,6 +90,7 @@ Dependencies point one way: programs to host libraries to `protocol`; the firmwa
 | Which nodes there are, their names and keys | The gateway's registry, in its EEPROM | The bridge reads the list at start and publishes it; it keeps no list of its own |
 | What a node can report and be told | The app's property table, in the app's file (a standard kind's in `crates/protocol/src/props.rs`) | The node sends it once per firmware; the computer keeps it by its fingerprint |
 | Values, and when they were seen | The node says them, the bridge stamps the time | Retained topics are a copy, no memory of record |
+| What the values were before, and the rules | The app, in its data folder (`history.db`, `rules.json`), while it runs | |
 | The time of day | The computer, which tells the gateway's nodes | A node keeps it on its crystal |
 | The serial port of the gateway | One bridge at a time (`tower gateway` or TOWER Playground) | `tower nodes` and everybody else go over MQTT |
 | What may be on the air, and when | `crates/radio` (FCC §15.247, EN 300 220) | The apps cannot pass over it |
@@ -105,7 +106,8 @@ Dependencies point one way: programs to host libraries to `protocol`; the firmwa
 | A decision about keys, counters, replay, pairing | `crates/net` with its tests, then `firmware/src/radio/net/`, then [security-model.md](security-model.md) |
 | A topic, a payload, a request | `crates/mqtt`, then [mqtt-api.md](cli/mqtt-api.md) (a test compares the two) |
 | A command of `tower` | `cli/`, then [cli.md](cli/cli.md) (a test compares the two) |
-| A window or a page | `gui/`; what it needs from the network comes through `crates/hub` |
+| A window or a page | `gui/`; what it needs from the network comes through `crates/hub` ([design](gui/design.md)), and its chapter of [the manual](gui/manual/en.md) in both languages |
+| What a rule can say | `crates/rules`, its check in `crates/hub/src/rules.rs`, the form in `gui/src/views/rules/`, then [rules.md](rules.md) |
 | A check every push runs | A recipe of a justfile; the CI workflow calls it ([test strategy](test-strategy.md)) |
 | What a release ships, and its version | `firmware/tools/bundle.py`, `tools/version.py`, `.github/workflows/release.yml` |
 

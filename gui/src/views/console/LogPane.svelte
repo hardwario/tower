@@ -135,7 +135,7 @@
   .Error .level,
   .mismatch,
   .framing {
-    color: var(--critical);
+    color: var(--critical-text);
   }
   .Warn .level,
   .lost {

@@ -38,6 +38,7 @@ tower-kv = { path = "crates/kv" }
 tower-modules = { path = "crates/modules" }
 tower-net = { path = "crates/net" }
 tower-radio = { path = "crates/radio" }
+tower-rules = { path = "crates/rules" }
 tower-shell = { path = "crates/shell" }
 tower-taf = { path = "crates/taf" }
 
@@ -45,9 +46,9 @@ tower-taf = { path = "crates/taf" }
 # because the firmware workspace builds the `crates/*` that inherit these for thumbv6m; a host
 # member that wants std turns it on with its own `features = [...]`.
 serde = { version = "1.0", default-features = false, features = ["derive"] }
-# The lockfiles hold postcard at 1.1.3: 1.2.0 costs every app 0.6 to 1.9 KB of flash (an inlined fast
-# path at every serialized field) for the same bytes on the wire. Look again when a fix needs it.
-postcard = { version = "1.1", default-features = false }
+# Held at 1.1 (`~`, so that no `cargo update` moves it): 1.2.0 costs every app 0.6 to 1.9 KB of flash (an
+# inlined fast path at every serialized field) for the same bytes on the wire. Look again when a fix needs it.
+postcard = { version = "~1.1.3", default-features = false }
 # Pinned exactly, as the schema tags are made from what it reflects (crates/protocol/Cargo.toml).
 postcard-schema = { version = "=0.2.5", default-features = false, features = ["derive", "heapless-v0_9"] }
 heapless = { version = "0.9", default-features = false, features = ["serde"] }
@@ -69,6 +70,9 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 # diff output, and the snapshots are plain text. Reviewing a changed one needs nothing else, it is
 # a text file; `cargo insta` is optional.
 insta = { version = "1.49", default-features = false }
+# The hub's history (`crates/hub/src/history.rs`), with SQLite in it: what a user has is another one on
+# every system, or none (Windows).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 serde_json = "1"
 serde-saphyr = "3"
 thiserror = "2"

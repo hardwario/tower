@@ -97,8 +97,8 @@ fn reply_dummy_registry_seen(e: &mut Engine, seen_s_ago: Option<u32>) -> Vec<Out
 
 /// A bridge that starts with a table in the gateway's registry (stored by an earlier run, T23)
 /// knows it before the node's next `NodeInfo`: the node's retained info names it, a set is
-/// checked and queued, a value is published without a `Describe`, and the `NodeInfo` that
-/// follows writes nothing (the table and the flags are what the registry holds).
+/// checked and queued, a value is published at once, and the `NodeInfo` that follows writes
+/// nothing (the table and the flags are what the registry holds).
 #[test]
 fn a_restarted_bridge_takes_the_table_from_the_registry() {
     let mut e = engine();
@@ -111,16 +111,15 @@ fn a_restarted_bridge_takes_the_table_from_the_registry() {
     assert_eq!(info["kind"], "thermostat");
     drain(&mut e, out);
 
-    let mut waiting = queued_ops(&e).len();
     let out = e.handle(mqtt_in("tower/nodes/0x0000ab12/set/setpoint", b"21.5"));
-    assert_eq!(pushes(&e, &out, &mut waiting), 1, "the set is checked and queued");
+    assert_eq!(sent_pushes(&out).len(), 1, "the set is checked and queued");
     drain(&mut e, out);
 
     let mut items = heapless::Vec::new();
     items.push((props::thermostat::SETPOINT, 215)).unwrap();
     let out = e.handle(msg_uplink(0xAB12, 3, &report(mark_of("thermostat"), items)));
     assert_eq!(publishes(&out, "tower/nodes/0x0000ab12/state/setpoint").len(), 1);
-    assert_eq!(pushes(&e, &out, &mut waiting), 0, "no Describe");
+    drain(&mut e, out);
 
     let out = e.handle(info_uplink(0xAB12, 4, "radio_thermostat"));
     assert!(

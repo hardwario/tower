@@ -1,8 +1,9 @@
-# A small home at demo pace (docs/gui/simulate.md).
+# The demo: a small home at demo pace (docs/gui/simulate.md). It is built into the app.
+past_hours: 24
 nodes:
-  - {kind: thermostat, name: Living room, addr: "0x51570201", values: {setpoint: 21.5}}
-  - {kind: climate, name: Kitchen, addr: "0x51570202"}
-  - {kind: climate, name: Bedroom, addr: "0x51570203", rssi: -82}
-  - {kind: actuator, name: Hall lights, addr: "0x51570204"}
-  - {kind: button, name: Front door, addr: "0x51570205"}
-  - {kind: motion, name: Hallway, addr: "0x51570206"}
+  - {kind: thermostat, name: Living room, addr: "0x51570201", rssi: -66, values: {setpoint: 21.5, temperature/system: 21.1, demand: true}}
+  - {kind: climate, name: Kitchen, addr: "0x51570202", rssi: -58, values: {temperature/climate: 22.8, humidity: 47, co2: 780}}
+  - {kind: climate, name: Bedroom, addr: "0x51570203", rssi: -82, values: {temperature/climate: 19.4, humidity: 52, co2: 560}}
+  - {kind: actuator, name: Hall lights, addr: "0x51570204", rssi: -73}
+  - {kind: button, name: Front door, addr: "0x51570205", rssi: -77, period_s: 60, values: {temperature/system: 20.4}}
+  - {kind: motion, name: Hallway, addr: "0x51570206", rssi: -71, period_s: 60, values: {temperature/system: 20.9}}

@@ -9,10 +9,13 @@
 mod commands;
 mod flashing;
 mod logging;
+mod login;
+mod notify;
 mod observer;
 mod window_settings;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,7 +24,7 @@ use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{App, AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tower_hub::scenario::Scenario;
 use tower_hub::settings::Language;
-use tower_hub::{FlowsConfig, Paths, Service, ServiceConfig};
+use tower_hub::{FlowsConfig, Paths, Service, ServiceConfig, ServiceHandle};
 
 use crate::commands::AppState;
 use crate::observer::AppObserver;
@@ -64,9 +67,26 @@ pub fn run() {
             commands::rename_node,
             commands::remove_node,
             commands::renew_node_key,
+            commands::drop_queued,
+            commands::set_property,
+            commands::node_shell,
+            commands::get_node_shell,
+            commands::get_history,
+            commands::get_events,
+            commands::get_activity,
+            commands::get_history_info,
+            commands::network_address,
+            commands::forget_history,
+            commands::export_history,
+            commands::export_messages,
+            commands::open_folder,
             commands::reboot_gateway,
+            commands::get_notices,
+            commands::get_gateway_network,
+            commands::set_gateway_band,
             commands::get_gateway_log,
             commands::save_settings,
+            commands::get_api_token,
             commands::get_mqtt_log,
             commands::mqtt_publish,
             commands::clear_mqtt_log,
@@ -84,17 +104,29 @@ pub fn run() {
             commands::console_complete,
             commands::console_restart,
             commands::clear_console,
+            commands::get_rule_log,
+            commands::save_rule,
+            commands::delete_rule,
+            commands::run_rule,
+            commands::save_cards,
+            login::get_open_at_login,
+            login::set_open_at_login,
+            notify::notify,
             commands::get_flows_log,
             commands::flows_address,
             commands::open_flows,
             commands::restart_flows,
             commands::flows_unsaved,
             commands::close_window,
+            commands::simulate,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && let Some(state) = window.try_state::<AppState>()
-                && let Some(why) = stays_open(&state)
+                && let Some(why) = stays_open(&state, {
+                    let app = window.app_handle().clone();
+                    move || app.exit(0)
+                })
             {
                 api.prevent_close();
                 let _ = window.emit("closing", why);
@@ -102,6 +134,7 @@ pub fn run() {
         })
         .setup(move |app| {
             setup(app, simulated);
+            login::renew();
             open_main_window(app)?;
             Ok(())
         })
@@ -124,14 +157,26 @@ enum Closing {
     Flashing,
 }
 
-fn stays_open(state: &AppState) -> Option<Closing> {
+/// `close` is called after the flash that the window stays open for.
+fn stays_open(state: &AppState, close: impl FnOnce() + Send + 'static) -> Option<Closing> {
     // Asked once: closing the window again means it, also when the front end does not answer any more.
     if state.flows_unsaved.swap(false, Ordering::Relaxed) {
         return Some(Closing::FlowsUnsaved);
     }
-    (!state.flashing.may_close()).then_some(Closing::Flashing)
+    let handle = state.handle().ok().filter(ServiceHandle::is_flashing)?;
+    if state.close_after.ask() {
+        let close_after = Arc::clone(&state.close_after);
+        std::thread::spawn(move || {
+            if close_after.wait(|| handle.is_flashing()) {
+                close();
+            }
+        });
+    }
+    Some(Closing::Flashing)
 }
 
+/// What is simulated, if anything: the demo, which the app itself starts (`commands::simulate`), or the
+/// scenario in a file.
 fn simulation() -> Option<Scenario> {
     let arg = std::env::args().find_map(|a| match a.as_str() {
         "--simulate" => Some(String::new()),
@@ -139,7 +184,7 @@ fn simulation() -> Option<Scenario> {
     });
     let source = arg.or_else(|| std::env::var("TOWER_SIMULATE").ok().filter(|v| !v.is_empty()))?;
     if source.is_empty() || source == "1" {
-        return Some(Scenario::default());
+        return Some(demo());
     }
     match Scenario::load(Path::new(&source)) {
         Ok(scenario) => Some(scenario),
@@ -148,6 +193,13 @@ fn simulation() -> Option<Scenario> {
             std::process::exit(2);
         }
     }
+}
+
+/// A small home.
+fn demo() -> Scenario {
+    include_str!("../../simulate/demo.yaml")
+        .parse()
+        .expect("the demo is a scenario")
 }
 
 /// The service and the logs. A service that cannot start (another instance holds the data
@@ -185,8 +237,9 @@ fn setup(app: &mut App, simulated: Option<Scenario>) {
     app.manage(AppState {
         service,
         simulated: simulated.is_some(),
-        flashing: Arc::default(),
+        close_after: Arc::default(),
         flows_unsaved: AtomicBool::new(false),
+        next: Mutex::default(),
     });
 }
 
@@ -201,10 +254,14 @@ fn resources(app: &AppHandle, name: &str, env: &str) -> PathBuf {
     if cfg!(debug_assertions) {
         return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name);
     }
+    // macOS: none when the app is started through a symbolic link.
     app.path()
         .resource_dir()
         .map(|d| d.join(name))
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            tracing::error!("the app's own files are not found: {e}");
+            PathBuf::from(name)
+        })
 }
 
 /// The event `download`: a file the Flows page's editor exported.
@@ -268,12 +325,21 @@ fn focus(app: &AppHandle) {
 /// folder is free when the process ends, and flush the log.
 fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
-        state.flashing.wait(flashing::PATIENCE);
+        let flashing = || state.handle().is_ok_and(|handle| handle.is_flashing());
+        if !flashing::wait(flashing, flashing::PATIENCE) {
+            tracing::warn!("the app ends in the middle of a flash");
+        }
         // Node-RED gets three seconds to stop its flows, most of which take none.
         if let Ok(service) = &state.service
             && !service.shutdown(Duration::from_secs(5))
         {
             tracing::warn!("the service did not stop in time");
+        }
+        // The ports and the dongle are free now.
+        if let Some(simulate) = state.next()
+            && let Err(e) = start_again(app, simulate)
+        {
+            tracing::error!("the app did not start again: {e}");
         }
     }
     if let Some(log) = app.try_state::<LogGuard>() {
@@ -281,23 +347,37 @@ fn shutdown(app: &AppHandle) {
     }
 }
 
+/// The app once more, with the demo or without it.
+fn start_again(app: &AppHandle, simulate: bool) -> std::io::Result<()> {
+    // An AppImage runs from a folder that goes with it: this is the file itself.
+    let program = tauri::process::current_binary(&app.env())?;
+    Command::new(program)
+        .args(simulate.then_some("--simulate"))
+        .env_remove("TOWER_SIMULATE")
+        .spawn()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_demo_is_a_scenario() {
+        demo();
+    }
 
     #[test]
     fn unsaved_flows_are_asked_about_once_then_the_window_closes() {
         let state = AppState {
             service: Err("none".into()),
             simulated: false,
-            flashing: Arc::default(),
+            close_after: Arc::default(),
             flows_unsaved: AtomicBool::new(true),
+            next: Mutex::default(),
         };
-        assert_eq!(stays_open(&state), Some(Closing::FlowsUnsaved));
-        assert_eq!(stays_open(&state), None);
-        state
-            .flashing
-            .run(|| assert_eq!(stays_open(&state), Some(Closing::Flashing)), || ());
+        assert_eq!(stays_open(&state, || ()), Some(Closing::FlowsUnsaved));
+        assert_eq!(stays_open(&state, || ()), None);
     }
 
     /// The capability file grants its permissions to the window this crate opens.

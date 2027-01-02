@@ -33,7 +33,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 11px 14px;
+    padding: 11px 16px;
     min-height: 50px;
   }
   .text {

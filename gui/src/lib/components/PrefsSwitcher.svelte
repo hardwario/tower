@@ -1,11 +1,12 @@
 <script lang="ts">
+  import type { IconName } from "../icons";
   /** Compact theme and language controls for the sidebar. */
   import { LANGUAGES, type LanguagePref, fill, languageName, t } from "../i18n/index.svelte";
   import { live } from "../live.svelte";
   import type { ThemePref } from "../theme.svelte";
   import Icon from "./Icon.svelte";
 
-  const THEMES: { value: ThemePref; icon: string }[] = [
+  const THEMES: { value: ThemePref; icon: IconName }[] = [
     { value: "system", icon: "monitor" },
     { value: "light", icon: "sun" },
     { value: "dark", icon: "moon" },
@@ -120,7 +121,7 @@
     color: var(--text);
   }
   .themes button.active {
-    background: var(--surface);
+    background: var(--raised);
     color: var(--text);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
   }

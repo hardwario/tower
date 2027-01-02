@@ -315,11 +315,11 @@ fn a_stopped_bridge_closes_its_window() {
         with_node(&mut e, 0xAB12, "kitchen", Class::Listening);
         e
     };
-    let out = paired().handle(Input::Stop { clear: false });
+    let out = paired().handle(Input::Stop(Leave::Everything));
     assert!(out.iter().find_map(sent_op).is_none(), "none is open: {out:?}");
     let mut e = paired();
     let _ = open_ota(&mut e, 600);
-    let out = e.handle(Input::Stop { clear: false });
+    let out = e.handle(Input::Stop(Leave::Everything));
     let (_, op) = out.iter().find_map(sent_op).expect("the window is cancelled");
     assert!(matches!(op, MgmtOp::PairingCancel), "{op:?}");
     assert_eq!(last_pairing(&out).state, PairingState::Idle);

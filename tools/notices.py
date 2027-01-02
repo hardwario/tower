@@ -3,8 +3,8 @@
 
 - THIRD-PARTY-NOTICES.md, the programs for the computer: the Rust crates built into TOWER
   Playground (tower-gui) or the `tower` CLI (tower-cli) for the release targets, the npm packages
-  in the app's front-end bundle, and the other components (the AppImage's system libraries). The
-  app shows it from its About page and the CLI archives carry it. Node-RED and its Node.js have a list
+  in the app's front-end bundle, and the other components (its fonts and icons, the AppImage's
+  system libraries). The app shows it in its settings and the CLI archives carry it. Node-RED and its Node.js have a list
   of their own, written with them (gui/scripts/flows.ts).
 - firmware/THIRD-PARTY-NOTICES.md, the firmware images: the crates of the firmware workspace, and
   Rust's core library, which is linked into every image. The firmware archive carries it.
@@ -597,7 +597,29 @@ def bundled(folders: list[Path]) -> list[Asset]:
 
 
 def host_assets() -> list[Asset]:
+    assets = GUI / "src/assets"
     return [
+        Asset(
+            name="Inter",
+            what="the font of TOWER Playground",
+            url="https://github.com/rsms/inter",
+            expression="OFL-1.1",
+            texts=[read(assets / "fonts/OFL-Inter.txt")],
+        ),
+        Asset(
+            name="Lucide",
+            what="the icons of TOWER Playground",
+            url="https://lucide.dev",
+            expression="ISC AND MIT",
+            texts=[read(assets / "LICENSE-lucide.txt")],
+        ),
+        Asset(
+            name="Roboto Mono",
+            what="the font of code in TOWER Playground",
+            url="https://github.com/googlefonts/robotomono",
+            expression="OFL-1.1",
+            texts=[read(assets / "fonts/OFL-RobotoMono.txt")],
+        ),
         Asset(
             name="Libraries in the Linux AppImage",
             what="WebKitGTK, GTK, GLib and the libraries they need, bundled from Ubuntu 22.04",

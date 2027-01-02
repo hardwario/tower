@@ -2,9 +2,6 @@
 // (serde, snake_case) and the MQTT API's payloads (`tower_mqtt::payload`, docs/cli/mqtt-api.md).
 // Keep them in step with the Rust side; the front end reads nothing else.
 
-export type DateFormat = "auto";
-export type TimeFormat = "auto";
-export type DecimalSeparator = "auto" | "point" | "comma";
 
 /** A Radio Dongle on USB, one to choose as the gateway's. */
 export interface SeenDongle {
@@ -18,6 +15,8 @@ export type GatewayState =
   | { state: "asking"; dongles: SeenDongle[] }
   | { state: "starting"; port: string; usb_serial: string }
   | { state: "running"; port: string; usb_serial: string; addr: string }
+  /** The app flashes the dongle, and the gateway goes on right after. */
+  | { state: "flashing"; port: string; usb_serial: string }
   | {
       state: "refused";
       port: string | null;
@@ -41,6 +40,12 @@ export type BrokerState =
   | { state: "listening"; addr: string; tls: boolean; login: boolean }
   | { state: "error"; message: string };
 
+/** The server of the MCP endpoint (`tower_hub::state::ApiState`). */
+export type ApiState =
+  | { state: "off" }
+  | { state: "listening"; addr: string }
+  | { state: "error"; message: string };
+
 /** `gateway/status`. */
 export interface GatewayStatus {
   /** `degraded`: the bridge runs without its dongle. */
@@ -53,6 +58,15 @@ export interface GatewayStatus {
   session_id: number | null;
   wire: string;
   serial_port: string;
+}
+
+export type Band = "eu868" | "us915";
+
+/** The gateway's radio network (`tower_mqtt::api::answer::Network`). */
+export interface Network {
+  addr: string;
+  band: Band;
+  channel: number;
 }
 
 /** `gateway/stats`. */
@@ -147,6 +161,106 @@ export type LanguagePref = "system" | "en" | "cs";
  */
 export type Secret = boolean | string;
 
+/** What may be done with a property (`tower_mqtt::payload::Access`). */
+export type Access = "state" | "control" | "event" | "setting" | "local_setting";
+
+/** One property of a node's table (`tower_mqtt::payload::TableProp`). */
+export interface Prop {
+  id: number;
+  name: string;
+  access: Access;
+  type: "bool" | "number" | "enum" | "color";
+  /** A number's: its unit, its range, how many decimals it has. */
+  unit?: string;
+  min?: number;
+  max?: number;
+  decimals?: number;
+  /** An enumeration's. */
+  names?: string[];
+  /** A setting's value until it is set. */
+  default?: unknown;
+}
+
+/** What a node reports and takes (`tables/{fingerprint}`). */
+export interface PropTable {
+  kind: string;
+  class: NodeClass;
+  time: boolean;
+  props: Prop[];
+}
+
+/** What became of a set: `confirmed` when the node has reported the value already. */
+export interface SetOutcome {
+  value: unknown;
+  confirmed: boolean;
+}
+
+/** A set that will not reach its node (`set-rejected`). */
+export interface SetRejected {
+  addr: number;
+  prop: string;
+  value: unknown;
+  error: GatewayError;
+  ts: number;
+}
+
+/** An error of the gateway or of a node, in the MQTT API's words. */
+export interface GatewayError {
+  code: string;
+  message: string;
+}
+
+/** A line of a node's shell that has ended (`tower_hub::ShellRecord`): the node's answer, or why there is none. */
+export interface ShellRecord {
+  id: string;
+  line: string | null;
+  answer: { text: string; error?: GatewayError; truncated: boolean } | null;
+  error: GatewayError | null;
+}
+
+/** A property of a node, as the history knows it. */
+export interface Series {
+  addr: number;
+  prop: string;
+}
+
+/** The values of a property over some time: `[ts, mean, min, max]` for each stretch of it. */
+export interface Values extends Series {
+  /** The last value from before, which still held at the beginning. */
+  before: number | null;
+  points: [number, number, number, number][];
+}
+
+/** How often something happened at a node. */
+export interface Activity extends Series {
+  /** The length of a stretch (seconds). */
+  stretch: number;
+  /** The stretches with events: when each begins, and how many there are in it. */
+  counts: [number, number][];
+}
+
+export interface EventRecord extends EventSample {
+  id: number;
+}
+
+export interface EventsQuery {
+  /** Of these nodes alone. */
+  addrs?: number[];
+  prop?: string;
+  from_ts?: number;
+  to_ts?: number;
+  /** Only events older than the one with this `id`. */
+  before?: number;
+  limit: number;
+}
+
+export interface HistoryInfo {
+  oldest_ts: number | null;
+  bytes: number;
+  values: Series[];
+  events: Series[];
+}
+
 /** `settings.json` (`tower_hub::settings::Settings`); the front end edits it whole. */
 export interface Settings {
   version: number;
@@ -178,7 +292,6 @@ export interface Settings {
   mqtt_log_size: number;
   notifications: { node_lost: boolean; gateway_lost: boolean; pairing: boolean };
   check_for_updates: boolean;
-  autostart: boolean;
 }
 
 /** Node-RED, for the Flows page (`tower_hub::flows::FlowsState`). */
@@ -198,6 +311,74 @@ export interface FlowsLine {
   level: "error" | "warn" | "info";
   text: string;
 }
+
+/** A property of a node, as a rule has it (`tower_rules::PropRef`). */
+export interface PropRef {
+  addr: string;
+  prop: string;
+}
+
+export type RuleValue = boolean | number | string;
+
+export interface TimeOfDay {
+  hour: number;
+  minute: number;
+}
+
+export interface Comparison extends PropRef {
+  op: "is" | "is_not" | "above" | "below";
+  value: RuleValue;
+}
+
+/** What starts a rule. `days`: one bit for each day of the week, the lowest is Monday. */
+export type Trigger =
+  | ({ kind: "event"; value: RuleValue | null; times: number; within_ms: number } & PropRef)
+  | ({ kind: "becomes"; slack: number; for_ms: number } & Comparison)
+  | ({ kind: "changes" } & PropRef)
+  | { kind: "silent"; addr: string }
+  | { kind: "time"; at: TimeOfDay; days: number };
+
+export type Condition =
+  | ({ kind: "value" } & Comparison)
+  | { kind: "time"; from: TimeOfDay; to: TimeOfDay; days: number };
+
+export type Action =
+  | ({ kind: "set"; to: { value: RuleValue } | "toggle" | { add: number } } & PropRef)
+  | { kind: "wait"; ms: number }
+  | { kind: "notify"; text: string };
+
+/** A rule (`tower_rules::Rule`). */
+export interface Rule {
+  /** Empty: a new one. */
+  id: string;
+  /** Empty: the app says what it does in its place. */
+  name: string;
+  enabled: boolean;
+  when: Trigger;
+  only_if: Condition[];
+  then: Action[];
+  /** What comes sooner after the last run is left out. */
+  pause_ms: number;
+}
+
+/** A node's card on the Dashboard, in its place among the others (`tower_hub::dashboard::Card`). */
+export interface Card {
+  addr: number;
+  /** It was put where it is; the others come after those, by name. */
+  placed?: boolean;
+  hidden?: boolean;
+  /** The property in its chart; the first one without it. */
+  shows?: string;
+}
+
+/** A line of the log of what the rules did (`tower_hub::RuleLine`), with the rule as it was then. */
+export type RuleLine = { seq: number; ts_ms: number; rule: Rule } & (
+  | { what: "started"; ended: "done" | "too_soon" }
+  | { what: "started"; ended: "only_if"; condition: number }
+  | ({ what: "set"; value: RuleValue } & PropRef)
+  | ({ what: "not_set"; error: unknown } & PropRef)
+  | { what: "notify"; text: string; value?: RuleValue }
+);
 
 /** A file that the editor of the Flows page exported, or could not. */
 export interface Download {
@@ -219,11 +400,16 @@ export interface Snapshot {
   gateway: GatewayState;
   link: LinkState;
   broker: BrokerState;
+  api: ApiState;
   status: GatewayStatus | null;
   stats: GatewayStats | null;
   pairing: PairingState | null;
   nodes: Node[];
+  /** What the nodes report and take, by fingerprint (`Node.table`). */
+  tables: Record<string, PropTable>;
   flows: FlowsState;
+  rules: Rule[];
+  cards: Card[];
 }
 
 /** What `pairing_open` ends with: the node that joined, or `null`. */
@@ -233,6 +419,12 @@ export interface PairingEnd {
 
 /** Which way an MQTT message goes, seen from the gateway (`tower_hub::Direction`). */
 export type Direction = "to_gateway" | "from_gateway" | "other";
+
+/** A file the app has written to the Downloads. */
+export interface Exported {
+  path: string;
+  lines: number;
+}
 
 /** One message of the MQTT explorer's feed (`tower_hub::MqttMessage`). */
 export interface MqttMessage {
@@ -261,6 +453,8 @@ export interface Device {
   usb_serial: string | null;
   /** The local gateway holds this port. */
   gateway: boolean;
+  /** A Core Module r1 in its bootloader: it takes firmware and says nothing. */
+  bootloader: boolean;
 }
 
 /** What a free port runs, by its answer to `Describe`. */
@@ -276,14 +470,20 @@ export type Described =
     }
   | { state: "mismatch"; what: string }
   | { state: "silent" }
+  | { state: "bootloader" }
   | { state: "refused"; reason: string };
 
 /** One image of the matched firmware set. */
 export interface FirmwareImage {
+  /** The file's name, without `.bin`. */
   name: string;
+  /** The program in it: the same for every board it is built for. */
+  firmware: string;
   size: number;
   modified_ms: number | null;
   board: BoardKind;
+  /** The user's own file: its bytes. */
+  data?: Uint8Array;
 }
 
 export interface FirmwareSet {
@@ -294,6 +494,8 @@ export interface FirmwareSet {
 /** A step of a flash (`flash-progress`). */
 export type FlashStep =
   | { phase: "connecting"; attempt: number; of: number }
+  /** A running Core Module r1 restarts into its bootloader. */
+  | { phase: "rebooting" }
   | { phase: "identified"; chip: number }
   | { phase: "erase" | "write" | "verify"; done: number; total: number }
   | { phase: "starting" };

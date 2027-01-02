@@ -10,13 +10,15 @@
 //! 2. It is: `Starting`, claim its port, start the bridge (`tower_mqtt::bridge`) on it.
 //! 3. It started: `Running`, relay its events. While the dongle is unplugged the bridge is kept
 //!    (its nodes stay visible, and it resumes by itself) and the state is `Asking` again.
-//! 4. Newer settings came, whichever they are: stop the bridge and begin the next round.
+//! 4. Newer settings came, whichever they are, or the app is to flash the dongle: stop the bridge and begin
+//!    the next round.
 //!
 //! What to do after a start that failed, or a bridge that ended:
 //!
 //! - a refusal (other firmware, another schema, a mute device, two dongles with the chosen
 //!   number): `Refused`, try again when the USB ports change or after a flash;
 //! - the port is open elsewhere: `Busy`, try again every second;
+//! - the app flashes the dongle: `Flashing`, try again right after;
 //! - the settings are wrong (prefix, login, broker policy, TLS file): `Lost`, try again when they
 //!   change;
 //! - the embedded broker's port is taken: `Lost`, try again every second;
@@ -242,6 +244,8 @@ impl Supervisor {
             reset: settings.gateway.reset_on_attach,
             client_id: None,
             tables: Some(self.tables.clone()),
+            // The broker is the app's own.
+            home_assistant: true,
         };
         self.broker = Some((broker, with));
         let claim = match self.ports.claim(&dongle.port, Action::StartGateway) {
@@ -252,8 +256,10 @@ impl Supervisor {
             }
             claim => claim,
         };
-        let _claim =
-            claim.map_err(|held| NotStarted::Busy(format!("the app is using the Radio Dongle: {held}")))?;
+        let _claim = claim.map_err(|held| match held.action {
+            Action::Flash(_) => NotStarted::Flashing,
+            _ => NotStarted::Busy(format!("the app is using the Radio Dongle: {held}")),
+        })?;
         self.report_starting(dongle);
         let bridge = self.usb.start(&dongle.port, config, &self.hub)?;
         // Before the claim ends: an open console would take the port for free.
@@ -318,8 +324,8 @@ impl Supervisor {
         // While the serial link is down: when the ports were last listed.
         let mut down: Option<Instant> = None;
         while !self.stopped() {
-            if self.take_newer(Duration::ZERO) {
-                self.stop(bridge);
+            if self.take_newer(Duration::ZERO) || self.ports.flashing(Some(&dongle.port)) {
+                self.stop(bridge, &dongle);
                 return Next::Now;
             }
             match bridge.events.recv_timeout(Duration::from_millis(200)) {
@@ -342,7 +348,7 @@ impl Supervisor {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) if bridge.is_alive() => {}
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                    self.stop(bridge);
+                    self.stop(bridge, &dongle);
                     // With what it retained, which only a running engine takes back.
                     self.stop_broker();
                     self.report(GatewayState::Lost {
@@ -369,10 +375,15 @@ impl Supervisor {
         }
     }
 
-    /// Stop the bridge and take its network off the broker, which another one may run on next. The hub
-    /// hears it after the bridge's last messages.
-    fn stop(&self, bridge: Bridge) {
-        bridge.stop_and_clear();
+    /// Stop the bridge that ran on `dongle` and take its network off the broker, which another one may run
+    /// on next. The hub hears it after the bridge's last messages.
+    fn stop(&self, bridge: Bridge, dongle: &SeenDongle) {
+        let again = self.usb.simulated() || self.settings.gateway.choice() == Some(&dongle.usb_serial);
+        if again {
+            bridge.stop_for_the_next();
+        } else {
+            bridge.stop_and_clear();
+        }
         let _ = self.hub.send(HubMsg::GatewayStopped);
     }
 
@@ -414,7 +425,9 @@ impl Supervisor {
 enum NotStarted {
     /// The device on the port is not a gateway this build can drive.
     Refused(Refusal),
-    /// Another program, or an action of the app, has the port.
+    /// The app flashes the dongle.
+    Flashing,
+    /// Another program, or another action of the app, has the port.
     Busy(String),
     /// A setting is wrong.
     Settings(String),
@@ -447,6 +460,13 @@ fn not_started(why: NotStarted, dongle: &SeenDongle, ports: Vec<Port>) -> (Gatew
             (
                 GatewayState::Refused { port, why, reason },
                 Next::PortsChange(ports),
+            )
+        }
+        NotStarted::Flashing => {
+            let (port, usb_serial) = (dongle.port.clone(), dongle.usb_serial.clone());
+            (
+                GatewayState::Flashing { port, usb_serial },
+                Next::After(BUSY_EVERY),
             )
         }
         NotStarted::Busy(error) => (GatewayState::Busy { port, error }, Next::After(BUSY_EVERY)),

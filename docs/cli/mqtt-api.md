@@ -325,7 +325,9 @@ colour (`"#ff8000"`, red, green and blue).
 **When values arrive.** A node reports a state when it changes (a temperature, by at least
 `temperature-delta`; it samples every `sample-period`; the `climate` kind's other measured values
 each have a delta setting of their own), and everything again with each
-`heartbeat`, settings included, so a subscriber has the whole picture within one heartbeat.
+`heartbeat`, settings included, so a subscriber has the whole picture within one heartbeat. A bridge that
+has just started does not wait for it: a node whose first word is not its heartbeat is asked for everything
+(`describe` on [`nodes/{addr}/queue`](#nodesaddrqueue)), one node at a time.
 A value whose sensor was unplugged is no longer sent; its retained topic keeps the last value.
 A setting changed on the node's USB console (or by a remote `system settings set`) is reported
 at once, with the node's other settings. The values of a node whose table the bridge does not
@@ -545,7 +547,7 @@ shell lines whose reply is not here yet, in the order they go out. `[]` when the
 |-------|------|---------|
 | `ref` | number or `null` | Its place in the gateway's queue: the `ref` of [`queue_drop`](#queue_drop) and of `radio/tx`. `null` while it waits in the bridge |
 | `state` | string | `waiting` (in the bridge, until the gateway has room), `queued` (on the gateway, until the node takes it), `delivered` (a shell line: the node has it, its reply is not here yet) |
-| `kind` | string | `set`, `shell`, or a command of the bridge's own: `time` (the time of day the node asked for), `describe` (the node is asked to say what it is) |
+| `kind` | string | `set`, `shell`, or a command of the bridge's own: `time` (the time of day the node asked for), `describe` (the node is asked to say what it is, and all its values) |
 | `prop` | string | Of a `set`: the property |
 | `value` | bool, number or string | Of a `set`: its value |
 | `id` | string | Of a `shell`: the `id` of its request |
@@ -1143,7 +1145,113 @@ node is registered all the same and the join is published on `gateway/pairing` w
 A robust integration therefore watches `gateway/pairing` for `joined` rather than
 relying on the RPC answer alone.
 
-## 7. Worked examples
+## 7. Home Assistant
+
+Home Assistant finds the nodes by itself once its MQTT integration is connected to the same broker: TOWER
+Playground's gateway always tells it, `tower gateway` with `--home-assistant`. It is told outside the prefix, as its
+[MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) wants it: a retained message for
+each node on
+
+`homeassistant/device/tower_{addr}/config`
+
+(here `{addr}` has no `0x`), which says what the node has and on which topics of section 2. It follows from the
+node's [property table](#tablesfingerprint), so a node with an app of your own is there as well. For a climate
+monitor called `kitchen` that has reported its humidity:
+
+```json
+{
+  "device": {
+    "identifiers": ["tower_0000ab12"],
+    "name": "kitchen",
+    "manufacturer": "HARDWARIO",
+    "model": "TOWER climate",
+    "serial_number": "0x0000ab12"
+  },
+  "origin": {"name": "TOWER", "support_url": "https://github.com/hardwario/tower"},
+  "availability": [
+    {
+      "topic": "tower/gateway/status",
+      "value_template": "{{ 'online' if value_json.state == 'online' else 'offline' }}"
+    },
+    {
+      "topic": "tower/nodes/0x0000ab12",
+      "value_template": "{{ 'offline' if value_json.health == 'lost' else 'online' }}"
+    }
+  ],
+  "availability_mode": "all",
+  "qos": 1,
+  "components": {
+    "sensor_humidity": {
+      "platform": "sensor",
+      "name": "Humidity",
+      "unique_id": "tower_0000ab12_humidity",
+      "state_topic": "tower/nodes/0x0000ab12/state/humidity",
+      "value_template": "{{ value_json.value }}",
+      "device_class": "humidity",
+      "unit_of_measurement": "%",
+      "state_class": "measurement"
+    },
+    "event_button": {
+      "platform": "event",
+      "name": "Button",
+      "unique_id": "tower_0000ab12_button",
+      "state_topic": "tower/nodes/0x0000ab12/event/button",
+      "event_types": ["press", "release", "click", "hold"],
+      "value_template": "{\"event_type\": \"{{ value_json.value }}\"}"
+    },
+    "event_tilt": {
+      "platform": "event",
+      "name": "Tilt",
+      "unique_id": "tower_0000ab12_tilt",
+      "state_topic": "tower/nodes/0x0000ab12/event/tilt",
+      "event_types": ["tilt"],
+      "value_template": "{\"event_type\": \"tilt\", \"value\": {{ value_json.value | tojson }}}"
+    },
+    "sensor_rssi": {
+      "platform": "sensor",
+      "name": "Signal",
+      "unique_id": "tower_0000ab12_rssi",
+      "state_topic": "tower/nodes/0x0000ab12",
+      "value_template": "{{ value_json.rssi }}",
+      "device_class": "signal_strength",
+      "unit_of_measurement": "dBm",
+      "state_class": "measurement",
+      "entity_category": "diagnostic"
+    }
+  }
+}
+```
+
+What becomes of a property:
+
+| Property | In Home Assistant |
+|----------|-------------------|
+| a number, a text or a colour that is measured | `sensor`, with its unit and, where Home Assistant knows the quantity, its `device_class` |
+| a number that can be set | `number`, with its range |
+| a yes or no | `binary_sensor`; one that can be set a `switch` |
+| a choice that can be set | `select` |
+| `setpoint` and `mode` | one `climate`: `manual` is its `heat`, `demand` its action |
+| `strip`, `strip-brightness`, `strip-color`, `strip-effect` | one `light` |
+| `motion` | `binary_sensor`, on from a motion until `motion-holdoff` and 5 s have passed without another |
+| another event | `event` |
+| a setting | nothing: it stays with TOWER |
+
+Besides, every node has its `Signal`, the RSSI of its last uplink. A property that the node has not reported is left
+out until it does, and all of a node is *unavailable* while it is `lost` or the gateway is not `online`. The name is
+the node's; a node renamed or removed is so there too. A node that runs another app keeps what both apps have. When the
+bridge stops, the messages stay, and Home Assistant shows the nodes as unavailable.
+
+A bridge first listens, for 2 s, to what the broker has of these messages, and then puts it right: nodes that are gone
+from its gateway are taken out (another Radio Dongle was chosen, or a node was removed while it did not run). It
+knows its own by the `gateway/status` they name, so gateways on one broker, each with a prefix of its own, leave each
+other's nodes alone; a node that was paired with another gateway meanwhile belongs to the one that hears it. A bridge
+that runs without `--home-assistant` touches none of it. To take a node out by hand, clear its message:
+
+```sh
+mosquitto_pub -h 127.0.0.1 -t homeassistant/device/tower_0000ab12/config -r -n
+```
+
+## 8. Worked examples
 
 The examples use the default prefix and the embedded broker on loopback; for TLS add the flags
 from section 1 (`-h <name> -p 8883 --cafile ca.pem -u <user> -P <password>`) to every command.
@@ -1238,45 +1346,6 @@ mosquitto_pub -h 127.0.0.1 -q 1 -t tower/gateway/cmd \
 ```sh
 mosquitto_pub -h gateway.local -p 8883 --cafile ca.pem -u ops -P "$TOWER_MQTT_PASSWORD" \
   -q 1 -t tower/gateway/cmd -m "{\"id\":\"$(uuidgen)\",\"op\":\"describe\"}"
-```
-
-**Home Assistant** (`configuration.yaml`). A temperature sensor, unavailable when the gateway is not
-online or the node is lost; the relay of a `radio_actuator` node as a switch; and a motion detector,
-whose event turns the sensor on for 30 s:
-
-```yaml
-mqtt:
-  sensor:
-    - name: "Kitchen temperature"
-      unique_id: tower_0000ab12_temperature
-      state_topic: "tower/nodes/0x0000ab12/state/temperature/system"
-      value_template: "{{ value_json.value }}"
-      unit_of_measurement: "°C"
-      device_class: temperature
-      availability_mode: all
-      availability:
-        - topic: "tower/gateway/status"
-          value_template: "{{ 'online' if value_json.state == 'online' else 'offline' }}"
-        - topic: "tower/nodes/0x0000ab12"
-          value_template: "{{ 'offline' if value_json.health == 'lost' else 'online' }}"
-  switch:
-    - name: "Boiler relay"
-      unique_id: tower_0000cd34_power_relay
-      state_topic: "tower/nodes/0x0000cd34/state/power-relay"
-      value_template: "{{ 'on' if value_json.value else 'off' }}"
-      command_topic: "tower/nodes/0x0000cd34/set/power-relay"
-      payload_on: "on"
-      payload_off: "off"
-      qos: 1
-      retain: false
-  binary_sensor:
-    - name: "Hall motion"
-      unique_id: tower_0000ef56_motion
-      state_topic: "tower/nodes/0x0000ef56/event/motion"
-      value_template: "on"
-      payload_on: "on"
-      off_delay: 30
-      device_class: motion
 ```
 
 **Node-RED**: an *mqtt in* node on `tower/nodes/+/event/#` with QoS 1 and a parsed JSON output

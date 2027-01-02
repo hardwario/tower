@@ -279,7 +279,7 @@
   .bad,
   .endless,
   .note.bad {
-    color: var(--critical);
+    color: var(--critical-text);
   }
   .unanswered,
   .hole {

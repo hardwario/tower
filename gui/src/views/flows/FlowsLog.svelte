@@ -79,7 +79,7 @@
     white-space: pre-wrap;
   }
   .error .text {
-    color: var(--critical);
+    color: var(--critical-text);
   }
   .warn .text {
     color: var(--warning);

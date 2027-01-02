@@ -13,9 +13,13 @@ use tower_mqtt::payload;
 
 use crate::Paths;
 use crate::console::{ConsoleLine, ConsoleLog, ConsoleState};
-use crate::flows::{FlowsConfig, FlowsLine, FlowsLog, FlowsState};
+use crate::dashboard::{self, Card};
+use crate::flows::{FlowsConfig, FlowsLine, FlowsSaid, FlowsState};
+use crate::history::History;
+use crate::lines::Lines;
 use crate::mqtt_log::{MqttLog, MqttMessage};
 use crate::ports::Ports;
+use crate::rules::{self, Rule, RuleLine, RuleSaid};
 use crate::service::ServiceConfig;
 use crate::settings::{Settings, generate_token};
 use crate::usb::Usb;
@@ -52,6 +56,8 @@ pub enum GatewayState {
         why: RefusedWhy,
         reason: String,
     },
+    /// The app flashes the dongle. The gateway goes on right after.
+    Flashing { port: String, usb_serial: String },
     /// The port is open by another program (`tower gateway`, `tower console`).
     Busy { port: Option<String>, error: String },
     /// It could not start, or stopped (the configuration, the broker, the engine).
@@ -153,7 +159,8 @@ pub struct NodeState {
     pub addr_num: u32,
     /// The commands on their way to it (`nodes/{addr}/queue`).
     pub queue: Vec<payload::Queued>,
-    /// Retained `state/{prop}` and `setting/{prop}` values by property name.
+    /// Retained `state/{prop}` and `setting/{prop}` values by property name; after a start those that the
+    /// history has, until the node says them again.
     pub states: BTreeMap<String, payload::State>,
     /// When the node was last heard (Unix seconds): the newest of its registry row's `last_seen`
     /// and of its states' and events' `ts`.
@@ -199,6 +206,9 @@ pub struct Snapshot {
     pub stats: Option<payload::Stats>,
     pub pairing: Option<payload::Pairing>,
     pub nodes: BTreeMap<u32, NodeState>,
+    pub rules: Vec<Rule>,
+    /// How the user arranged the Dashboard.
+    pub cards: Vec<Card>,
     /// The open console.
     pub console: Option<ConsoleState>,
     /// Node-RED, for the Flows page.
@@ -225,9 +235,13 @@ pub struct ServiceState {
     pub(crate) mqtt: Mutex<MqttLog>,
     /// The console's lines, apart for the same reasons.
     console: Mutex<ConsoleLog>,
-    flows_log: Mutex<FlowsLog>,
+    flows_log: Mutex<Lines<FlowsSaid>>,
+    /// What the rules did.
+    rule_log: Mutex<Lines<RuleSaid>>,
     /// The last lines the dongle logged (local mode), oldest first.
     gateway_log: Mutex<VecDeque<String>>,
+    /// What the nodes said, on disk.
+    pub(crate) history: History,
     /// The USB ports and the gateway's dongle: the computer's, or the simulated ones.
     pub(crate) usb: Arc<dyn Usb>,
     /// The ports the app works on, which the supervisor waits for (`ports`).
@@ -240,7 +254,14 @@ pub struct ServiceState {
 impl ServiceState {
     pub(crate) fn new(config: ServiceConfig, usb: Arc<dyn Usb>, settings: Settings, first_run: bool) -> Self {
         let mqtt = Mutex::new(MqttLog::new(settings.mqtt_log_size as usize));
+        let rules = rules::load(&config.paths.rules());
+        let cards = dashboard::load(&config.paths.dashboard());
+        let history = History::start(config.paths.history(), settings.retention_days);
+        if let Some(past) = usb.past() {
+            history.replace(past);
+        }
         Self {
+            history,
             paths: config.paths,
             simulated: usb.simulated(),
             program: config.program,
@@ -251,6 +272,7 @@ impl ServiceState {
             mqtt,
             console: Mutex::default(),
             flows_log: Mutex::default(),
+            rule_log: Mutex::default(),
             gateway_log: Mutex::new(VecDeque::with_capacity(GATEWAY_LOG_LINES)),
             usb,
             ports: Arc::default(),
@@ -267,6 +289,8 @@ impl ServiceState {
                 stats: None,
                 pairing: None,
                 nodes: BTreeMap::new(),
+                rules,
+                cards,
                 console: None,
                 flows: FlowsState::Off,
             }),
@@ -296,6 +320,15 @@ impl ServiceState {
 
     pub fn gateway(&self) -> GatewayState {
         self.read().gateway.clone()
+    }
+
+    /// Whether the app pairs a node with the gateway that runs here: a pairing window is open on it, or a
+    /// node gets its key by cable. The end of the gateway would cut it off.
+    pub(crate) fn is_pairing(&self) -> bool {
+        let s = self.read();
+        let running = matches!(s.gateway, GatewayState::Running { .. });
+        let window = s.pairing.as_ref().is_some_and(payload::Pairing::is_open);
+        running && (window || self.ports.pairing_by_cable())
     }
 
     pub fn link(&self) -> LinkState {
@@ -340,8 +373,17 @@ impl ServiceState {
         self.flows_lines().since(after)
     }
 
-    pub(crate) fn flows_lines(&self) -> std::sync::MutexGuard<'_, FlowsLog> {
+    pub(crate) fn flows_lines(&self) -> std::sync::MutexGuard<'_, Lines<FlowsSaid>> {
         self.flows_log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lines of the rules' log after number `after` (all with `None`), oldest first.
+    pub fn rule_log(&self, after: Option<u64>) -> Vec<RuleLine> {
+        self.rule_lines().since(after)
+    }
+
+    pub(crate) fn rule_lines(&self) -> std::sync::MutexGuard<'_, Lines<RuleSaid>> {
+        self.rule_log.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn mqtt_ring(&self) -> std::sync::MutexGuard<'_, MqttLog> {

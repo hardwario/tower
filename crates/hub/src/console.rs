@@ -24,9 +24,12 @@ use tower_host::link::{Link, RETRY};
 use tower_host::port::{OpenError, OpenErrorKind, Port};
 pub use tower_host::session::Mismatch;
 use tower_host::session::read_some;
+use tower_host::term::sanitize_line;
 use tower_mqtt::serial::{Heard, Tapped};
+use tower_protocol::msg::{ShellCommand, ShellResult};
+use tower_protocol::{MAX_WIRE, Msg, MsgType, decode_msg, encode_frame};
 
-use crate::devices::BoardKind;
+use crate::devices::{BoardKind, DeviceError};
 use crate::error::Error;
 use crate::msg::{HubMsg, Reply};
 use crate::ports::{Action, Claim, Ports, same_port};
@@ -551,6 +554,48 @@ impl Drop for Console {
         self.answer_tab(Err(Error::NoConsole));
         for ask in self.asks.try_iter() {
             ask.refuse(Error::NoConsole);
+        }
+    }
+}
+
+/// The number of the command of [`run_line`]: far from a console's, which counts its own from 1.
+const LINE_ID: u16 = 0x7E00;
+/// How long a board may take for the line.
+const LINE_WITHIN: Duration = Duration::from_secs(5);
+
+/// Run one line in the shell of the dongle the gateway runs on, beside a console that may be open on it. One
+/// that failed there is an error with what the board said.
+pub(crate) fn run_line(dongle: &mut Tapped, line: &str) -> Result<(), Error> {
+    let command = ShellCommand {
+        cmd_id: LINE_ID,
+        line,
+    };
+    let mut wire = [0u8; MAX_WIRE];
+    let n = encode_frame(MsgType::ShellCommand, 0, &command, &mut wire).map_err(|_| Error::LineTooLong)?;
+    let deadline = Instant::now() + LINE_WITHIN;
+    let mut text = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match dongle.heard.recv_timeout(left) {
+            Ok(Heard::Up(_)) => dongle.send(&wire[..n]).map_err(|_| Error::SerialDown)?,
+            Ok(Heard::Down) | Err(RecvTimeoutError::Disconnected) => return Err(Error::SerialDown),
+            Ok(Heard::Frame(frame)) => {
+                let Ok((_, Msg::ShellResponse(answer))) = decode_msg(&frame) else {
+                    continue;
+                };
+                if answer.cmd_id != LINE_ID {
+                    continue;
+                }
+                text.push_str(answer.text);
+                match answer.end {
+                    None => {}
+                    Some(ShellResult::Ok) => return Ok(()),
+                    Some(_) => {
+                        return Err(DeviceError::Failed(sanitize_line(text.trim()).into_owned()).into());
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => return Err(Error::Timeout),
         }
     }
 }

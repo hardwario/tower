@@ -8,7 +8,11 @@ const backend = vi.hoisted(() => ({
   saveSettings: vi.fn(),
 }));
 vi.mock("./api", () => ({
-  api: { snapshot: backend.snapshot, saveSettings: backend.saveSettings },
+  api: {
+    snapshot: backend.snapshot,
+    saveSettings: backend.saveSettings,
+    historyInfo: async () => ({ oldest_ts: null, values: [], events: [] }),
+  },
   on: (event: string, handler: (payload: unknown) => void) => {
     backend.handlers.set(event, handler);
     return Promise.resolve(() => {});
@@ -27,7 +31,7 @@ const snapshot = () => ({
   status: null,
   stats: null,
   pairing: { state: "idle", joined: "0x0000ab10" },
-  nodes: [{ addr: "0x2", addr_num: 2 }, { addr: "0x1", addr_num: 1 }],
+  nodes: [{ name: "hall", addr_num: 1 }, { name: "attic", addr_num: 2 }],
 });
 
 async function start() {
@@ -52,7 +56,7 @@ describe("live", () => {
     });
     const live = await start();
     expect(live.connected).toBe(true);
-    expect(live.nodes.map((n) => n.addr_num)).toEqual([1, 2]);
+    expect(live.nodes.map((n) => n.addr_num)).toEqual([2, 1]);
   });
 
   it("shows a join only of a window that was open while the app ran", async () => {

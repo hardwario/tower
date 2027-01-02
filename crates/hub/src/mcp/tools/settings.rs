@@ -26,7 +26,6 @@ pub(super) const CHANGEABLE: &[&str] = &[
     "notifications.gateway_lost",
     "notifications.pairing",
     "check_for_updates",
-    "autostart",
 ];
 
 /// The settings `get_settings` hides (a non-empty one reads as [`HIDDEN`]), as dotted paths of

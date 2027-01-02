@@ -3,34 +3,12 @@
 //! entered by the bridge's RTS/DTR: a Core Module r2, a Radio Dongle) or through USB DFU (a Core
 //! Module r1.x, which has no bridge; tower-flasher's `dfu`).
 //!
-//! A Core Module r1.x gets into its DFU bootloader in one of two ways: by hand (hold BOOT, press
-//! and release RESET, release BOOT), or, when it runs TOWER firmware built for it, by the same
-//! reset-into-bootloader line sequence the UART path uses: its USB CDC console mirrors the r2
-//! auto-reset circuit and reboots into the ROM bootloader. That second way **erases the start of
-//! the application** (the STM32L083's bootloader, started from the application, returns to it
-//! while the flash holds one; firmware/src/sysboot.rs), so this module does it only for the
-//! commands that rewrite the flash anyway ([`Entry::Erasing`]), then waits for the DFU device.
-
-use std::time::{Duration, Instant};
+//! A running Core Module r1.x is rebooted into it over its console (`tower_host::dfu`), which erases the
+//! start of its application: only for the commands that rewrite the flash anyway ([`Entry::Erasing`]).
 
 use anyhow::{Context, Result, bail};
-use tower_flasher::dfu::{self, DeviceInfo};
-
-use tower_host::port::{self, PickError};
-
-/// How long a Core Module r1 rebooted into its bootloader may take to enumerate as the DFU
-/// device (the firmware waits ~30 ms after the line sequence, the ROM bootloader then starts USB).
-const DFU_APPEAR: Duration = Duration::from_secs(5);
-/// Poll period while waiting for it.
-const DFU_POLL: Duration = Duration::from_millis(100);
-/// Bootloader requests `enter_dfu` makes before it gives up (a request is lost when the board
-/// reboots on its own in the middle of it).
-const DFU_ATTEMPTS: u32 = 3;
-/// How long `enter_dfu` waits for a rebooting console to come back before asking again.
-const CONSOLE_BACK: Duration = Duration::from_secs(5);
-
-/// How to put a Core Module r1.x into its USB DFU bootloader by hand (nothing is erased).
-const BUTTONS: &str = "hold BOOT, press and release RESET, release BOOT";
+use tower_host::dfu::{self, BUTTONS, DeviceInfo, EnterError, Step};
+use tower_host::port::PickError;
 
 /// The hint for a user with neither a serial port nor a DFU device, or a board that did not come
 /// back as one.
@@ -41,8 +19,8 @@ pub(crate) const MANUAL_DFU_HINT: &str = "a Core Module r1.x without TOWER firmw
 pub(crate) enum Target {
     /// The UART bootloader through this serial port.
     Serial(String),
-    /// A USB DFU bootloader.
-    Dfu { device: DeviceInfo },
+    /// A USB DFU bootloader (boxed: what Windows tells of a device is large).
+    Dfu { device: Box<DeviceInfo> },
 }
 
 impl Target {
@@ -75,7 +53,7 @@ pub(crate) enum Entry {
 pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
     if let Some(spec) = explicit.as_deref().and_then(dfu_spec) {
         return Ok(Target::Dfu {
-            device: select_dfu(spec)?,
+            device: Box::new(select_dfu(spec)?),
         });
     }
     let path = match explicit {
@@ -88,7 +66,9 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
                         "[tower] using the STM32 DFU bootloader at dfu:{} (pass -d/--device to pick a serial port)",
                         only.location()
                     );
-                    return Ok(Target::Dfu { device: only.clone() });
+                    return Ok(Target::Dfu {
+                        device: Box::new(only.clone()),
+                    });
                 }
                 [] => serial_port()?,
                 several => bail!(
@@ -98,7 +78,9 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
             }
         }
     };
-    if entry != Entry::Console && port::is_native_usb_console(&path)? {
+    if entry != Entry::Console
+        && let Some(console) = dfu::Console::on(&path)?
+    {
         if entry == Entry::Refuse {
             bail!(
                 "{path} is a Core Module r1 running TOWER firmware: from the application its DFU bootloader is \
@@ -106,8 +88,9 @@ pub(crate) fn pick(explicit: Option<String>, entry: Entry) -> Result<Target> {
                  put it into DFU by hand ({BUTTONS}; nothing is erased), then run it again"
             );
         }
+        eprintln!("[tower] {path} is a Core Module r1, flashed over USB DFU");
         return Ok(Target::Dfu {
-            device: enter_dfu(&path)?,
+            device: Box::new(enter_dfu(&console)?),
         });
     }
     Ok(Target::Serial(path))
@@ -176,84 +159,21 @@ fn select_dfu(location: &str) -> Result<DeviceInfo> {
         })
 }
 
-/// Reboot the Core Module r1 on the USB console `path` into its ROM DFU bootloader and return
-/// the DFU device that appears. The line sequence is the UART path's own
-/// ([`Port::reset_into_bootloader`](tower_flasher::port::Port::reset_into_bootloader)); the
-/// firmware reads it off the CDC control lines. The new device is the one that was not there
-/// before.
-fn enter_dfu(path: &str) -> Result<DeviceInfo> {
-    let before: Vec<String> = list_or_warn().iter().map(DeviceInfo::location).collect();
-    eprintln!(
-        "[tower] {path} is a Core Module r1 USB console: rebooting it into its USB DFU bootloader \
-         (this erases the start of its application, which is about to be rewritten)"
-    );
-    for attempt in 1..=DFU_ATTEMPTS {
-        // The console reboots ~30 ms after RESET is released, while the sequence still holds
-        // BOOT0, so the line writes after that fail on a port that is gone; whether it worked is
-        // whether the DFU bootloader appears. A request is lost when the board reboots on its own
-        // in the middle of it (a crash-looping image does every few seconds; seen with
-        // `console_panic`): then the console is waited for and asked again.
-        if console_back(path) {
-            let _ = request_bootloader(path);
-        }
-        match wait_for_new_dfu(&before, path) {
-            Ok(d) => return Ok(d),
-            Err(e) if attempt == DFU_ATTEMPTS => return Err(e),
-            Err(_) => eprintln!(
-                "[tower] {path} did not come up as a DFU bootloader (did it reboot on its own?); asking again \
-                 ({} of {DFU_ATTEMPTS})",
-                attempt + 1
-            ),
-        }
-    }
-    unreachable!("the last attempt returns")
-}
-
-/// Whether the serial port `path` is there, waiting up to [`CONSOLE_BACK`] for it (a console
-/// that is rebooting re-enumerates within about a second).
-fn console_back(path: &str) -> bool {
-    let deadline = Instant::now() + CONSOLE_BACK;
-    loop {
-        // The name again every time: a link is gone with the port, and may lead to another one after.
-        let listed = port::listed_name(path);
-        if port::usb_ports().is_ok_and(|ports| ports.iter().any(|p| p.name == listed)) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(DFU_POLL);
-    }
-}
-
-/// Play the reset-into-bootloader line sequence on a Core Module r1 USB console. The firmware
-/// reboots shortly after RESET is released, so the port may vanish under the rest of the
-/// sequence: an error past opening the port is returned as `Some` (the caller decides whether
-/// the board came back as wanted), only a failure to open it is an `Err`.
-pub(crate) fn request_bootloader(path: &str) -> Result<Option<tower_flasher::error::Error>> {
-    let mut sp = tower_flasher::port::Port::open(path)?;
-    Ok(sp.reset_into_bootloader().err())
-}
-
-/// Wait for the STM32 DFU bootloader at a location not in `before` to appear.
-pub(crate) fn wait_for_new_dfu(before: &[String], path: &str) -> Result<DeviceInfo> {
-    let deadline = Instant::now() + DFU_APPEAR;
-    loop {
-        let appeared = list_or_warn()
-            .into_iter()
-            .find(|d| !before.contains(&d.location()));
-        if let Some(d) = appeared {
-            return Ok(d);
-        }
-        if Instant::now() >= deadline {
-            bail!(
-                "{path} did not come back as a USB DFU bootloader within {} s (is it running TOWER firmware \
-                 built with the `core-module-r1` feature?); {MANUAL_DFU_HINT}",
-                DFU_APPEAR.as_secs()
-            );
-        }
-        std::thread::sleep(DFU_POLL);
-    }
+/// Reboot a running Core Module r1 into its ROM DFU bootloader and return the DFU device it becomes.
+pub(crate) fn enter_dfu(console: &dfu::Console) -> Result<DeviceInfo> {
+    let entered = console.enter(&mut |step| match step {
+        Step::Asking => eprintln!(
+            "[tower] rebooting it into its bootloader (this erases the start of its application, until it is \
+             flashed)"
+        ),
+        Step::AskingAgain { attempt, of } => eprintln!(
+            "[tower] no DFU bootloader came up (did the board reboot on its own?); asking again ({attempt} of {of})"
+        ),
+    });
+    entered.map_err(|e| match e {
+        EnterError::NotThere { .. } => anyhow::Error::new(e).context(MANUAL_DFU_HINT),
+        e => e.into(),
+    })
 }
 
 /// Open a DFU bootloader on its main-flash interface.

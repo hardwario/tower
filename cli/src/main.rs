@@ -23,6 +23,8 @@ mod manuals;
 mod notices;
 mod pipe;
 mod props;
+#[cfg(test)]
+mod random_user;
 mod render;
 #[cfg(test)]
 mod snapshot;

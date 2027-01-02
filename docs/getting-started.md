@@ -8,6 +8,11 @@ kinds of boards take part:
 - the **Core Module**, with the modules that go with it: a node of the network. It measures or
   switches, runs on batteries, and needs a USB cable only to get its firmware.
 
+**With clicks, or in a terminal.** TOWER Playground, the desktop app, leads through all of this by itself:
+install it from the [releases](https://github.com/hardwario/tower/releases), plug the boards in and follow the
+Dashboard ([its manual](gui/manual/en.md)). The firmware is in it. This page is the same way in a terminal, with
+`tower`. Only one of the two can be the gateway at a time.
+
 No boards at hand? Install `tower` (step 1), start `tower gateway --simulate` and go on at step 4: a
 simulated network with a node of each kind behaves as a real one.
 
@@ -56,9 +61,11 @@ What goes into the Core Module depends on what it is to do:
 tower flash -d /dev/cu.usbserial-2110 radio_climate.bin
 ```
 
-The files are for the Core Module sold today, with one button. The first one had two and a USB
-socket of its own (`tower devices` calls it `Core Module r1`); its firmware is
-[built from the sources](firmware/console.md#core-module-rev-13-native-usb).
+These files are for the Core Module sold today, with one button. The first one had two and a USB socket of
+its own (`tower devices` calls it `Core Module r1`): for it take the file with `-r1` in its name, such as
+`radio_climate-r1.bin`. There is none for the switch, which does not fit into it, and the thermostat has no
+screen there. One that has never had TOWER firmware is started for flashing by hand first: hold BOOT, press and
+release RESET, release BOOT.
 
 **In North America** set the band of both boards now, before they are paired. They come set for
 Europe:

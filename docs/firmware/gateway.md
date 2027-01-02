@@ -109,7 +109,8 @@ made for one (it answers as to `Describe`), whichever end has not heard yet that
 
 Host → node (`NodeCmd`): `Set{table_mark, id, value}` (a control or a setting), `Time{unix, utc_offset_min}`
 (the wall clock, answering `wants_time`), `Describe` (send an `Info` and a full report: for a
-host that does not know the node's table yet, neither from its registry entry nor from an `Info`),
+host that does not know the node's table yet, neither from its registry entry nor from an `Info`, or
+that has just started and does not have its values),
 `Table{from}` (send the property table from that byte on, for a host that does not have the table the
 node's `Info` names; `docs/firmware/taf.md`, *A node describes itself*) and `Shell{epoch,
 cmd_id, line}`, each queued as a downlink. The node runs a `Shell` line in

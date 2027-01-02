@@ -5,6 +5,7 @@
 
 use std::sync::mpsc::Sender;
 
+use tower_host::dfu;
 use tower_host::link::Link;
 use tower_host::port::{Board, OpenError, Port, enumerate};
 use tower_mqtt::bridge::{Bridge, BridgeConfig, StartError};
@@ -12,6 +13,7 @@ use tower_mqtt::bridge::{Bridge, BridgeConfig, StartError};
 use crate::console::{self, Cable};
 use crate::devices::{self, Described, DeviceError};
 use crate::msg::HubMsg;
+use crate::past::Past;
 use crate::state::SeenDongle;
 
 pub(crate) trait Usb: Send + Sync + 'static {
@@ -21,8 +23,18 @@ pub(crate) trait Usb: Send + Sync + 'static {
         false
     }
 
+    /// What the history of a simulated service begins with.
+    fn past(&self) -> Option<Past> {
+        None
+    }
+
     /// The serial ports (nothing is opened to list them), or why they cannot be listed.
     fn ports(&self) -> Result<Vec<Port>, String>;
+
+    /// The bootloaders waiting for a program (nothing is opened to list them).
+    fn bootloaders(&self) -> Vec<Bootloader> {
+        Vec::new()
+    }
 
     /// What the board on `port` runs. Blocks for seconds when it has just started.
     fn describe(&self, port: &str) -> Result<Described, DeviceError>;
@@ -34,12 +46,36 @@ pub(crate) trait Usb: Send + Sync + 'static {
     fn start(&self, port: &str, config: BridgeConfig, hub: &Sender<HubMsg>) -> Result<Bridge, StartError>;
 }
 
+/// A Core Module r1's bootloader on USB (`0483:df11`, the STM32 ROM's DFU).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bootloader {
+    /// Where it is attached, the same as the board's console before and after.
+    pub(crate) location: String,
+    pub(crate) usb_serial: Option<String>,
+}
+
 /// This computer's USB ports.
 pub(crate) struct Computer;
 
 impl Usb for Computer {
     fn ports(&self) -> Result<Vec<Port>, String> {
         enumerate().map_err(|e| e.to_string())
+    }
+
+    /// None where the USB devices cannot be listed (a container with a serial port alone): the serial
+    /// ports are worth listing all the same.
+    fn bootloaders(&self) -> Vec<Bootloader> {
+        let found = dfu::list().unwrap_or_else(|e| {
+            tracing::debug!("no bootloaders listed: {e}");
+            Vec::new()
+        });
+        found
+            .iter()
+            .map(|d| Bootloader {
+                location: d.location(),
+                usb_serial: d.serial().map(str::to_string),
+            })
+            .collect()
     }
 
     fn describe(&self, port: &str) -> Result<Described, DeviceError> {

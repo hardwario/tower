@@ -7,6 +7,9 @@
 //! schema) waits for the USB ports to change, and a re-flashed dongle does not change them.
 //!
 //! The running gateway's dongle has a console all the same, which the gateway **shares** here.
+//!
+//! A Core Module r1 is another USB device while it is flashed, its bootloader: it is **followed** there, and
+//! stays the board it was.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +19,8 @@ use std::time::{Duration, Instant};
 use tower_host::mgmt::BOOT_ANSWER;
 use tower_mqtt::bridge::Consoles;
 use tower_mqtt::serial::Tapped;
+
+use crate::devices::Device;
 
 /// How long an action waits for its port: the Devices page may just be asking the board what it
 /// runs.
@@ -119,6 +124,8 @@ pub(crate) struct Ports {
     nudge: AtomicBool,
     /// By the dongle's USB serial number.
     shared: Mutex<Option<(String, Consoles)>>,
+    /// The boards in their bootloaders for a flash, by the bootloader's port.
+    followed: Mutex<HashMap<String, Device>>,
 }
 
 impl Ports {
@@ -170,6 +177,14 @@ impl Ports {
             .any(|entry| entry.held.action == Action::PairByCable)
     }
 
+    /// Whether `port` is being flashed, or any port is (`None`).
+    pub(crate) fn flashing(&self, port: Option<&str>) -> bool {
+        let port = port.map(port_key);
+        (self.claimed().iter()).any(|(key, entry)| {
+            matches!(entry.held.action, Action::Flash(_)) && port.as_ref().is_none_or(|port| port == key)
+        })
+    }
+
     /// The gateway runs on the dongle with this USB serial number: from now on a console on that dongle
     /// goes through it.
     pub(crate) fn share(&self, usb_serial: &str, consoles: Consoles) {
@@ -182,6 +197,22 @@ impl Ports {
         let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let (serial, consoles) = shared.as_ref()?;
         (serial == usb_serial).then(|| consoles.open()).flatten()
+    }
+
+    fn followed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Device>> {
+        self.followed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `board` is about to reboot into the bootloader `port`, where it is the board it was until the returned
+    /// guard is dropped.
+    pub(crate) fn follow(&self, board: Device, port: String) -> Follow<'_> {
+        self.followed().insert(port.clone(), board);
+        Follow { ports: self, port }
+    }
+
+    /// The board that is in the bootloader `port` for a flash.
+    pub(crate) fn board_in(&self, port: &str) -> Option<Device> {
+        self.followed().get(port).cloned()
     }
 
     /// Ask the supervisor to try again now (a dongle it refused was flashed).
@@ -212,6 +243,18 @@ impl Claim<'_> {
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.ports.claimed().remove(&self.key);
+    }
+}
+
+/// A board followed into its bootloader until dropped.
+pub(crate) struct Follow<'a> {
+    ports: &'a Ports,
+    port: String,
+}
+
+impl Drop for Follow<'_> {
+    fn drop(&mut self) {
+        self.ports.followed().remove(&self.port);
     }
 }
 

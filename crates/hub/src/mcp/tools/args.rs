@@ -11,6 +11,7 @@ use tower_mqtt::api::request::PAIRING_WINDOW_S;
 use tower_mqtt::topics;
 
 use super::error::ToolError;
+use crate::rules::Rule;
 use crate::state::NodeState;
 
 /// One parameter of a tool's input schema.
@@ -53,6 +54,29 @@ pub(super) fn port_param() -> Param {
         json!({ "type": "string", "description": "The board's serial port, as list_devices names it." }),
     )
 }
+
+/// The rule a tool acts on.
+pub(super) fn rule_param() -> Param {
+    Param::required(
+        "id",
+        json!({ "type": "string", "description": "The rule's id, as list_rules has it (r-5f0c2a11)." }),
+    )
+}
+
+/// What a rule looks like (`tower_rules::Rule`), for the model; the tests read its examples.
+pub(super) const RULE: &str = r#"The rule: {"name", "when", "only_if", "then"}, and "id" to replace one, "enabled" (true without it) and "pause_ms" (what comes sooner after the last run is left out). A node is meant by its address, a property by its name (get_node has both).
+"when" is one of:
+- {"kind": "event", "addr", "prop", "value"}: a button, motion, a tilt; value null is any of them. "times" and "within_ms" for several in a row.
+- {"kind": "becomes", "addr", "prop", "op", "value"}: op is "is", "is_not", "above" or "below". "slack": how far a number goes back before it can become so again; "for_ms": it stayed so for this long.
+- {"kind": "changes", "addr", "prop"}
+- {"kind": "silent", "addr"}: the node is not heard any more.
+- {"kind": "time", "at": {"hour", "minute"}, "days"}: days is a sum, Monday 1, Tuesday 2, Wednesday 4, Thursday 8, Friday 16, Saturday 32, Sunday 64; every day 127.
+"only_if": a list, all of which must hold: {"kind": "value", "addr", "prop", "op", "value"} or {"kind": "time", "from", "to", "days"}.
+"then": a list, done in turn: {"kind": "set", "addr", "prop", "to"}, where to is {"value": ...}, "toggle" or {"add": a number}; {"kind": "wait", "ms"}; {"kind": "notify", "text"}, a notification on the user's computer.
+Light for 5 minutes after motion in the evening:
+{"name": "Evening light", "when": {"kind": "event", "addr": "0x0000ab13", "prop": "motion", "value": null}, "only_if": [{"kind": "time", "from": {"hour": 18, "minute": 0}, "to": {"hour": 23, "minute": 0}, "days": 127}], "then": [{"kind": "set", "addr": "0x0000ab14", "prop": "power-relay", "to": {"value": true}}, {"kind": "wait", "ms": 300000}, {"kind": "set", "addr": "0x0000ab14", "prop": "power-relay", "to": {"value": false}}]}
+Say that the air is stale:
+{"name": "Stale air", "when": {"kind": "becomes", "addr": "0x0000ab11", "prop": "co2", "op": "above", "value": 1200, "slack": 50, "for_ms": 300000}, "then": [{"kind": "notify", "text": "Open a window."}]}"#;
 
 /// An optional integer argument: its name, bounds, default and description, for its schema and
 /// for its reading alike, and what becomes of a value out of the bounds. Its default is a type:
@@ -155,6 +179,26 @@ pub(super) const MQTT_LOG_LIMIT: Int<u64> = Int {
     max: Some(500),
     default: 50,
     description: "At most this many: the newest, or with 'after' the next ones",
+    beyond: Beyond::Clamp,
+};
+
+/// `get_history`: how far back.
+pub(super) const HISTORY_HOURS: Int<u64> = Int {
+    name: "hours",
+    min: 1,
+    max: Some(24 * 366),
+    default: 24,
+    description: "How many hours back",
+    beyond: Beyond::Clamp,
+};
+
+/// `get_history`: how many points or events at most.
+pub(super) const HISTORY_POINTS: Int<u64> = Int {
+    name: "points",
+    min: 1,
+    max: Some(500),
+    default: 48,
+    description: "At most this many points of a value, or the last so many events",
     beyond: Beyond::Clamp,
 };
 
@@ -273,6 +317,35 @@ pub(super) struct SetArgs {
     pub property: String,
     pub value: Value,
     pub wait_s: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HistoryArgs {
+    pub node: String,
+    pub property: String,
+    pub hours: Option<u64>,
+    pub points: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RuleArgs {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SaveRuleArgs {
+    rule: serde_json::Map<String, Value>,
+}
+
+impl SaveRuleArgs {
+    /// A rule is turned on unless it says that it is not.
+    pub fn rule(mut self) -> Result<Rule, ToolError> {
+        self.rule.entry("enabled").or_insert(Value::Bool(true));
+        parse(&Value::Object(self.rule))
+    }
 }
 
 #[derive(Debug, Deserialize)]

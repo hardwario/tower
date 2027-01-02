@@ -48,9 +48,14 @@
 //! - `console`: a board's log and shell, on a port it gives up to any other action or through the running
 //!   gateway.
 //! - `flows`: Node-RED, a program of its own for the Flows page, kept running on a thread of its own.
+//! - `rules`: the rules file, what can be a rule, and the log of what they did; the hub thread runs the
+//!   engine (`tower_rules`).
+//! - `history`: what the nodes said, in a file, on a thread of its own, for the charts, the lists, the
+//!   export; `radio`: what it keeps of the signals and the noise.
 //! - `api`: the local HTTP server (`POST /mcp`, its access policy), which the hub thread owns;
 //!   `mcp`: the protocol without I/O, and its tools, which reach the service only through a
 //!   [`ServiceHandle`].
+//! - `lines`: a log that a front end follows; `files`: how a file of the data folder is written.
 //! - `settings`, `lock`, `mqtt_log`, `simulate`: the settings file, the data folder's lock, the
 //!   MQTT explorer's feed, the simulated gateway; `scenario`: what the simulated gateway plays,
 //!   read from a file.
@@ -89,18 +94,26 @@
 
 mod api;
 pub mod console;
+pub mod dashboard;
 pub mod devices;
 mod error;
+mod files;
 pub mod flows;
+pub mod history;
 mod hub;
+pub mod lines;
 mod link;
 pub mod lock;
 mod mcp;
 pub mod mqtt_log;
 mod msg;
 pub mod observer;
+mod past;
 mod ports;
 mod property;
+pub mod radio;
+pub mod rules;
+mod said;
 pub mod scenario;
 mod service;
 pub mod settings;
@@ -122,6 +135,9 @@ pub use shell::{ShellAnswer, ShellLine, ShellRecord};
 pub use state::ServiceState;
 pub use tower_host::paths::{DIR_ENV, Paths};
 /// What the gateway is asked for, and why it did not do it (docs/cli/mqtt-api.md, section 4).
+pub use tower_mqtt::api::answer::Network;
 pub use tower_mqtt::api::{ErrorCode, NodeCredentials, NodeKey, Request};
-/// The MQTT API's payloads, which the state and the Observer carry.
-pub use tower_mqtt::payload;
+/// The MQTT API's payloads, which the state and the Observer carry, and the property tables known.
+pub use tower_mqtt::{payload, tables};
+/// The radio band of a [`Network`].
+pub use tower_protocol::mgmt::Band;

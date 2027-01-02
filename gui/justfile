@@ -37,6 +37,18 @@ check: install && flows-test
 dev *args:
     npm run tauri -- dev {{args}}
 
+# Into docs/gui/manual/img/, of the app in the browser preview, in both languages and themes (Chrome;
+# scripts/pictures.ts). After a page has changed its looks; names take a few, e.g. `just pictures nodes rules`.
+# Take the manual's pictures.
+pictures *names:
+    node scripts/pictures.ts {{names}}
+
+# Random users on the browser preview (scripts/ui-walk.ts), for what the smoke test has no case for. A walk
+# that fails is named by its number, which takes the same steps again: `just walk 1 <number>`.
+# Walk over the app's pages at random, in Chrome (`--webkit`: in WebKit).
+walk *args:
+    node scripts/ui-walk.ts {{args}}
+
 # The images the Devices page flashes, for a development build: the release's set, built from
 # this checkout into src-tauri/firmware/ (`just fw bundle`); names select a few.
 # Build the matched firmware set a development build of the app offers.

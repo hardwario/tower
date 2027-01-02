@@ -471,3 +471,47 @@ fn the_gateways_dongle_is_heard_through_the_gateway() {
     drop(gateway);
     assert!(!thread.join().unwrap().link.is_up());
 }
+
+/// One line of the service itself, while somebody types in the console beside it: only the answer to it
+/// counts, and a failure is told in the board's words.
+#[test]
+fn a_line_is_run_beside_the_console() {
+    let answer = |cmd_id, end, text| {
+        let mut wire = [0u8; MAX_WIRE];
+        let said = ShellResponse {
+            cmd_id,
+            chunk: 0,
+            end,
+            text,
+        };
+        let n = encode_frame(MsgType::ShellResponse, 0, &said, &mut wire).unwrap();
+        let mut dec = FrameDecoder::new();
+        let frame = wire[..n].iter().find_map(|&b| dec.push(b).map(<[u8]>::to_vec));
+        Heard::Frame(frame.unwrap())
+    };
+    let run = |heard: Vec<Heard>| {
+        let (gateway, mut tapped) = tap();
+        for said in heard {
+            gateway.heard.send(said).unwrap();
+        }
+        let asked = gateway.frames;
+        drop(gateway.heard);
+        (
+            run_line(&mut tapped, "system settings set band=us915"),
+            asked.try_iter().count(),
+        )
+    };
+    let up = || Heard::Up(PORT.into());
+    let others = || answer(1, Some(ShellResult::Failed), "not for us");
+    let ok = answer(LINE_ID, Some(ShellResult::Ok), "");
+    assert_eq!(run(vec![up(), others(), ok]), (Ok(()), 1));
+    let refused = vec![
+        up(),
+        answer(LINE_ID, None, "no such "),
+        answer(LINE_ID, Some(ShellResult::Failed), "setting\n"),
+    ];
+    let why = DeviceError::Failed("no such setting".into());
+    assert_eq!(run(refused), (Err(why.into()), 1));
+    assert_eq!(run(vec![Heard::Down]), (Err(Error::SerialDown), 0));
+    assert_eq!(run(vec![up()]).0, Err(Error::SerialDown), "the gateway ended");
+}

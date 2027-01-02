@@ -1,7 +1,7 @@
 //! `tower reset`: the board restarted, into its application or its bootloader.
 
 use anyhow::{Context as _, Result};
-use tower_host::port;
+use tower_host::dfu;
 
 use crate::args::Device;
 use crate::target::{self, Target};
@@ -25,12 +25,8 @@ pub(crate) fn run(device: Device, bootloader: bool) -> Result<()> {
             return Ok(());
         }
     };
-    if bootloader && port::is_native_usb_console(&port)? {
-        // The console reboots in the middle of the sequence (see `target::request_bootloader`);
-        // whether it worked is whether its DFU bootloader appears.
-        let before: Vec<String> = target::list_or_warn().iter().map(|d| d.location()).collect();
-        let _ = target::request_bootloader(&port)?;
-        let dfu = target::wait_for_new_dfu(&before, &port)?;
+    if bootloader && let Some(console) = dfu::Console::on(&port)? {
+        let dfu = target::enter_dfu(&console)?;
         eprintln!(
             "[tower] {port} reset into its USB DFU bootloader, dfu:{}; the start of its application was \
              erased on the way (a Core Module r1 enters it from the application no other way), so it \

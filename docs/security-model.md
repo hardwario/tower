@@ -254,7 +254,7 @@ run node shell lines, publish on the broker.
   or callable until `settings.api.allow_control` is on as well. A hidden tool answers like an
   unknown name. `update_settings` changes only an allowlist of the app's settings (theme,
   language, the gateway's mode and port, the prefix, retention, the MQTT log, notifications,
-  updates, autostart): never the API's (`api.*`), the embedded broker's (its address, login and
+  updates): never the API's (`api.*`), the embedded broker's (its address, login and
   TLS) or the remote broker's (its host and port too: the app logs in to whatever host they
   name, so a client that could change them could send itself the stored login), so a client
   cannot widen its own access. `get_settings` hides the token and the passwords, all outside the
@@ -280,9 +280,12 @@ run node shell lines, publish on the broker.
   permissions on Windows; like the broker's passwords), and each client keeps a copy in its own
   configuration. A process of the same user can read it, and could as well open the dongle's
   port or edit the settings: the token is no defence against it. A copy of the file given away
-  gives the token away (`docs/mcp.md` says how to replace it). It is generated at the first start
-  and saved, and is read at every request: one the app saves applies at once, one written into
-  the file by hand at the next start.
+  gives the token away. It is generated at the first start and saved, and is read at every request: a new one
+  made on the Connect page applies at once, one written into the file by hand at the next start. The app's own
+  window gets it only when the user copies it, never with the settings.
+- The history (`history.db` beside the settings: values, events, when somebody moved or pressed a button) is
+  kept in plain text too, for its user alone to read (mode 0600 on Unix). It leaves the computer only by an
+  export, or by the tools of this server.
 - The tools reach the service only through its handle, the calls the app's pages make, so they
   pass the same checks: a set against the property table, a board's port claimed by one action
   at a time, the gateway's own refusals.
@@ -379,8 +382,9 @@ editor has the user's account. What keeps others out:
 ### 4.7 Supply chain and CI (`.github/`)
 
 - One pinned Rust toolchain (1.101.0), committed lockfiles, `--locked` everywhere, `cargo audit`
-  on every lockfile and `npm audit` on both npm trees in CI, dependency bumps with a 7-day cooldown (Dependabot's version
-  updates until 2026-12-12; their successor is TASKS.md D28).
+  on every lockfile and `npm audit` on both npm trees in CI, no dependency younger than 7 days, which cargo and npm
+  refuse themselves (`.cargo/config.toml`, `gui/.npmrc`, `gui/node-red/.npmrc`) unless told that it is the only fix of
+  a hole. The updates are by hand since Dependabot's version updates ended (2026-12-12; TASKS.md D28).
 - Every GitHub Action pinned to a full commit SHA; workflows default to a read-only token;
   write permission only in the release publish job.
 - Releases (`v*` tags, `release.yml`) build the `tower` archives, TOWER Playground and the
@@ -391,6 +395,9 @@ editor has the user's account. What keeps others out:
   (Azure Artifact Signing), in jobs of their own in the `signing` environment (release tags only,
   a required reviewer), so no build script runs next to a signing credential; branch dry runs
   stay unsigned.
+- TOWER Playground asks GitHub's API at its start and once a day which release is the newest (a switch in its
+  Settings turns it off). The question says nothing about the user or the network, and the answer is only a link:
+  the app neither downloads nor installs anything by itself.
 - Repository rulesets: no force-push or deletion on `main`; all tags are immutable. Secret
   scanning with push protection, private vulnerability reporting, Dependabot security updates,
   immutable releases and CodeQL (Actions, Python) are enabled.

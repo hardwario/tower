@@ -1,5 +1,6 @@
 //! The settings as the window sees them: whole, but for the secrets. A page needs to know whether there is a
-//! password, never which, and what never reaches the webview cannot leave through it.
+//! password, never which, and what never reaches the webview cannot leave through it. (The one exception is
+//! the token of the MCP endpoint, which the user copies into another program: `commands::get_api_token`.)
 //!
 //! A secret is `true` (there is one) or `false` on its way to the window. On its way back a text is the new
 //! secret (an empty one removes it), and anything else keeps what is stored.

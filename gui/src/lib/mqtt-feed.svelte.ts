@@ -5,12 +5,14 @@
 import { api, on } from "./api";
 import { live } from "./live.svelte";
 import { SeqFeed } from "./seq-feed.svelte";
-import { again, isNodeTopic, normalizePrefix, textMatches } from "./topic-filter";
+import { addrOf, again, textMatches } from "./topic-filter";
 import type { Direction, MqttMessage } from "./types";
 
 const PINS_KEY = "tower-playground.messages.pins";
 /** Topics offered by the publish form's completion. */
 const SEEN_TOPICS = 300;
+/** How many measurements of the radio's noise are kept, as the service does (`mqtt_log.rs`). */
+const NOISE_KEPT = 120;
 
 export interface Draft {
   topic: string;
@@ -32,7 +34,10 @@ class MqttFeed {
   /** At most `mqtt_log_size` messages. */
   feed = new SeqFeed<MqttMessage>(
     () => api.mqttLog(),
-    (items) => items.slice(-(live.settings?.mqtt_log_size ?? 10_000)),
+    (items) => {
+      let tooMuch = items.filter((m) => this.isNoise(m)).length - NOISE_KEPT;
+      return items.filter((m) => !this.isNoise(m) || tooMuch-- <= 0).slice(-(live.settings?.mqtt_log_size ?? 10_000));
+    },
   );
   paused = $state(false);
   /** What the list shows while paused. */
@@ -44,6 +49,8 @@ class MqttFeed {
   node = $state("");
   direction = $state<"all" | Exclude<Direction, "other">>("all");
   retainedOnly = $state(false);
+  /** Also the noise on the channel, which the gateway measures twice a second. */
+  noise = $state(false);
   /** Keep the newest message in view. */
   follow = $state(true);
   /** The message that is open, by its number. */
@@ -52,15 +59,21 @@ class MqttFeed {
   draft = $state<Draft>({ topic: "", payload: "", qos: 0, retain: false });
   publishing = $state(false);
   private started: Promise<void> | undefined;
+  private names = $derived(new Map(live.nodes.map((n) => [n.addr, n.name])));
 
   start(): Promise<void> {
     this.started ??= on("mqtt-messages", (batch) => this.feed.receive(batch)).then(() => this.feed.load());
     return this.started;
   }
 
-  /** The messages the list shows: frozen while paused. */
+  /** The messages the list shows: frozen while paused. The noise only when it is asked for, or looked for. */
   get view(): MqttMessage[] {
-    return this.paused ? this.frozen : this.feed.items;
+    const all = this.paused ? this.frozen : this.feed.items;
+    return this.noise || this.query.trim() ? all : all.filter((m) => !this.isNoise(m));
+  }
+
+  private isNoise(m: MqttMessage): boolean {
+    return m.topic === `${this.prefix}radio/rssi`;
   }
 
   /** Those of them that pass the filters. */
@@ -71,9 +84,15 @@ class MqttFeed {
       (m) =>
         (direction === "all" || m.direction === direction) &&
         (!retainedOnly || m.retained) &&
-        (!node || isNodeTopic(m.topic, prefix, node)) &&
-        textMatches(query, m, prefix),
+        (!node || addrOf(m.topic, prefix) === node) &&
+        textMatches(query, m, prefix, this.nameOf(m.topic)),
     );
+  }
+
+  /** The name of the node whose topic it is; `undefined` for another topic and for a node without a name. */
+  nameOf(topic: string): string | undefined {
+    const addr = addrOf(topic, this.prefix);
+    return addr === null ? undefined : (this.names.get(addr) ?? undefined);
   }
 
   clearFilters(): void {
@@ -82,16 +101,15 @@ class MqttFeed {
     this.retainedOnly = false;
   }
 
-  /** The prefix of the gateway's topics, as the bridge writes it. */
   get prefix(): string {
-    return normalizePrefix(live.settings?.prefix ?? "");
+    return live.prefix;
   }
 
   /** Messages that came since the pause. */
   get missed(): number {
     if (!this.paused) return 0;
     const last = this.frozen.at(-1)?.seq ?? 0;
-    return this.feed.items.filter((m) => m.seq > last).length;
+    return this.feed.items.filter((m) => m.seq > last && (this.noise || !this.isNoise(m))).length;
   }
 
   /** Topics seen, the newest first, for the publish form. */

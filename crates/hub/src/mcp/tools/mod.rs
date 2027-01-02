@@ -21,15 +21,19 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
+use tower_protocol::props::Access;
 
 use self::args::{
-    CableArgs, FlashArgs, GATEWAY_LOG_LIMIT, GatewayLogArgs, MQTT_LOG_AFTER, MQTT_LOG_LIMIT, MqttLogArgs,
-    NoArgs, NodeArgs, PAIRING_WINDOW, PairingArgs, Param, PortArgs, PublishArgs, QOS, RenameArgs, SET_WAIT,
-    SHELL_WAIT, SetArgs, ShellArgs, UpdateSettingsArgs, find_node, node_param, parse, port_param,
+    CableArgs, FlashArgs, GATEWAY_LOG_LIMIT, GatewayLogArgs, HISTORY_HOURS, HISTORY_POINTS, HistoryArgs,
+    MQTT_LOG_AFTER, MQTT_LOG_LIMIT, MqttLogArgs, NoArgs, NodeArgs, PAIRING_WINDOW, PairingArgs, Param,
+    PortArgs, PublishArgs, QOS, RenameArgs, RuleArgs, SET_WAIT, SHELL_WAIT, SaveRuleArgs, SetArgs, ShellArgs,
+    UpdateSettingsArgs, find_node, node_param, parse, port_param, rule_param,
 };
 use self::error::ToolError;
 use super::{Called, ServerInfo, Tools};
 use crate::devices;
+use crate::history::{EventsQuery, Series, ValuesQuery};
+use crate::radio;
 use crate::{Error, Request, ServiceHandle, ShellLine, payload};
 
 /// How many of a node's ended shell lines `get_node` shows.
@@ -133,6 +137,8 @@ tools![
     GetGateway,
     ListNodes,
     GetNode,
+    GetHistory,
+    ListRules,
     GetMqttLog,
     GetGatewayLog,
     ListDevices,
@@ -144,6 +150,9 @@ tools![
     CancelPairing,
     PairByCable,
     SetProperty,
+    SaveRule,
+    RunRule,
+    DeleteRule,
     RenameNode,
     RemoveNode,
     RenewNodeKey,
@@ -238,9 +247,14 @@ impl Tool {
             | Self::RenewNodeKey
             | Self::RebootGateway
             | Self::NodeShell
+            | Self::SaveRule
+            | Self::RunRule
             | Self::MqttPublish => true,
             Self::GetAppStatus
             | Self::GetGateway
+            | Self::GetHistory
+            | Self::ListRules
+            | Self::DeleteRule
             | Self::ListDevices
             | Self::DescribeDevice
             | Self::ListFirmware
@@ -295,8 +309,8 @@ impl Tool {
                 "Every node paired with the gateway: address, name, kind, whether it sleeps \
                  between uplinks or listens, when it was last heard, its health (good; late after two \
                  heartbeats without a word, lost after four), RSSI, uplinks, queued commands, \
-                 its latest values with units and its settings apart (heard: 'not since the dongle \
-                 started' marks a row the dongle keeps for a node it has not heard).",
+                 its latest values with units and its settings apart. One not heard since the gateway started \
+                 says so (heard), and its values are the last from the history, each with its time.",
                 vec![],
             ),
             Self::GetNode => def(
@@ -308,6 +322,32 @@ impl Tool {
                  joined), and its kind's property table (each property's type, range, unit, \
                  default, and whether it can be set).",
                 vec![node_param()],
+            ),
+            Self::GetHistory => def(
+                "get_history",
+                "What a node said over time",
+                READ,
+                "What one property of a node was over the last hours, from the history the app keeps. Of a \
+                 value: the mean of each stretch of that time with its least and greatest, oldest first, and \
+                 those of the whole time. Of an event (button, motion, tilt): when it happened, newest first. \
+                 'radio/signal' is how strong the gateway heard the node (dBm): look there when it falls silent.",
+                vec![
+                    node_param(),
+                    Param::required(
+                        "property",
+                        json!({ "type": "string", "description": "The property, e.g. 'temperature/climate', 'co2', 'motion'." }),
+                    ),
+                    HISTORY_HOURS.param(),
+                    HISTORY_POINTS.param(),
+                ],
+            ),
+            Self::ListRules => def(
+                "list_rules",
+                "Rules",
+                READ,
+                "The app's rules, each as save_rule takes it, and what they did lately (log). They run while \
+                 the app is open. names has the names of the nodes they are about.",
+                vec![],
             ),
             Self::GetMqttLog => def(
                 "get_mqtt_log",
@@ -384,7 +424,7 @@ impl Tool {
                  plugged-in Radio Dongle, as list_devices or get_gateway shows it), \
                  gateway.reset_on_attach, prefix (the MQTT topic prefix), \
                  retention_days, mqtt_log_size, notifications.node_lost, notifications.gateway_lost, \
-                 notifications.pairing, check_for_updates, autostart. Access is not among them (the \
+                 notifications.pairing, check_for_updates. Access is not among them (the \
                  API, the embedded broker, the remote broker's host, login and TLS). Checked and saved as \
                  the app's Settings page does; answers what changed, the values the app adjusted \
                  into range. They take effect at once: with another gateway.* or prefix the \
@@ -464,6 +504,34 @@ impl Tool {
                     SET_WAIT.param(),
                 ],
             ),
+            Self::SaveRule => def(
+                "save_rule",
+                "Save a rule",
+                CONTROL,
+                "Keep a rule: when something happens and the conditions hold, the app does something. Without \
+                 an id it is a new one; with the id of a rule there is, it replaces it. It is checked against \
+                 what the nodes have and take. Answers the rule as kept. Prefer a rule to watching the nodes \
+                 yourself: it works without you, while the app is open.",
+                vec![Param::required(
+                    "rule",
+                    json!({ "type": "object", "description": args::RULE }),
+                )],
+            ),
+            Self::RunRule => def(
+                "run_rule",
+                "Run a rule now",
+                CONTROL,
+                "Do what a rule does, now, whatever it waits for and whether it is turned on. list_rules' log \
+                 says what came of it.",
+                vec![rule_param()],
+            ),
+            Self::DeleteRule => def(
+                "delete_rule",
+                "Delete a rule",
+                DESTRUCTIVE,
+                "Delete a rule. To stop it for a while, save it with \"enabled\": false instead.",
+                vec![rule_param()],
+            ),
             Self::RenameNode => def(
                 "rename_node",
                 "Rename a node",
@@ -515,12 +583,14 @@ impl Tool {
                 DESTRUCTIVE,
                 "Write a firmware image of the app's set (list_firmware) onto the board on a USB \
                  port, a Core Module or a Radio Dongle, replacing what it runs. Only an image made \
-                 for that board: radio_gateway onto a Radio Dongle, every other onto a Core Module \
-                 (list_firmware gives each image's board); another is refused. Answers when the \
-                 board runs the new firmware, after one to two minutes. When your client gives up \
+                 for that board: radio_gateway onto a Radio Dongle, a name ending with -r1 onto a \
+                 core_module_r1, every other onto a core_module (list_firmware gives each image's \
+                 board); another is refused. Answers when the board runs the new firmware, after one \
+                 to two minutes, with the port it is on. When your client gives up \
                  first, the flash goes on: do not flash again, call describe_device after two \
-                 minutes (until then it answers that the app is flashing, since when). Not the \
-                 gateway's port while the gateway runs on it.",
+                 minutes (until then it answers that the app is flashing, since when). On the \
+                 gateway's own dongle the gateway stops meanwhile and goes on by itself, its nodes still \
+                 paired.",
                 vec![
                     port_param(),
                     Param::required(
@@ -579,6 +649,8 @@ impl Tool {
             Self::GetGateway => none(Call::GetGateway),
             Self::ListNodes => none(Call::ListNodes),
             Self::GetNode => parse(args).map(Call::GetNode),
+            Self::GetHistory => parse(args).map(Call::GetHistory),
+            Self::ListRules => none(Call::ListRules),
             Self::GetMqttLog => parse(args).map(Call::GetMqttLog),
             Self::GetGatewayLog => parse(args).map(Call::GetGatewayLog),
             Self::ListDevices => none(Call::ListDevices),
@@ -590,6 +662,9 @@ impl Tool {
             Self::CancelPairing => none(Call::CancelPairing),
             Self::PairByCable => parse(args).map(Call::PairByCable),
             Self::SetProperty => parse(args).map(Call::SetProperty),
+            Self::SaveRule => parse(args).map(Call::SaveRule),
+            Self::RunRule => parse(args).map(Call::RunRule),
+            Self::DeleteRule => parse(args).map(Call::DeleteRule),
             Self::RenameNode => parse(args).map(Call::RenameNode),
             Self::RemoveNode => parse(args).map(Call::RemoveNode),
             Self::RenewNodeKey => parse(args).map(Call::RenewNodeKey),
@@ -609,6 +684,8 @@ enum Call {
     GetGateway,
     ListNodes,
     GetNode(NodeArgs),
+    GetHistory(HistoryArgs),
+    ListRules,
     GetMqttLog(MqttLogArgs),
     GetGatewayLog(GatewayLogArgs),
     ListDevices,
@@ -620,6 +697,9 @@ enum Call {
     CancelPairing,
     PairByCable(CableArgs),
     SetProperty(SetArgs),
+    SaveRule(SaveRuleArgs),
+    RunRule(RuleArgs),
+    DeleteRule(RuleArgs),
     RenameNode(RenameArgs),
     RemoveNode(NodeArgs),
     RenewNodeKey(NodeArgs),
@@ -651,6 +731,8 @@ impl Call {
                 out["recent_shell"] = json!(handle.recent_shell(node.addr_num, RECENT_SHELL));
                 Ok(out)
             }
+            Self::GetHistory(args) => get_history(handle, &args),
+            Self::ListRules => Ok(views::rules(&state.snapshot(), &state.rule_log(None))),
             Self::GetMqttLog(args) => {
                 let after = MQTT_LOG_AFTER.get(args.after)?;
                 let limit = MQTT_LOG_LIMIT.get(args.limit)? as usize;
@@ -713,6 +795,18 @@ impl Call {
                 let outcome = handle.set_property(node.addr_num, &args.property, args.value, wait)?;
                 Ok(views::set(node, &args.property, &outcome))
             }
+            Self::SaveRule(args) => {
+                let kept = handle.save_rule(args.rule()?)?;
+                Ok(json!({ "saved": kept }))
+            }
+            Self::RunRule(args) => {
+                handle.run_rule(&args.id)?;
+                Ok(json!({ "ran": args.id }))
+            }
+            Self::DeleteRule(args) => {
+                handle.delete_rule(&args.id)?;
+                Ok(json!({ "deleted": args.id }))
+            }
             Self::RenameNode(args) => {
                 let s = state.snapshot();
                 let node = find_node(&s.nodes, &args.node)?;
@@ -767,8 +861,8 @@ impl Call {
             Self::FlashFirmware(args) => {
                 let dir = state.firmware_dir.as_deref().ok_or(ToolError::NoFirmware)?;
                 let image = devices::load_image(dir, &args.image)?;
-                handle.flash_device(&args.port, &image, &mut |_| {})?;
-                Ok(json!({ "flashed": image.name(), "port": args.port, "bytes": image.data().len() }))
+                let port = handle.flash_device(&args.port, &image, &mut |_| {})?;
+                Ok(json!({ "flashed": image.name(), "port": port, "bytes": image.data().len() }))
             }
             Self::NodeShell(args) => {
                 let line = args.line.trim();
@@ -807,6 +901,45 @@ fn update_settings(handle: &ServiceHandle, changes: &Map<String, Value>) -> Resu
     }
     handle.save_settings_over(&base, wanted.clone())?;
     Ok(settings::updated(&changed, &wanted, &handle.state().settings()))
+}
+
+/// What a property was, or when an event came, over the last hours.
+fn get_history(handle: &ServiceHandle, args: &HistoryArgs) -> Result<Value, ToolError> {
+    let s = handle.state().snapshot();
+    let node = find_node(&s.nodes, &args.node)?;
+    let prop = if args.property == radio::SIGNAL {
+        &radio::HEARD
+    } else {
+        let table = node.node.known_table().ok_or(Error::KindUnknown(node.addr_num))?;
+        (table.prop_named(&args.property)).ok_or_else(|| Error::NoSuchProperty {
+            kind: table.name,
+            property: args.property.clone(),
+        })?
+    };
+    let to_ts = now_s();
+    let from_ts = to_ts.saturating_sub(HISTORY_HOURS.get(args.hours)? * 3600);
+    let points = HISTORY_POINTS.get(args.points)? as u32;
+    if prop.access == Access::Event {
+        let events = handle.history_events(EventsQuery {
+            addrs: Some(vec![node.addr_num]),
+            prop: Some(prop.name.to_string()),
+            from_ts: Some(from_ts),
+            limit: points,
+            ..EventsQuery::default()
+        })?;
+        return Ok(views::events(node, prop, &events));
+    }
+    let series = Series {
+        addr: node.addr_num,
+        prop: prop.name.to_string(),
+    };
+    let values = handle.history(ValuesQuery {
+        series: vec![series],
+        from_ts,
+        to_ts,
+        points,
+    })?;
+    Ok(views::history(node, prop, &values))
 }
 
 /// Open a pairing window. The gateway answers only when the window resolves, so the call waits
@@ -879,8 +1012,14 @@ mod tests {
             assert_eq!(hints["openWorldHint"], !read, "{}", def.name);
             // Only what a person can't take back is destructive.
             let destructive = matches!(def.effect, Effect::Control { destructive: true });
-            let expected =
-                ["remove_node", "reboot_gateway", "reset_device", "flash_firmware"].contains(&def.name);
+            let expected = [
+                "delete_rule",
+                "remove_node",
+                "reboot_gateway",
+                "reset_device",
+                "flash_firmware",
+            ]
+            .contains(&def.name);
             assert_eq!(destructive, expected, "{}", def.name);
         }
     }
@@ -891,6 +1030,31 @@ mod tests {
         for path in settings::CHANGEABLE {
             assert!(description.contains(path), "{path}");
         }
+    }
+
+    /// The examples in the description of a rule are rules.
+    #[test]
+    fn a_rule_is_as_its_description_says() {
+        let examples: Vec<&str> = args::RULE.lines().filter(|line| line.starts_with('{')).collect();
+        assert!(!examples.is_empty());
+        for example in examples {
+            let args: SaveRuleArgs =
+                parse(&json!({ "rule": serde_json::from_str::<Value>(example).unwrap() })).unwrap();
+            assert!(args.rule().unwrap().enabled, "{example}");
+        }
+        for kind in [
+            "event", "becomes", "changes", "silent", "time", "value", "set", "wait", "notify",
+        ] {
+            assert!(args::RULE.contains(&format!("\"kind\": \"{kind}\"")), "{kind}");
+        }
+        let wrong: SaveRuleArgs = parse(&json!({ "rule": { "when": "motion" } })).unwrap();
+        assert!(
+            wrong
+                .rule()
+                .unwrap_err()
+                .to_string()
+                .starts_with("invalid arguments")
+        );
     }
 
     #[test]

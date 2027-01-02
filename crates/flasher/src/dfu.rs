@@ -62,7 +62,7 @@ mod usb;
 #[cfg(test)]
 mod fake;
 
-pub use usb::{DeviceInfo, UsbTransport, list};
+pub use usb::{DeviceInfo, UsbTransport, attached, list};
 
 /// USB vendor id of the STM32 ROM DFU bootloader (STMicroelectronics).
 pub const VID: u16 = 0x0483;

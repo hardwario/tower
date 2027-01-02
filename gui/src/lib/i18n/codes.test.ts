@@ -2,6 +2,7 @@
 // Rust side has them, so one that is added there without a text here does not go unseen.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { NOISE, SIGNAL } from "../radio";
 import { en } from "./en";
 
 const source = (path: string) => readFileSync(new URL(`../../../../crates/${path}`, import.meta.url), "utf8");
@@ -34,6 +35,12 @@ describe("the codes of the service", () => {
 
   it("every reason why Node-RED does not run has its text", () => {
     expect(variants("hub/src/flows.rs", "FlowsWhy").sort()).toEqual(Object.keys(en.flows.failed).sort());
+  });
+
+  it("what the history has of the radio has its name", () => {
+    const kept = [...source("hub/src/radio.rs").matchAll(/pub const \w+: &str = "(radio\/\w+)"/g)].map((m) => m[1]);
+    expect(kept).toEqual([SIGNAL.name, NOISE.name]);
+    for (const name of kept) expect(en.props.names, name).toHaveProperty([name]);
   });
 
   it("the gateway's refusals with a text are codes of the gateway", () => {

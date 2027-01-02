@@ -102,6 +102,12 @@ audit:
 mosquitto *args:
     python3 tools/mosquitto.py {{args}}
 
+# The same dongle and the newest Home Assistant in a container, which has to find the nodes and control them
+# (tools/home_assistant.py). Needs Docker Desktop or the like; by hand, after a change of what it is told.
+# Test the gateway's nodes in a real Home Assistant (`--keep`: leave it running to look at).
+home-assistant *args:
+    python3 tools/home_assistant.py {{args}}
+
 # The simulated radio network of crates/sim (docs/firmware/simulation.md) with other random faults in
 # every run; `just test` does a dozen of each test. A failing run is named by its number:
 # `TOWER_SIM_TRACE=1 just sim 1 <number>` shows all that happened in it.
@@ -210,6 +216,7 @@ fuzz-all seconds="60":
     {{just}} fuzz shell_kernels {{seconds}}
     {{just}} fuzz radio_kernels {{seconds}}
     {{just}} fuzz net_kernels {{seconds}}
+    {{just}} fuzz rules_engine {{seconds}}
 
 
 # === Mutation testing =============================================================================

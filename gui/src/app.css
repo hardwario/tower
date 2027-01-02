@@ -85,6 +85,8 @@
   --sidebar: #ececef;
   --surface: #ffffff;
   --surface-2: #f8f8fa;
+  /* What is chosen in a row of choices. */
+  --raised: #ffffff;
   --border: rgba(37, 37, 50, 0.1);
   --border-strong: rgba(37, 37, 50, 0.18);
   --text: #252532;
@@ -98,9 +100,20 @@
   --critical-fill: #c93535;
   --series: #2570cb;
   --series-band: rgba(37, 112, 203, 0.1);
+  /* What tells things apart (the lines of a chart, the kinds of nodes), in this order: neighbours stay
+     apart for colour-blind eyes too. */
+  --c1: #257de0;
+  --c2: #f47230;
+  --c3: #00b894;
+  --c4: #f2a600;
+  --c5: #ee7fac;
+  --c6: #008a17;
+  --c7: #6a4ce2;
+  --c8: #ec4647;
   --grid: #ececef;
   --axis: #c9c9cf;
   --critical: #c93535;
+  --critical-text: #b32b2b;
   --critical-weak: rgba(201, 53, 53, 0.1);
   --good: #0ca30c;
   --warning: #b77900;
@@ -128,6 +141,7 @@
     --sidebar: #17171c;
     --surface: #1b1b21;
     --surface-2: #202027;
+    --raised: #34343e;
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.16);
     --text: #ececf1;
@@ -140,9 +154,18 @@
     --critical-fill: #c83e3e;
     --series: #3987e5;
     --series-band: rgba(57, 135, 229, 0.14);
+    --c1: #338ced;
+    --c2: #e76624;
+    --c3: #00a888;
+    --c4: #d28e05;
+    --c5: #e24d8b;
+    --c6: #0aac23;
+    --c7: #9887ef;
+    --c8: #eb6263;
     --grid: #26262e;
     --axis: #3a3a44;
     --critical: #e66767;
+    --critical-text: #e66767;
     --critical-weak: rgba(230, 103, 103, 0.14);
     --good: #0ca30c;
     --warning: #fab219;
@@ -162,6 +185,7 @@
   --sidebar: #17171c;
   --surface: #1b1b21;
   --surface-2: #202027;
+  --raised: #34343e;
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #ececf1;
@@ -174,9 +198,18 @@
   --critical-fill: #c83e3e;
   --series: #3987e5;
   --series-band: rgba(57, 135, 229, 0.14);
+  --c1: #338ced;
+  --c2: #e76624;
+  --c3: #00a888;
+  --c4: #d28e05;
+  --c5: #e24d8b;
+  --c6: #0aac23;
+  --c7: #9887ef;
+  --c8: #eb6263;
   --grid: #26262e;
   --axis: #3a3a44;
   --critical: #e66767;
+  --critical-text: #e66767;
   --critical-weak: rgba(230, 103, 103, 0.14);
   --good: #0ca30c;
   --warning: #fab219;
@@ -264,7 +297,9 @@ textarea {
 
 .error {
   margin: 0;
-  color: var(--critical);
+  color: var(--critical-text);
+  /* It may quote what somebody typed. */
+  overflow-wrap: anywhere;
 }
 
 /* For a screen reader alone. */
@@ -333,6 +368,7 @@ textarea {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface);
+  color: var(--text);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;

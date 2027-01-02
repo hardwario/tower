@@ -10,10 +10,11 @@
 //! answers (`mgmt`), the mirror of its registry in retained MQTT topics (`nodes`), the nodes'
 //! property values and sets (`props`; the gateway firmware forwards payloads verbatim;
 //! *this* is where `tower_protocol::radio` is decoded), the property tables that nodes describe
-//! themselves with (`describing`), the commands on their way to them (`queue`), the remote-shell
-//! dialogs (`shell`: MQTT uuid ↔ radio `cmd_id` ↔ queue item), pairing over the air (`pairing`) and the
-//! `gateway/cmd` requests (`rpc`). Here: the whole of it, radio diagnostics, and a `gateway/status`
-//! that stays truthful across serial/MQTT link changes and gateway reboots (session_id).
+//! themselves with (`describing`), what Home Assistant is told of them (`home_assistant`), the
+//! commands on their way to them (`queue`), the remote-shell dialogs (`shell`: MQTT uuid ↔ radio
+//! `cmd_id` ↔ queue item), pairing over the air (`pairing`) and the `gateway/cmd` requests (`rpc`).
+//! Here: the whole of it, radio diagnostics, and a `gateway/status` that stays truthful across
+//! serial/MQTT link changes and gateway reboots (session_id).
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -26,6 +27,7 @@ use crate::payload::{self, GatewayState, RpcRequest};
 use crate::topics;
 
 mod describing;
+mod home_assistant;
 mod io;
 mod mgmt;
 mod nodes;
@@ -39,6 +41,7 @@ mod tests;
 
 pub use io::*;
 
+use home_assistant::{Telling, announcement};
 use mgmt::{OpKind, PendingMgmt};
 use nodes::NodeMirror;
 use pairing::Window;
@@ -77,6 +80,8 @@ pub struct Engine {
     registry_changed: bool,
     /// The tables published on this connection to the broker.
     published_tables: BTreeSet<u32>,
+    /// Home Assistant is told what the nodes have (`home_assistant`).
+    home_assistant: Telling,
     /// The first `NodeList` has been merged; before that an unknown uplink sender may
     /// simply not be mirrored *yet* (held, not dropped).
     registry_synced: bool,
@@ -130,6 +135,7 @@ impl Engine {
             nodes: Vec::new(),
             registry_changed: false,
             published_tables: BTreeSet::new(),
+            home_assistant: Telling::No,
             registry_synced: false,
             list_gaps: 0,
             held: Vec::new(),
@@ -259,6 +265,7 @@ impl Engine {
                 out.push(Output::Subscribe(topics::gateway_cmd(&self.prefix)));
                 out.push(Output::Subscribe(topics::shell_req_filter(&self.prefix)));
                 out.push(Output::Subscribe(topics::set_filter(&self.prefix)));
+                self.listen_to_home_assistant(&mut out);
                 // Retained world re-publish: reconnect-resync is free by design.
                 self.publish_status(&mut out);
                 self.publish_stats(&mut out);
@@ -274,6 +281,11 @@ impl Engine {
                             retain: true,
                         });
                     }
+                    out.extend(
+                        (node.announced.as_ref())
+                            .filter(|_| !node.elsewhere)
+                            .map(|config| announcement(node.entry.addr, config)),
+                    );
                 }
                 out.push(Output::Event(Event::Link {
                     serial_up: self.serial_up,
@@ -311,7 +323,7 @@ impl Engine {
                 self.on_take_back(node, &prop, &mut out);
             }
             Input::Tick => self.on_tick(&mut out),
-            Input::Stop { clear } => self.on_stop(clear, &mut out),
+            Input::Stop(leave) => self.on_stop(leave, &mut out),
         }
         self.tell_changes(&mut out);
         out
@@ -320,7 +332,7 @@ impl Engine {
     /// The bridge ends: whoever waits for an answer gets it now, and the last message is that the
     /// gateway is offline. What is in the dongle's queue stays there; its next bridge drops it
     /// ([`start`](Self::start)).
-    fn on_stop(&mut self, clear: bool, out: &mut Vec<Output>) {
+    fn on_stop(&mut self, leave: Leave, out: &mut Vec<Output>) {
         if self.pairing.take().is_some() {
             // Nobody is left to see who joins.
             self.cancel_at_once(out);
@@ -333,7 +345,10 @@ impl Engine {
             let lines = std::mem::take(&mut self.nodes[i].shell);
             self.end_shell(out, i, lines, &stopped);
         }
-        if clear {
+        if leave != Leave::Everything {
+            if leave == Leave::Devices {
+                self.home_assistant = Telling::No; // what it was told stays
+            }
             for node in std::mem::take(&mut self.nodes) {
                 self.node_gone(out, node.entry.addr, Some(node), &stopped);
             }
@@ -366,6 +381,7 @@ impl Engine {
                 self.publish_queue(out, i);
                 self.publish_node(out, i);
             }
+            self.announce(i, out);
         }
         if any {
             self.emit_registry(out);
@@ -522,6 +538,9 @@ impl Engine {
     // ---- MQTT → engine ----------------------------------------------------------
 
     fn on_mqtt(&mut self, topic: &str, data: &[u8], retain: bool, out: &mut Vec<Output>) {
+        if let Some(addr) = topics::home_assistant_node(topic) {
+            return self.on_told(addr, data);
+        }
         let inbound = topics::classify(&self.prefix, topic);
         if inbound == topics::Inbound::Other || data.is_empty() {
             return; // not ours / an empty publish (e.g. a retained-command clear echoing back)
@@ -621,6 +640,7 @@ impl Engine {
             self.list_nodes(out);
         }
         self.expire_shell(out);
+        self.begin_to_tell(out);
         // A node that went silent: nothing comes from it that would say so.
         let now = self.now.unix;
         for node in &mut self.nodes {

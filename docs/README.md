@@ -40,7 +40,9 @@ change goes. [Decisions](decisions.md): what the maintainer decided, and why.
 
 | Guide | What it covers |
 |---|---|
-| [Design](gui/design.md) | TOWER Playground's window and pages, the dashboard generated from the property tables, the IPC contract, i18n, testing, the delivery phases |
+| The manual: [English](gui/manual/en.md), [Czech](gui/manual/cs.md) | For its users: the first node, every page, what to do when something does not work. The app shows the same text |
+| [Rules](rules.md) | What each part of a rule means exactly, and `rules.json` |
+| [Design](gui/design.md) | What the app is made of and why: what holds for every page, each page, the front end, the IPC contract, languages, testing |
 | [Flows](gui/flows.md) | For its users: Node-RED in the app, the examples, the topics, a flow that breaks, flows from the previous Playground |
 | [Simulation](gui/simulate.md) | The simulated Radio Dongle: starting the app on it, the scenario file, the commands and faults while it runs, its limits |
 | [Node-RED](gui/node-red.md) | What the previous generation's Node-RED flows did, why Playground bundled it, what it costs the app to have it again (D21, revised by D46) |

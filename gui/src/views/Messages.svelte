@@ -5,14 +5,17 @@
   import { onMount } from "svelte";
   import FollowList from "../lib/components/FollowList.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import PageHead from "../lib/components/PageHead.svelte";
+  import SavedFile from "../lib/components/SavedFile.svelte";
   import SegmentedControl from "../lib/components/SegmentedControl.svelte";
   import Toggle from "../lib/components/Toggle.svelte";
+  import { api } from "../lib/api";
   import { clock, explain, shortAddr } from "../lib/format";
   import { fill, plural, t } from "../lib/i18n/index.svelte";
   import { live } from "../lib/live.svelte";
   import { mqttFeed } from "../lib/mqtt-feed.svelte";
   import { shortTopic } from "../lib/topic-filter";
-  import type { MqttMessage } from "../lib/types";
+  import type { Exported, MqttMessage } from "../lib/types";
   import MessageRow from "./messages/MessageRow.svelte";
   import Payload from "./messages/Payload.svelte";
   import PublishForm from "./messages/PublishForm.svelte";
@@ -26,6 +29,23 @@
   const { prefix, matching } = $derived(mqttFeed);
   const pinned = $derived(mqttFeed.pins.map((topic) => ({ topic, message: mqttFeed.latest(topic) })));
   const problem = $derived(error ?? mqttFeed.feed.error);
+  /** To the app's own broker the service has a door of its own; the address that others use is the one to say. */
+  const target = $derived(live.broker.state === "listening" ? live.broker.addr : live.link.state === "connected" ? live.link.target : "");
+
+  let exported = $state.raw<Exported | null>(null);
+  let exportError = $state.raw<unknown>(null);
+
+  /** What the list shows, to a file. */
+  async function save() {
+    exported = exportError = null;
+    const line = ({ ts_ms, topic, payload, qos, retained }: MqttMessage) =>
+      JSON.stringify({ time: new Date(ts_ms).toISOString(), topic, payload, qos, retained });
+    try {
+      exported = await api.exportMessages(matching.map(line));
+    } catch (e) {
+      exportError = e;
+    }
+  }
 
   async function clear() {
     try {
@@ -41,6 +61,7 @@
   <MessageRow
     message={m}
     {prefix}
+    node={mqttFeed.nameOf(m.topic)}
     open={mqttFeed.open === m.seq}
     pinned={mqttFeed.pins.includes(m.topic)}
     ontoggle={() => mqttFeed.toggle(m.seq)}
@@ -50,48 +71,45 @@
 {/snippet}
 
 <div class="view full messages">
-  <div class="page-head">
-    <div>
-      <h1>{t().messages.title}</h1>
-      <p class="muted summary">
-        {#if live.link.state === "connected"}
-          <span><span class="dot on"></span> {fill(t().messages.connected, { target: live.link.target })}</span>
-        {:else}
-          <span>
-            <span class="dot"></span>
-            {live.link.state === "schema_mismatch" ? t().messages.otherSchema : t().messages.disconnected}
-          </span>
-        {/if}
-        <span>· {plural(t().messages.count, mqttFeed.feed.items.length)}</span>
-      </p>
-    </div>
-    <div class="head-actions">
-      {#if mqttFeed.paused}
-        <button class="btn" type="button" data-action="resume" onclick={() => mqttFeed.resume()}>
-          <Icon name="play" size={14} />{t().messages.resume}
-          {#if mqttFeed.missed}<span class="badge">{plural(t().messages.missed, mqttFeed.missed)}</span>{/if}
-        </button>
+  <PageHead page="messages">
+    {#snippet sub()}
+      {#if live.link.state === "connected"}
+        <span><span class="dot on"></span> {fill(t().messages.connected, { target })}</span>
       {:else}
-        <button class="btn" type="button" data-action="pause" onclick={() => mqttFeed.pause()}>
-          <Icon name="pause" size={14} />{t().messages.pause}
-        </button>
+        <span><span class="dot"></span> {live.link.state === "schema_mismatch" ? t().messages.otherSchema : t().messages.disconnected}</span>
       {/if}
-      <button class="btn" type="button" data-action="clear" disabled={!mqttFeed.feed.items.length} onclick={clear}>
-        <Icon name="trash" size={14} />{t().messages.clear}
+      <span>{plural(t().messages.count, mqttFeed.view.length)}</span>
+    {/snippet}
+    {#if mqttFeed.paused}
+      <button class="btn" type="button" data-action="resume" onclick={() => mqttFeed.resume()}>
+        <Icon name="play" size={14} />{t().messages.resume}
+        {#if mqttFeed.missed}<span class="badge">{plural(t().messages.missed, mqttFeed.missed)}</span>{/if}
       </button>
-      <button
-        class="btn"
-        type="button"
-        data-action="publish"
-        aria-expanded={mqttFeed.publishing}
-        onclick={() => (mqttFeed.publishing = !mqttFeed.publishing)}
-      >
-        <Icon name="send" size={14} />{t().messages.write}
+    {:else}
+      <button class="btn" type="button" data-action="pause" onclick={() => mqttFeed.pause()}>
+        <Icon name="pause" size={14} />{t().messages.pause}
       </button>
-    </div>
-  </div>
+    {/if}
+    <button class="btn" type="button" data-action="export" disabled={!matching.length} onclick={save}>
+      <Icon name="download" size={14} />{t().common.export}
+    </button>
+    <button class="btn" type="button" data-action="clear" disabled={!mqttFeed.feed.items.length} onclick={clear}>
+      <Icon name="trash" size={14} />{t().messages.clear}
+    </button>
+    <button
+      class="btn"
+      type="button"
+      data-action="publish"
+      aria-expanded={mqttFeed.publishing}
+      onclick={() => (mqttFeed.publishing = !mqttFeed.publishing)}
+    >
+      <Icon name="send" size={14} />{t().messages.write}
+    </button>
+  </PageHead>
 
   {#if problem !== null}<p class="error" role="alert">{explain(t(), problem)}</p>{/if}
+
+  <SavedFile file={exported} error={exportError} onclose={() => (exported = exportError = null)} />
 
   <div class="toolbar">
     <input
@@ -127,6 +145,12 @@
       checked={mqttFeed.retainedOnly}
       onchange={(v) => (mqttFeed.retainedOnly = v)}
     />
+    <Toggle
+      label={t().messages.noise}
+      hint={t().messages.noiseHint}
+      checked={mqttFeed.noise}
+      onchange={(v) => (mqttFeed.noise = v)}
+    />
     <Toggle label={t().messages.autoScroll} checked={mqttFeed.follow} onchange={(v) => (mqttFeed.follow = v)} />
   </div>
 
@@ -136,6 +160,8 @@
         <div class="pin" data-topic={pin.topic}>
           <Icon name="pin" size={13} />
           <span class="topic mono" title={pin.topic}>{shortTopic(pin.topic, prefix)}</span>
+          {const node = $derived(mqttFeed.nameOf(pin.topic))}
+          {#if node}<span class="node">{node}</span>{/if}
           <span class="payload mono">
             {#if pin.message?.payload != null}<Payload text={pin.message.payload.replace(/\s+/g, " ").slice(0, 400)} />{/if}
           </span>
@@ -186,23 +212,6 @@
   .view.messages {
     gap: 12px;
   }
-  .summary {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 2px 0 0;
-  }
-  .dot {
-    margin-right: 2px;
-    vertical-align: 1px;
-  }
-  .head-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-  }
   .badge {
     padding: 0 6px;
     border-radius: 9px;
@@ -244,6 +253,10 @@
     white-space: nowrap;
     color: var(--text);
     font-weight: 500;
+  }
+  .pin .node {
+    flex-shrink: 0;
+    font-size: 12.5px;
   }
   .pin .payload {
     flex: 1;

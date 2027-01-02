@@ -36,8 +36,7 @@ impl DeviceInfo {
     /// Where it is attached: the bus and the hub-port chain (`1-2.3`), stable across a
     /// re-enumeration on the same port.
     pub fn location(&self) -> String {
-        let ports: Vec<String> = self.info.port_chain().iter().map(u8::to_string).collect();
-        format!("{}-{}", self.info.bus_id(), ports.join("."))
+        location(&self.info)
     }
 
     /// The device's USB serial number (ST derives it from the chip's unique id), if the OS
@@ -52,13 +51,30 @@ impl DeviceInfo {
     }
 }
 
-/// The STM32 ROM DFU bootloaders attached now.
-pub fn list() -> Result<Vec<DeviceInfo>> {
-    let devices = nusb::list_devices().wait().map_err(|e| Error::Usb {
+fn location(info: &nusb::DeviceInfo) -> String {
+    let ports: Vec<String> = info.port_chain().iter().map(u8::to_string).collect();
+    format!("{}-{}", info.bus_id(), ports.join("."))
+}
+
+fn devices() -> Result<impl Iterator<Item = nusb::DeviceInfo>> {
+    nusb::list_devices().wait().map_err(|e| Error::Usb {
         context: "listing USB devices",
         source: e.into(),
-    })?;
-    Ok(devices
+    })
+}
+
+/// The USB serial numbers of the devices with these ids (vendor, product), and where each is attached
+/// ([`DeviceInfo::location`]): a board that reboots into its bootloader is another device there.
+pub fn attached((vendor, product): (u16, u16)) -> Result<Vec<(String, String)>> {
+    Ok(devices()?
+        .filter(|d| (d.vendor_id(), d.product_id()) == (vendor, product))
+        .filter_map(|d| Some((d.serial_number()?.to_string(), location(&d))))
+        .collect())
+}
+
+/// The STM32 ROM DFU bootloaders attached now.
+pub fn list() -> Result<Vec<DeviceInfo>> {
+    Ok(devices()?
         .filter(|d| d.vendor_id() == VID && d.product_id() == PID)
         .map(|info| DeviceInfo { info })
         .collect())

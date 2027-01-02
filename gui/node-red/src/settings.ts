@@ -46,7 +46,8 @@ export function settings(config: Config, here: string): Record<string, unknown> 
 
     editorTheme: {
       page: { title: "TOWER Flows", scripts: path.join(here, "editor.js") },
-      header: { title: "Flows" },
+      // The page around it says Flows already; here it says whose editor this is.
+      header: { title: "Node-RED" },
       // The app shows its own first steps, and it is not Node-RED's version that the user updates.
       tours: false,
       projects: { enabled: false },

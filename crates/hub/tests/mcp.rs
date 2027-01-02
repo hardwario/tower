@@ -304,6 +304,8 @@ fn the_read_tools() {
             "get_gateway",
             "list_nodes",
             "get_node",
+            "get_history",
+            "list_rules",
             "get_mqtt_log",
             "get_gateway_log",
             "list_devices",
@@ -636,6 +638,79 @@ fn pair_read_switch_rename_remove() {
     );
     assert!(qos.contains("'qos' is 0 to 1"), "{qos}");
     assert!(service.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_rule_by_an_assistant_and_what_came_of_it() {
+    // The whole of it: its folder is there for as long as the rules are kept in it.
+    let running = start(|s| s.api.allow_control = true);
+    let port = running.port;
+    wait_for_the_network(port);
+    let relay = node_of_kind(port, "actuator");
+    let rule = json!({
+        "name": "Say it",
+        "when": { "kind": "becomes", "addr": relay, "prop": "power-relay", "op": "is", "value": true },
+        "then": [{ "kind": "notify", "text": "The relay is on." }],
+    });
+    // Checked against what the node has.
+    let mut wrong = rule.clone();
+    wrong["when"]["prop"] = json!("co2");
+    let why = call_fails(port, "save_rule", json!({ "rule": wrong }));
+    assert!(why.contains("co2"), "{why}");
+
+    let kept = call(port, "save_rule", json!({ "rule": rule }))["saved"].clone();
+    let id = kept["id"].as_str().unwrap().to_string();
+    assert_eq!(kept["enabled"], true);
+    let rules = call(port, "list_rules", json!({}));
+    assert_eq!(rules["rules"], json!([kept]));
+    assert!(rules["names"][&relay].is_string(), "{rules}");
+
+    // It waits for the relay; then once more, by hand.
+    let set = |on: bool| {
+        let args = json!({ "node": relay, "property": "power-relay", "value": on, "wait_s": 10 });
+        assert_eq!(call(port, "set_property", args)["confirmed"], true);
+    };
+    let told = || {
+        let rules = call(port, "list_rules", json!({}));
+        let log = rules["log"].as_array().unwrap();
+        log.iter()
+            .filter(|line| line["what"] == "notify" && line["rule"] == *id)
+            .count()
+    };
+    set(false);
+    // The history has one value for each second.
+    std::thread::sleep(Duration::from_millis(1100));
+    set(true);
+    wait_for(5, "the rule", || told() == 1);
+    call(port, "run_rule", json!({ "id": id }));
+    wait_for(5, "the rule by hand", || told() == 2);
+    call(port, "delete_rule", json!({ "id": id }));
+    assert_eq!(call(port, "list_rules", json!({}))["rules"], json!([]));
+    call_fails(port, "run_rule", json!({ "id": id }));
+
+    // What the relay and a thermometer were meanwhile.
+    let history = |node: &str, property: &str| {
+        call(
+            port,
+            "get_history",
+            json!({ "node": node, "property": property, "hours": 1 }),
+        )
+    };
+    wait_for(10, "the history of the relay", || {
+        let said = history(&relay, "power-relay");
+        said["min"] == 0.0 && said["max"] == 1.0
+    });
+    let climate = node_of_kind(port, "climate");
+    wait_for(10, "the history of a temperature", || {
+        history(&climate, "temperature/climate")["points"][0]["mean"].is_number()
+    });
+    assert_eq!(history(&climate, "temperature/climate")["unit"], "°C");
+    assert!(history(&relay, "button")["events"].is_array());
+    wait_for(10, "the history of a signal", || {
+        history(&climate, "radio/signal")["max"]
+            .as_f64()
+            .is_some_and(|dbm| dbm < 0.0)
+    });
 }
 
 #[test]

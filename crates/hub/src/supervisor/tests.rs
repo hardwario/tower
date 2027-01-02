@@ -9,13 +9,13 @@ use tower_host::port::OpenError;
 use tower_mqtt::bridge::Device;
 use tower_mqtt::broker::BrokerError;
 use tower_mqtt::config::ConfigError;
-use tower_mqtt::engine::Input;
+use tower_mqtt::engine::{Input, Leave};
 use tower_mqtt::probe::Wanted;
 use tower_mqtt::serial::Outbound;
 
 use super::*;
 use crate::console::Cable;
-use crate::devices::{Described, DeviceError, Role};
+use crate::devices::{Described, DeviceError, LoadedImage, Role};
 use crate::scenario::{Scenario, SimCmd};
 use crate::simulate::{FakeDongle, SimRequest, device_info};
 use crate::state::LinkState;
@@ -198,7 +198,7 @@ impl Bench {
     /// End the running bridge's engine as a crash would: nobody asked for it.
     fn crash(&self, usb_serial: &str) {
         self.with(usb_serial, |d| {
-            let stop = Input::Stop { clear: false };
+            let stop = Input::Stop(Leave::Everything);
             d.engine.as_ref().unwrap().send(stop).unwrap();
         });
     }
@@ -495,6 +495,31 @@ fn a_refused_choice_changes_nothing() {
     rig.wait_running(A);
     assert_eq!(rig.saved().as_deref(), Some(A));
     assert_eq!((bench.starts(A), bench.starts(B)), (1, 0));
+    rig.end();
+}
+
+#[test]
+fn the_gateway_steps_aside_for_the_flash_of_its_dongle() {
+    let bench = Bench::new(&[("/dev/a", A), ("/dev/b", B)]);
+    let rig = Rig::new(&bench, Some(A));
+    rig.wait_running(A);
+    // A stack at the end of the RAM, and the program right behind its two vectors.
+    let program = [0x2000_5000u32, 0x0800_0009, 0].map(u32::to_le_bytes).concat();
+    let image = LoadedImage::own("mine.bin".into(), program).unwrap();
+    let mut steps = Vec::new();
+
+    // There is no board behind the port, so the flash fails there; by then the gateway was off it.
+    let failed = (rig.hub.flash_device("/dev/a", &image, &mut |step| {
+        steps.push((step, rig.hub.state().gateway()));
+    }))
+    .unwrap_err();
+    assert_ne!(failed.code(), "held_by_gateway", "{failed}");
+    for (_, gateway) in &steps {
+        assert!(matches!(gateway, GatewayState::Flashing { port, .. } if port == "/dev/a"));
+    }
+    assert!(!rig.hub.is_flashing());
+    rig.wait_running(A);
+    assert_eq!((bench.starts(A), bench.starts(B)), (2, 0));
     rig.end();
 }
 

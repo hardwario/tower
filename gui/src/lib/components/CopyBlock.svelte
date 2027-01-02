@@ -1,27 +1,28 @@
 <script lang="ts">
-  import { t } from "../i18n/index.svelte";
-  import Icon from "./Icon.svelte";
-  let { label, text }: { label?: string; text: string } = $props();
-  let copied = $state(false);
+  // A text to use elsewhere (a command, a configuration), with a button that copies it.
+  import CopyButton from "./CopyButton.svelte";
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-      setTimeout(() => (copied = false), 2000);
-    } catch (e) {
-      console.error(e);
-    }
-  }
+  let {
+    label,
+    text,
+    from,
+    tall = false,
+  }: {
+    label?: string;
+    text: string;
+    /** What is copied in place of the text, which leaves a secret out. */
+    from?: () => Promise<string>;
+    /** Many lines: a part of them shows, the rest scrolls. */
+    tall?: boolean;
+  } = $props();
 </script>
 
 <div class="block">
   {#if label}<div class="label muted">{label}</div>{/if}
   <div class="row">
-    <pre class="mono">{text}</pre>
-    <button class="btn ghost" onclick={copy} title={t().common.copy} aria-label="{t().common.copy} {label ?? ''}">
-      <Icon name={copied ? "check" : "copy"} size={14} />
-    </button>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (a tall one is scrolled with the keys) -->
+    <pre class={["mono", { tall }]} tabindex={tall ? 0 : undefined}>{text}</pre>
+    <CopyButton {text} {from} {label} />
   </div>
 </div>
 
@@ -46,9 +47,14 @@
     padding: 7px 10px;
     border-radius: var(--radius-sm);
     background: var(--surface-2);
-    overflow-x: auto;
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     -webkit-user-select: text;
     user-select: text;
+  }
+  .tall {
+    overflow: auto;
+    white-space: pre;
+    max-height: 320px;
   }
 </style>

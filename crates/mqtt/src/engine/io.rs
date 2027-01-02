@@ -85,11 +85,20 @@ pub enum Input {
     /// 1 Hz housekeeping (timeouts, stats refresh, pairing countdown).
     Tick,
     /// The bridge ends here, the last input it takes: say so to the subscribers, as the last will does
-    /// when it crashes. (A connection closed in order has none.) With `clear`, take back everything else
-    /// it keeps on the broker too, where another gateway follows it.
-    Stop {
-        clear: bool,
-    },
+    /// when it crashes. (A connection closed in order has none.)
+    Stop(Leave),
+}
+
+/// What an ending bridge leaves on the broker, beside its status `offline`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    /// All that it keeps there: nobody follows it.
+    Everything,
+    /// The nodes in Home Assistant alone, for a bridge that follows it on the same dongle: taken away and
+    /// brought back, they would lose what was made of them there.
+    Devices,
+    /// Another gateway follows it.
+    Nothing,
 }
 
 /// What a front end in this process can ask for.

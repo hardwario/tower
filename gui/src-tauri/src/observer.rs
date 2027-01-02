@@ -8,8 +8,9 @@ use tauri::{AppHandle, Emitter};
 use tower_hub::console::{ConsoleLine, ConsoleState};
 use tower_hub::flows::{FlowsLine, FlowsState};
 use tower_hub::payload::{self, Pairing};
+use tower_hub::rules::{Rule, RuleLine};
 use tower_hub::state::{
-    BrokerState, EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample,
+    ApiState, BrokerState, EventSample, GatewayState, LinkState, NodeState, ServiceState, StateSample,
 };
 use tower_hub::{MqttMessage, Observer, Settings};
 
@@ -59,6 +60,30 @@ impl AppObserver {
     }
 }
 
+/// What is known of a property table, sent when it comes (`Snapshot::tables` has those known before).
+#[derive(Clone, serde::Serialize)]
+struct Table {
+    fingerprint: String,
+    table: payload::Table,
+}
+
+/// A set that will not reach its node.
+#[derive(Clone, serde::Serialize)]
+struct Rejected {
+    addr: u32,
+    prop: String,
+    #[serde(flatten)]
+    rejected: payload::Rejected,
+}
+
+/// A piece of the answer to a line of a node's shell; `get_node_shell` has the whole.
+#[derive(Clone, serde::Serialize)]
+struct NodeShell {
+    addr: u32,
+    id: String,
+    done: bool,
+}
+
 /// The gateway's retained status and statistics, sent together on every refresh.
 #[derive(Clone, serde::Serialize)]
 struct Status {
@@ -90,6 +115,10 @@ impl Observer for AppObserver {
         self.emit("broker-state", broker);
     }
 
+    fn api(&self, _: &ServiceState, api: &ApiState) {
+        self.emit("api-state", api);
+    }
+
     fn registry(&self, _: &ServiceState, nodes: &[NodeState]) {
         self.emit("nodes", nodes);
     }
@@ -100,6 +129,26 @@ impl Observer for AppObserver {
 
     fn node_event(&self, _: &ServiceState, event: &EventSample) {
         self.emit("node-event", event);
+    }
+
+    fn radio(&self, _: &ServiceState, sample: &StateSample) {
+        self.emit("radio", sample);
+    }
+
+    fn table(&self, _: &ServiceState, fingerprint: u32, table: &payload::Table) {
+        let fingerprint = tower_hub::tables::hex(fingerprint);
+        let table = table.clone();
+        self.emit("node-table", Table { fingerprint, table });
+    }
+
+    fn rejected(&self, _: &ServiceState, addr: u32, prop: &str, rejected: &payload::Rejected) {
+        let (prop, rejected) = (prop.to_string(), rejected.clone());
+        self.emit("set-rejected", Rejected { addr, prop, rejected });
+    }
+
+    fn shell(&self, _: &ServiceState, addr: u32, rsp: &payload::ShellRsp) {
+        let (id, done) = (rsp.id.clone(), rsp.done);
+        self.emit("node-shell", NodeShell { addr, id, done });
     }
 
     fn pairing(&self, _: &ServiceState, pairing: &Pairing) {
@@ -125,6 +174,14 @@ impl Observer for AppObserver {
     fn console(&self, _: &ServiceState, console: Option<&ConsoleState>, new: &[ConsoleLine]) {
         let (console, lines) = (console.cloned(), new.to_vec());
         self.emit("console", Console { console, lines });
+    }
+
+    fn rules(&self, _: &ServiceState, rules: &[Rule]) {
+        self.emit("rules", rules);
+    }
+
+    fn rule_log(&self, _: &ServiceState, new: &[RuleLine]) {
+        self.emit("rule-log", new);
     }
 
     fn flows(&self, _: &ServiceState, flows: &FlowsState) {

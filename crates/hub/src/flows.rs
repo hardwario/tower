@@ -18,14 +18,13 @@
 //!
 //! Who may open it: `docs/security-model.md`.
 
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tower_host::term::sanitize_line;
@@ -34,13 +33,12 @@ use tower_mqtt::tls::Target;
 
 use crate::Paths;
 use crate::error::Error;
+use crate::lines::{Line, now_ms};
 use crate::msg::{HubMsg, Reply};
 use crate::settings::{Language, generate_token};
 
 /// The port Node-RED is known by; when it is taken, the program looks for another.
 const PORT: u16 = 1880;
-/// The log lines kept for the page.
-const LOG_LINES: usize = 500;
 /// The longest log line kept, in bytes: a node may log a whole message.
 const LINE_LENGTH: usize = 4096;
 /// How often the thread looks at the child.
@@ -99,10 +97,10 @@ pub enum FlowsWhy {
 }
 
 /// A line of the log: Node-RED's, its nodes', or ours about them.
+pub type FlowsLine = Line<FlowsSaid>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FlowsLine {
-    pub seq: u64,
-    pub ts_ms: u64,
+pub struct FlowsSaid {
     pub level: FlowsLevel,
     pub text: String,
 }
@@ -121,49 +119,6 @@ pub enum FlowsLevel {
 pub enum FlowsPage {
     Editor,
     Dashboard,
-}
-
-/// The last [`LOG_LINES`] lines, numbered.
-#[derive(Default)]
-pub(crate) struct FlowsLog {
-    lines: VecDeque<FlowsLine>,
-    last: u64,
-}
-
-impl FlowsLog {
-    /// Number and keep `new`; answers it as kept.
-    pub(crate) fn push(&mut self, new: Vec<Entry>) -> Vec<FlowsLine> {
-        let mut kept = Vec::with_capacity(new.len());
-        for Entry { ts_ms, level, text } in new {
-            self.last += 1;
-            let line = FlowsLine {
-                seq: self.last,
-                ts_ms,
-                level,
-                text,
-            };
-            if self.lines.len() == LOG_LINES {
-                self.lines.pop_front();
-            }
-            self.lines.push_back(line.clone());
-            kept.push(line);
-        }
-        kept
-    }
-
-    /// The lines after number `after` (all with `None`), oldest first.
-    pub(crate) fn since(&self, after: Option<u64>) -> Vec<FlowsLine> {
-        let after = after.unwrap_or(0);
-        self.lines.iter().filter(|l| l.seq > after).cloned().collect()
-    }
-}
-
-/// A log line without its number.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Entry {
-    ts_ms: u64,
-    level: FlowsLevel,
-    text: String,
 }
 
 /// The broker the flows use, as their MQTT node gets it.
@@ -373,7 +328,7 @@ struct Keeper {
     /// Ends in a row, each soon after its start.
     short: u32,
     /// Log lines not handed on yet, and when the last ones were.
-    log: Vec<Entry>,
+    log: Vec<(u64, FlowsSaid)>,
     logged: Instant,
 }
 
@@ -594,7 +549,7 @@ impl Keeper {
     }
 
     fn log(&mut self, level: FlowsLevel, text: &str) {
-        self.log.push(entry(level, text));
+        self.log.push((now_ms(), said(level, text)));
     }
 
     fn pass_log_on(&mut self) {
@@ -615,7 +570,7 @@ fn names_an_error(line: &str) -> bool {
 
 /// A log line as it is kept: several lines of text stay so (an error with its place in the code), with nothing
 /// that would act on a terminal, cut at [`LINE_LENGTH`].
-fn entry(level: FlowsLevel, text: &str) -> Entry {
+fn said(level: FlowsLevel, text: &str) -> FlowsSaid {
     let mut clean = (text.trim().lines())
         .map(sanitize_line)
         .collect::<Vec<_>>()
@@ -625,13 +580,7 @@ fn entry(level: FlowsLevel, text: &str) -> Entry {
         clean.truncate(end.unwrap_or(0));
         clean.push_str(" ...");
     }
-    Entry {
-        ts_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64),
-        level,
-        text: clean,
-    }
+    FlowsSaid { level, text: clean }
 }
 
 /// Node-RED itself.

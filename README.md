@@ -16,6 +16,11 @@ loaded over the wire (`tower flash`, or SWD); there is no over-the-air update pa
 the boards, the first node paired, its values on the screen and in MQTT. The rest of this page is
 for those who build TOWER.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/gui/manual/img/dashboard.en.dark.webp">
+  <img src="docs/gui/manual/img/dashboard.en.webp" alt="TOWER Playground, the desktop app: five nodes on its dashboard" width="760">
+</picture>
+
 ## Layout
 
 [The architecture](docs/architecture.md) is the page to read first: the parts, the data flow between a

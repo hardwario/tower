@@ -8,6 +8,7 @@
 
 import { api, on } from "./api";
 import { consoleStore } from "./console.svelte";
+import { live } from "./live.svelte";
 import { describeDue, flashFraction, type LastAnswer } from "./devices";
 import type { Device, FirmwareImage, FlashStep } from "./types";
 
@@ -30,6 +31,8 @@ export type Job = JobState &
 
 class Boards {
   list = $state.raw<Device[]>([]);
+  /** The ports in the order they were first seen: a board that restarts comes back to its place. */
+  private places = $state.raw<string[]>([]);
   /** Whether the list was read at least once. */
   loaded = $state(false);
   error = $state.raw<unknown>(null);
@@ -71,6 +74,8 @@ class Boards {
     }
     this.loaded = true;
     const ports = new Set(this.list.map((d) => d.port));
+    const fresh = [...ports].filter((port) => !this.places.includes(port));
+    if (fresh.length) this.places = [...this.places, ...fresh];
     for (const port of Object.keys(this.info)) if (!ports.has(port)) delete this.info[port];
     const now = Date.now();
     for (const d of this.list) {
@@ -158,15 +163,28 @@ class Boards {
     };
     const job = this.jobs[port] as Extract<Job, { kind: "flash" }>;
     try {
-      await api.flashFirmware(port, image.name);
+      const now = await api.flashFirmware(port, image);
       job.seconds = Math.round((Date.now() - begun) / 1000);
       job.fraction = 1;
       job.state = "done";
-      this.changed(port);
+      if (now !== port) this.moved(job, port, now);
+      this.changed(now);
     } catch (e) {
       job.error = e;
       job.state = "failed";
+      // The window stays open after all: the user sees what happened, and decides again.
+      live.closing = null;
     }
+  }
+
+  /** A Core Module r1 that was flashed in its bootloader has a serial port of its own now. */
+  private moved(job: Job, from: string, to: string): void {
+    job.device = { ...job.device, port: to, bootloader: false };
+    this.jobs[to] = job;
+    delete this.jobs[from];
+    this.places = this.places.filter((port) => port !== to).map((port) => (port === from ? to : port));
+    this.info[to] ??= { usb: null, described: null, error: null, checking: true, at: 0 };
+    void this.refresh();
   }
 
   async pair(device: Device, name: string): Promise<void> {
@@ -192,7 +210,8 @@ class Boards {
   get shown(): Device[] {
     const here = new Set(this.list.map((d) => d.port));
     const gone = Object.values(this.jobs).filter((job) => !here.has(job.device.port));
-    return [...this.list, ...gone.map((job) => job.device)];
+    const place = ({ port }: Device) => this.places.indexOf(port);
+    return [...this.list, ...gone.map((job) => job.device)].sort((a, b) => place(a) - place(b));
   }
 
   isPlugged(device: Device): boolean {

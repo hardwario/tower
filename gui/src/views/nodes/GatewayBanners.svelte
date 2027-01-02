@@ -1,9 +1,14 @@
 <script lang="ts">
   // What keeps the network from working, one banner per cause (docs/gui/design.md, *Banners*).
   import Banner from "../../lib/components/Banner.svelte";
+  import Demo from "../../lib/components/Demo.svelte";
   import UseAsGateway from "../../lib/components/UseAsGateway.svelte";
+  import { listens } from "../../lib/broker";
   import { fill, t } from "../../lib/i18n/index.svelte";
   import { live } from "../../lib/live.svelte";
+  import { nav } from "../../lib/nav.svelte";
+  import { installHelps } from "../../lib/status";
+  import { showMore } from "../settings/Connection.svelte";
 
   const g = $derived(live.gateway);
   const l = $derived(live.link);
@@ -12,9 +17,7 @@
 </script>
 
 <div class="banners">
-  {#if live.app?.simulated}
-    <Banner title={t().banners.simulatedTitle}>{t().banners.simulatedBody}</Banner>
-  {/if}
+  {#if live.app?.simulated}<Demo />{/if}
   {#if g.state === "asking" && g.dongles.length === 0}
     <Banner kind="warning" title={t().banners.plugTitle}>
       {chosen ? fill(t().banners.plugChosen, { serial: chosen }) : t().banners.plugBody}
@@ -31,20 +34,37 @@
         {/each}
       </ul>
     </Banner>
+  {:else if g.state === "flashing"}
+    <Banner title={t().banners.flashingTitle}>{t().banners.flashingBody}</Banner>
   {:else if g.state === "busy"}
     <Banner kind="warning" title={t().banners.busyTitle}>{fill(t().banners.busyBody, { error: g.error })}</Banner>
   {:else if g.state === "refused"}
-    <Banner kind="error" title={t().banners.refusedTitle}>
+    {const port = $derived(installHelps(g))}
+    {#snippet install()}
+      <button class="btn primary" type="button" data-action="install-gateway" onclick={() => port && nav.openBoard(port, "flash")}>
+        {t().devices.installGateway}
+      </button>
+    {/snippet}
+    <Banner
+      kind="error"
+      title={t().banners.refusedTitle}
+      actions={port ? install : undefined}
+    >
       {fill(t().banners.refused[g.why], { reason: g.reason })}
     </Banner>
   {:else if g.state === "lost" && !(g.why === "broker" && b.state === "error")}
     <!-- A broker that did not start says so itself, below. -->
-    <Banner kind="error" title={t().banners.lostTitle}>{fill(t().banners.lost[g.why], { error: g.error })}</Banner>
+    <Banner kind="error" title={t().banners.lostTitle}>{fill(t().banners.lost[g.why], { port: listens(live.settings?.broker.bind ?? "").port, error: g.error })}</Banner>
   {:else if g.state === "off" && live.status?.state === "degraded"}
     <Banner kind="warning" title={t().banners.degradedTitle}>{t().banners.degradedBody}</Banner>
   {/if}
   {#if b.state === "error"}
-    <Banner kind="error" title={t().banners.brokerTitle}>{fill(t().banners.lost.broker, { error: b.message })}</Banner>
+    {#snippet changePort()}
+      <button class="btn" type="button" data-action="change-port" onclick={() => (showMore(), nav.open("settings"))}>{t().banners.changePort}</button>
+    {/snippet}
+    <Banner kind="error" title={t().banners.brokerTitle} actions={changePort}>
+      {fill(t().banners.lost.broker, { port: listens(live.settings?.broker.bind ?? "").port, error: b.message })}
+    </Banner>
   {/if}
   {#if l.state === "schema_mismatch"}
     <Banner kind="error" title={t().banners.mismatchTitle}>
@@ -63,6 +83,9 @@
     flex-direction: column;
     gap: 8px;
   }
+  .banners:not(:has(*)) {
+    display: none;
+  }
   .dongles {
     display: flex;
     flex-direction: column;
@@ -79,8 +102,5 @@
   }
   .which {
     overflow-wrap: anywhere;
-  }
-  .banners:empty {
-    display: none;
   }
 </style>

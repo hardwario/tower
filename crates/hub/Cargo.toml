@@ -25,6 +25,8 @@ heapless.workspace = true
 # The simulated dongle keeps the real one's limits (its registry's size, its queue's), and
 # a full queue's answer names them.
 tower-gateway.workspace = true
+# What the rules do.
+tower-rules.workspace = true
 # The settings' local backup stamp.
 chrono.workspace = true
 # The REST API token, the link's client id.
@@ -34,6 +36,8 @@ rumqttc.workspace = true
 # `rc`: the snapshot shares the settings (`Arc<Settings>`) and serializes them.
 serde = { workspace = true, features = ["std", "rc"] }
 serde_json.workspace = true
+# What the nodes said, on disk (`history`).
+rusqlite.workspace = true
 # The simulation's scenario files in YAML.
 serde-saphyr.workspace = true
 tracing.workspace = true

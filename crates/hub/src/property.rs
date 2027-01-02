@@ -67,6 +67,16 @@ pub(crate) struct CheckedSet {
     pub wait: Duration,
 }
 
+/// The property `property` of `node` (its registry row, `None` when the gateway has no node `addr`).
+pub(crate) fn find(node: Option<&payload::Node>, addr: u32, property: &str) -> Result<&'static Prop, Error> {
+    let node = node.ok_or(Error::UnknownNode(addr))?;
+    let table = node.known_table().ok_or(Error::KindUnknown(addr))?;
+    table.prop_named(property).ok_or_else(|| Error::NoSuchProperty {
+        kind: table.name,
+        property: property.to_string(),
+    })
+}
+
 /// Check a set of `property` of `node` (its registry row, `None` when the gateway has no node
 /// `addr`) to `raw`, as the bridge would check it: a node whose table is known, a property in that
 /// table that can be set, a value it takes, and the bridge's serial link to the dongle up (it
@@ -78,12 +88,7 @@ pub(crate) fn check(
     property: &str,
     raw: &Value,
 ) -> Result<CheckedSet, Error> {
-    let node = node.ok_or(Error::UnknownNode(addr))?;
-    let table = node.known_table().ok_or(Error::KindUnknown(addr))?;
-    let prop = table.prop_named(property).ok_or_else(|| Error::NoSuchProperty {
-        kind: table.name,
-        property: property.to_string(),
-    })?;
+    let prop = find(node, addr, property)?;
     settable(prop).map_err(|why| Error::NotSettable {
         property: prop.name,
         why,
@@ -92,9 +97,9 @@ pub(crate) fn check(
     if status.is_some_and(|s| s.state != payload::GatewayState::Online) {
         return Err(Error::SerialDown);
     }
-    let wait = match node.class {
-        payload::Class::Sleeping => Duration::ZERO,
-        payload::Class::Listening => LISTENING_WAIT,
+    let wait = match node.map(|n| n.class) {
+        Some(payload::Class::Listening) => LISTENING_WAIT,
+        _ => Duration::ZERO,
     };
     Ok(CheckedSet { prop, wire, wait })
 }

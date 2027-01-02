@@ -108,7 +108,7 @@ What every taf app does, so a user meets the same device whatever it measures:
   property table (no hand-written setting list, no key collisions). A setting other than `band` can be set over the radio too; `band`, where the node looks for a gateway when it pairs over the air, is console only (a pairing over the cable sets it, too). A change holds
   from the moment it is made, also of a period that runs (a shorter one does not wait for the old one to end).
 - **Downlinks**: `Set` (a control or a setting; a setting is stored before the app hears of it),
-  `Time`, `Describe` (the bridge asks a node it does not know yet), `Table` (the bridge asks for the
+  `Time`, `Describe` (the bridge asks a node whose description or values it does not have yet), `Table` (the bridge asks for the
   property table, *A node describes itself*) and remote shell lines. Every
   set is confirmed by a report, also one that changed nothing; the report of a control waits until
   the app has applied the set (it asks for the next one, `taf::next_change`), so that it carries the new

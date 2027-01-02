@@ -29,6 +29,10 @@ serde_json.workspace = true
 sys-locale = "0.3"
 # Opens the browser at Node-RED's editor and its dashboard, and at the links in them.
 open = "5.4"
+# The login items of the three systems.
+auto-launch = "0.6"
+# The notifications of a rule.
+notify-rust = "4.19"
 tracing.workspace = true
 # stderr and a daily rolling file in the data folder's logs/.
 tracing-appender = "0.2"

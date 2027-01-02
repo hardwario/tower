@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { tokens, pretty } from "./json-tokens";
 import {
-  again, isNodeTopic, isRequestTopic, normalizePrefix, publishable, repeatable, shortTopic, textMatches, topicMatches,
+  addrOf, again, isRequestTopic, normalizePrefix, publishable, repeatable, shortTopic, textMatches, topicMatches,
 } from "./topic-filter";
 import type { MqttMessage } from "./types";
 
@@ -42,6 +42,7 @@ describe("topic filter", () => {
     expect(textMatches("", m, "tower/")).toBe(true);
     expect(textMatches("CLICK count", m, "tower/")).toBe(true);
     expect(textMatches("click relay", m, "tower/")).toBe(false);
+    expect(textMatches("Hall click", m, "tower/", "Hallway")).toBe(true);
     // A colour is a word, not a filter.
     expect(textMatches("#00ff00", { ...m, payload: '{"value":"#00ff00"}' }, "tower/")).toBe(true);
     expect(textMatches("nodes/+/event/#", m, "tower/")).toBe(true);
@@ -54,8 +55,10 @@ describe("topic filter", () => {
     expect(isRequestTopic("tower/nodes/0x1/shell/req", "tower/")).toBe(true);
     expect(isRequestTopic("tower/nodes/0x1/state/power-relay", "tower/")).toBe(false);
     expect(isRequestTopic("other/gateway/cmd", "tower/")).toBe(false);
-    expect(isNodeTopic("tower/nodes/0x1/state/x", "tower/", "0x1")).toBe(true);
-    expect(isNodeTopic("tower/nodes/0x10/state/x", "tower/", "0x1")).toBe(false);
+    expect(addrOf("tower/nodes/0x1/state/x", "tower/")).toBe("0x1");
+    expect(addrOf("tower/nodes/0x10", "tower/")).toBe("0x10");
+    expect(addrOf("tower/gateway/stats", "tower/")).toBe(null);
+    expect(addrOf("other/nodes/0x1", "tower/")).toBe(null);
     expect(publishable("a/b")).toBe(true);
     expect(publishable("a/+")).toBe(false);
     expect(publishable("")).toBe(false);

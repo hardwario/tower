@@ -1,9 +1,12 @@
 # The long searches for what the fixed tests do not know, once a week and on demand
-# (docs/test-strategy.md). Each is a recipe anybody can run (`just sim`, `just fuzz`, `just mutants`):
+# (docs/test-strategy.md). Each is a recipe anybody can run (`just sim`, `just gui walk`, `just fuzz`,
+# `just mutants`):
 #
 # - sim: the simulated radio network (crates/sim, docs/firmware/simulation.md) with other random
 #   faults every week. A failing run is named by its number, which makes the same run again on any
 #   computer (`just sim 1 <number>`).
+# - walk: random users on the pages of TOWER Playground (gui/scripts/ui-walk.ts), others every week. A failing
+#   walk is named by its number, too (`just gui walk 1 <number>`).
 # - fuzz: coverage-guided fuzzing of the shared crates (fuzz/: cargo-fuzz + libFuzzer, see
 #   docs/fuzzing.md), 10 minutes per target from the seeds (fuzz/seeds/<target>, and `just fuzz-seeds`). A
 #   crash, a hang (-timeout) or an out-of-memory fails that target's job and uploads
@@ -67,6 +70,36 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: just sim 1500 "$((RUN_NUMBER * 100000))"
 
+  walk:
+    name: random users in ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, webkit]
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+      - run: npm ci
+      - name: Install WebKit
+        if: matrix.browser == 'webkit'
+        run: npx playwright-core install --with-deps webkit
+      - name: 200 walks
+        env:
+          BROWSER: ${{ matrix.browser }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: node scripts/ui-walk.ts 200 "$((RUN_NUMBER * 1000))" "--$BROWSER"
+
   fuzz:
     name: fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest
@@ -74,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [protocol_frames, protocol_radio, protocol_table, kv_store, shell_kernels, radio_kernels, net_kernels]
+        target: [protocol_frames, protocol_radio, protocol_table, kv_store, shell_kernels, radio_kernels, net_kernels, rules_engine]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

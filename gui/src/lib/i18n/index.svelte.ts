@@ -1,7 +1,6 @@
 import { cs } from "./cs";
 import { en, type Messages } from "./en";
 import type { Plural } from "./plural";
-import type { DateFormat, DecimalSeparator, TimeFormat } from "../types";
 
 // `sk`, `de` and `pl` come in phase 7 (D29).
 export type Lang = "en" | "cs";
@@ -24,9 +23,6 @@ function webviewLang(): Lang {
 
 class I18n {
   lang = $state<Lang>(webviewLang());
-  dateFormat = $state<DateFormat>("auto");
-  timeFormat = $state<TimeFormat>("auto");
-  decimal = $state<DecimalSeparator>("auto");
 
   get m(): Messages {
     return DICTS[this.lang];
@@ -59,16 +55,6 @@ export function fill(template: string, vars: Record<string, string | number>): s
 
 const rulesCache = new Map<string, Intl.PluralRules>();
 
-/** A number with the chosen decimal separator (as `separated` in format.ts). */
-function number(f: Intl.NumberFormat, v: number): string {
-  if (i18n.decimal === "auto") return f.format(v);
-  const decimal = i18n.decimal === "comma" ? "," : ".";
-  return f
-    .formatToParts(v)
-    .map((p) => (p.type === "decimal" ? decimal : p.type === "group" && p.value === decimal ? "\u202f" : p.value))
-    .join("");
-}
-
 /** Pick the plural form for `n` and fill `{n}` (locale formatted) and `vars`. */
 export function plural(forms: Plural, n: number, vars: Record<string, string | number> = {}): string {
   const locale = i18n.locale;
@@ -79,7 +65,7 @@ export function plural(forms: Plural, n: number, vars: Record<string, string | n
   }
   const category = rules.select(n) as keyof Plural;
   const template = forms[category] ?? forms.other;
-  return fill(template, { n: number(new Intl.NumberFormat(locale), n), ...vars });
+  return fill(template, { n: n.toLocaleString(locale), ...vars });
 }
 
 export function resolveLang(pref: LanguagePref, system: Lang | undefined): Lang {

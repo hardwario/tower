@@ -66,6 +66,9 @@ pub(crate) struct GatewayOpts {
     /// MQTT topic prefix.
     #[arg(long, env = "TOWER_MQTT_PREFIX", default_value = "tower/")]
     pub prefix: String,
+    /// Tell Home Assistant about the nodes, which then adds them by itself (MQTT discovery).
+    #[arg(long)]
+    pub home_assistant: bool,
     /// Run on a simulated dongle with a node of each kind instead of a real one: to see the
     /// screen, or to try an MQTT client, without hardware. A FILE is a scenario of your own
     /// (docs/gui/simulate.md).
@@ -106,6 +109,7 @@ impl GatewayOpts {
             reset: self.reset,
             client_id: None,
             tables: Paths::resolve(None, false).map(|p| p.tables()),
+            home_assistant: self.home_assistant,
         })
     }
 

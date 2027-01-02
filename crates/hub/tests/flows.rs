@@ -292,7 +292,7 @@ fn the_examples_work(hub: &ServiceHandle, port: u16, token: &str) {
     );
     let log = hub.state().flows_log(None);
     let bad: Vec<_> = (log.iter())
-        .filter(|l| l.level == FlowsLevel::Error || l.text.contains("missing types"))
+        .filter(|l| l.what.level == FlowsLevel::Error || l.what.text.contains("missing types"))
         .collect();
     assert!(bad.is_empty(), "{bad:?}");
 
@@ -300,7 +300,7 @@ fn the_examples_work(hub: &ServiceHandle, port: u16, token: &str) {
     assert_eq!(status(port, "GET /dashboard/%ff", &[]), 400);
     wait_for("line of it in the log", || {
         let log = hub.state().flows_log(None);
-        log.iter().any(|l| l.text.contains("GET /dashboard/%ff"))
+        log.iter().any(|l| l.what.text.contains("GET /dashboard/%ff"))
     });
 }
 
@@ -316,7 +316,7 @@ fn a_flow_that_ends_it_is_shown_and_not_run(hub: &ServiceHandle, port: u16, toke
     );
     let port = running(hub, true);
     let log = hub.state().flows_log(None);
-    let said = |what: &str| log.iter().any(|l| l.text.contains(what));
+    let said = |what: &str| log.iter().any(|l| l.what.text.contains(what));
     assert!(said("Node-RED ended: Error: bang"), "{log:?}");
     // The editor is there to repair it with; deploying runs the flows again.
     assert_eq!(status(port, "GET /flows", &[token]), 200);

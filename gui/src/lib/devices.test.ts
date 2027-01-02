@@ -4,26 +4,32 @@ import {
   describeDue,
   flashFraction,
   imagesFor,
-  kib,
+  firmwareOf,
   type LastAnswer,
   pairing,
-  pairingBroken,
   RECHECK_EVERY_MS,
+  standing,
 } from "./devices";
-import type { Described, Device, FirmwareImage } from "./types";
+import type { BoardKind, Described, Device, FirmwareImage } from "./types";
 
-function image(name: string): FirmwareImage {
-  return { name, size: 1024, modified_ms: null, board: name === "radio_gateway" ? "radio_dongle" : "core_module" };
+function image(firmware: string, board: BoardKind = "core_module"): FirmwareImage {
+  const name = board === "core_module_r1" ? `${firmware}-r1` : firmware;
+  return { name, firmware, size: 1024, modified_ms: null, board };
 }
 
-const SET = ["blinky", "radio_climate", "radio_gateway", "radio_button", "zeta"].map(image);
+const SET = [
+  ...["blinky", "radio_climate", "radio_button", "zeta"].map((name) => image(name)),
+  image("radio_gateway", "radio_dongle"),
+  image("radio_motion", "core_module_r1"),
+];
 
 describe("imagesFor", () => {
-  it("offers the gateway for a dongle and the rest for a Core Module, in order", () => {
+  it("offers what was built for the board, in order", () => {
     expect(imagesFor(SET, "radio_dongle").map((i) => i.name)).toEqual(["radio_gateway"]);
+    expect(imagesFor(SET, "core_module_r1").map((i) => i.name)).toEqual(["radio_motion-r1"]);
     expect(imagesFor(SET, "core_module").map((i) => i.name)).toEqual([
-      "radio_button",
       "radio_climate",
+      "radio_button",
       "blinky",
       "zeta",
     ]);
@@ -41,39 +47,62 @@ describe("flashFraction", () => {
 });
 
 describe("the board helpers", () => {
-  const core: Device = { port: "/dev/a", board: "core_module", usb_serial: null, gateway: false };
+  const core: Device = { port: "/dev/a", board: "core_module", usb_serial: null, gateway: false, bootloader: false };
+  const dongle: Device = { ...core, board: "radio_dongle", usb_serial: "bc-usb-dongle-1" };
   const node: Described = {
     state: "tower",
     role: "node",
     firmware: "radio_button",
-    version: "v1",
+    version: "v1.2.0",
     addr: "0x00000001",
     provisioned: false,
     paired_to: null,
   };
+  const gateway: Described = { ...node, role: "gateway", firmware: "radio_gateway" };
 
   it("offers what a board can do", () => {
-    const nothing = { flash: false, pair: false, reset: false, gateway: false };
-    expect(actions(core, node, "local")).toEqual({ ...nothing, flash: true, pair: true, reset: true });
-    expect(actions(core, { state: "silent" }, "local")).toEqual({ ...nothing, flash: true, reset: true });
-    expect(actions({ ...core, gateway: true }, null, "local")).toEqual(nothing);
-    expect(actions({ ...core, board: "core_module_r1" }, node, "local").flash).toBe(false);
+    const gateways = { flash: true, pair: false, reset: false, console: true };
+    expect(actions(core, node)).toEqual({ flash: true, pair: true, reset: true, console: true });
+    expect(actions(core, { state: "silent" }).pair).toBe(false);
+    expect(actions({ ...dongle, gateway: true }, null)).toEqual(gateways);
+    expect(actions({ ...core, bootloader: true }, { state: "bootloader" }).console).toBe(false);
   });
 
-  it("offers a free dongle with the gateway firmware as the gateway", () => {
-    const dongle: Device = { ...core, board: "radio_dongle", usb_serial: "bc-usb-dongle-1" };
-    const gateway: Described = { ...node, role: "gateway", firmware: "radio_gateway" };
-    expect(actions(dongle, gateway, "local").gateway).toBe(true);
-    expect(actions(dongle, gateway, "remote").gateway).toBe(false);
-    expect(actions({ ...dongle, gateway: true }, gateway, "local").gateway).toBe(false);
-    expect(actions({ ...dongle, usb_serial: null }, gateway, "local").gateway).toBe(false);
-    expect(actions(dongle, node, "local").gateway).toBe(false);
-    expect(actions(dongle, null, "local").gateway).toBe(false);
-    expect(actions({ ...core, usb_serial: "hio-core-module-1" }, gateway, "local").gateway).toBe(false);
+  const next = (device: Device, described: Described | null, mode: "local" | "remote" = "local") =>
+    standing(device, described, null, { mode, version: firmwareOf("1.2.0"), gateway: null }).next;
+
+  it("leads to firmware for a board that has none of ours", () => {
+    expect(next({ ...core, bootloader: true }, { state: "bootloader" })).toBe("firmware");
+    expect(next(core, { state: "silent" })).toBe("firmware");
+    expect(next(dongle, { state: "mismatch", what: "radio_gateway v0.1.0" })).toBe("firmware");
+    expect(next(dongle, node)).toBe("firmware");
+    expect(next(core, null)).toBe(null);
   });
 
-  it("writes sizes in kilobytes", () => {
-    expect(kib(166_776)).toBe(163);
+  it("offers a free dongle with the gateway's firmware as the gateway", () => {
+    expect(next(dongle, gateway)).toBe("use_as_gateway");
+    expect(next(dongle, gateway, "remote")).toBe(null);
+    expect(next({ ...dongle, usb_serial: null }, gateway)).toBe(null);
+    expect(next({ ...dongle, gateway: true }, null)).toBe("open_gateway");
+  });
+
+  it("leads a node to its pairing, its update and its page", () => {
+    const of = (paired: Parameters<typeof standing>[2], version = "1.2.0") =>
+      standing(core, node, paired, { mode: "local", version: firmwareOf(version), gateway: null });
+    expect(of({ kind: "none" }).next).toBe("pair");
+    expect(of({ kind: "orphan" })).toEqual({ key: "orphan", tone: "warn", next: "pair" });
+    expect(of({ kind: "lost_key", name: "kitchen" }).tone).toBe("warn");
+    expect(of({ kind: "here", name: "kitchen" })).toEqual({ key: "here", tone: "good", next: "open_node" });
+    expect(of({ kind: "here", name: "kitchen" }, "1.3.0").next).toBe("update");
+    expect(of({ kind: "credentials", gateway: "0xc0ffee" }).next).toBe(null);
+  });
+
+  it("offers the gateway's dongle the firmware of this app, once it has said that it has another", () => {
+    const of = (gateway: string | null) =>
+      standing({ ...dongle, gateway: true }, null, null, { mode: "local", version: firmwareOf("1.3.0"), gateway });
+    expect(of(null).key).toBe("gateway");
+    expect(of("v1.3.0")).toEqual({ key: "gateway", tone: "good", next: "open_gateway" });
+    expect(of("v1.2.0")).toEqual({ key: "gateway_outdated", tone: "good", next: "update" });
   });
 });
 
@@ -100,12 +129,6 @@ describe("pairing", () => {
     expect(pairing(board(null), null, [])).toEqual({ kind: "none" });
   });
 
-  it("flags the two records disagreeing", () => {
-    expect(pairingBroken({ kind: "orphan" })).toBe(true);
-    expect(pairingBroken({ kind: "lost_key", name: "x" })).toBe(true);
-    expect(pairingBroken({ kind: "here", name: "x" })).toBe(false);
-    expect(pairingBroken({ kind: "none" })).toBe(false);
-  });
 });
 
 describe("describeDue", () => {
