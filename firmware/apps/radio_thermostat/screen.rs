@@ -1,7 +1,8 @@
 //! The thermostat's screen on the LCD Module, in page mode: [`render`] draws the whole screen from
 //! [`SCREEN`] (what the regulator last showed, and the page the user is on) whenever the driver
-//! asks, band by band; [`Ui`] is the regulator task's side: it updates [`SCREEN`], shows it,
-//! turns button presses into setpoint steps and menu choices, and shows how an OTA pairing goes.
+//! asks, band by band; [`Ui`] is the regulator task's side: it updates [`SCREEN`], shows it, and
+//! turns button presses into setpoint steps and menu choices. The menu, the node's addresses, the
+//! pairing and the factory reset are [`tower::node_pages`]'.
 //!
 //! The main page (128 x 128, buttons below):
 //!
@@ -15,8 +16,7 @@
 //! ```
 //!
 //! Flash is short on this node (`docs/firmware/taf.md`, "RAM"): two fonts, the 16x32 digits (also
-//! drawn at twice their size, for a fifth of the 32x64 font's flash) and the 8x16 ASCII letters;
-//! the degree sign is drawn.
+//! drawn at twice their size, for a fifth of the 32x64 font's flash) and the 8x16 ASCII letters.
 
 use core::cell::RefCell;
 use core::fmt::{self, Write as _};
@@ -27,11 +27,13 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_time::{Duration, Instant};
 use log::{info, warn};
-use tower::hmi::fonts::{SPLEEN_16X32_NUMERIC, spleen_8x16};
-use tower::hmi::menu::{Item, Menu, MenuState, MenuStyle, Outcome, Values};
-use tower::hmi::{Align, Canvas, Color, Font, Image, Rect, TextStyle, image};
+use tower::hmi::fonts::SPLEEN_16X32_NUMERIC;
+use tower::hmi::menu::{Item, Menu, Values};
+use tower::hmi::value::{number, unit};
+use tower::hmi::{Canvas, Color, Image, Rect, TextStyle, image};
 use tower::i2c::I2cBus;
 use tower::modules::lcd::{self, Button, Event, Kind, Lcd, Paged};
+use tower::node_pages::{self as pages, LEFT, LINE, Pages, SMALL};
 use tower::storage::Nv;
 use tower::taf;
 use tower_protocol::props::{Fixed, thermostat};
@@ -45,23 +47,12 @@ const STEP: i16 = 5;
 /// A setpoint chosen with the buttons is applied this long after the last press: one save, one
 /// report, however many presses it took.
 const COMMIT: Duration = Duration::from_secs(3);
-/// The menu and the info page go back to the main page after this long without input.
-const IDLE: Duration = Duration::from_secs(30);
 
 // ---- what the screen shows ----------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Main,
-    Menu,
-    Info,
-    Notice(&'static str),
-}
-
-/// The regulator's state as the screen shows it, and the page.
+/// The regulator's state as the screen shows it.
 #[derive(Clone, Copy)]
 struct View {
-    page: Page,
     /// The room temperature, centi °C.
     temperature: Option<i32>,
     /// The setpoint in force, deci °C (`None`: off).
@@ -79,17 +70,14 @@ struct View {
 
 struct Screen {
     view: View,
-    menu: MenuState,
+    pages: Pages,
     /// When the setpoint being chosen is applied.
     commit_at: Option<Instant>,
-    /// When the page goes back to the main page.
-    page_until: Option<Instant>,
 }
 
 /// What [`render`] draws. Changed by the regulator's task between shows, never across an await.
 static SCREEN: Mutex<ThreadModeRawMutex, RefCell<Screen>> = Mutex::new(RefCell::new(Screen {
     view: View {
-        page: Page::Main,
         temperature: None,
         setpoint: None,
         editing: None,
@@ -99,33 +87,24 @@ static SCREEN: Mutex<ThreadModeRawMutex, RefCell<Screen>> = Mutex::new(RefCell::
         until: None,
         paired: false,
     },
-    menu: MenuState::new(&MENU),
+    pages: Pages::new(&MENU),
     commit_at: None,
-    page_until: None,
 }));
 
 // ---- the menu -----------------------------------------------------------------------------------
 
 const MODE: u16 = 1;
-const PAIR: u16 = 2;
-const INFO: u16 = 3;
-const RESET: u16 = 4;
 
-static RESET_MENU: Menu = Menu::new(
-    "Factory reset",
-    &[Item::back("Cancel"), Item::action("Reset now", RESET)],
-);
 static MENU: Menu = Menu::new(
     "Thermostat",
     &[
         Item::choice("Mode", MODE, thermostat::MODES),
-        Item::action("Pair", PAIR),
-        Item::action("Info", INFO),
-        Item::submenu("Reset", &RESET_MENU),
+        pages::PAIR,
+        pages::INFO,
+        pages::RESET,
         Item::back("Back"),
     ],
 );
-const MENU_STYLE: MenuStyle = MenuStyle::new(&LETTERS);
 
 /// The menu's one value, the mode (a choice applied by the regulator's task on `Changed`).
 struct ModeValue(Mode);
@@ -140,9 +119,6 @@ impl Values for ModeValue {
 
 // ---- drawing ------------------------------------------------------------------------------------
 
-/// The 8x16 letters, ASCII only (no `°`: [`degrees`] draws it).
-static LETTERS: Font = spleen_8x16::with(&[&spleen_8x16::ASCII]);
-const SMALL: TextStyle = TextStyle::new(&LETTERS);
 const DIGITS: TextStyle = TextStyle::new(&SPLEEN_16X32_NUMERIC);
 
 /// Shown in the status line while the thermostat calls for heat.
@@ -170,20 +146,11 @@ pub fn render(c: &mut Canvas<'_>) {
     SCREEN.lock(|s| {
         let mut s = s.borrow_mut();
         let v = s.view;
-        match v.page {
-            Page::Main => main_page(c, &v),
-            Page::Menu => s.menu.render(c, &ModeValue(v.mode), &MENU_STYLE),
-            Page::Info => info_page(c, &v),
-            Page::Notice(text) => {
-                c.clear(Color::White);
-                c.text(64, 56, text, &SMALL.align(Align::Center));
-            }
+        if !s.pages.render(c, &ModeValue(v.mode), |c, y| info_lines(c, y, &v)) {
+            main_page(c, &v);
         }
     })
 }
-
-/// The left margin of text (the 8x16 letters have no blank column on their left).
-const LEFT: i32 = 2;
 
 fn main_page(c: &mut Canvas<'_>, v: &View) {
     c.clear(Color::White);
@@ -219,17 +186,8 @@ fn main_page(c: &mut Canvas<'_>, v: &View) {
             c.fill_round_rect(Rect::new(68, 86, 60, 36), 4, Color::Black);
             style = style.color(Color::White);
         }
-        setpoint(c, 125, 88, deci, &style);
+        number(c, 125, 88, deci.into(), 1, &style);
     }
-}
-
-/// A setpoint (tenths) in the 16x32 digits, right-aligned at `right`, the point's cell narrowed
-/// (it is mostly blank): it fits beside `to 16:00`.
-fn setpoint(c: &mut Canvas<'_>, right: i32, y: i32, deci: i16, style: &TextStyle) {
-    let whole = style.align(Align::Right);
-    c.text_fmt(right - 22, y, format_args!("{}", deci / 10), &whole);
-    c.text(right - 26, y, ".", style);
-    c.text_fmt(right - 16, y, format_args!("{}", deci % 10), style);
 }
 
 /// Text in the 16x32 digits at twice their size (each pixel a 2 x 2 block), drawn as it is
@@ -280,12 +238,6 @@ impl fmt::Write for Big<'_, '_> {
     }
 }
 
-/// `°C` from `(x, y)` (an 8x16 cell's top left): the ring drawn, the `C` a letter; 15 pixels wide.
-fn degrees(c: &mut Canvas<'_>, x: i32, y: i32) {
-    c.circle(x + 3, y + 4, 2, Color::Black);
-    c.text(x + 7, y, "C", &SMALL);
-}
-
 /// The room temperature, centered: whole degrees in twice-size digits (their ink rows 24 to 63),
 /// the tenth in 16x32 ones on the same baseline, `°C` level with the top.
 fn temperature(c: &mut Canvas<'_>, centi: Option<i32>) {
@@ -311,30 +263,19 @@ fn temperature(c: &mut Canvas<'_>, centi: Option<i32>) {
     let _ = write!(Big { c, x, y: Y }, "{sign}{whole}");
     let x = x + cells * 32;
     c.text_fmt(x, tenth_y, format_args!(".{tenth}"), &DIGITS);
-    degrees(c, x + 9, Y + 12);
+    unit(c, x + 9, Y + 12, "°C", &SMALL);
 }
 
-/// A page's title bar.
-fn title(c: &mut Canvas<'_>, text: &str) {
-    c.clear(Color::White);
-    c.fill_rect(Rect::new(0, 0, 128, 18), Color::Black);
-    c.text(64, 1, text, &SMALL.inverted().align(Align::Center));
-}
-
-fn info_page(c: &mut Canvas<'_>, v: &View) {
-    title(c, "Info");
-    c.text_fmt(LEFT, 24, format_args!("addr {:08x}", taf::addr()), &SMALL);
-    match taf::gateway() {
-        Some(gw) => c.text_fmt(LEFT, 42, format_args!("gw   {gw:08x}"), &SMALL),
-        None => c.text(LEFT, 42, "not paired", &SMALL),
-    };
+/// What the page of the node's addresses says of the thermostat, from `y` on.
+fn info_lines(c: &mut Canvas<'_>, y: i32, v: &View) {
     if let Some(t) = v.temperature {
-        let r = c.text_fmt(LEFT, 60, format_args!("room {}", Fixed(t, 2)), &SMALL);
-        degrees(c, r.right() + 4, 60);
+        let r = c.text_fmt(LEFT, y, format_args!("room {}", Fixed(t, 2)), &SMALL);
+        unit(c, r.right() + 4, y, "°C", &SMALL);
     }
+    let y = y + LINE;
     let h = taf::setting(thermostat::HYSTERESIS);
-    let r = c.text_fmt(LEFT, 78, format_args!("hyst {}", Fixed(h, 1)), &SMALL);
-    degrees(c, r.right() + 4, 78);
+    let r = c.text_fmt(LEFT, y, format_args!("hyst {}", Fixed(h, 1)), &SMALL);
+    unit(c, r.right() + 4, y, "°C", &SMALL);
 }
 
 // ---- the regulator task's side ------------------------------------------------------------------
@@ -391,7 +332,7 @@ impl Ui {
     pub fn deadline(&self) -> Option<Instant> {
         SCREEN.lock(|sc| {
             let sc = sc.borrow();
-            match (sc.commit_at, sc.page_until) {
+            match (sc.commit_at, sc.pages.deadline()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             }
@@ -408,90 +349,45 @@ impl Ui {
 
     /// Apply a setpoint chosen with the buttons, close a page that timed out.
     pub fn on_timer(&mut self, s: &mut State, kv: Nv) {
-        let now = Instant::now();
-        let (commit, close) = SCREEN.lock(|sc| {
-            let sc = sc.borrow();
-            (
-                sc.commit_at.is_some_and(|t| t <= now),
-                sc.page_until.is_some_and(|t| t <= now),
-            )
+        let commit = SCREEN.lock(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.pages.on_timer();
+            sc.commit_at.is_some_and(|t| t <= Instant::now())
         });
         if commit {
             self.commit(s, kv);
-        }
-        if close {
-            self.open(Page::Main, None);
         }
     }
 
     pub async fn on_input(&mut self, input: Input, s: &mut State, kv: Nv) {
         match input {
             Input::Event(ev) => self.on_event(ev, s, kv).await,
-            Input::Pairing(step) => self.on_pairing(step),
-        }
-    }
-
-    /// An OTA pairing started or ended, whoever started it (the menu, `node pair`, the host over
-    /// the cable): its page over whatever is open. "pairing" stays until the runtime reports the
-    /// end (it always does), the outcome until a press or its time is up.
-    fn on_pairing(&mut self, step: taf::Pairing) {
-        match step {
-            taf::Pairing::Started => self.open(Page::Notice("pairing"), None),
-            taf::Pairing::Paired => self.open(Page::Notice("paired"), Some(IDLE)),
-            taf::Pairing::Failed => self.open(Page::Notice("pairing failed"), Some(IDLE)),
+            Input::Pairing(step) => SCREEN.lock(|sc| sc.borrow_mut().pages.on_pairing(step)),
         }
     }
 
     /// A button press or a swipe.
     async fn on_event(&mut self, ev: Event, s: &mut State, kv: Nv) {
-        let page = SCREEN.lock(|sc| sc.borrow().view.page);
-        let Event::Button(button, kind) = ev else { return };
-        match page {
-            Page::Main => match (button, kind) {
-                (Button::Left, Kind::Click) => self.step(s, -STEP),
-                (Button::Right, Kind::Click) => self.step(s, STEP),
-                (_, Kind::Hold) | (Button::Both | Button::Core, Kind::Click) => {
+        if SCREEN.lock(|sc| sc.borrow().pages.is_own()) {
+            match ev {
+                Event::Button(Button::Left, Kind::Click) => self.step(s, -STEP),
+                Event::Button(Button::Right, Kind::Click) => self.step(s, STEP),
+                Event::Button(button, kind) if pages::opens_menu(button, kind) => {
                     self.commit(s, kv);
-                    SCREEN.lock(|sc| sc.borrow_mut().menu.reset());
-                    self.open(Page::Menu, Some(IDLE));
+                    SCREEN.lock(|sc| sc.borrow_mut().pages.open_menu());
                 }
                 _ => {}
-            },
-            Page::Menu => {
-                let Some(nav) = lcd::default_nav(ev) else { return };
-                let outcome = SCREEN.lock(|sc| {
-                    let mut sc = sc.borrow_mut();
-                    sc.page_until = Some(Instant::now() + IDLE);
-                    sc.menu.handle(nav, &mut ModeValue(s.mode))
-                });
-                match outcome {
-                    Some(Outcome::Changed { id: MODE, value }) => {
-                        if let Some(m) = Mode::from_index(value) {
-                            s.set_mode(m, kv);
-                        }
-                    }
-                    Some(Outcome::Action(PAIR)) => {
-                        info!(target: "thermostat", "pairing from the menu");
-                        taf::request_pairing();
-                        // At once; the runtime's steps follow (`on_pairing`).
-                        self.open(Page::Notice("pairing"), None);
-                    }
-                    Some(Outcome::Action(INFO)) => self.open(Page::Info, Some(IDLE)),
-                    Some(Outcome::Action(RESET)) => {
-                        warn!(target: "node", "factory reset from the menu, rebooting");
-                        self.open(Page::Notice("factory reset"), None);
-                        self.lcd.show().await;
-                        taf::factory_reset().await
-                    }
-                    Some(Outcome::Exit) => self.open(Page::Main, None),
-                    _ => {}
+            }
+            return;
+        }
+        match SCREEN.lock(|sc| sc.borrow_mut().pages.on_event(ev, &mut ModeValue(s.mode))) {
+            Some(pages::Ask::Changed { id: MODE, value }) => {
+                if let Some(m) = Mode::from_index(value) {
+                    s.set_mode(m, kv);
                 }
             }
-            Page::Info | Page::Notice(_) => {
-                if kind == Kind::Click || kind == Kind::Hold {
-                    self.open(Page::Main, None);
-                }
-            }
+            Some(pages::Ask::Reset) => pages::factory_reset(&self.lcd).await,
+            _ => {}
         }
     }
 
@@ -523,13 +419,5 @@ impl Ui {
             s.set_by_hand(deci);
             s.save(kv);
         }
-    }
-
-    fn open(&mut self, page: Page, for_: Option<Duration>) {
-        SCREEN.lock(|sc| {
-            let mut sc = sc.borrow_mut();
-            sc.view.page = page;
-            sc.page_until = for_.map(|d| Instant::now() + d);
-        });
     }
 }

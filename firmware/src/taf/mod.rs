@@ -162,7 +162,7 @@ pub const fn table<const N: usize>(kind: &Kind) -> [u8; N] {
     }
     assert!(
         values <= SLOTS,
-        "an app has at most 9 states and controls of its own (taf::SLOTS)"
+        "an app has at most 12 states and controls of its own (taf::SLOTS)"
     );
     assert!(
         events <= EVENT_IDS,
@@ -251,10 +251,10 @@ struct Slot {
     sent: tower_taf::report::Reporter,
 }
 
-/// Reported properties the runtime keeps (an app reports a handful: the most, `radio_climate`
-/// with both modules, nine; `radio_actuator` eight). A slot is 16 B of RAM in every app, and
-/// `radio_actuator` sits at the stack floor, so there is one to spare, not more.
-const SLOTS: usize = 10;
+/// Reported properties the runtime keeps (an app reports a handful: the most, `radio_sensor` with
+/// every role its terminals can have, all thirteen; `radio_climate` ten, `radio_actuator` eight). A slot
+/// is 16 B of RAM in every app, so there is none to spare.
+const SLOTS: usize = 13;
 
 /// The event properties a kind may have: each has its running count in the runtime.
 const EVENT_IDS: usize = 8;
@@ -348,6 +348,14 @@ pub fn report_delta(id: u8, value: i32, delta: u16) {
 /// until it is reported again. The value the host last saw stays there (MQTT retains it).
 pub fn forget(id: u8) {
     critical_section::with(|cs| SLOT_TABLE.borrow_ref_mut(cs).retain(|s| s.id != id));
+}
+
+/// Report how strongly the board shakes as property `id` (in hundredths of m/s², the root mean square
+/// without gravity), with the delta of setting `delta`. The runtime owns the accelerometer, so it measures: a
+/// third of a second in every sampling round, and as soon as a movement raised a `tilt` event, the value
+/// before which it replaces only if it is a stronger one. Call it before [`run`].
+pub fn report_vibration(id: u8, delta: u8) {
+    sensors::report_vibration(id, delta);
 }
 
 /// The app measures with the runtime: wait for the runtime's next sampling round (it samples the

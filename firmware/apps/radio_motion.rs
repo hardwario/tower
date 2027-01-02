@@ -1,12 +1,19 @@
-//! radio_motion (TOWER IoT Kit product firmware): a PIR motion detector on the radio, a sleeping
-//! taf node (`docs/firmware/taf.md`).
+//! radio_motion (TOWER IoT Kit product firmware): what moves, people before a PIR Module and the thing that
+//! the board sits on; a sleeping taf node on the radio (`docs/firmware/taf.md`).
 //!
 //! The PIR Module's detector judges motion itself and wakes the MCU only for an event
 //! (`tower::modules::pir`); each detection is a `motion` event on MQTT (`nodes/{addr}/event/motion`). While
 //! someone keeps moving, detections within `motion-holdoff` seconds travel as one uplink whose value is
 //! how many they were, so a busy room cannot drain the radio's duty budget. `motion-sensitivity` picks
 //! the detector's threshold (low, medium, high, very-high: 128, 64, 32, 16 counts), applied at once
-//! when set. Everything else (pairing, settings, the remote shell, the heartbeat,
+//! when set.
+//!
+//! How strongly the board shakes is `vibration`, in m/s²: of a washing machine, a pump, a door. The Core
+//! Module's accelerometer measures it, for a third of a second in every sampling round and as soon as it
+//! raised a `tilt` event, and it is news once it changed by `vibration-delta`. Without a PIR Module that is
+//! all the app does, and it is a vibration sensor.
+//!
+//! Everything else (pairing, settings, the remote shell, the heartbeat,
 //! the temperature and the accelerometer's `tilt` events) is the taf runtime's.
 //!
 //!   just run app radio_motion
@@ -16,7 +23,7 @@
 
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer};
-use log::{error, info};
+use log::{info, warn};
 use tower::modules::pir::{self, Pir};
 use tower::{app, board::Board, shell, taf};
 use tower_protocol::props::motion;
@@ -36,11 +43,15 @@ fn config() -> pir::Config {
 }
 
 /// Configure the detector for the settings, however long that takes. Without the module there is
-/// nothing to detect (the node still pairs and reports), and one that refuses its configuration
-/// would run on with an unknown one.
+/// nothing to detect (the node still pairs and reports, its vibration too), and one that refuses its
+/// configuration would run on with an unknown one.
 async fn configure(pir: &mut Pir) {
+    let mut told = false;
     while let Err(e) = pir.configure(&config()).await {
-        error!(target: "motion", "PIR not configured: {e}, retrying in 60 s");
+        // (Once: a node without the module would say it every minute for good.)
+        if !core::mem::replace(&mut told, true) {
+            warn!(target: "motion", "PIR not configured: {e}; tried again every 60 s");
+        }
         Timer::after_secs(60).await;
     }
     info!(target: "motion", "detector ready, {}", config());
@@ -102,6 +113,7 @@ async fn detector(mut pir: Pir) {
 
 async fn run(b: Board) {
     b.spawner.spawn(detector(Pir::new(b.pir)).unwrap());
+    taf::report_vibration(motion::VIBRATION, motion::VIBRATION_DELTA);
     taf::run(tower::taf_base!(b), &APP).await
 }
 

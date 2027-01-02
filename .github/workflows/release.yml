@@ -712,7 +712,7 @@ jobs:
             ### Firmware
             `tower-firmware-${{ github.ref_name }}.zip` holds the product firmware: the radio
             nodes for the Core Module r2 (`radio_button.bin`, `radio_climate.bin`,
-            `radio_motion.bin`, `radio_actuator.bin`, `radio_thermostat.bin`), the gateway
+            `radio_motion.bin`, `radio_sensor.bin`, `radio_actuator.bin`, `radio_thermostat.bin`), the gateway
             (`radio_gateway.bin`) and `blinky.bin`. Unpack it and flash an image with `tower flash
             radio_button.bin`.
 

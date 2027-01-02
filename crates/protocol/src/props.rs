@@ -364,6 +364,8 @@ pub mod climate {
     pub const TEMPERATURE_HYGROMETER: u8 = APP_BASE + 10;
     pub const TEMPERATURE_BAROMETER: u8 = APP_BASE + 11;
     pub const TEMPERATURE_CO2: u8 = APP_BASE + 12;
+    pub const TVOC: u8 = APP_BASE + 13;
+    pub const TVOC_DELTA: u8 = APP_BASE + 14;
 
     pub const KIND: Kind = Kind {
         id: 2,
@@ -409,17 +411,24 @@ pub mod climate {
             thermometer(TEMPERATURE_BAROMETER, "temperature/barometer"),
             // ... and the LP8's, at its last measurement.
             thermometer(TEMPERATURE_CO2, "temperature/co2"),
+            // The VOC-LP Tag's SGPC3 and its range: the total of volatile organic compounds, over the
+            // cleanest air of the past hours.
+            Prop::state(TVOC, "tvoc", Type::number(0, 60000, 0, "ppb")),
+            Prop::setting(TVOC_DELTA, "tvoc-delta", Type::number(1, 10000, 0, "ppb"), 50),
         ],
     };
 }
 
-/// `radio_motion`: a PIR Module motion detector.
+/// `radio_motion`: a PIR Module motion detector, and how strongly the board shakes (with the accelerometer
+/// of every Core Module, so also without the PIR Module).
 pub mod motion {
     use super::*;
 
     pub const MOTION: u8 = APP_BASE;
     pub const SENSITIVITY: u8 = APP_BASE + 1;
     pub const HOLDOFF: u8 = APP_BASE + 2;
+    pub const VIBRATION: u8 = APP_BASE + 3;
+    pub const VIBRATION_DELTA: u8 = APP_BASE + 4;
 
     /// [`SENSITIVITY`] values, least sensitive first.
     pub const LEVELS: &[&str] = &["low", "medium", "high", "very-high"];
@@ -440,6 +449,14 @@ pub mod motion {
                 index(LEVELS, "high"),
             ),
             Prop::setting(HOLDOFF, "motion-holdoff", Type::number(1, 3600, 0, "s"), 10),
+            // The root mean square without gravity. The accelerometer's range, all three axes.
+            Prop::state(VIBRATION, "vibration", Type::number(0, 3500, 2, "m/s²")),
+            Prop::setting(
+                VIBRATION_DELTA,
+                "vibration-delta",
+                Type::number(1, 3500, 2, "m/s²"),
+                20,
+            ),
         ],
     };
 }
@@ -526,12 +543,90 @@ pub mod thermostat {
     };
 }
 
+/// `radio_sensor`: the Sensor Module. What is on the terminals A and B is a setting of each; what is on
+/// 1-Wire (terminal B) is found by itself. A value is reported only while there is what gives it.
+pub mod sensor {
+    use super::*;
+
+    pub const INPUT_A: u8 = APP_BASE;
+    pub const INPUT_B: u8 = APP_BASE + 1;
+    pub const DEBOUNCE: u8 = APP_BASE + 2;
+    pub const MOISTURE_DRY: u8 = APP_BASE + 3;
+    pub const MOISTURE_WET: u8 = APP_BASE + 4;
+    pub const MOISTURE_DELTA: u8 = APP_BASE + 5;
+    pub const COUNT_A: u8 = APP_BASE + 6;
+    pub const COUNT_B: u8 = APP_BASE + 7;
+    pub const CONTACT_A: u8 = APP_BASE + 8;
+    pub const CONTACT_B: u8 = APP_BASE + 9;
+    pub const FLOOD_A: u8 = APP_BASE + 10;
+    pub const FLOOD_B: u8 = APP_BASE + 11;
+    pub const MOISTURE: u8 = APP_BASE + 12;
+    pub const MOISTURE_RAW: u8 = APP_BASE + 13;
+    pub const TEMPERATURE_SOIL: u8 = APP_BASE + 14;
+    pub const TEMPERATURE_PROBE_1: u8 = APP_BASE + 15;
+    pub const TEMPERATURE_PROBE_2: u8 = APP_BASE + 16;
+    pub const TEMPERATURE_PROBE_3: u8 = APP_BASE + 17;
+
+    /// [`INPUT_A`] and [`INPUT_B`] values: the same but for the first one, what a terminal is when nothing
+    /// was set.
+    pub const INPUTS_A: &[&str] = &["off", "pulse", "contact", "flood"];
+    pub const INPUTS_B: &[&str] = &["one-wire", "pulse", "contact", "flood"];
+    /// [`CONTACT_A`] and [`CONTACT_B`] values.
+    pub const CONTACT: &[&str] = &["closed", "open"];
+
+    /// The range of the Soil Sensor's raw reading.
+    const RAW: Type = Type::number(0, 16383, 0, "");
+    /// A count goes round after this.
+    const COUNT: Type = Type::number(0, i32::MAX, 0, "");
+
+    pub const KIND: Kind = Kind {
+        id: 6,
+        name: "sensor",
+        class: Class::Sleeping,
+        time: false,
+        props: &[
+            Prop::setting(INPUT_A, "input-a", Type::Enum(INPUTS_A), index(INPUTS_A, "off")),
+            Prop::setting(
+                INPUT_B,
+                "input-b",
+                Type::Enum(INPUTS_B),
+                index(INPUTS_B, "one-wire"),
+            ),
+            // How long a pulse or a contact has to hold to count, and the line between two pulses.
+            Prop::setting(DEBOUNCE, "debounce", Type::number(1, 1000, 0, "ms"), 20),
+            // What the Soil Sensor reads in dry air and in water: they differ from sensor to sensor, and
+            // `moisture` is the share of the way between them.
+            Prop::setting(MOISTURE_DRY, "moisture-dry", RAW, 6500),
+            Prop::setting(MOISTURE_WET, "moisture-wet", RAW, 13000),
+            Prop::setting(MOISTURE_DELTA, "moisture-delta", Type::number(1, 500, 1, "%"), 20),
+            // Pulses since the node was first set up; set one to what the meter shows.
+            Prop::control(COUNT_A, "count-a", COUNT),
+            Prop::control(COUNT_B, "count-b", COUNT),
+            Prop::state(CONTACT_A, "contact-a", Type::Enum(CONTACT)),
+            Prop::state(CONTACT_B, "contact-b", Type::Enum(CONTACT)),
+            // On: water.
+            Prop::state(FLOOD_A, "flood-a", Type::Bool),
+            Prop::state(FLOOD_B, "flood-b", Type::Bool),
+            Prop::state(MOISTURE, "moisture", Type::number(0, 1000, 1, "%")),
+            // The reading behind it, to find `moisture-dry` and `moisture-wet` with.
+            Prop::state(MOISTURE_RAW, "moisture-raw", RAW),
+            // The Soil Sensor's thermometer, in its head above the soil.
+            thermometer(TEMPERATURE_SOIL, "temperature/soil"),
+            // The DS18B20 thermometers, in the order of their numbers on the bus.
+            thermometer(TEMPERATURE_PROBE_1, "temperature/probe-1"),
+            thermometer(TEMPERATURE_PROBE_2, "temperature/probe-2"),
+            thermometer(TEMPERATURE_PROBE_3, "temperature/probe-3"),
+        ],
+    };
+}
+
 /// Every standard app.
 pub const KINDS: &[Kind] = &[
     actuator::KIND,
     button::KIND,
     climate::KIND,
     motion::KIND,
+    sensor::KIND,
     thermostat::KIND,
 ];
 

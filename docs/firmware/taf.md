@@ -21,8 +21,9 @@ The MQTT side of the same properties (topics, payloads, the kinds' tables) is
 | App | Kind | Class | Hardware | What it does |
 |-----|------|-------|----------|--------------|
 | `radio_button` | `button` | sleeping | Core Module | The common properties only: the Core button's gestures, the Core Module's temperature, tilt |
-| `radio_climate` | `climate` | sleeping | Core Module, with or without a Climate Module and a CO2 Module | The Climate Module's temperature (`temperature/climate`), humidity, illuminance and pressure with every round, CO2 every `co2-period`, and the other sensors' own temperatures; each only while its sensor is fitted ([modules.md](modules.md)) |
-| `radio_motion` | `motion` | sleeping | Core Module r2 + PIR Module | Motion events with a holdoff, PIR sensitivity |
+| `radio_climate` | `climate` | sleeping | Core Module, with or without a Climate Module, a CO2 Module, a VOC-LP Tag (r2: + LCD Module) | The Climate Module's temperature (`temperature/climate`), humidity, illuminance and pressure with every round, CO2 every `co2-period`, volatile organic compounds, and the other sensors' own temperatures; each only while its sensor is fitted ([modules.md](modules.md)). A screen with the LCD Module (r2) |
+| `radio_motion` | `motion` | sleeping | Core Module, with or without a PIR Module | Motion events with a holdoff, PIR sensitivity; how strongly the board shakes (`vibration`), which needs no module |
+| `radio_sensor` | `sensor` | sleeping | Core Module + Sensor Module | What comes on a cable, a role for each terminal: pulses of a meter, a contact, a flood detector; a Soil Sensor and up to three DS18B20 thermometers on 1-Wire ([modules.md](modules.md)) |
 | `radio_actuator` | `actuator` | listening | Core Module r2 + Power Module + LED strip, and/or a Relay Module | The relay (P0), the strip (every `led_strip` effect) and the Relay Module's latching relay (while it is fitted) |
 | `radio_thermostat` | `thermostat` | sleeping | Core Module (r2: + LCD Module) | Setpoint, mode, weekly program, heating demand; a screen with the LCD Module (r2), headless without it and on the r1 (see *RAM*) |
 
@@ -136,13 +137,13 @@ its flash. So a host needs no knowledge of the app: nobody rebuilds `tower` for 
 - **The fingerprint.** `taf_app!(KIND)` makes the table's bytes when the firmware is compiled. Every
   `Info` names their fingerprint (a CRC-32), 5 bytes more at most in a message the node sends anyway.
 - **The table itself goes up only when the host asks for it** (`NodeCmd::Table`), which is when it
-  meets that fingerprint for the first time: in pieces of 67 bytes, each in an uplink of its own, 6 to 11
+  meets that fingerprint for the first time: in pieces of 67 bytes, each in an uplink of its own, 6 to 13
   for the standard apps' sizes. The node stops at the first lost one, and the host asks again for the rest.
   The host keeps the table in its data folder (`tables/`), so it is asked for **once per firmware**, not once
   per node, per pairing or per start. The tables of the standard apps are built into the host: those
   nodes are never asked at all.
 - **What it costs a battery**: about ten uplinks once in the life of a firmware, as much as two or three
-  hours of heartbeats. **Flash**: the table (350 to 710 B in the standard apps) and the code that sends it,
+  hours of heartbeats. **Flash**: the table (350 to 810 B in the standard apps) and the code that sends it,
   1.7 to 2.2 KB together. RAM: 32 B.
 - **Values that came before the table** wait in the bridge and are published when it is whole.
 - **Every value and every set carries 16 bits of the fingerprint** (its mark). A board that is flashed with
@@ -174,7 +175,7 @@ for a bare Core Module: copy it and change it.
    the same quantity joins a group, `group/member` (a new thermometer is `temperature/<where it sits>`):
    two topic levels, for states only, and no property is named as a group alone. A table has 64
    properties and 2,048 bytes at most, the common ones included; of an app's own, the runtime has room
-   for 9 states and controls and 6 events (more do not compile).
+   for 12 states and controls and 6 events (more do not compile).
 2. **Write the app.** In outline (`apps/radio_motion.rs` is a full one):
 
    ```rust
@@ -220,6 +221,7 @@ have and asks.
 | `taf::report_delta(id, value, delta)` | The same for a measured value that moves all the time (humidity, pressure): news only once it is `delta` away from the value last sent |
 | `taf::forget(id)` | Stop reporting a value whose sensor went away (it leaves the heartbeat's full report too) |
 | `taf::round().await` | The runtime's next sampling round (every `sample-period`, with the temperature), for an app with sensors of its own: measure, report, drop the returned `Round`. The runtime holds the round's news until then, so the app's values and the temperature travel in one uplink |
+| `taf::report_vibration(id, delta)` | Have the runtime report how strongly the board shakes as `id`, held to the setting `delta`: it owns the accelerometer, and measures with every round and after every movement. Once, before `run`. An app that does not call it does not carry the code (2 KB) |
 | `taf::event(id, value)` | Something happened; up to four wait for the radio, more are dropped |
 | `taf::next_change().await` | The next `Change`: a `Control` the host sets (apply it, then report it), or a `Setting` that changed, whoever changed it (the host, the shell on the cable or over the radio; it is stored already, and a setting changed twice is one change). Wait on it in the app's loop: the runtime confirms a set when the app comes back for the next one |
 | `taf::next_button().await` | Core button events the runtime did not spend on pairing |
@@ -250,6 +252,7 @@ records go in `NS_APP`, whose locals are allocated here:
 |----------------|-------|
 | `0x10`, `0x11` | `radio_thermostat` (the weekly program; the mode and the manual setpoint) |
 | `0x20`, `0x21` | `radio_actuator` (the last state of the Power Module's relay and of the Relay Module's, for `relay-boot last`) |
+| `0x30`, `0x31` | `radio_sensor` (the counts of its two terminals) |
 | `0x50..=0x5E` | `lcd_games` (the best score of each game and control) |
 
 The data EEPROM outlives a reflash, so every product app keeps clear of the others, the gateway
@@ -270,7 +273,9 @@ menu, 2026-11-09); 2026-11-10: 5.3 KB `radio_climate` with the Climate and CO2 M
 after sets over the radio), 5.3 KB `radio_actuator` with the Relay Module and on the US 915 hop
 schedule. 2026-12-31, each after a pairing over the air (the X25519 on top of the main task), sets
 and a remote shell: 5.3 KB of 9.2 KB `radio_actuator` (6.7 KB of 8.3 KB before T68), 5.2 KB of 9.4 KB
-`radio_thermostat` headless. So the floor is real margin, not slack. What keeps an app small:
+`radio_thermostat` headless. So the floor is real margin, not slack. Since the
+screen of `radio_climate` (T89) it has 9.1 KB of stack and 3.6 KB of flash left on the r2, its peak with the
+screen not measured yet; `radio_sensor` has 10.4 KB and 20 KB. What keeps an app small:
 
 - **A task argument is stored twice** in its future (the argument and the local it moves into):
   build big things (a strip, a driver) inside the task.

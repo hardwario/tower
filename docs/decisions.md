@@ -45,6 +45,12 @@ carried along for the sake of the past; but the mechanisms are to be ready on th
 
 ## The radio network and the nodes
 
+- **D52. Which firmware the STEM lessons get first.** All three pieces, in this order (T89, T90, T91): `radio_climate`
+  learns the VOC-LP Tag and shows its values on an LCD Module; a new `radio_sensor` for the Sensor Module, where what is
+  on a terminal is a setting of the node (pulse counter, contact, flood) and what is on 1-Wire is found by itself (the
+  Soil Sensor, DS18B20 thermometers); vibration in `radio_motion`, from the accelerometer every Core Module has. Written
+  without the parts on the bench, tried a day or two later. Passed over: an application per lesson, as the previous
+  generation had (a door, a flood, a pulse and a soil firmware, alike but for a few lines). 2027-01-02.
 - **D37. Should a stolen node key open the traffic recorded before (forward secrecy)?** No: the key is
   renewed (T67). Node and gateway run the pairing's X25519 exchange again under their present key, on
   request and every month or so, and keep the new key, the old one mixed in. The drawbacks were weighed:
@@ -190,6 +196,19 @@ D29 to D34 were GD1 to GD6 in the GUI's own list until 2026-12-15 (T48).
 
 ## The repository
 
+- **D53. Where the previous TOWER generation is kept.** In one new public repository, `tower-legacy`, read-only once it
+  is complete: every old repository is a folder there, so its code can be read online, and a release holds the ZIP with
+  the whole histories and the released firmware, and HARDWARIO Playground 1.6.0. The modules' hardware files
+  (`twr-hardware`, `twr-enclosures`) go there too. All 66 repositories go, also what has no successor yet: the new
+  generation takes over, LoRaWAN follows (T92). Passed over: the storage behind the company's web; keeping the hardware
+  repositories. 2027-01-02.
+- **D51. What becomes of the previous TOWER generation.** Its repositories are deleted from the company's GitHub
+  (T15), and its part of the documentation becomes one page with a download of everything (T88). The maintainer: nobody
+  who starts with TOWER today is to be confused, and the old repositories are most of the mess on the company's GitHub.
+  What it breaks is accepted: old firmware projects take the SDK as a Git submodule from there, and the old Playground
+  and `bcf` install from the files of those repositories' releases. Passed over: archiving them read-only, which keeps
+  the links and the builds but also every search result; the old pages kept folded away as an "earlier generation".
+  2027-01-02 (in place of "archive, don't delete", 2026-10-17).
 - **D11. The layout of `docs/`.** By component, mirroring the code, with an index. 2026-11-09.
 - **D10. Component READMEs.** A short one per component (what it is, how to build or run it, links);
   everything else is in `docs/`. 2026-11-09.

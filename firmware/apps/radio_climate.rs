@@ -1,26 +1,31 @@
 //! radio_climate (TOWER IoT Kit product firmware): a climate sensor on the radio, a sleeping taf
 //! node (`docs/firmware/taf.md`).
 //!
-//! It reports the Climate Module's temperature, humidity, illuminance and pressure and the CO2
-//! Module's CO2 concentration (`nodes/{addr}/state/temperature/climate`, `humidity`,
-//! `illuminance`, `pressure`, `co2`), next to what every taf node reports (the Core Module's
-//! `temperature/system`, the accelerometer's `tilt` events).
-//! Neither module has to be fitted: the app looks for each sensor with every round, reports the
-//! ones it finds and stops reporting one that went away (a CO2 Module that failed three
-//! measurements in a row is looked for again ten minutes later). The sensor tags carry the Climate
-//! Module's parts, so a Humidity, Lux Meter or Barometer Tag works the same.
+//! It reports the Climate Module's temperature, humidity, illuminance and pressure, the CO2
+//! Module's CO2 concentration and the VOC-LP Tag's volatile organic compounds
+//! (`nodes/{addr}/state/temperature/climate`, `humidity`, `illuminance`, `pressure`, `co2`, `tvoc`),
+//! next to what every taf node reports (the Core Module's `temperature/system`, the accelerometer's
+//! `tilt` events).
+//! Nothing of it has to be fitted: the app looks for each sensor with every round, reports the
+//! ones it finds and stops reporting one that went away (a CO2 Module or a VOC-LP Tag that failed
+//! three measurements in a row is looked for again ten minutes later). The other sensor tags carry the
+//! Climate Module's parts, so a Humidity, Lux Meter or Barometer Tag works the same.
 //!
 //! **One uplink per round.** The sensors are read in the runtime's sampling round (every
 //! `sample-period`, with the temperature) and the round's news travels in one uplink. A value is
 //! news once it moved by its delta since it was last sent (`humidity-delta`, `pressure-delta`,
-//! `co2-delta`; `illuminance-delta` is a share of the reading, 1 lx at least), and everything
-//! goes again with the heartbeat.
+//! `co2-delta`, `tvoc-delta`; `illuminance-delta` is a share of the reading, 1 lx at least), and
+//! everything goes again with the heartbeat.
 //!
 //! **CO2 on its own period.** A CO2 measurement costs the LP8's lamp pulse (3.6 mC, as much as
 //! a few hundred rounds of the other sensors), so it runs every `co2-period` (300 s by default)
 //! in the first round after that: the module's capacitor is charged for the 5 s before that round
 //! (a minute before the first measurement), everything on the module is off otherwise, and the
 //! reading is compensated with the barometer's pressure when there is one.
+//!
+//! **VOC every 30 s.** The gas sensor has to be asked in even steps, whatever `sample-period` is
+//! (`tower::modules::voc`): the app measures between the rounds and reports the last value in the
+//! next one. The reading is compensated with the air's humidity when there is a humidity sensor.
 //!
 //! **Temperatures.** Every thermometer of the node has its own name under `temperature/`, and
 //! none is the plain `temperature`. `temperature/climate` is the Climate Module's (its TMP112,
@@ -34,6 +39,11 @@
 //! `climate status` (on the USB console and over the remote shell) shows the sensors found and
 //! their last readings, every thermometer included.
 //!
+//! **The screen.** With an LCD Module the node shows the values it has, three on a page (the left and
+//! the right button turn the pages); a hold opens a menu with the pairing, the node's addresses and the
+//! factory reset, since the module's buttons share the Core button's line. The LCD is looked for at
+//! the start. The Core Module r1 has no room for the screen (RAM; `docs/firmware/taf.md`, "RAM").
+//!
 //!   just run app radio_climate
 
 #![no_std]
@@ -43,12 +53,15 @@ use core::cell::Cell;
 use core::fmt::Write as _;
 
 use critical_section::Mutex;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 use tower::i2c::I2cBus;
 use tower::modules::climate::{ClimateModule, HumiditySensor, Parts, Readings};
 use tower::modules::co2::Co2Module;
+use tower::modules::voc::VocTag;
 use tower::shell::ShellResult;
 use tower::{app, board::Board, shell, taf};
 use tower_protocol::props::{self, climate, common};
@@ -61,6 +74,8 @@ static COMMANDS: &[shell::Entry] = &[
         "climate",
         &[shell::Entry::cmd("status", shell::Args::None, cmd_status)],
     ),
+    #[cfg(not(feature = "core-module-r1"))]
+    tower::modules::lcd::PAGED_MENU,
 ];
 
 /// The least illuminance change that is news, in tenths of a lux: below it `illuminance-delta`'s
@@ -73,12 +88,12 @@ const CO2_RETRY: Duration = Duration::from_secs(60);
 /// The CO2 value is not reported any more after this many measurements in a row whose value the
 /// sensor withheld: the heartbeat would repeat the last one as if it were measured.
 const CO2_WITHHELD: u8 = 3;
-/// A CO2 Module that stopped answering is looked for again after this long, not with the next
-/// round: one whose sensor is broken answers the probe, and would be charged for a minute and
-/// fail three measurements over and over.
-const CO2_LOOK_AGAIN: Duration = Duration::from_secs(600);
+/// A CO2 Module or a VOC-LP Tag that stopped answering is looked for again after this long, not with
+/// the next round: one whose sensor is broken answers the probe, and would be charged for a minute (the
+/// gas sensor: heated for three) and fail three measurements over and over.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
 
-/// What `climate status` shows: the sensors found and the last value of each.
+/// What `climate status` and the screen show: the sensors found and the last value of each.
 #[derive(Clone, Copy)]
 struct Last {
     parts: Option<Parts>,
@@ -87,6 +102,8 @@ struct Last {
     co2: Option<u16>,
     /// The LP8's own temperature at its last measurement.
     co2_temperature: Option<i16>,
+    voc_fitted: bool,
+    tvoc: Option<u16>,
 }
 
 static LAST: Mutex<Cell<Last>> = Mutex::new(Cell::new(Last {
@@ -102,7 +119,11 @@ static LAST: Mutex<Cell<Last>> = Mutex::new(Cell::new(Last {
     co2_fitted: false,
     co2: None,
     co2_temperature: None,
+    voc_fitted: false,
+    tvoc: None,
 }));
+/// [`LAST`] changed, for the screen.
+static NEWS: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// The module has a thermometer of its own (`temperature/climate`): a TMP112, else an SHT30.
 fn has_thermometer(parts: Parts) -> bool {
@@ -124,17 +145,23 @@ fn update(f: impl FnOnce(&mut Last)) {
         f(&mut last);
         cell.set(last);
     });
+    NEWS.signal(());
+}
+
+fn last() -> Last {
+    critical_section::with(|cs| LAST.borrow(cs).get())
 }
 
 /// `climate status`: the sensors found and their last readings.
 fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> ShellResult {
-    let last = critical_section::with(|cs| LAST.borrow(cs).get());
+    let last = last();
     let Some(parts) = last.parts else {
         let _ = writeln!(ctx, "sensors: not looked for yet");
         return ShellResult::Ok;
     };
     let co2 = if last.co2_fitted { ", CO2 Module" } else { "" };
-    let _ = writeln!(ctx, "sensors: {parts}{co2}");
+    let voc = if last.voc_fitted { ", VOC-LP Tag" } else { "" };
+    let _ = writeln!(ctx, "sensors: {parts}{co2}{voc}");
     let show = |ctx: &mut shell::Ctx<'_>, id: u8, value: Option<i32>| {
         if let (Some(prop), Some(value)) = (APP.kind.prop(id), value) {
             let unit = match prop.ty {
@@ -155,6 +182,7 @@ fn cmd_status(ctx: &mut shell::Ctx<'_>, _args: &[&str]) -> ShellResult {
     );
     show(ctx, climate::PRESSURE, last.readings.pressure.map(i32::from));
     show(ctx, climate::CO2, last.co2.map(i32::from));
+    show(ctx, climate::TVOC, last.tvoc.map(i32::from));
     // The other sensors' own thermometers.
     show(ctx, climate::TEMPERATURE_HYGROMETER, hygrometer(r, parts));
     show(
@@ -235,8 +263,8 @@ fn parts_changed(before: Parts, now: Parts) {
     }
 }
 
-/// The app's one task: the Climate Module's sensors in every round of the runtime, the CO2
-/// Module's in the first round after each `co2-period`. Built here, not passed in (a task's
+/// The sensors: the Climate Module's in every round of the runtime, the CO2 Module's in the first round
+/// after each `co2-period`, the VOC-LP Tag's in its own steps. Built here, not passed in (a task's
 /// argument is stored twice in its future).
 #[embassy_executor::task]
 async fn sensors(bus: I2cBus) {
@@ -250,6 +278,11 @@ async fn sensors(bus: I2cBus) {
     let mut withheld: u8 = 0;
     let mut round_at = Instant::now();
     let mut pressure: Option<u16> = None;
+    let mut voc: Option<VocTag> = None;
+    let mut voc_look_at = Instant::MIN;
+    // The temperature and the humidity the gas sensor is compensated with, both the humidity sensor's:
+    // the relative humidity holds at its own temperature.
+    let mut air: Option<(i16, u16)> = None;
     loop {
         let charge = async {
             match (&co2, charged_at) {
@@ -267,8 +300,14 @@ async fn sensors(bus: I2cBus) {
                 _ => core::future::pending().await,
             }
         };
-        match select3(taf::round(), charge, taf::next_change()).await {
-            Either3::First(round) => {
+        let voc_due = async {
+            match &voc {
+                Some(tag) => Timer::at(tag.due()).await,
+                None => core::future::pending().await,
+            }
+        };
+        match select4(taf::round(), charge, taf::next_change(), voc_due).await {
+            Either4::First(round) => {
                 round_at = Instant::now();
                 let before = climate.parts();
                 climate.probe().await;
@@ -280,6 +319,13 @@ async fn sensors(bus: I2cBus) {
                         update(|last| last.co2_fitted = true);
                     }
                 }
+                if voc.is_none() && round_at >= voc_look_at {
+                    voc = VocTag::probe(bus).await;
+                    if voc.is_some() {
+                        info!(target: "climate", "VOC-LP Tag found");
+                        update(|last| last.voc_fitted = true);
+                    }
+                }
                 // The parts this round is measured with (after the probe, before a part that
                 // failed three times is dropped).
                 let measured = climate.parts();
@@ -288,8 +334,15 @@ async fn sensors(bus: I2cBus) {
                 if readings.pressure.is_some() {
                     pressure = readings.pressure;
                 }
+                air = readings
+                    .hygrometer_temperature
+                    .or(readings.temperature)
+                    .zip(readings.humidity);
                 let parts = climate.parts();
                 report(&readings, measured);
+                if let Some(ppb) = last().tvoc {
+                    taf::report_delta(climate::TVOC, i32::from(ppb), delta(climate::TVOC_DELTA));
+                }
                 if parts != before {
                     parts_changed(before, parts);
                 }
@@ -344,12 +397,12 @@ async fn sensors(bus: I2cBus) {
                 }
                 if co2.as_ref().is_some_and(Co2Module::gone) {
                     co2_gone(&mut co2, &mut charged_at);
-                    co2_look_at = Instant::now() + CO2_LOOK_AGAIN;
+                    co2_look_at = Instant::now() + LOOK_AGAIN;
                 }
                 // The round's reports may go now, in one uplink.
                 drop(round);
             }
-            Either3::Second(()) => {
+            Either4::Second(()) => {
                 if let Some(module) = &mut co2 {
                     match module.charge().await {
                         Ok(wait) => charged_at = Some(Instant::now() + wait),
@@ -361,19 +414,39 @@ async fn sensors(bus: I2cBus) {
                 }
                 if co2.as_ref().is_some_and(Co2Module::gone) {
                     co2_gone(&mut co2, &mut charged_at);
-                    co2_look_at = Instant::now() + CO2_LOOK_AGAIN;
+                    co2_look_at = Instant::now() + LOOK_AGAIN;
                 }
             }
             // A setting changed (a delta, a period): they are read where they are used, and the
             // loop plans the charging again. A shorter `co2-period` holds from now on, not once
             // the old one is over.
-            Either3::Third(change) => {
+            Either4::Third(change) => {
                 if change
                     == (taf::Change::Setting {
                         id: climate::CO2_PERIOD,
                     })
                 {
                     co2_due = co2_due.min(Instant::now() + seconds(climate::CO2_PERIOD));
+                }
+            }
+            // Reported with the next round.
+            Either4::Fourth(()) => {
+                if let Some(tag) = &mut voc {
+                    match tag.measure(air).await {
+                        Ok(Some(ppb)) => update(|last| last.tvoc = Some(ppb)),
+                        Ok(None) => {}
+                        Err(e) => warn!(target: "climate", "VOC not measured: {}", e),
+                    }
+                }
+                if voc.as_ref().is_some_and(VocTag::gone) {
+                    warn!(target: "climate", "VOC-LP Tag gone");
+                    voc = None;
+                    voc_look_at = Instant::now() + LOOK_AGAIN;
+                    taf::forget(climate::TVOC);
+                    update(|last| {
+                        last.voc_fitted = false;
+                        last.tvoc = None;
+                    });
                 }
             }
         }
@@ -394,10 +467,31 @@ fn co2_gone(co2: &mut Option<Co2Module>, charged_at: &mut Option<Instant>) {
     });
 }
 
+#[cfg(not(feature = "core-module-r1"))]
+async fn run(b: Board) {
+    // The LCD Module's buttons share the Core button's line: with the module, its driver takes the
+    // button and the runtime goes without (pairing and the reset are in the menu then).
+    let mut base = tower::taf_base!(b, no_button);
+    if tower::modules::lcd::probe(base.i2c).await {
+        let res = tower::modules::lcd::Resources::new(b.header_spi, b.button, b.header_int);
+        screen::start(b.spawner, res, base.i2c).await;
+    } else {
+        base.button = Some(b.button);
+    }
+    base.spawner.spawn(sensors(base.i2c).unwrap());
+    taf::run(base, &APP).await
+}
+
+#[cfg(feature = "core-module-r1")]
 async fn run(b: Board) {
     let base = tower::taf_base!(b);
     base.spawner.spawn(sensors(base.i2c).unwrap());
     taf::run(base, &APP).await
 }
+
+/// The screen, on the LCD Module (Core Module r2).
+#[cfg(not(feature = "core-module-r1"))]
+#[path = "radio_climate/screen.rs"]
+mod screen;
 
 app!(run, commands: COMMANDS, settings: APP.settings);

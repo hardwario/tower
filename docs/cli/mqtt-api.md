@@ -375,9 +375,31 @@ and its own:
 | | | `temperature/hygrometer` | number °C, 2 decimals | state | | The humidity sensor's own temperature. This and the two below are there to compare and to diagnose; `temperature/climate` is the one to read. Not published where it would be `temperature/climate` again (a second-revision module, whose thermometer is the humidity sensor's) |
 | | | `temperature/barometer` | number °C, 2 decimals | state | | The barometer's die temperature |
 | | | `temperature/co2` | number °C, 2 decimals | state | | The CO2 sensor's own temperature, at its last measurement |
+| | | `tvoc` | number ppb, 0..60000 | state | | The total of volatile organic compounds over the cleanest air of the past hours, compensated with the humidity (VOC-LP Tag); measured every 30 s, reported with the round. A tag that was without power needs hours to settle |
+| | | `tvoc-delta` | number ppb, 1..10000 | setting | `50` | The TVOC change that is news |
 | `motion` (`radio_motion`) | sleeping | `motion` | number 1..65535 | event | | Motion: `1` when it starts; at the end of a `motion-holdoff` that saw more, their number |
 | | | `motion-sensitivity` | `low`, `medium`, `high`, `very-high` | setting | `high` | The PIR detection threshold |
 | | | `motion-holdoff` | number s, 1..3600 | setting | `10` | The least time between two events |
+| | | `vibration` | number m/s², 0..35, 2 decimals | state | | How strongly the board shakes: the root mean square of the acceleration without gravity, over a third of a second. Measured with every round and as soon as a movement raised a `tilt`; of the measurements in a round the strongest stays. No PIR Module is needed for it. Peaks above about 1 g are cut off |
+| | | `vibration-delta` | number m/s², 0.01..35, 2 decimals | setting | `0.2` | The vibration change that is news |
+| `sensor` (`radio_sensor`) | sleeping | `input-a` | `off`, `pulse`, `contact`, `flood` | setting | `off` | What is on the Sensor Module's terminal A. Its states below are published only while it is set so |
+| | | `input-b` | `one-wire`, `pulse`, `contact`, `flood` | setting | `one-wire` | What is on terminal B. On a Sensor Module R1.0 `one-wire` needs `input-a` to be `off`: terminal A supplies it |
+| | | `debounce` | number ms, 1..1000 | setting | `20` | How long a pulse or a contact has to hold, and the line between two pulses |
+| | | `count-a` | number, 0..2147483647 | control | | The pulses counted on terminal A (`pulse`); published with the round. Set it to what the meter shows, and it goes on from there. Kept over a restart but for the last 5 minutes |
+| | | `count-b` | number, 0..2147483647 | control | | The same of terminal B |
+| | | `contact-a` | `closed`, `open` | state | | The contact on terminal A (`contact`), as it changes, every 2 s at the most |
+| | | `contact-b` | `closed`, `open` | state | | The same of terminal B |
+| | | `flood-a` | bool | state | | `true`: water at the detector on terminal A (`flood`), or its cable is cut; looked at every 5 s |
+| | | `flood-b` | bool | state | | The same of terminal B |
+| | | `moisture` | number %, 0..100, 1 decimal | state | | The Soil Sensor's reading on the way from `moisture-dry` to `moisture-wet` |
+| | | `moisture-raw` | number, 0..16383 | state | | The reading itself, to calibrate with |
+| | | `moisture-dry` | number, 0..16383 | setting | `6500` | The reading that is 0 %: take it in dry soil, as it differs from sensor to sensor |
+| | | `moisture-wet` | number, 0..16383 | setting | `13000` | The reading that is 100 %: take it in wet soil |
+| | | `moisture-delta` | number %, 0.1..50, 1 decimal | setting | `2` | The moisture change that is news |
+| | | `temperature/soil` | number °C, 2 decimals | state | | The Soil Sensor's thermometer |
+| | | `temperature/probe-1` | number °C, 2 decimals | state | | The first DS18B20 thermometer on terminal B, in the order of their serial numbers at the node's start. Below -40 °C nothing is published |
+| | | `temperature/probe-2` | number °C, 2 decimals | state | | The second one |
+| | | `temperature/probe-3` | number °C, 2 decimals | state | | The third one |
 | `actuator` (`radio_actuator`) | listening | `power-relay` | bool | control | | The Power Module's relay |
 | | | `relay-boot` | `off`, `on`, `last` | setting | `off` | Both relays after a power-up |
 | | | `strip` | bool | control | | The LED strip on or off |
@@ -1228,7 +1250,9 @@ What becomes of a property:
 |----------|-------------------|
 | a number, a text or a colour that is measured | `sensor`, with its unit and, where Home Assistant knows the quantity, its `device_class` |
 | a number that can be set | `number`, with its range |
+| `count-a`, `count-b` | `sensor` whose count only goes up, for the statistics; it is set over MQTT or in TOWER |
 | a yes or no | `binary_sensor`; one that can be set a `switch` |
+| `contact-a`, `contact-b` | `binary_sensor` of an opening: on is open |
 | a choice that can be set | `select` |
 | `setpoint` and `mode` | one `climate`: `manual` is its `heat`, `demand` its action |
 | `strip`, `strip-brightness`, `strip-color`, `strip-effect` | one `light` |

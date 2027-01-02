@@ -21,6 +21,9 @@
 //!   * **Orientation interrupt**: [`enable_orientation`](Lis2dh12::enable_orientation) raises
 //!     INT1 when the device turns between portrait and landscape (the LCD Module's
 //!     auto-rotation, [`lcd::autorotate`](crate::modules::lcd::autorotate)).
+//!   * **A burst of samples**: [`start_burst`](Lis2dh12::start_burst) has the chip take
+//!     [`BURST`] of them at 100 Hz into its FIFO while the MCU sleeps, for how strongly the board
+//!     shakes (`tower_modules::vibration`).
 //!
 //! ```ignore
 //! let mut accel = Lis2dh12::new(i2c, lis2dh12::ADDR);
@@ -50,6 +53,8 @@ const CTRL_REG5: u8 = 0x24;
 const REFERENCE: u8 = 0x26;
 const STATUS_REG: u8 = 0x27;
 const OUT_X_L: u8 = 0x28;
+const FIFO_CTRL_REG: u8 = 0x2E;
+const FIFO_SRC_REG: u8 = 0x2F;
 const INT1_CFG: u8 = 0x30;
 const INT1_SRC: u8 = 0x31;
 const INT1_THS: u8 = 0x32;
@@ -79,6 +84,19 @@ const INT1_CFG_6D_MOVE_XY: u8 = 0b0100_1111; // AOI = 0, 6D = 1: movement betwee
 const ORIENT_THS: u8 = 32;
 /// Samples (at 10 Hz) a new zone must hold before it is reported.
 const ORIENT_DURATION: u8 = 2;
+
+// A burst into the FIFO.
+const CTRL5_FIFO_EN: u8 = 0b0100_0000;
+const FIFO_BYPASS: u8 = 0; // empties it
+const FIFO_ONCE: u8 = 0b0100_0000; // FIFO mode: filled once, then it stops
+const FIFO_SRC_FULL: u8 = 0b0100_0000; // OVRN_FIFO
+const FIFO_SRC_COUNT: u8 = 0b0001_1111;
+/// Samples in a burst: what the FIFO holds.
+pub const BURST: usize = 32;
+/// How long a burst takes at 100 Hz, with a tenth to spare for the chip's clock.
+pub const BURST_TIME: Duration = Duration::from_millis(355);
+/// The first samples of a burst still are of the chip's turning on.
+const BURST_SETTLES: usize = 2;
 
 /// Sensitivity of the [tilt](Lis2dh12::enable_tilt) (movement) interrupt: the
 /// motion threshold, where 1 LSB = 16 mg at ±2 g. Lower threshold = more sensitive.
@@ -260,6 +278,43 @@ impl<I2C: I2c> Lis2dh12<I2C> {
         self.write_reg(INT1_CFG, INT1_CFG_HIGH_OR)?; // enable, last per the datasheet
         let _ = self.read_reg(INT1_SRC)?; // clear any startup latch
         Ok(())
+    }
+
+    /// Take [`BURST`] samples at 100 Hz into the FIFO; they are there after [`BURST_TIME`], for
+    /// [`read_burst`](Self::read_burst). The interrupts are off from here on: `init` and
+    /// [`enable_tilt`](Self::enable_tilt) (or [`shutdown`](Self::shutdown)) bring the chip back to what it
+    /// did, as another sample rate could raise them by itself.
+    pub fn start_burst(&mut self) -> Result<(), I2C::Error> {
+        self.write_reg(INT1_CFG, 0)?;
+        self.write_reg(CTRL_REG2, 0)?; // the samples as they are
+        self.write_reg(CTRL_REG5, CTRL5_FIFO_EN)?;
+        self.write_reg(FIFO_CTRL_REG, FIFO_BYPASS)?;
+        self.init_rate(Odr::Hz100)?;
+        self.write_reg(FIFO_CTRL_REG, FIFO_ONCE)
+    }
+
+    /// Hand the samples of a burst to `take` (x, y and z in milli-g, oldest first), and leave the FIFO empty
+    /// and off.
+    pub fn read_burst<R>(&mut self, take: impl FnOnce(&[[i16; 3]]) -> R) -> Result<R, I2C::Error> {
+        let src = self.read_reg(FIFO_SRC_REG)?;
+        let count = match src & FIFO_SRC_FULL {
+            0 => usize::from(src & FIFO_SRC_COUNT),
+            _ => BURST,
+        };
+        let mut bytes = [0u8; 6 * BURST];
+        // The register pointer goes round over the six output registers. In halves: at 100 kHz the whole is
+        // 18 ms, and the bus gives up a transfer after 25.
+        for half in bytes[..6 * count].chunks_mut(6 * BURST / 2) {
+            self.i2c
+                .write_read(self.addr, &[OUT_X_L | AUTO_INCREMENT], half)?;
+        }
+        self.write_reg(FIFO_CTRL_REG, FIFO_BYPASS)?;
+        self.write_reg(CTRL_REG5, 0)?;
+        let mut samples = [[0i16; 3]; BURST];
+        for (sample, bytes) in samples.iter_mut().zip(bytes.as_chunks::<6>().0) {
+            *sample = core::array::from_fn(|axis| to_mg(bytes[2 * axis], bytes[2 * axis + 1]));
+        }
+        Ok(take(&samples[BURST_SETTLES.min(count)..count]))
     }
 
     /// Turn the tilt interrupt off (mask INT1's generator and unroute it).

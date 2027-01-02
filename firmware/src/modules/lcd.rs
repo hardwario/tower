@@ -85,7 +85,7 @@ pub use tower_hmi::input::Kind;
 pub mod auto_rotate;
 pub use auto_rotate::{AutoRotate, AutoRotation, autorotate};
 mod shell;
-pub use shell::MENU;
+pub use shell::{MENU, PAGED_MENU};
 
 use crate::board::{HeaderInt, HeaderSpi, HeaderSpiIrqs};
 use crate::drivers::apds9960::{Apds9960, GestureConfig};

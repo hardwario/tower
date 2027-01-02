@@ -13,6 +13,9 @@
 //! port ([`console::manager`](crate::console::manager) is then the USB one). Everything else
 //! [`Board`] hands out is wired identically on both.
 
+use core::cell::Cell;
+
+use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_stm32::exti::{ExtiInput, InterruptHandler};
 use embassy_stm32::flash::Flash;
@@ -20,8 +23,8 @@ use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::i2c::{Config as I2cConfig, I2c, Master};
 use embassy_stm32::mode::{Async, Blocking};
 use embassy_stm32::peripherals::{
-    DMA1_CH6, DMA1_CH7, EXTI0, EXTI2, EXTI13, IWDG, PA0, PB0, PB2, PB10, PB11, PB12, PB13, PB14, PB15, PC13,
-    PH1, SPI2,
+    DMA1_CH6, DMA1_CH7, EXTI0, EXTI2, EXTI4, EXTI5, EXTI13, IWDG, PA0, PA4, PA5, PB0, PB2, PB10, PB11, PB12,
+    PB13, PB14, PB15, PC13, PH1, SPI2,
 };
 use embassy_stm32::rcc::{LsConfig, Sysclk};
 use embassy_stm32::time::Hertz;
@@ -40,12 +43,31 @@ use crate::storage::{Nv, Storage};
 // PA8 (button), PA12 (VBUS_SENSE, r2 board only) and PA7 (SPIRIT1 nIRQ) are EXTI lines 8/12/7,
 // all on EXTI4_15, no line collision (PB6 accel INT1 is line 6, PC13 header INT line 13, also
 // here). The PIR Module's DIRECT LINK is PB2 (header P9), line 2, on EXTI2_3; on the module's rev
-// 1.1 PB0 (P8), line 0, on EXTI0_1.
+// 1.1 PB0 (P8), line 0, on EXTI0_1. The Sensor Module's terminals A and B are PA4 and PA5 (header P4
+// and P5), lines 4 and 5, on EXTI4_15 (its terminal C, PA6, would share line 6 with the accelerometer).
 bind_interrupts!(pub(crate) struct Irqs {
     EXTI0_1 => InterruptHandler<interrupt::typelevel::EXTI0_1>;
     EXTI2_3 => InterruptHandler<interrupt::typelevel::EXTI2_3>;
-    EXTI4_15 => InterruptHandler<interrupt::typelevel::EXTI4_15>;
+    EXTI4_15 => InterruptHandler<interrupt::typelevel::EXTI4_15>, EdgeHook;
 });
+
+/// Called last in the interrupt of the EXTI lines 4 to 15, for a driver that has to see every edge as it
+/// comes, not once its task runs (the Sensor Module's pulse counter). embassy's handler, before it, masks and
+/// clears every line that had an edge, whoever waits for it: so a line of the driver's that is masked had one,
+/// and the driver unmasks it. (Before embassy's handler, an edge that comes between the two would leave the
+/// line masked for good.) A pointer, so an app without such a driver does not carry its code.
+pub(crate) static EDGE_HOOK: Mutex<Cell<Hook>> = Mutex::new(Cell::new(None));
+type Hook = Option<fn()>;
+
+pub(crate) struct EdgeHook;
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::EXTI4_15> for EdgeHook {
+    unsafe fn on_interrupt() {
+        if let Some(hook) = critical_section::with(|cs| EDGE_HOOK.borrow(cs).get()) {
+            hook();
+        }
+    }
+}
 // The USART1 interrupt (console UART) is bound in `console` (`ConsoleIrqs`), which owns
 // the UART and rebuilds it dynamically as USB is plugged/unplugged. On the rev 1.3 board the
 // USB interrupt is bound in `console::usb` instead, which owns the USB peripheral.
@@ -97,6 +119,8 @@ pub struct Board {
     pub header_int: HeaderInt,
     /// The PIR Module's lines (header P8 and P9); see [`PirPins`].
     pub pir: PirPins,
+    /// The Sensor Module's terminals A and B (header P4 and P5); see [`SensorPins`].
+    pub sensor: SensorPins,
     /// Header P0 (PA0): the Power Module's relay ([`power::Relay`](crate::modules::power::Relay)),
     /// or the Battery Module's voltage sense. Not configured at boot.
     pub header_p0: Peri<'static, PA0>,
@@ -158,6 +182,16 @@ pub struct PirPins {
     pub p9: Peri<'static, PB2>,
     pub exti_p8: Peri<'static, EXTI0>,
     pub exti_p9: Peri<'static, EXTI2>,
+}
+
+/// The Sensor Module's terminals on the TOWER header: A is P4 (PA4), B is P5 (PA5), each with its EXTI
+/// line. Pass to [`sensor::Line::new`](crate::modules::sensor::Line::new). Not configured at boot: an app
+/// that doesn't use them leaves both pins in their reset (analog) state.
+pub struct SensorPins {
+    pub a: Peri<'static, PA4>,
+    pub b: Peri<'static, PA5>,
+    pub exti_a: Peri<'static, EXTI4>,
+    pub exti_b: Peri<'static, EXTI5>,
 }
 
 impl Board {
@@ -276,6 +310,12 @@ impl Board {
                 p9: p.PB2,
                 exti_p8: p.EXTI0,
                 exti_p9: p.EXTI2,
+            },
+            sensor: SensorPins {
+                a: p.PA4,
+                b: p.PA5,
+                exti_a: p.EXTI4,
+                exti_b: p.EXTI5,
             },
             header_p0: p.PA0,
         }

@@ -8,13 +8,32 @@ import { fill, i18n, plural, type Messages } from "./i18n/index.svelte";
 import type { IconName } from "./icons";
 import type { EventSample, Node, Prop, PropTable } from "./types";
 
-/** What a person looks for first, when a node has it. */
-const FIRST = ["temperature", "humidity", "co2", "illuminance", "pressure", "setpoint", "mode", "demand"];
+/** What a person looks for first, when a node has it: what only some nodes have, then the climate. */
+const FIRST = [
+  "count-a",
+  "count-b",
+  "contact-a",
+  "contact-b",
+  "flood-a",
+  "flood-b",
+  "moisture",
+  "vibration",
+  "temperature",
+  "humidity",
+  "co2",
+  "tvoc",
+  "illuminance",
+  "pressure",
+  "setpoint",
+  "mode",
+  "demand",
+];
 
 const ICONS: Record<string, IconName> = {
   temperature: "thermometer",
   humidity: "droplet",
   co2: "cloud",
+  tvoc: "wind",
   illuminance: "sun",
   pressure: "gauge",
   demand: "flame",
@@ -27,6 +46,12 @@ const ICONS: Record<string, IconName> = {
   button: "button",
   motion: "steps",
   tilt: "box",
+  "count-a": "gauge",
+  "count-b": "gauge",
+  moisture: "droplet",
+  "moisture-raw": "droplet",
+  "flood-a": "droplet",
+  "flood-b": "droplet",
   radio: "radio",
 };
 
@@ -35,7 +60,9 @@ const COLORS: Record<string, string> = {
   temperature: "--c2",
   setpoint: "--c2",
   humidity: "--c1",
+  moisture: "--c1",
   co2: "--c3",
+  tvoc: "--c6",
   illuminance: "--c4",
   pressure: "--c7",
   demand: "--c5",
@@ -46,6 +73,7 @@ const KIND_ICONS: Record<string, IconName> = {
   button: "button",
   climate: "thermometer",
   motion: "steps",
+  sensor: "gauge",
   actuator: "power",
   thermostat: "flame",
   gateway: "radio",
@@ -116,12 +144,22 @@ export interface Grouped {
   settings: Prop[];
 }
 
+/** Whether a number is there to be read and drawn. */
+export const isReading = (p: Pick<Prop, "name" | "access">) => p.access === "state" || isMeter(p);
+
+/** A meter's count is a reading, which is set once, to what the meter shows: that is with the settings. */
+const isMeter = (p: Pick<Prop, "name" | "access">) => p.access === "control" && /^count-/.test(p.name);
+
+/** What a reading was made of, for who wants to calibrate its sensor. */
+const RAW = /-raw$/;
+
 export function grouped(table: PropTable): Grouped {
-  const of = (...access: Prop["access"][]) => table.props.filter((p) => access.includes(p.access));
-  const states = of("state");
+  const of = (...access: Prop["access"][]) => table.props.filter((p) => access.includes(p.access) && !isMeter(p));
+  const meters = table.props.filter(isMeter);
+  const states = [...meters, ...of("state")];
   // One reading of each quantity: the app's own sensor before the Core Module's.
   const main = new Map<string, Prop>();
-  for (const p of states) {
+  for (const p of states.filter((s) => !RAW.test(s.name))) {
     const q = quantity(p.name);
     const now = main.get(q);
     if (!now || now.name.endsWith("/system")) main.set(q, p);
@@ -132,7 +170,7 @@ export function grouped(table: PropTable): Grouped {
     others: states.filter((p) => !values.includes(p)),
     controls: of("control"),
     events: of("event"),
-    settings: of("setting", "local_setting"),
+    settings: [...meters, ...of("setting", "local_setting")],
   };
 }
 
@@ -146,7 +184,7 @@ const SETTING_GROUPS = [
   // What only this application has, and what this version does not know, comes first.
   { key: "app", has: () => false },
   { key: "measuring", has: (name: string) => /^heartbeat$|-period$|-delta$/.test(name) },
-  { key: "movement", has: (name: string) => /^(tilt|motion)-/.test(name) },
+  { key: "movement", has: (name: string) => /^(tilt|motion|vibration)-/.test(name) },
   { key: "button", has: (name: string) => /^report-|^(hold-time|click-timeout)$/.test(name) },
   { key: "device", has: (name: string) => /^(led|band)$/.test(name) },
 ] as const;
@@ -174,7 +212,7 @@ export function breaksAfter(node: Pick<Node, "states">, span: number, points: nu
 }
 
 /** Units of large numbers, which need no ".0" behind a small one. */
-const WHOLE = new Set(["lx", "ppm", "hPa"]);
+const WHOLE = new Set(["lx", "ppm", "ppb", "hPa"]);
 
 /** A value of a property as a person reads it: the text, and its unit apart. */
 export interface Shown {

@@ -31,6 +31,8 @@ use crate::shell::{Args, Ctx, Entry, ShellResult};
 
 /// The `lcd` menu of an app's command tree.
 pub const MENU: Entry = Entry::menu("lcd", COMMANDS);
+/// The one of an app in [page mode](super::init_paged), which reads no swipes and does not turn.
+pub const PAGED_MENU: Entry = Entry::menu("lcd", PAGED_COMMANDS);
 
 static COMMANDS: &[Entry] = &[
     Entry::cmd("status", Args::None, cmd_status),
@@ -38,6 +40,12 @@ static COMMANDS: &[Entry] = &[
     Entry::cmd_console_only("press", Args::None, cmd_press),
     Entry::cmd_console_only("rotate", Args::None, cmd_rotate),
     Entry::cmd_console_only("swipe", Args::None, cmd_swipe),
+];
+
+static PAGED_COMMANDS: &[Entry] = &[
+    Entry::cmd("status", Args::None, cmd_status),
+    Entry::cmd("dump", Args::None, cmd_dump),
+    Entry::cmd_console_only("press", Args::None, cmd_press),
 ];
 
 /// Longest press `lcd press` injects.

@@ -40,8 +40,7 @@ pub const MAX_RADIO_PAYLOAD: usize = 74;
 pub const RADIO_SHELL_CHUNK: usize = 56;
 
 /// The most property values one [`NodeMsg::Report`] carries: what the app that reports the most
-/// has (`radio_climate` with both modules, nine) and one to spare, so a heartbeat's full report
-/// is one uplink. Ten of the widest values are 64 of the MTU's bytes.
+/// has (`radio_climate` with every sensor it knows), so a heartbeat's full report is one uplink. Ten of the widest values are 64 of the MTU's bytes.
 pub const MAX_REPORT: usize = 10;
 
 /// Bytes of a property table in one [`NodeMsg::Table`]: what the MTU leaves with the widest metadata.

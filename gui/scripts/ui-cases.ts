@@ -314,6 +314,25 @@ const NODES: Case[] = [
     },
   },
   {
+    // A meter's count is a value with its chart; to set it to what the meter shows is with the settings.
+    query: "nodes=7",
+    tab: "nodes",
+    ready: "garden",
+    steps: async (page) => {
+      await open(page, "ab16");
+      await page.locator('button[data-prop="count-a"]').getByText("1,284").waitFor();
+      await page.locator("svg path.line").first().waitFor();
+      await page.getByText("Reading of the Soil Sensor").waitFor();
+      await part(page, "settings");
+      const count = page.locator('[data-prop="count-a"]');
+      if (await count.getByRole("slider").count()) throw new Error("a slider over two thousand million pulses");
+      await count.getByRole("spinbutton").fill("5021");
+      await count.getByRole("spinbutton").press("Enter");
+      await count.getByText("Waits for the node's next report").waitFor();
+      await page.getByRole("radio", { name: "A flood detector" }).first().click();
+    },
+  },
+  {
     query: "set=fail",
     tab: "nodes",
     ready: "garage",
@@ -536,7 +555,7 @@ const DEVICES: Case[] = [
       await r1.getByText("Writing").waitFor();
       if ((await place("dfu:20-1")) !== before) throw new Error("the card moved while it was flashed");
       const after = board(page, "usbmodem11201");
-      await after.getByText("Motion detector is installed.").waitFor({ timeout: 8_000 });
+      await after.getByText("Motion and vibration detector is installed.").waitFor({ timeout: 8_000 });
       await after.locator('[data-action="pair-next"]').waitFor();
       if ((await place("/dev/cu.usbmodem11201")) !== before) throw new Error("the card moved once it was flashed");
     },

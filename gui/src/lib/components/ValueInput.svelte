@@ -26,6 +26,14 @@
   const SWATCHES = ["#ff0000", "#ff7a00", "#ffd000", "#00c853", "#00b8d4", "#2962ff", "#aa00ff", "#ffffff"];
 
   const names = $derived(prop.names ?? []);
+  /** A slider that somebody can hit a value with: a meter's count has two thousand million of them. */
+  const MAX_STEPS = 10_000;
+  const sliding = $derived(
+    slides &&
+      prop.min !== undefined &&
+      prop.max !== undefined &&
+      (prop.max - prop.min) / stepOf(prop) <= MAX_STEPS,
+  );
 
   /** The number while it is being typed or dragged. */
   let draft = $state<number | null>(null);
@@ -82,7 +90,7 @@
   </span>
 {:else}
   <span class="number">
-    {#if slides && prop.min !== undefined && prop.max !== undefined}
+    {#if sliding}
       <input
         type="range"
         aria-label={label}

@@ -29,6 +29,7 @@ pub(crate) fn label(name: &str) -> String {
         s.split('-')
             .map(|w| match w {
                 "co2" => "CO2",
+                "tvoc" => "TVOC",
                 "led" => "LED",
                 w => w,
             })
@@ -124,6 +125,7 @@ mod tests {
             ("sample-period", "Sample period"),
             ("co2", "CO2"),
             ("co2-delta", "CO2 delta"),
+            ("tvoc", "TVOC"),
             ("temperature/co2", "Temperature, CO2"),
             ("led", "LED"),
         ] {

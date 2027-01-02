@@ -117,6 +117,7 @@ fn kind_ids_are_pinned() {
             ("button", 1),
             ("climate", 2),
             ("motion", 3),
+            ("sensor", 6),
             ("thermostat", 5)
         ]
     );
@@ -168,11 +169,19 @@ fn property_ids_are_pinned() {
             ("temperature/hygrometer", 26),
             ("temperature/barometer", 27),
             ("temperature/co2", 28),
+            ("tvoc", 29),
+            ("tvoc-delta", 30),
         ]
     );
     assert_eq!(
         own("motion"),
-        [("motion", 16), ("motion-sensitivity", 17), ("motion-holdoff", 18)]
+        [
+            ("motion", 16),
+            ("motion-sensitivity", 17),
+            ("motion-holdoff", 18),
+            ("vibration", 19),
+            ("vibration-delta", 20)
+        ]
     );
     assert_eq!(
         own("actuator"),
@@ -185,6 +194,29 @@ fn property_ids_are_pinned() {
             ("strip-color", 21),
             ("strip-speed", 22),
             ("signal-relay", 23),
+        ]
+    );
+    assert_eq!(
+        own("sensor"),
+        [
+            ("input-a", 16),
+            ("input-b", 17),
+            ("debounce", 18),
+            ("moisture-dry", 19),
+            ("moisture-wet", 20),
+            ("moisture-delta", 21),
+            ("count-a", 22),
+            ("count-b", 23),
+            ("contact-a", 24),
+            ("contact-b", 25),
+            ("flood-a", 26),
+            ("flood-b", 27),
+            ("moisture", 28),
+            ("moisture-raw", 29),
+            ("temperature/soil", 30),
+            ("temperature/probe-1", 31),
+            ("temperature/probe-2", 32),
+            ("temperature/probe-3", 33),
         ]
     );
     assert_eq!(
@@ -263,7 +295,7 @@ fn property_ids_are_pinned() {
 fn a_setting_key_belongs_to_one_setting() {
     let mut own = std::collections::BTreeMap::new();
     for kind in KINDS {
-        for p in kind.all() {
+        for p in kind.all().filter(|p| p.access.is_setting()) {
             let key = setting_key(kind, p.id);
             assert_eq!(setting_id(key), p.id, "{} {}", kind.name, p.name);
             if p.id < APP_BASE {

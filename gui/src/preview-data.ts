@@ -50,6 +50,20 @@ function measured(addr: number, prop: string, ts: number): number | null {
       return at(1012, 0.6, 7, 0.1);
     case "co2":
       return Math.max(420, at(720, 190, 120, 30));
+    case "tvoc":
+      return Math.max(0, at(150, 90, 60, 20));
+    case "count-a":
+      return 1284 - Math.floor((now() - ts) / 1700);
+    case "moisture":
+      return at(34, -1.5, 3, 0.4);
+    case "moisture-raw":
+      return 6500 + 65 * (measured(addr, "moisture", ts) ?? 0);
+    case "temperature/soil":
+      return at(15.6, 0.8, 0.5, 0.1);
+    case "temperature/probe-1":
+      return at(17.2, 2.4, 0.8, 0.1);
+    case "vibration":
+      return Math.sin(ts / 2600 + seed) > 0.8 ? 1.2 + jitter / 2 : 0.03;
     case "setpoint":
       return new Date(ts * 1000).getHours() >= 6 && new Date(ts * 1000).getHours() < 22 ? 21.5 : 18;
     case "demand":
@@ -113,6 +127,16 @@ const waiting = (node: Node): Node => ({
   queue: [{ ref: 1, state: "queued", kind: "set", prop: "setpoint", value: 22 }],
 });
 
+/** A Sensor Module with a water meter on one terminal, and a Soil Sensor and a thermometer on the other. */
+const metering = (node: Node): Node => ({
+  ...node,
+  states: {
+    ...node.states,
+    "input-a": { value: "pulse", ts: node.heard_ts ?? 0 },
+    "count-a": { value: 1284, ts: node.heard_ts ?? 0 },
+  },
+});
+
 export const ALL_NODES: Node[] = [
   newNode(0xab10, "button", "kitchen", 3),
   newNode(0xab11, "climate", "living room", 140),
@@ -120,6 +144,7 @@ export const ALL_NODES: Node[] = [
   newNode(0xab13, "motion", "hallway", 2400),
   newNode(0xab14, "actuator", "garage", 40),
   newNode(0xab15, "climate", null, 9000),
+  metering(newNode(0xab16, "sensor", "garden", 30)),
 ];
 
 /** The history of a property, in `points` stretches. */

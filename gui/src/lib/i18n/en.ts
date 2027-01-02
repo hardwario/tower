@@ -190,7 +190,7 @@ export const en = {
     tabs: { overview: "Overview", settings: "Settings", shell: "Commands", about: "About" },
     noTable: "The node has not said yet what it can do. Its values appear here after its next report.",
     noValues: "Nothing measured yet. The values appear with the node's next report.",
-    others: "Other thermometers",
+    others: "Other readings",
     controls: "Controls",
     events: "What happened",
     noEvents: "Nothing yet. A press of a button, or a movement, appears here at once.",
@@ -251,7 +251,8 @@ export const en = {
     actuator: "Relay and light control",
     button: "Push button",
     climate: "Climate monitor",
-    motion: "Motion detector",
+    motion: "Motion and vibration detector",
+    sensor: "Meter and soil sensor",
     thermostat: "Thermostat",
     unknown: "Node",
   },
@@ -561,10 +562,19 @@ export const en = {
       radio_gateway: { name: "Gateway", about: "Connects the nodes to this computer." },
       radio_climate: {
         name: "Climate monitor",
-        about: "Temperature, humidity, light, air pressure and CO₂, with the Climate Module, the CO2 Module or both.",
+        about:
+          "Temperature, humidity, light, air pressure, CO₂ and volatile compounds, with the Climate Module, the CO2 Module or sensor tags. An LCD Module shows the values.",
       },
       radio_button: { name: "Push button", about: "Sends clicks and holds of the button. Nothing else is needed." },
-      radio_motion: { name: "Motion detector", about: "Sees people move, with the PIR Module." },
+      radio_motion: {
+        name: "Motion and vibration detector",
+        about: "Sees people move, with the PIR Module. Without it, it tells how strongly a machine or a door shakes.",
+      },
+      radio_sensor: {
+        name: "Meter and soil sensor",
+        about:
+          "What comes on a cable, with the Sensor Module: pulses of a meter, a door contact, a flood detector, a Soil Sensor, thermometers.",
+      },
       radio_actuator: {
         name: "Relay and light control",
         about: "Switches relays and drives an LED strip, with the Power Module or the Relay Module.",

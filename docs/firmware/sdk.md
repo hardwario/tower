@@ -13,7 +13,7 @@ Apps link to the full 192 KB flash at `0x0800_0000`. Each subsystem has a guide:
 [`docs/firmware/console.md`](console.md), [`docs/firmware/radio.md`](radio.md),
 [`docs/firmware/storage.md`](storage.md), [`docs/firmware/gateway.md`](gateway.md) (the push-button +
 gateway product), [`docs/firmware/hmi.md`](hmi.md) (the LCD Module and the HMI framework),
-[`docs/firmware/modules.md`](modules.md) (the Climate, CO2 and Relay Modules),
+[`docs/firmware/modules.md`](modules.md) (the Climate, CO2, Relay and Sensor Modules, the VOC-LP Tag),
 [`docs/firmware/strip.md`](strip.md) (the LED strip: driver, effects, the `led_strip` app),
 [`docs/firmware/pir.md`](pir.md) (the PIR Module: the DigiPyro detector, its timing, tuning), and
 [`docs/firmware/taf.md`](taf.md) (taf, the application framework the radio apps are built on).
@@ -67,8 +67,9 @@ in the directories:
 | `src/i2c.rs` | The board's I2C2 bus as a `Copy` handle that every driver takes; a transfer ends after 25 ms at the latest, and a bus that a chip holds low is clocked free |
 | `src/radio/` | The SPIRIT1 sub-GHz stack: chip driver (SPI, state machine, CSMA, sleep), RF configuration, hardware AES-128-CCM, duty governor, and the secured network layer (`net`) with per-peer keys, confirmed delivery, replay protection, bulk transfer, OTA pairing and frequency hopping; see [`radio.md`](radio.md) |
 | `src/taf/` | **taf**, the TOWER Application Framework's runtime: radio, pairing, settings from the property tables, reports and heartbeat, downlinks (sets, time, remote shell), the two node classes; see [`taf.md`](taf.md) |
-| `src/modules/` | The TOWER modules: `climate`, `co2`, `relay` ([`modules.md`](modules.md)), `power` (the Power Module's relay), `pir` ([`pir.md`](pir.md)), `lcd` (flushes over SPI2 and DMA, buttons, RGB LED, backlight, swipes, menus, the `lcd` commands; with `tower::hmi`, [`hmi.md`](hmi.md)) |
-| `src/drivers/` | The chips on those modules and on the Core Module, each over any `embedded_hal::i2c::I2c` and with one interface (`present`, `trigger`, `ready`, `read`, `shutdown`; values in the property tables' units): `tmp112`, `lis2dh12`, `atsha204a`, `sht20`, `sht30`, `opt3001`, `mpl3115a2`, `sc16is740`, `tca9534a`, `apds9960`; and `ws2812`, the strip's (TIM2 PWM fed by DMA from a 256 B ring: 576 B of levels for 144 RGBW pixels, cancel-safe, cut cleanly by an EEPROM write) |
+| `src/modules/` | The TOWER modules: `climate`, `co2`, `voc`, `relay`, `sensor` ([`modules.md`](modules.md)), `power` (the Power Module's relay), `pir` ([`pir.md`](pir.md)), `lcd` (flushes over SPI2 and DMA, buttons, RGB LED, backlight, swipes, menus, the `lcd` commands; with `tower::hmi`, [`hmi.md`](hmi.md)) |
+| `src/drivers/` | The chips on those modules and on the Core Module, each over any `embedded_hal::i2c::I2c` and with one interface (`present`, `trigger`, `ready`, `read`, `shutdown`; values in the property tables' units): `tmp112`, `lis2dh12`, `atsha204a`, `sht20`, `sht30`, `opt3001`, `mpl3115a2`, `sc16is740`, `sgpc3`, `tca9534a`, `apds9960`; and `ws2812`, the strip's (TIM2 PWM fed by DMA from a 256 B ring: 576 B of levels for 144 RGBW pixels, cancel-safe, cut cleanly by an EEPROM write) |
+| `src/node_pages.rs` | The pages that every node with an LCD Module has: pairing, its addresses, the factory reset |
 | `src/strip.rs`, `src/strip_player.rs` | The LED strip: the `tower-strip` effects on the `ws2812` driver, with the render settings; the player that `led_strip` and `radio_actuator` share, with its settings and `strip` commands; see [`strip.md`](strip.md) |
 | `src/watchdog.rs` | The independent watchdog and its feeder |
 | `src/rt/` | What an app runs on and does not see: `boot` (the start), `executor` (the main loop with the sleep in STOP), `timebase` (embassy's time on the LSE crystal), `clock`, `power` (what keeps the MCU out of STOP), `stack`, `crashlog`, `bootguard`, `sysboot`; see *Low power* |

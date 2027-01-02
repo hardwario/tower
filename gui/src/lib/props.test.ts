@@ -41,6 +41,7 @@ describe("the properties of the standard apps", () => {
       "temperature/climate",
       "humidity",
       "co2",
+      "tvoc",
       "illuminance",
       "pressure",
     ]);
@@ -50,6 +51,16 @@ describe("the properties of the standard apps", () => {
       key: "app",
       props: [{ name: "relay-boot" }],
     });
+  });
+
+  it("have a meter's count among the readings, and where it is set among the settings", () => {
+    const sensor = grouped(table("sensor"));
+    expect(sensor.values.map((p) => p.name).slice(0, 2)).toEqual(["count-a", "count-b"]);
+    expect(sensor.controls).toEqual([]);
+    expect(settingGroups(sensor.settings)[0].props.map((p) => p.name)).toContain("count-a");
+    // The number behind the moisture is for who calibrates the sensor.
+    expect(sensor.values.map((p) => p.name)).toContain("moisture");
+    expect(sensor.others.map((p) => p.name)).toContain("moisture-raw");
   });
 
   it("are those that the node has", () => {

@@ -52,8 +52,10 @@ What goes into the Core Module depends on what it is to do:
 | The node | Firmware | The modules it uses |
 |---|---|---|
 | A button, a thermometer, a tilt sensor | `radio_button.bin` | None |
-| The climate of a room | `radio_climate.bin` | Climate Module, CO2 Module, either or both |
+| The climate of a room | `radio_climate.bin` | Climate Module, CO2 Module or a sensor tag (VOC-LP, Humidity, Barometer, Lux Meter), any of them together; an LCD Module shows the values |
 | A motion detector | `radio_motion.bin` | PIR Module |
+| A vibration sensor, of a machine or a door | `radio_motion.bin` | None |
+| A counter of a meter's pulses, a door contact, a flood detector, the soil's moisture, thermometers on a cable | `radio_sensor.bin` | Sensor Module |
 | A switch, an LED strip | `radio_actuator.bin` | Relay Module, Power Module |
 | A thermostat | `radio_thermostat.bin` | LCD Module |
 

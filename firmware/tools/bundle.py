@@ -32,8 +32,9 @@ TRIPLE = "thumbv6m-none-eabi"
 IMAGES: dict[str, str] = {
     "radio_gateway": "the gateway (Radio Dongle)",
     "radio_button": "the push-button node (Core Module)",
-    "radio_climate": "the climate node (Core Module; Climate Module, CO2 Module)",
+    "radio_climate": "the climate node (Core Module; Climate Module, CO2 Module, VOC-LP Tag, LCD Module)",
     "radio_motion": "the motion node (Core Module, PIR Module)",
+    "radio_sensor": "the node for what comes on a cable (Core Module, Sensor Module)",
     "radio_actuator": "the relay and LED strip node (Core Module; Power Module, Relay Module)",
     "radio_thermostat": "the thermostat node (Core Module; LCD Module)",
     "blinky": "the LED blink example",

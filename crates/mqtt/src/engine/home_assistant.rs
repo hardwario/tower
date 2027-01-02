@@ -21,12 +21,17 @@ use super::nodes::NodeMirror;
 use super::{Engine, Output, json as bytes};
 use crate::{payload, topics};
 
-/// Thermometers that are there to compare and to diagnose; the room's is `temperature/climate`.
-const DIAGNOSTIC: [&str; 3] = [
+/// Readings that are there to compare and to diagnose: the room's temperature is `temperature/climate`, and
+/// the soil's moisture `moisture`.
+const DIAGNOSTIC: [&str; 4] = [
     "temperature/hygrometer",
     "temperature/barometer",
     "temperature/co2",
+    "moisture-raw",
 ];
+
+/// The values of a contact on a door or a window.
+const CONTACT: &[&str] = &["closed", "open"];
 
 /// Seconds that a motion may be late, past the `motion-holdoff` that the next one waits for.
 const MOTION_LATE_S: u64 = 5;
@@ -304,7 +309,18 @@ impl Entities<'_> {
                 config["value_template"] = ON_OFF.into();
                 config["payload_on"] = "true".into();
                 config["payload_off"] = "false".into();
+                if prop.name.starts_with("flood") {
+                    config["device_class"] = "moisture".into();
+                }
                 if control { "switch" } else { "binary_sensor" }
+            }
+            // A meter's count is there to be read, and for the statistics. To set it once is for TOWER.
+            (Type::Number { .. }, true) if prop.name.starts_with("count") => {
+                if let Some(config) = config.as_object_mut() {
+                    config.remove("command_topic");
+                }
+                config["state_class"] = "total_increasing".into();
+                "sensor"
             }
             (
                 Type::Number {
@@ -336,6 +352,12 @@ impl Entities<'_> {
                 "select"
             }
             (Type::Color, true) => "text",
+            (Type::Enum(CONTACT), false) => {
+                config["payload_on"] = "open".into();
+                config["payload_off"] = "closed".into();
+                config["device_class"] = "opening".into();
+                "binary_sensor"
+            }
             (Type::Enum(_) | Type::Color, false) => "sensor",
         };
         config["platform"] = platform.into();
@@ -491,7 +513,9 @@ fn device_class(name: &str, unit: &str) -> Option<&'static str> {
         "A" | "mA" => "current",
         "W" | "kW" => "power",
         "%" if name == "humidity" => "humidity",
+        "%" if name == "moisture" => "moisture",
         "ppm" if name == "co2" => "carbon_dioxide",
+        "ppb" if name == "tvoc" => "volatile_organic_compounds_parts",
         _ => return None,
     })
 }
@@ -499,8 +523,8 @@ fn device_class(name: &str, unit: &str) -> Option<&'static str> {
 /// A property's name as a person reads it: `power-relay` is the *Power relay*, `temperature/climate` the
 /// *Temperature (climate)*.
 fn name_of(prop: &str) -> String {
-    if prop == "co2" {
-        return "CO2".into();
+    if let "co2" | "tvoc" = prop {
+        return prop.to_uppercase();
     }
     let (name, one) = prop
         .split_once('/')

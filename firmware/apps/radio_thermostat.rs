@@ -53,7 +53,7 @@ static COMMANDS: &[Entry] = &[
     taf::NODE_MENU,
     taf::BUTTON_MENU,
     Entry::menu("thermostat", THERMOSTAT_COMMANDS),
-    tower::modules::lcd::MENU,
+    tower::modules::lcd::PAGED_MENU,
 ];
 #[cfg(feature = "core-module-r1")]
 static COMMANDS: &[Entry] = &[

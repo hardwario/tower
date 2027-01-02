@@ -18,7 +18,7 @@
   import { movingHint } from "../lib/moving";
   import { nav } from "../lib/nav.svelte";
   import { LINES, lineColors } from "../lib/palette";
-  import { kindIcon, nodeName, propName, quantity, quantityName, rank } from "../lib/props";
+  import { isReading, kindIcon, nodeName, propName, quantity, quantityName, rank } from "../lib/props";
   import { SIGNAL } from "../lib/radio";
   import { Span } from "../lib/span.svelte";
   import type { Exported, HistoryInfo, Node } from "../lib/types";
@@ -70,7 +70,7 @@
 
   const numbers = $derived.by(() => {
     const all = new Map<string, Line[]>();
-    for (const line of lines.filter((l) => l.prop.type === "number" && l.prop.access === "state")) {
+    for (const line of lines.filter((l) => l.prop.type === "number" && isReading(l.prop))) {
       const key = quantity(line.prop.name);
       all.set(key, [...(all.get(key) ?? []), line]);
     }

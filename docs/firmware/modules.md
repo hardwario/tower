@@ -1,21 +1,24 @@
-# The Climate, CO2 and Relay Modules
+# The Climate, CO2, Relay and Sensor Modules, the VOC-LP Tag
 
-Three TOWER modules that live on the board's I2C bus and need no pin of their own:
+TOWER modules that live on the board's I2C bus. Only the Sensor Module has pins of its own, its terminals:
 
 | Module | What it is | Driver | In the app |
 |--------|------------|--------|------------|
 | **Climate Module** | Humidity, illuminance, pressure (and a thermometer) | `tower::modules::climate` | `radio_climate` |
 | **CO2 Module** | A Senseair LP8 NDIR sensor with its own energy reservoir | `tower::modules::co2` | `radio_climate` |
+| **VOC-LP Tag** | A Sensirion SGPC3 gas sensor, in a tag socket of a module | `tower::modules::voc` | `radio_climate` |
 | **Relay Module** | A latching (bistable) relay, one changeover contact | `tower::modules::relay` | `radio_actuator` |
+| **Sensor Module** | Terminals for a cable, with pull-ups and a switched supply | `tower::modules::sensor` | `radio_sensor` |
 
-Two rules hold for all three:
+Two rules hold for all of them:
 
 - **Nothing has to be fitted.** Every driver starts with a `probe` that says whether its module
   answers; the apps look for a missing module again and again (cheaply: a few addresses that do
   not acknowledge) and drop one that stops answering. A node runs the same with any of them, all
   of them or none.
 - **Nothing runs between uses.** Every part converts or switches once when asked and is back in
-  its lowest-power state before the driver returns; the MCU sleeps (STOP) through every wait.
+  its lowest-power state before the driver returns; the MCU sleeps (STOP) through every wait. (The one
+  exceptions are the gas sensor's start and the supply of a 1-Wire cable, both below.)
 
 The arithmetic, the frames and the pin patterns are in the hardware-free crate
 [`tower-modules`](../../crates/modules) (host-tested against datasheet vectors); the drivers in
@@ -32,6 +35,8 @@ The arithmetic, the frames and the pin patterns are in the hardware-free crate
 | Climate | MPL3115A2, pressure | `0x60` | `tower::drivers::mpl3115a2` | Also the Barometer Tag |
 | CO2 | TCA9534A, the power switches and RDY | `0x38` | `tower::drivers::tca9534a` | |
 | CO2 | SC16IS740, UART to the LP8 | `0x4D` | `tower::drivers::sc16is740` | 9600 baud, 8N2 |
+| VOC-LP Tag | SGPC3, volatile organic compounds | `0x58` | `tower::drivers::sgpc3` | The VOC Tag's SGP30 has the same address; it is told apart and left alone |
+| Sensor | TCA9534A, the pull-ups and the supply | `0x3E` | `tower::drivers::tca9534a` | |
 | Relay | TCA9534A, the H-bridge and two LEDs | `0x3B` (`0x3F`; a TCA9534 at `0x23`, `0x27`) | `tower::drivers::tca9534a` | All four are probed |
 
 The part drivers are generic over `embedded_hal::i2c::I2c`, like `tmp112` and `lis2dh12`. The
@@ -50,7 +55,7 @@ nothing to read before it measured), so `0x40` is probed with its "read user reg
 let mut climate = ClimateModule::new(bus);
 loop {
     climate.probe().await;            // finds parts not known yet; no traffic when all are known
-    let r = climate.measure(false).await;  // r.temperature, r.humidity, r.illuminance, r.pressure
+    let r = climate.measure().await;  // r.temperature, r.humidity, r.illuminance, r.pressure
     Timer::after_secs(60).await;
 }
 ```
@@ -82,8 +87,7 @@ Choices worth knowing:
   TMP112 (`temperature/system`), on the board with the USB bridge and the regulator, read
   0.5 °C above it.
 - **The other thermometers.** The barometer's die temperature comes with every pressure
-  reading; an SHT20's own costs a second conversion (85 ms, about 25 µC), taken only with
-  `measure(true)` (`radio_climate` asks for it).
+  reading; an SHT20's own costs a second conversion (85 ms, about 25 µC).
 - **A part that fails three rounds in a row counts as gone** and is looked for again; a
   barometer found again is set up anew (one that lost its power lost its data-ready flags).
 - **The SHT20 does not acknowledge while it converts**: a read that comes too early is a NACK
@@ -153,6 +157,38 @@ What `measure` does, with the LP8 guideline's timing and the legacy SDK's margin
   module is switched off after every one. Three failures in a row and `gone()` says so
   (`radio_climate` then leaves the module alone for ten minutes before it looks again).
 
+## VOC-LP Tag (`tower::modules::voc`)
+
+```rust
+if let Some(mut voc) = VocTag::probe(bus).await {
+    loop {
+        Timer::at(voc.due()).await;
+        let ppb = voc.measure(Some((2150, 453))).await?;   // 21.50 °C, 45.3 %; None for the first one
+    }
+}
+```
+
+The SGPC3 measures the sum of volatile organic compounds (TVOC) in parts per billion. It is a sensor with
+a memory, and that decides how it is used:
+
+- **Even steps.** Its algorithm follows the signal and takes the cleanest air of the past as its baseline,
+  and it counts on a measurement every 30 s in the ultra-low-power mode (every 2 s in the other one). So
+  `due()` sets the pace and not the app: `radio_climate` measures between its rounds, whatever
+  `sample-period` is, and reports the last value with the next round.
+- **What it costs**: 65 µA on average by the datasheet (40 ms of its hot plate at 49 mA, every 30 s), the
+  most of a climate node. A node with this tag empties its batteries several times as fast as one without.
+- **The start.** After a power-up the driver sets the mode, starts the algorithm and leaves the hot plate
+  on for 3 minutes (about 2.5 mAh, once), as Sensirion recommends: it shortens the settling to about 5 h.
+  The accuracy of the datasheet holds after a day. The first answer after a start is always 0, and a tag on the
+  bench of the previous generation went on to answer 0 for up to five minutes: a 0 in that time is left out.
+- **A node that restarts** (a new firmware, a reboot) finds the sensor powered: its baseline is read before
+  the start and written back after it, so the day it learned is not lost. After a change of batteries it
+  learns anew; nothing is kept in the EEPROM.
+- **Humidity** changes the signal: every measurement is compensated with the absolute humidity, computed
+  from the humidity sensor's own temperature and relative humidity (`tower_modules::sgpc3`, integers,
+  within 2 % of the datasheet's formula).
+- **Three failures in a row** and `gone()` says so; `radio_climate` looks for it again after ten minutes.
+
 ## Relay Module (`tower::modules::relay`)
 
 A latching relay keeps its position without current, so the module costs energy only when it
@@ -189,6 +225,58 @@ if let Some(mut relay) = RelayModule::probe(bus).await {
   costs more than the rest of a battery node.
 - **Two pulses are at least 300 ms apart**, so the capacitor recharges.
 
+## Sensor Module (`tower::modules::sensor`)
+
+The module has terminals and no sensor. An expander switches a pull-up of 56 Ω or 4.7 kΩ on terminals A, B
+and C, and on revision 1.1 also VDD; every output is active low:
+
+| Expander pin | Line |
+|--------------|------|
+| P0, P1 | Connected to each other on revision 1.1, which is how `SensorModule::probe` tells it from 1.0 |
+| P3 | VDD (revision 1.1) |
+| P4, P5 | Terminal A, 56 Ω and 4.7 kΩ |
+| P6, P7 | Terminal B, 4.7 kΩ and 56 Ω |
+
+Terminal A is the MCU's PA4 (header P4), B is PA5 (P5). Terminal C (PA6) is not used: on revision 1.1 it is
+tied to GND from the factory, and its interrupt line is the accelerometer's.
+
+What can be on a terminal:
+
+- **Pulses** (`Line::count`) of a meter or a flow sensor whose contact closes between the terminal and GND.
+  They are counted in the line's interrupt, out of the times of its edges alone (`tower_modules::pulse`): no
+  timer runs, a pulse that comes while the radio sends is not lost, and the MCU is awake for a few
+  microseconds an edge. A pulse, and the line after it, has to hold for `debounce`.
+- **A contact** (`Line::contact`). While it is open its closing is an interrupt; while it is closed the
+  pull-up (40 kΩ, the MCU's own) would cost 75 µA, so it is on for 1 ms twice a second and the opening is seen
+  half a second late at the most.
+- **A flood detector** (`SensorModule::is_open`), a Jablotron LD-81: a contact that opens in water. It wants the
+  module's 4.7 kΩ, which is on for 5 ms every 5 s. A cut cable reads as water, too.
+- **1-Wire** (`Cable`) on terminal B: a Soil Sensor and up to three DS18B20 thermometers.
+
+### 1-Wire
+
+The supply of the cable is VDD and, for the line, terminal B's 4.7 kΩ; on revision 1.0, which has no VDD, it is
+terminal A's 56 Ω. It stays on as long as something answers: everything on the cable waits at a few µA, and a
+Soil Sensor would need 0.75 s after each power-up. With nothing on the cable it is switched off and on again
+for a look in every round.
+
+The time slots are made in software, each one's short part (62 µs at the most) with the interrupts off. The
+search, the CRCs and the devices are in `tower-modules`, tested on a simulated bus:
+
+| Device | Family | How it is read |
+|--------|--------|----------------|
+| DS18B20, a thermometer | `0x28` | 12 bits, 750 ms; the CRC and the value a part has before its first conversion (85 °C) are refused |
+| The Soil Sensor: a DS28E17 bridge to I2C | `0x19` | Behind it a TMP112 (`0x48`) and a ZSSC3123 (`0x28`), which measures a capacitance: 200 ms |
+
+- **The bridge sleeps between measurements**, and every reset of the bus wakes every bridge. So the command to
+  sleep goes to all of them and is the last one on the bus.
+- **What the bridge reads carries no CRC.** Both values are read twice and have to agree.
+- **The moisture is a raw number**, about 6500 in the air and 13000 in water, and different from sensor to
+  sensor. `moisture-dry` and `moisture-wet` say what is 0 % and 100 %.
+- **A thermometer keeps its number** while the node runs, also when another one is unplugged
+  (`onewire::place`); a new one takes the number of one that is gone. At the start they are numbered in the
+  order of their serial numbers.
+
 ## In the apps
 
 **`radio_climate`** reads the Climate Module in the runtime's sampling round (every `sample-period`;
@@ -198,15 +286,29 @@ each named for where it sits, and none is a plain `temperature`: `temperature/cl
 reports the other sensors' own (`temperature/hygrometer`, `temperature/barometer`, `temperature/co2`):
 there to compare and to diagnose. Each is held to `temperature-delta`. There is no setting to turn them off:
 only the SHT20's costs a measurement (36 mC a day at a 60 s round), and a report holds ten values, so
-the nine states of a node with both modules are still one uplink with the heartbeat. A value is news
+the ten states of a node with every sensor are still one uplink with the heartbeat. A value is news
 once it moved by its delta since it was last sent: `humidity-delta` (2 %), `pressure-delta` (1 hPa),
-`co2-delta` (50 ppm) and `illuminance-delta` (20 % of the reading, 1 lx at the least); everything goes
+`co2-delta` (50 ppm), `tvoc-delta` (50 ppb) and `illuminance-delta` (20 % of the reading, 1 lx at the least); everything goes
 again with the heartbeat. A sensor that stops answering leaves the reports, and so does the CO2 after
 three measurements in a row whose value the sensor withheld. CO2 is measured every `co2-period` (300 s)
 in the first round after it: the charging starts 5 s before that round (a minute before the first
-measurement), and the reading is compensated with the round's pressure. `climate print` (USB console and
+measurement), and the reading is compensated with the round's pressure. `climate status` (USB console and
 remote shell) shows the sensors found and their last values. The app is built at opt-level "z" (the
 drivers cost 14 KB at "s", which left the r1 board 2.4 KB; docs/decisions.md, D15).
+
+With an **LCD Module** (looked for at the start; Core Module r2) the node shows the values it has, three on
+a page: temperature, humidity and CO2, then VOC, pressure and light. The left and the right button turn the
+pages; a hold, or both buttons, open the menu: pairing, the node's addresses, the factory reset (the
+module's buttons share the Core button's line, so its gestures are in the menu). The menu and its pages are
+`tower::node_pages`, which the thermostat has too; the rows are `tower::hmi::value`. The screen costs 24 KB
+of flash, which leaves 4 KB (r2); the r1 has no room for it in its RAM.
+
+**`radio_sensor`** has a setting for each terminal, `input-a` and `input-b`: the module cannot know what is on
+it. What is on 1-Wire it finds by itself: the cable is searched in every round while nothing is on it, and every
+ten minutes once something is. Only the states of the terminals' present roles are reported. The counts go up
+with the round and to the EEPROM every 5 minutes, at once when they are set and when a terminal changes its
+role. `sensor status` shows the module, its revision, the terminals and each 1-Wire device with its number.
+Pulses and contacts work without the module as well, on header P4 and P5 against GND.
 
 **`radio_actuator`** looks for the Relay Module at start and every 10 s while it is missing. When
 it is found its relay is pulsed to the `relay-boot` state (`off`, `on`, or `last` from EEPROM),
@@ -242,6 +344,10 @@ is [results/2026-11-10.md](results/2026-11-10.md).
 
 - **Currents.** Every power figure here is from the datasheets; the idle floor with the modules
   fitted and the charge of a round and of a CO2 measurement need the PPK2 (TASKS.md, T4).
+- **The VOC-LP Tag and the climate node's screen** (T89): written from the datasheet and the previous
+  generation's driver, host-tested, never on hardware.
+- **The Sensor Module and everything on it** (T90): written from the datasheets and the previous generation's
+  SDK; 1-Wire, its devices and the pulse counter are tested against a simulated bus, never on hardware.
 - **The SHT30** (Climate Module, second revision): written from the datasheet and host-tested,
   never on hardware.
 - **The relay's contacts**: the expander takes every write of a switch, but nobody was at the

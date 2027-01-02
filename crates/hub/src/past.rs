@@ -62,6 +62,13 @@ impl Past {
                             past.say(node, prop, value, ts);
                         }
                     }
+                    // A meter that got to where it is at two pulses an hour.
+                    (Access::Control, Type::Number { .. }) if prop.name.starts_with("count-") => {
+                        for ts in times() {
+                            let before = (2 * (end - ts) / 3600) as i32;
+                            past.say(node, prop, (value - before).max(0), ts);
+                        }
+                    }
                     (Access::State | Access::Control, Type::Bool) => {
                         for (ago, on) in SWITCHED.into_iter().filter(|&(ago, _)| ago <= hours) {
                             past.say(node, prop, on.into(), end - ago * 3600);
@@ -117,8 +124,12 @@ fn swing(name: &str) -> (f64, f64) {
         n if n.starts_with("temperature/") => (1.2, 17.0),
         "humidity" => (4.0, 5.0),
         "co2" => (170.0, 21.0),
+        "tvoc" => (90.0, 20.0),
         "illuminance" => (260.0, 13.0),
         "pressure" => (2.0, 9.0),
+        "moisture" => (1.5, 7.0),
+        "moisture-raw" => (100.0, 7.0),
+        "vibration" => (0.01, 14.0),
         _ => (0.0, 0.0),
     }
 }

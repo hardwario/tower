@@ -29,7 +29,9 @@ fn the_tables_of_the_standard_apps() {
             assert_eq!(t.prop(p.id), Some(p));
             assert_eq!(t.prop_named(p.name), Some(p));
         }
-        assert!((300..=720).contains(&t.bytes.len()), "{} B", t.bytes.len());
+        // What a host asks a node for, once per firmware: 5 to 13 uplinks.
+        let uplinks = t.bytes.len().div_ceil(tower_protocol::radio::RADIO_TABLE_CHUNK);
+        assert!((5..=13).contains(&uplinks), "{}: {} B", kind.name, t.bytes.len());
     }
     assert_eq!(Table::standard_named("gateway"), None);
 }

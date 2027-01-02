@@ -793,5 +793,6 @@ mod host {
     }
 
     /// (A test holds the list to [`KINDS`](props::KINDS).)
-    static STANDARD: [Table; props::KINDS.len()] = standard!(actuator, button, climate, motion, thermostat);
+    static STANDARD: [Table; props::KINDS.len()] =
+        standard!(actuator, button, climate, motion, sensor, thermostat);
 }

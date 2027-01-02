@@ -15,9 +15,10 @@
 //! - [`radio`]: the SPIRIT1 sub-GHz radio: driver, AES-CCM, network layer, pairing, frequency hopping.
 //! - [`taf`]: the TOWER Application Framework, which every standard radio app runs on: pairing, uplinks,
 //!   downlinks, settings and time, from the app's property table.
-//! - [`modules`]: the TOWER modules: Climate, CO2, LCD, PIR, Power, Relay; [`drivers`]: the chips on them
-//!   and on the Core Module; [`i2c`]: the bus they share.
-//! - [`hmi`]: drawing, fonts, images, menus and button gestures for the LCD Module.
+//! - [`modules`]: the TOWER modules: Climate, CO2, LCD, PIR, Power, Relay, and the VOC-LP Tag;
+//!   [`drivers`]: the chips on them and on the Core Module; [`i2c`]: the bus they share.
+//! - [`hmi`]: drawing, fonts, images, menus and button gestures for the LCD Module; [`node_pages`]: the
+//!   pages that every radio app with a screen has (menu, pairing, factory reset).
 //! - [`strip`]: an addressable LED strip and its effects; [`strip_player`]: the render loop with its
 //!   `strip` shell commands (`led_strip`, `radio_actuator`).
 //! - [`watchdog`]: a reset for an app that hangs.
@@ -32,6 +33,7 @@ pub mod drivers;
 pub mod i2c;
 pub mod led;
 pub mod modules;
+pub mod node_pages;
 pub mod radio;
 pub mod rng;
 pub mod rt;

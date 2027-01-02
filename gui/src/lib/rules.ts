@@ -37,8 +37,11 @@ const LIMITS: Record<string, { value: number; slack: number }> = {
   temperature: { value: 26, slack: 0.5 },
   humidity: { value: 65, slack: 2 },
   co2: { value: 1200, slack: 100 },
+  tvoc: { value: 600, slack: 50 },
   illuminance: { value: 50, slack: 10 },
   pressure: { value: 1000, slack: 1 },
+  moisture: { value: 20, slack: 2 },
+  vibration: { value: 0.5, slack: 0.1 },
   setpoint: { value: 21, slack: 0 },
 };
 

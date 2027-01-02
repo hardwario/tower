@@ -846,6 +846,13 @@ impl FakeDongle {
             else {
                 continue;
             };
+            // A meter goes on by a few pulses.
+            if prop.name.starts_with("count-") {
+                let new = value + (self.random() % 4) as i32;
+                self.nodes[i].values[slot].1 = new;
+                moved.push((id, new));
+                continue;
+            }
             if prop.access != Access::State {
                 continue;
             }
@@ -853,7 +860,9 @@ impl FakeDongle {
             // percent of humidity, a few lux.
             let step = match prop.name {
                 n if n.starts_with("temperature/") => 10_i32.pow(u32::from(decimals.saturating_sub(1))),
-                "co2" => 5,
+                "co2" | "tvoc" => 5,
+                "vibration" => 1,
+                "moisture-raw" => 20,
                 "illuminance" => 30,
                 _ => 10_i32.pow(u32::from(decimals)) / 2,
             }
@@ -964,6 +973,7 @@ node status
 fn shell(line: &str, kind: Option<&Kind>) -> (ShellResult, String) {
     let own = match kind.map(|k| k.name) {
         Some("climate") => "climate status\n",
+        Some("sensor") => "sensor status\n",
         Some("thermostat") => "thermostat program\nthermostat point\nlcd status\nlcd dump\n",
         _ => "",
     };
@@ -1142,10 +1152,24 @@ pub(crate) fn set_value(values: &mut Vec<(u8, i32)>, id: u8, value: i32) {
     }
 }
 
+/// What a Sensor Module has only if the scenario says so: its terminals have one thing on them each. By itself
+/// it has a Soil Sensor and a thermometer.
+const ON_A_TERMINAL: [&str; 8] = [
+    "count-a",
+    "count-b",
+    "contact-a",
+    "contact-b",
+    "flood-a",
+    "flood-b",
+    "temperature/probe-2",
+    "temperature/probe-3",
+];
+
 /// A kind's starting values: every state, control and setting, plausible for a room.
 pub(crate) fn initial_values(kind: &'static Kind) -> Vec<(u8, i32)> {
     kind.all()
         .filter(|p| !matches!(p.access, Access::Event | Access::LocalSetting { .. }))
+        .filter(|p| !ON_A_TERMINAL.contains(&p.name))
         .map(|p| (p.id, initial(p)))
         .collect()
 }
@@ -1166,6 +1190,10 @@ fn initial(p: &props::Prop) -> i32 {
         "illuminance" => scaled(320.0),
         "pressure" => scaled(985.0),
         "co2" => scaled(620.0),
+        "tvoc" => scaled(140.0),
+        "moisture" => scaled(38.0),
+        "moisture-raw" => scaled(8970.0),
+        "vibration" => scaled(0.03),
         "setpoint" => scaled(21.0),
         _ => match p.ty {
             Type::Number { min, max, .. } => 0.clamp(min, max),

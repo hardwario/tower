@@ -11,7 +11,7 @@
 //   &firmware=v0.9.0                                     what the gateway's dongle runs (this version by default)
 //   &choose=fail                                         a dongle that cannot be the gateway
 //   &link=connected|connecting|failed|mismatch          the broker link (connected by default)
-//   &nodes=0..5                                          how many nodes (5 by default)
+//   &nodes=0..7                                          how many nodes (6 by default; the 7th has a Sensor Module)
 //   &known                                               with nodes=0: there were some before
 //   &band=us915                                          the gateway's radio band (Europe's by default)
 //   &pairing=open|joined|refused                         a pairing window open, a join to confirm, a node to remove first
@@ -123,7 +123,7 @@ function link(): LinkState {
   }
 }
 
-let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? ALL_NODES.length)).map((n, i) =>
+let nodes: Node[] = ALL_NODES.slice(0, Number(params.get("nodes") ?? 6)).map((n, i) =>
   params.has("started") && i % 3 !== 0 ? { ...n, health: "unknown" } : n,
 );
 
@@ -581,6 +581,7 @@ const IMAGES: FirmwareImage[] = [
   ["radio_actuator", 193_232],
   ["radio_gateway", 145_984],
   ["radio_motion", 171_200],
+  ["radio_sensor", 175_864],
   ["radio_thermostat", 191_440],
   ["blinky", 76_104],
 ].flatMap(([name, size]): FirmwareImage[] => {

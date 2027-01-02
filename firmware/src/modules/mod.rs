@@ -7,3 +7,5 @@ pub mod lcd;
 pub mod pir;
 pub mod power;
 pub mod relay;
+pub mod sensor;
+pub mod voc;

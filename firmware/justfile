@@ -165,7 +165,7 @@ bench:
 # module drivers (10 KB free on the r1 at "s", 16 KB at "z"). Every other app is in `s_apps`; `just
 # lists` checks that the two lists hold exactly the apps. The recipes pick the profile per app.
 z_apps := "radio_climate radio_thermostat"
-s_apps := "lcd_games led_strip radio_actuator radio_button radio_gateway radio_motion"
+s_apps := "lcd_games led_strip radio_actuator radio_button radio_gateway radio_motion radio_sensor"
 _bins_s := replace_regex(s_apps, '(\S+)', '--bin $1')
 _bins_z := replace_regex(z_apps, '(\S+)', '--bin $1')
 _z_name := "^(" + replace(z_apps, " ", "|") + ")$"
@@ -185,6 +185,7 @@ apps:
     @echo radio_climate
     @echo radio_gateway
     @echo radio_motion
+    @echo radio_sensor
     @echo radio_thermostat
 
 # `kind` is example|app; set TOWER_FEATURES to pass cargo features (e.g. a radio example's role):

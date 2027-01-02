@@ -7,3 +7,4 @@ nodes:
   - {kind: actuator, name: Hall lights, addr: "0x51570204", rssi: -73}
   - {kind: button, name: Front door, addr: "0x51570205", rssi: -77, period_s: 60, values: {temperature/system: 20.4}}
   - {kind: motion, name: Hallway, addr: "0x51570206", rssi: -71, period_s: 60, values: {temperature/system: 20.9}}
+  - {kind: sensor, name: Garden, addr: "0x51570207", rssi: -88, values: {input-a: pulse, count-a: 1284, moisture: 34.5, moisture-raw: 8743, temperature/soil: 16.8, temperature/probe-1: 15.2}}

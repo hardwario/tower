@@ -10,6 +10,7 @@ const ORDER = [
   "radio_climate",
   "radio_button",
   "radio_motion",
+  "radio_sensor",
   "radio_actuator",
   "radio_thermostat",
   "blinky",

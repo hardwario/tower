@@ -10,7 +10,7 @@ run next to the installed app.
 
 | How | What it plays |
 |---|---|
-| **Try the demo** on the Dashboard while no board is plugged in, `--simulate`, `TOWER_SIMULATE=1` | The demo: a small home of six nodes ([`demo.yaml`](../../gui/simulate/demo.yaml), built into the app) |
+| **Try the demo** on the Dashboard while no board is plugged in, `--simulate`, `TOWER_SIMULATE=1` | The demo: a small home of seven nodes ([`demo.yaml`](../../gui/simulate/demo.yaml), built into the app) |
 | `--simulate=<file>`, `TOWER_SIMULATE=<file>` | The scenario in the file |
 
 ```bash

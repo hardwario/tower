@@ -20,6 +20,50 @@ Task status: `open`, `in progress`, `waiting (Dn)` (blocked on a decision), `don
 
 ## In progress
 
+### T91. Vibration in `radio_motion` (D52)
+
+Status: in progress (2027-01-02), written without hardware. Lesson L106 watches a machine or a door by its vibration.
+The Core Module's LIS2DH12 already tells a tilt; it can say how strongly something shakes as well, with or without a PIR
+Module.
+
+- [x] `tower-modules`: the strength of a vibration out of the accelerometer's samples, host-tested
+- [x] `lis2dh12`: samples in a burst through its FIFO, and the motion interrupt that starts it
+- [x] `radio_motion`: the property and its settings; without a PIR Module the app is a vibration sensor
+- [x] The hosts and the documents: names in `en` + `cs`, Home Assistant, the MQTT tables, the guide, the manual
+- [ ] On hardware: the noise of a board at rest, a washing machine or a fan, the current
+
+### T90. `radio_sensor`: the Sensor Module's terminals and 1-Wire (D52)
+
+Status: in progress (2027-01-02), written without hardware. Lessons L108 (pulse counter) and L109 (Soil Sensor), a door
+contact and a flood detector: one application for the Sensor Module. What is on a terminal is a setting of the node;
+what is on 1-Wire is found by itself.
+
+- [x] `tower-modules`: 1-Wire (CRC8, CRC16, the ROM search), DS18B20, DS28E17 with the Soil Sensor behind it, the pulse
+      counter and the contact with their debouncing; host-tested
+- [x] `tower::modules::sensor`: the module (its expander `0x3E`, revision 1.0 and 1.1, pull-ups, supply), a 1-Wire bus
+      on a terminal
+- [x] `radio_sensor`: kind 6, its settings and properties; counts survive a restart
+- [x] `s_apps` or `z_apps`, the RAM budget (r1 too), `tools/bundle.py`, the app's choice of firmware
+- [x] The hosts and the documents: names and icons, Home Assistant, the MQTT tables, the guide, the manual, the demo
+- [ ] On hardware: each kind of input, both revisions of the module (`sensor status` names it), the Soil Sensor, a
+      DS18B20, the current. Look closely at: pulses of a bouncing contact (none lost, none twice, also while the radio
+      sends), a count after a restart, a cable plugged in and out while it runs, the flood detector dry and wet
+
+### T89. `radio_climate`: the VOC-LP Tag and the LCD Module (D52)
+
+Status: in progress (2027-01-02), written without hardware. Lesson L105: a room's air with the VOC-LP Tag (Sensirion
+SGPC3) and the values on an LCD Module.
+
+- [x] `tower-modules::sgpc3`: the words and their CRC, the absolute humidity for the compensation; host-tested
+- [x] `tower::drivers::sgpc3` and `tower::modules::voc`: found by itself, the ultra-low-power mode, one measurement every
+      30 s as its baseline needs, the accelerated start
+- [x] `radio_climate`: `tvoc`, `tvoc-delta`, `climate status`
+- [x] The values on an LCD Module when there is one (Core Module r2), its menu with pairing and the reset
+- [x] RAM budget and flash of both images (r2, r1)
+- [x] The hosts and the documents: names and icons, Home Assistant, the MQTT tables, the guide, the manual, the demo
+- [ ] On hardware: the VOC-LP Tag for a day, the LCD Module, the current. The r2 image has 3.6 KB of flash left: the
+      display costs about 24 KB of it
+
 ### T88. The documentation site and the STEM site for the new TOWER
 
 Status: in progress (2027-01-02). The maintainer's words of 2027-01-02: first the charts (T87), then docs and stem,
@@ -33,7 +77,8 @@ without the maintainer's word.
 - [x] Build, translation and copy checks, a look at the pages (light, dark, a phone)
 - [x] Commit on the branch (local)
 - [x] Draft pull requests of both sites, with previews (the maintainer said yes, 2027-01-02)
-- [ ] The rest of the TOWER part (the old SDK, `bcf`, the old MQTT topics, integrations, the server) by D51
+- [ ] The rest of the TOWER part (the old SDK, `bcf`, the old MQTT topics, integrations, the server): one page for the
+      whole previous generation, with a download, in place of all of them (D51, T15); their addresses lead to it
 - [ ] Live on the day the first release can be downloaded, not before: the pages lead to its files
 
 **STEM** (the lessons, in English and Czech). Almost everything there runs on HARDWARIO Playground and the previous
@@ -46,7 +91,7 @@ firmware, with its topics `node/...`:
 - [ ] The maintainer's word on the pilot
 - [ ] The rest of what today's firmware covers: L102, L104 (TOWER Bridge), L107 (LED strip), the mini-course
       1 to 5, the projects with button, climate, CO2, motion, thermostat, relay and LED strip
-- [ ] What waits for firmware (D52): L105 (VOC), L106 (vibration), L108 (pulse counter), L109 (soil), door, flood
+- [ ] What waits for firmware: L105 (T89), L106 (T91), L108, L109, door and flood (T90)
 - [ ] The projects built on Blynk: one by one, whether they stay
 
 ### T87. The charts of TOWER Playground as good to work with as tower-bridge's (D50)
@@ -516,28 +561,37 @@ Status: in progress (2026-12-08). The GUI's work, T37 to T49 and T83 to T86; its
 and D46 to D49. What it is: docs/gui/design.md; what the previous generation's Node-RED flows did:
 docs/gui/node-red.md. Left: T38, T43, T46, T47, T83 to T86.
 
+### T15. Retire the previous TOWER generation
+
+Status: in progress (2027-01-02). The repositories are deleted, not archived (D51, 2027-01-02, in place of what was
+decided 2026-10-17).
+
+**Why.** The new generation (this repository) replaces the C SDK's TOWER line, which still lives in more than 60 public
+repositories of the organization: `twr-*`, `bch-*`, `bcf-*`, `hardwario-playground`, `hardwario-code`,
+`hardwario-blockly`, `hardwario-tower-vscode-extension`. They confuse who starts with TOWER today.
+
+**What it takes**, in this order, as a deletion can't be taken back:
+
+- [x] The list: 66 repositories. No other repository of the organization on GitHub is built on them; 74 pages of the
+      documentation and 16 of STEM link to them
+- [x] The backup: each repository with its whole history, issues and releases' files (none has a wiki), restored once
+      as a test. Of HARDWARIO Code and HARDWARIO Playground only the last installers (1.2.2, 1.6.0): all are 73 GB
+- [x] The ZIP (350 MB): every repository with its history, the released firmware and the former documentation. Three old firmwares were built
+      from it alone, without a network
+- [ ] The repository `tower-legacy` (D53): every old repository as a folder that can be read online, a release with the ZIP
+      and HARDWARIO Playground 1.6.0, archived then. The security notice (HWIO-SA-2027-01) sends people to 1.6.0, so its
+      link moves there before the old repository goes
+- [x] The one page in the documentation (English and Czech), in place of 73: what it was, what replaces it, the
+      download, the security notice of HARDWARIO Playground, the old topics; the addresses of the old pages lead to it.
+      On the local branch `tower-legacy` of the documentation's repository, on top of the draft of T88
+- [ ] The page goes live with the first release, after the download is in its place
+- [ ] The STEM pages that lead into the old documentation or to an old repository, rewritten (T88)
+- [ ] What installs from there: the list at firmware.hardwario.com (the old Playground, `bcf`), the SDK as a submodule
+- [ ] `twr-hardware` and `twr-enclosures` go too (D53): the schematics' links on the modules' pages lead to `tower-legacy`
+- [ ] The maintainer sees the exact list and says yes; then the repositories are deleted
+
 ## Decisions
 
-- **D52. Which firmware the STEM lessons get first** (T88, 2027-01-02). Four lessons need something today's firmware
-  can't do; several projects need a door or a flood detector. The maintainer asked first which applications would carry
-  it. Proposed, three pieces of work and one new application:
-  1. **`radio_climate` grows** (L105): the VOC-LP Tag (SGPC3, I2C 0x58), found by itself as the other sensors are, and
-     the values on an LCD Module when there is one. Room for it: 35.8 KB of flash and about 6 KB of stack are free (r2);
-     the display takes about 13 KB in `radio_thermostat`.
-  2. **`radio_sensor`, new** (L108, L109, door, flood): the Sensor Module. What is on a terminal is a setting of the
-     node (pulse counter, contact, flood); what is on 1-Wire is found by itself: the Soil Sensor (behind a DS28E17
-     bridge, **not** on the module's I2C as this list said before) and DS18B20 thermometers.
-  3. **Vibration** (L106) uses the accelerometer of every Core Module, which already reports a tilt: a property in
-     `radio_motion` ("something moved", with or without the PIR Module), not an application of its own.
-  Recommendation: in this order. Until then those lessons stay on the previous generation.
-- **D51. What becomes of the previous generation in the documentation** (T88, 2027-01-02). The TOWER part of the docs is
-  about the C SDK, `bcf`, HARDWARIO Playground and the topics `node/...`. The maintainer's idea (2027-01-02): one page,
-  and one ZIP of all legacy repositories. Recommendation: **yes to the one page and the ZIP, and the repositories are
-  archived on GitHub (read-only), not deleted**: each old firmware has the SDK as a Git submodule at its GitHub address,
-  so a deleted repository breaks every build, and the list that the old Playground and `bcf` install from
-  (firmware.hardwario.com) leads to files in those repositories' releases. Before it:
-  the 34 STEM pages that lead into the old documentation have to be rewritten or lead to the page; the hardware pages
-  stay; the addresses of the removed pages are redirected to the one page.
 - **D48. Who may open the dashboard of the flows** (T83, 2027-01-01). Built: every program and user of this computer,
   without a login, as the broker on loopback (residual risk 5); no web page, and nobody on the network. Options:
   (a) as built; (b) a switch that serves the dashboard on the network, for a phone, with a login and HTTPS.
@@ -580,6 +634,18 @@ docs/gui/node-red.md. Left: T38, T43, T46, T47, T83 to T86.
   non-admin token.
 
 ## Tasks
+
+### T92. The LoRa Module
+
+Status: open. The previous generation has twelve firmwares for LoRaWAN and goes away with T15; the maintainer wants its
+support in this generation to follow (2027-01-02). The module has a CMWX1ZZABZ-078 with AT commands over a UART; the
+company's own modem firmware for it is `hardwario/lora-modem`.
+
+- [ ] A design first: which applications send over LoRaWAN, in place of the sub-GHz radio or beside it; the payload,
+      taken from the kinds' property tables; where the keys are set; what Playground does for it
+- [ ] `tower-modules`: the modem's AT commands and answers, host-tested; `tower::modules::lora` over its UART
+- [ ] The applications, the hosts, the documents
+- [ ] On hardware: joining a network, uplinks, downlinks, the current
 
 ### T47. Finish (GT8)
 
@@ -681,26 +747,6 @@ Status: waiting (a PPK2)
 
 - [ ] The idle floor with the module attached, a VCOM toggle, a page-mode show (its drawing runs sixteen times per
       show; estimated a few ms of CPU at 16 MHz)
-
-### T15. Retire the previous TOWER generation
-
-Status: open (after T14)
-
-**Why.** The new generation (this repository) replaces the C-SDK TOWER line, which still lives in
-40+ repositories in the hardwario organization: `twr-sdk`, the `twr-radio-*` / `twr-lora-*`
-application firmwares, `twr-gateway-radio-dongle`, `bch-firmware-tool`, `hardwario-playground`,
-`hardwario-code`, `hardwario-tower-vscode-extension`, `twr-zephyr`, `twr-skeleton` and others.
-Decided 2026-10-17: they will be made obsolete later; until then, work only on the new
-generation and leave them untouched.
-
-**When.** Not before the new generation covers what users of the old line rely on (at least the
-product apps they deploy) and the compatibility gate (T14) is done.
-
-**What it takes.** An inventory of which old repositories have users and what replaces each; a
-migration path for deployed devices (re-flash and re-pair, or a documented end of support);
-README notices pointing to hardwario/tower; then archive (not delete) the old repositories so
-existing links and releases keep working. Keep `twr-hardware` and `twr-enclosures` if the new
-generation still targets the same modules.
 
 ### T14. Compatibility gate (before "production")
 

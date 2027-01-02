@@ -1,7 +1,7 @@
 //! The two checksums the module parts use.
 
 /// Sensirion CRC-8 (polynomial x^8 + x^5 + x^4 + 1, 0x31). The SHT2x starts from `0x00`, the
-/// SHT3x from `0xFF`.
+/// SHT3x and the SGPC3 from `0xFF`.
 pub fn crc8(data: &[u8], init: u8) -> u8 {
     let mut crc = init;
     for &byte in data {

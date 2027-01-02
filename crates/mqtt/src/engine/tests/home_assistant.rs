@@ -87,7 +87,16 @@ fn a_node_is_told_with_what_it_has() {
 
     // The same properties again are no news; another one is, beside what was there.
     assert_eq!(told(&reports(&mut e, 3, "climate", &[("humidity", 460)])), None);
-    let config = told(&reports(&mut e, 4, "climate", &[("co2", 640)])).expect("told");
+    let config = told(&reports(&mut e, 4, "climate", &[("co2", 640), ("tvoc", 120)])).expect("told");
+    let tvoc = &config["components"]["sensor_tvoc"];
+    assert_eq!(
+        (&tvoc["name"], &tvoc["unit_of_measurement"], &tvoc["device_class"]),
+        (
+            &json!("TVOC"),
+            &json!("ppb"),
+            &json!("volatile_organic_compounds_parts")
+        )
+    );
     assert_eq!(
         ids(&config),
         [
@@ -96,7 +105,8 @@ fn a_node_is_told_with_what_it_has() {
             "sensor_co2",
             "sensor_humidity",
             "sensor_rssi",
-            "sensor_temperature_climate"
+            "sensor_temperature_climate",
+            "sensor_tvoc"
         ]
     );
 
@@ -104,6 +114,42 @@ fn a_node_is_told_with_what_it_has() {
     let out = e.handle(Input::MqttUp);
     assert_eq!(publishes(&out, TOPIC).len(), 1);
     assert_eq!(told(&out), Some(config));
+}
+
+/// What comes on a cable: a door is open or closed, water is there or not, and a meter's count adds up.
+#[test]
+fn the_terminals_are_what_is_on_them() {
+    let mut e = telling("radio_sensor");
+    let values = [
+        ("count-a", 1204),
+        ("contact-b", 1),
+        ("flood-b", 0),
+        ("moisture", 345),
+        ("moisture-raw", 8740),
+        ("temperature/probe-1", 1180),
+    ];
+    let config = told(&reports(&mut e, 2, "sensor", &values)).expect("told");
+    let at = |id: &str| {
+        config["components"][id]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let count = at("sensor_count_a");
+    assert_eq!(count["state_class"], "total_increasing");
+    assert!(!count.contains_key("command_topic") && !count.contains_key("unit_of_measurement"));
+    let contact = at("binary_sensor_contact_b");
+    assert_eq!(
+        (
+            &contact["device_class"],
+            &contact["payload_on"],
+            &contact["payload_off"]
+        ),
+        (&json!("opening"), &json!("open"), &json!("closed"))
+    );
+    assert_eq!(at("binary_sensor_flood_b")["device_class"], "moisture");
+    assert_eq!(at("sensor_moisture")["device_class"], "moisture");
+    assert_eq!(at("sensor_moisture_raw")["entity_category"], "diagnostic");
+    assert_eq!(at("sensor_temperature_probe_1")["name"], "Temperature (probe 1)");
 }
 
 #[test]

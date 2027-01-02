@@ -197,7 +197,7 @@ export const cs: Messages = {
     tabs: { overview: "Přehled", settings: "Nastavení", shell: "Příkazy", about: "O uzlu" },
     noTable: "Uzel ještě neřekl, co umí. Jeho hodnoty se tu objeví po jeho příštím hlášení.",
     noValues: "Zatím nic nenaměřil. Hodnoty přijdou s příštím hlášením uzlu.",
-    others: "Další teploměry",
+    others: "Další údaje",
     controls: "Ovládání",
     events: "Co se stalo",
     noEvents: "Zatím nic. Stisk tlačítka nebo pohyb se tu hned objeví.",
@@ -257,7 +257,8 @@ export const cs: Messages = {
     actuator: "Ovládání relé a světel",
     button: "Tlačítko",
     climate: "Klimatický monitor",
-    motion: "Detektor pohybu",
+    motion: "Detektor pohybu a vibrací",
+    sensor: "Počítadlo a půdní čidlo",
     thermostat: "Termostat",
     unknown: "Uzel",
   },
@@ -559,10 +560,19 @@ export const cs: Messages = {
       radio_gateway: { name: "Brána", about: "Spojuje uzly s tímto počítačem." },
       radio_climate: {
         name: "Klimatický monitor",
-        about: "Teplota, vlhkost, světlo, tlak vzduchu a CO₂. Potřebuje Climate Module, CO2 Module, nebo oba.",
+        about:
+          "Teplota, vlhkost, světlo, tlak vzduchu, CO₂ a těkavé látky. Potřebuje Climate Module, CO2 Module nebo některý Tag. Hodnoty ukáže i LCD Module.",
       },
       radio_button: { name: "Tlačítko", about: "Posílá krátké a dlouhé stisky tlačítka. Nic dalšího není potřeba." },
-      radio_motion: { name: "Detektor pohybu", about: "Vidí pohyb lidí. Potřebuje PIR Module." },
+      radio_motion: {
+        name: "Detektor pohybu a vibrací",
+        about: "S PIR Module vidí pohyb lidí. Bez něj řekne, jak silně se chvěje stroj nebo dveře.",
+      },
+      radio_sensor: {
+        name: "Počítadlo a půdní čidlo",
+        about:
+          "Co přijde po kabelu, se Sensor Module: impulzy měřidla, dveřní kontakt, detektor zaplavení, půdní čidlo, teploměry.",
+      },
       radio_actuator: {
         name: "Ovládání relé a světel",
         about: "Spíná relé a řídí LED pásek. Potřebuje Power Module nebo Relay Module.",

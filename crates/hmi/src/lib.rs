@@ -11,6 +11,7 @@
 //!   compile time.
 //! * [`menu`]: declarative menus (`static` trees of items) with navigation, value editing and
 //!   rendering.
+//! * [`value`]: measured values: a number in large digits with its name and its unit.
 //! * [`input`]: button gestures (click, double click, hold, repeat, chords) from sampled button
 //!   states.
 //! * [`gesture`]: swipe direction from an APDS-9960 style gesture engine's samples.
@@ -36,6 +37,7 @@ pub mod image;
 pub mod input;
 pub mod menu;
 pub mod turn;
+pub mod value;
 
 pub use canvas::{Align, Canvas, Color, Rotation, TextStyle, Window};
 pub use font::Font;

@@ -22,7 +22,7 @@ change goes. [Decisions](decisions.md): what the maintainer decided, and why.
 | [HMI](firmware/hmi.md) | The LCD Module driver and the HMI framework: drawing, fonts, menus, input |
 | [LED strip](firmware/strip.md) | The WS2812/SK6812 driver, the render pipeline, effects, the `led_strip` app |
 | [PIR](firmware/pir.md) | The PIR Module (PYQ 1648 DigiPyro): its interfaces, timing, tuning |
-| [Modules](firmware/modules.md) | The Climate, CO2 and Relay Modules: their parts, drivers, timing and power |
+| [Modules](firmware/modules.md) | The Climate, CO2, Relay and Sensor Modules, the VOC-LP Tag: their parts, drivers, timing and power |
 | [Simulation](firmware/simulation.md) | The gateway and nodes on the computer: the firmware's own code in a simulated radio network, random faults, how to read a failing run |
 | [Test plan](firmware/test-plan.md) | The hardware validation suite: every subsystem's pass signals and edge cases |
 | [Recorded test runs](firmware/results/) | One file per run on the boards, by date |

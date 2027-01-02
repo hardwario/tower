@@ -38,6 +38,9 @@
   .tile[data-kind="actuator"] {
     --kind: var(--c3);
   }
+  .tile[data-kind="sensor"] {
+    --kind: var(--c6);
+  }
   .tile[data-kind="thermostat"] {
     --kind: var(--c5);
   }
