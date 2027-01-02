@@ -279,12 +279,18 @@ fn the_examples_work(hub: &ServiceHandle, port: u16, token: &str) {
         deploy(port, token, &std::fs::read_to_string(path).unwrap());
     }
     assert!(names.len() >= 3, "{names:?}");
+    // A deploy is answered before its flows have started.
+    wait_for("dashboard after the deploy", || {
+        status(port, "GET /dashboard/_setup", &[]) == 200
+    });
     let (head, body) = ask(port, "GET /dashboard/_setup", &[], "");
     assert!(
         head.contains("200") && body.contains("socketio"),
         "{head}\n{body}"
     );
-    let (head, body) = ask(port, "POST /motion", &[], r#"{"node":"0x0000ab10","motions":1}"#);
+    let motion = || ask(port, "POST /motion", &[], r#"{"node":"0x0000ab10","motions":1}"#);
+    wait_for("address of the motion flow", || !motion().0.contains("404"));
+    let (head, body) = motion();
     assert!(
         head.contains("200") && body.contains("0x0000ab10 noted"),
         "{head}\n{body}"

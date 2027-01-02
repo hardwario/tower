@@ -82,7 +82,9 @@ pub(crate) fn client(
 pub(crate) struct Shared {
     /// The bridge ends: set before its engine does.
     pub stopping: AtomicBool,
-    /// The broker has taken the connection, so the last messages have a way out.
+    /// The broker has taken the connection, so the last messages have a way out. Set before `stopping` is
+    /// read, as the bridge's end sets `stopping` before it reads this: a connection that comes up just
+    /// then is known to one of the two, and is either left at once or waited for.
     pub up: AtomicBool,
 }
 
@@ -121,22 +123,28 @@ pub(crate) fn run(
         let handed_back = !connection.eventloop.pending.is_empty();
         // An error of `recv` itself: every client handle is gone.
         let Ok(event) = connection.recv() else { return };
+        if matches!(event, Ok(MqttEvent::Incoming(Incoming::ConnAck(_)))) {
+            up.store(true, Ordering::SeqCst);
+        }
         let leaving = stopping.load(Ordering::SeqCst);
         let ok = match event {
             Ok(MqttEvent::Outgoing(Outgoing::Disconnect)) => return await_hang_up(connection),
             // Connected only now that the bridge ends: leave at once and in order, ahead of what is
             // queued. By now it may be older than what the next bridge published.
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) if leaving => {
+                up.store(false, Ordering::SeqCst);
                 connection
                     .eventloop
                     .pending
                     .push_front(Request::Disconnect(Disconnect));
                 true
             }
-            Err(_) if leaving => return,
+            Err(_) if leaving => {
+                up.store(false, Ordering::SeqCst);
+                return;
+            }
             Ok(MqttEvent::Incoming(Incoming::ConnAck(_))) => {
                 was_up = true;
-                up.store(true, Ordering::SeqCst);
                 last_err = None;
                 input.send(Input::MqttUp).is_ok()
             }
@@ -181,8 +189,13 @@ pub(crate) fn run(
 /// has acknowledged every publish and says nothing more, a second at the most. A command that still
 /// arrives is acknowledged, and the broker ignores that. A socket closed on our side with something unread
 /// in it would be reset, and the last publishes, or the Disconnect itself, could go with it.
+///
+/// Nothing may go out behind the Disconnect: a bridge that connected only at its end still has its nodes in
+/// the queue, and rmqtt would keep them. rumqttc would send them, unless a publish of its own waits for a
+/// packet id: so one does, for an id that no acknowledgement has.
 fn await_hang_up(mut connection: Connection) {
     const QUIET: Duration = Duration::from_millis(50);
+    connection.eventloop.state.collision = Some(Publish::new("", QoS::AtLeastOnce, ""));
     let end = Instant::now() + Duration::from_secs(1);
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         let acknowledged = connection.eventloop.state.inflight() == 0;

@@ -367,15 +367,16 @@ fn a_full_registry_is_cleared() {
 #[test]
 fn a_bridge_stops_before_it_connected() {
     let broker = embedded();
-    for wait_ms in [0, 0, 1, 2, 5, 10, 20, 40] {
+    // It connects within the first two milliseconds or so.
+    for wait_us in (0..2_400).step_by(100).chain([5_000, 10_000, 20_000, 40_000]) {
         let dongle = Dongle::new(A, 16);
         let closed = dongle.closed.clone();
         let bridge = start(broker.server(), None, dongle);
-        std::thread::sleep(Duration::from_millis(wait_ms));
+        std::thread::sleep(Duration::from_micros(wait_us));
         stop(bridge, &closed);
-        let mut later = Watcher::new(broker.local, &format!("after-{wait_ms}"), None);
+        let mut later = Watcher::new(broker.local, &format!("after-{wait_us}"), None);
         later.until_now();
-        assert!(later.left().is_empty(), "{wait_ms} ms: {:?}", later.left());
+        assert!(later.left().is_empty(), "{wait_us} us: {:?}", later.left());
     }
     let mut watcher = Watcher::new(broker.local, "watcher", None);
     let dongle = Dongle::new(A, 1);

@@ -22,7 +22,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -173,26 +173,11 @@ impl Drop for Running {
     }
 }
 
-/// Hand the broker what the engine said at its end, and close the connection behind it. `connected` is
-/// what the engine knew of that; the edges it did not get to are still in `inputs`.
-fn last_words(
-    publisher: &mut Publisher<rumqttc::Client>,
-    inputs: &mpsc::Receiver<Input>,
-    mut connected: bool,
-) {
+/// Hand the broker what the engine said at its end, and close the connection behind it. Nobody takes it
+/// from a link that is down ([`link::Shared::up`]; what the engine has heard of that may be old).
+fn last_words(publisher: &mut Publisher<rumqttc::Client>, up: &AtomicBool) {
     let end = Instant::now() + LAST_WORDS;
-    while !publisher.finish() {
-        for input in inputs.try_iter() {
-            match input {
-                Input::MqttUp => connected = true,
-                Input::MqttDown { .. } => connected = false,
-                _ => {}
-            }
-        }
-        // Nobody takes them from a link that is down.
-        if !connected || Instant::now() >= end {
-            return;
-        }
+    while !publisher.finish() && up.load(Ordering::SeqCst) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -371,6 +356,7 @@ impl Bridge {
             engine.announce_to_home_assistant();
         }
         let mut publisher = Publisher::new(client, prefix.clone());
+        let at_end = shared.clone();
         let engine = thread("engine").spawn(move || {
             let _ticking = ticking;
             let folder = folder.as_ref();
@@ -398,7 +384,7 @@ impl Bridge {
                     break;
                 }
             }
-            last_words(&mut publisher, &input_rx, connected);
+            last_words(&mut publisher, &at_end.up);
         })?;
 
         Ok(Self {
