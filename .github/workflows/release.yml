@@ -716,8 +716,9 @@ jobs:
             `tower-firmware-${{ github.ref_name }}.zip` holds the product firmware: the radio
             nodes for the Core Module r2 (`radio_button.bin`, `radio_climate.bin`,
             `radio_motion.bin`, `radio_sensor.bin`, `radio_actuator.bin`, `radio_thermostat.bin`), the gateway
-            (`radio_gateway.bin`) and `blinky.bin`. Unpack it and flash an image with `tower flash
-            radio_button.bin`.
+            (`radio_gateway.bin`) and `blinky.bin`. For a Core Module r1, the older one with two buttons, take
+            the files with `-r1` in their name. TOWER Playground has all of them built in; with the CLI,
+            unpack the zip and flash an image with `tower flash radio_button.bin`.
 
             New, and not tried with the real modules yet: the Sensor Module in `radio_sensor.bin`, the
             VOC-LP Tag and the LCD Module in `radio_climate.bin`. Please

@@ -33,14 +33,15 @@ maintainer's yes to the exact commit, as a tag can't be taken back.
       yes). The Developer ID certificate is valid until 2027-11-18
 - [x] The first dry run on 77d3108: every build green, its CI too
 - [x] All five languages (the maintainer's word of 2027-01-02, D29)
-- [ ] The macOS sign job rehearsed on the maintainer's Mac with the dry run's app (the app is accepted by Apple)
+- [x] The macOS sign job rehearsed on the maintainer's Mac with the dry run's files (2027-01-02, a keychain of its own):
+      Apple accepted the app, the dmg and `tower`, and Gatekeeper the results
 - [x] What signing is made of, the steps of a release and the certificate's renewal: `docs/release.md`
 - [ ] The commit to release on `main` with a green CI, and the dry run of `release.yml` on it, the files looked at
 - [x] The dry run's firmware on the bench (2027-01-02): `radio_climate` on two r2 boards, one with its sensors, and
       `radio_motion` on the r1 came back with their pairing and settings; `radio_sensor` starts, announces its kind and
       takes its settings without a Sensor Module; the vibration of a board at rest is 0.07 m/s². What only the modules
       themselves can show (T89, T90) the release's notes name as not tried
-- [ ] The notes: what it is, for whom, and that anything may still change until "production" (D45)
+- [x] The notes: what it is, for whom, and that anything may still change until "production" (D45)
 - [ ] The tag `v1.3.0` after the maintainer's yes; the environment asks the reviewer twice
 - [ ] After it: a download tried on each system; the note on three pages of the documentation goes (T88); the lessons go
       live (T88); the Windows files sent to AVG and Avast (tower-bridge's `docs/release.md`, step 5)
@@ -256,8 +257,7 @@ docs/gui/design.md, *Flows*; for its users docs/gui/flows.md; who can open it: d
 - [x] The installers of every system from a dry run of the release, each started on its own (run 53193815862, commit
       4bb8544): macOS dmg 126 MB, Linux AppImage 153 MB and .deb 80 MB, Windows installer 53 MB; Node-RED answers
       10 to 33 s after the first start there (the runners are slow; the limit is 120 s)
-- [ ] The first signed run: that Apple's notary takes the app with Node.js in it (its makers' signature has the hardened
-      runtime, but also `get-task-allow`)
+- [x] Apple's notary takes the app with Node.js in it (2027-01-02, the rehearsal of T93)
 
 **Done when.** On a clean computer without Node.js and without the internet, a user installs the app, pairs a node,
 opens Flows, and a flow switches a relay when a button is clicked; the flow still runs after a restart of the app;
@@ -702,8 +702,7 @@ Status: open. What is left of the app's phases, none of it in the way of trying 
 - [ ] *Messages*: topics outside the prefix on a remote broker
 - [ ] *Dashboard*: several nodes in one chart (D33; the order and what is hidden came with T86, History has the
       charts of several nodes)
-- [ ] The release dry run (`release.yml` by `workflow_dispatch` on `main`); the signing
-      environment and its secrets (the maintainer's step, listed in `release.yml`'s header)
+- [x] The release dry run; the signing environment and its secrets (T93, `docs/release.md`)
 
 ### T46. Phase 6: connect (GT7)
 
@@ -721,9 +720,7 @@ Status: waiting for the first release, which waits for an app worth exploring (D
 (2026-12-11): the app is a member of the workspace, CI checks it, `release.yml` builds and signs everything under
 one tag (D23), and `tools/notices.py` writes the licences.
 
-- [ ] The release dry run on `main` (`gh workflow run release.yml --ref main`), right before the first tag
-- [ ] The maintainer: the `signing` environment with its secrets and variables (listed in `release.yml`'s
-      header), before the first `v*` tag
+- [x] The release dry run on `main`, and the `signing` environment with its secrets and variables (T93, `docs/release.md`)
 
 ### T32. Flash headroom of `radio_actuator`
 
